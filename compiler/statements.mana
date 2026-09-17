@@ -1,0 +1,130 @@
+import expressions;
+
+fn block(c: write Compiler) -> Block {
+    need(c, "{");
+    base = list_len(c.locals);
+    mut code = "";
+    mut returns = false;
+    while !eat(c, "}") {
+        if returns {
+            diagnostic(peek(c), "unreachable statement after return");
+        }
+        statement = statement(c);
+        text_append(code, statement.code);
+        returns = statement.returns;
+    }
+    while list_len(c.locals) > base {
+        list_pop(c.locals);
+    }
+    return Block(code=code, returns=returns);
+}
+
+fn conditional(c: write Compiler) -> Block {
+    token = peek(c);
+    condition = expression(c, 0);
+    if condition.typ != "bool" {
+        diagnostic(token, "if condition must be bool");
+    }
+    before = c.locals;
+    yes = block(c);
+    yes_locals = c.locals;
+    c.locals = before;
+    mut no = Block(code="", returns=false);
+    if eat(c, "else") {
+        if eat(c, "if") {
+            no = conditional(c);
+        } else {
+            no = block(c);
+        }
+    }
+    if !yes.returns && !no.returns {
+        merge_moves(c, yes_locals);
+    } else if no.returns && !yes.returns {
+        c.locals = yes_locals;
+    }
+    return Block(code="if(" + condition.code + "){" + yes.code + "}else{" + no.code + "}", returns=yes.returns && no.returns);
+}
+
+fn declaration(c: write Compiler, mutable: bool) -> Block {
+    token = peek(c);
+    binding = name(c);
+    mut typ = "";
+    if eat(c, ":") {
+        typ = read_type(c);
+    }
+    need(c, "=");
+    value = expression(c, 0);
+    need(c, ";");
+    if typ == "" {
+        typ = value.typ;
+    }
+    if typ == "void" || typ != value.typ || !valid_type(c, typ) {
+        diagnostic(token, "invalid initializer for " + binding + ": " + typ + " from " + value.typ);
+    }
+    mut native = native_type(typ);
+    if !mutable {
+        native = "const " + native;
+    }
+    list_push(c.locals, Local(name=binding, typ=typ, mutable=mutable, mode="own", moved=false));
+    return Block(code=native + " v_" + binding + "=" + value.code + ";", returns=false);
+}
+
+fn statement(c: write Compiler) -> Block {
+    token = peek(c);
+    if eat(c, "return") {
+        mut code = "return";
+        mut typ = "void";
+        if peek(c).text != ";" {
+            value = expression(c, 0);
+            typ = value.typ;
+            text_append(code, " " + value.code);
+        }
+        need(c, ";");
+        if typ != c.result {
+            diagnostic(token, "expected return " + c.result + ", got " + typ);
+        }
+        return Block(code=code + ";", returns=true);
+    }
+    if eat(c, "if") {
+        return conditional(c);
+    }
+    if eat(c, "while") {
+        before = c.locals;
+        condition = expression(c, 0);
+        if condition.typ != "bool" {
+            diagnostic(token, "while condition must be bool");
+        }
+        body = block(c);
+        mut index = 0;
+        while index < list_len(before) {
+            if list_get(c.locals, index).moved && !list_get(before, index).moved {
+                diagnostic(token, "OWN transfer of an outer binding inside a loop is unsupported");
+            }
+            index = index + 1;
+        }
+        return Block(code="while(" + condition.code + "){" + body.code + "}", returns=false);
+    }
+    mutable = eat(c, "mut");
+    candidate = peek(c);
+    if identifier(candidate.text) && local_index(c, candidate.text) < 0 {
+        following = list_get(c.tokens, c.pos + 1).text;
+        if following == ":" || following == "=" {
+            return declaration(c, mutable);
+        }
+    }
+    if mutable {
+        diagnostic(candidate, "mut must introduce a new binding");
+    }
+    target = expression(c, 0);
+    if eat(c, "=") {
+        require_write(c, target, token);
+        value = expression(c, 0);
+        if target.typ != value.typ {
+            diagnostic(token, "assignment expects " + target.typ + ", got " + value.typ);
+        }
+        need(c, ";");
+        return Block(code=target.code + "=" + value.code + ";", returns=false);
+    }
+    need(c, ";");
+    return Block(code=target.code + ";", returns=false);
+}

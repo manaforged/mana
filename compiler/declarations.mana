@@ -1,0 +1,196 @@
+import model;
+
+fn declarations(c: write Compiler) {
+    while peek(c).text != "" {
+        token = peek(c);
+        external = eat(c, "extern");
+        if eat(c, "struct") {
+            if external {
+                diagnostic(token, "extern requires fn");
+            }
+            record_name = name(c);
+            if record_index(c, record_name) >= 0 || function_index(c, record_name) >= 0 || valid_type(c, record_name) || record_name == "List" {
+                diagnostic(token, "duplicate or reserved type name: " + record_name);
+            }
+            need(c, "{");
+            mut fields = List[Field]();
+            mut names = List[str]();
+            while !eat(c, "}") {
+                field_name = name(c);
+                if contains(names, field_name) {
+                    diagnostic(peek(c), "duplicate field: " + field_name);
+                }
+                list_push(names, field_name);
+                need(c, ":");
+                typ = read_type(c);
+                need(c, ";");
+                list_push(fields, Field(name=field_name, typ=typ));
+            }
+            list_push(c.records, Record(name=record_name, fields=fields));
+        } else {
+            need(c, "fn");
+            function_name = name(c);
+            if function_index(c, function_name) >= 0 || record_index(c, function_name) >= 0 || intrinsic_name(function_name) {
+                diagnostic(token, "duplicate or reserved function name: " + function_name);
+            }
+            need(c, "(");
+            mut params = List[Parameter]();
+            mut names = List[str]();
+            mut done = eat(c, ")");
+            while !done {
+                param_name = name(c);
+                if contains(names, param_name) {
+                    diagnostic(peek(c), "duplicate parameter: " + param_name);
+                }
+                list_push(names, param_name);
+                need(c, ":");
+                mut mode = "read";
+                if eat(c, "write") {
+                    mode = "write";
+                } else if eat(c, "own") {
+                    mode = "own";
+                }
+                typ = read_type(c);
+                list_push(params, Parameter(name=param_name, typ=typ, mode=mode));
+                done = eat(c, ")");
+                if !done {
+                    need(c, ",");
+                    done = eat(c, ")");
+                }
+            }
+            mut result = "void";
+            if eat(c, "->") {
+                if peek(c).text == "ref" {
+                    diagnostic(peek(c), "borrowed returns are not supported by this bootstrap compiler");
+                }
+                result = read_type(c);
+            }
+            start = c.pos;
+            if external {
+                standard = path_join(c.sysroot, "std") + "/";
+                if !text_starts(token.file, standard) {
+                    diagnostic(token, "extern declarations are restricted to the bundled standard library");
+                }
+                need(c, ";");
+            } else {
+                need(c, "{");
+                mut depth = 1;
+                while depth > 0 {
+                    part = take(c);
+                    if part.text == "{" {
+                        depth = depth + 1;
+                    } else if part.text == "}" {
+                        depth = depth - 1;
+                    }
+                }
+            }
+            list_push(c.functions, Function(name=function_name, params=params, result=result, start=start, finish=c.pos, external=external));
+        }
+    }
+}
+
+fn validate_declarations(c: Compiler) {
+    token = list_get(c.tokens, 0);
+    mut index = 0;
+    while index < list_len(c.records) {
+        record = list_get(c.records, index);
+        mut field_index = 0;
+        while field_index < list_len(record.fields) {
+            field = list_get(record.fields, field_index);
+            if !valid_type(c, field.typ) || field.typ == "void" {
+                diagnostic(token, "invalid field type: " + record.name + "." + field.name + ": " + field.typ);
+            }
+            field_index = field_index + 1;
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(c.functions) {
+        function = list_get(c.functions, index);
+        location = list_get(c.tokens, function.start);
+        if !valid_type(c, function.result) {
+            diagnostic(location, "unknown return type: " + function.result);
+        }
+        mut param_index = 0;
+        while param_index < list_len(function.params) {
+            param = list_get(function.params, param_index);
+            if !valid_type(c, param.typ) || param.typ == "void" {
+                diagnostic(location, "invalid parameter type: " + param.typ);
+            }
+            param_index = param_index + 1;
+        }
+        index = index + 1;
+    }
+    main_index = function_index(c, "main");
+    if main_index < 0 {
+        diagnostic(token, "missing fn main()");
+    }
+    main = list_get(c.functions, main_index);
+    if main.external || main.result != "void" || list_len(main.params) != 0 {
+        diagnostic(token, "entry point must be fn main()");
+    }
+}
+
+fn native_signature(function: Function) -> str {
+    mut code = native_type(function.result) + " mana_fn_" + function.name + "(";
+    mut index = 0;
+    while index < list_len(function.params) {
+        param = list_get(function.params, index);
+        mut typ = native_type(param.typ);
+        if param.mode == "write" {
+            typ = typ + "&";
+        } else if param.mode == "read" && param.typ != "int" && param.typ != "bool" {
+            typ = "const " + typ + "&";
+        }
+        if index > 0 {
+            text_append(code, ",");
+        }
+        text_append(code, typ + " v_" + param.name);
+        index = index + 1;
+    }
+    return code + ")";
+}
+
+fn native_records(c: Compiler) -> str {
+    mut code = "";
+    mut emitted = List[str]();
+    mut index = 0;
+    while index < list_len(c.records) {
+        text_append(code, "struct " + native_type(list_get(c.records, index).name) + ";\n");
+        index = index + 1;
+    }
+    while list_len(emitted) < list_len(c.records) {
+        before = list_len(emitted);
+        index = 0;
+        while index < list_len(c.records) {
+            record = list_get(c.records, index);
+            if !contains(emitted, record.name) {
+                mut ready = true;
+                mut field_index = 0;
+                while field_index < list_len(record.fields) {
+                    typ = list_get(record.fields, field_index).typ;
+                    if record_index(c, typ) >= 0 && !contains(emitted, typ) {
+                        ready = false;
+                    }
+                    field_index = field_index + 1;
+                }
+                if ready {
+                    text_append(code, "struct " + native_type(record.name) + "{");
+                    field_index = 0;
+                    while field_index < list_len(record.fields) {
+                        field = list_get(record.fields, field_index);
+                        text_append(code, native_type(field.typ) + " v_" + field.name + ";");
+                        field_index = field_index + 1;
+                    }
+                    text_append(code, "};\n");
+                    list_push(emitted, record.name);
+                }
+            }
+            index = index + 1;
+        }
+        if before == list_len(emitted) {
+            diagnostic(list_get(c.tokens, 0), "recursive inline struct layout");
+        }
+    }
+    return code;
+}

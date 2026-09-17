@@ -1,0 +1,221 @@
+import text;
+import fs;
+import process;
+
+struct Token {
+    text: str;
+    file: str;
+    line: int;
+    column: int;
+}
+
+struct Field {
+    name: str;
+    typ: str;
+}
+
+struct Record {
+    name: str;
+    fields: List[Field];
+}
+
+struct Parameter {
+    name: str;
+    typ: str;
+    mode: str;
+}
+
+struct Function {
+    name: str;
+    params: List[Parameter];
+    result: str;
+    start: int;
+    finish: int;
+    external: bool;
+}
+
+struct Local {
+    name: str;
+    typ: str;
+    mutable: bool;
+    mode: str;
+    moved: bool;
+}
+
+struct Expr {
+    code: str;
+    typ: str;
+    path: str;
+}
+
+struct Block {
+    code: str;
+    returns: bool;
+}
+
+struct Compiler {
+    sysroot: str;
+    tokens: List[Token];
+    pos: int;
+    records: List[Record];
+    functions: List[Function];
+    locals: List[Local];
+    result: str;
+}
+
+fn diagnostic(token: Token, message: str) {
+    process_error(token.file + ":" + text_number(token.line) + ":" + text_number(token.column) + ": " + message);
+    process_exit(1);
+}
+
+fn peek(c: Compiler) -> Token {
+    return list_get(c.tokens, c.pos);
+}
+
+fn take(c: write Compiler) -> Token {
+    token = peek(c);
+    if token.text == "" {
+        diagnostic(token, "unexpected end of source");
+    }
+    c.pos = c.pos + 1;
+    return token;
+}
+
+fn eat(c: write Compiler, expected: str) -> bool {
+    if peek(c).text == expected {
+        c.pos = c.pos + 1;
+        return true;
+    }
+    return false;
+}
+
+fn need(c: write Compiler, expected: str) -> Token {
+    token = take(c);
+    if token.text != expected {
+        diagnostic(token, "expected '" + expected + "', got '" + token.text + "'");
+    }
+    return token;
+}
+
+fn ascii_letter(byte: int) -> bool {
+    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95;
+}
+
+fn ascii_digit(byte: int) -> bool {
+    return byte >= 48 && byte <= 57;
+}
+
+fn identifier(value: str) -> bool {
+    if text_len(value) == 0 {
+        return false;
+    }
+    if !ascii_letter(text_byte(value, 0)) {
+        return false;
+    }
+    mut index = 1;
+    while index < text_len(value) {
+        byte = text_byte(value, index);
+        if !ascii_letter(byte) && !ascii_digit(byte) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn name(c: write Compiler) -> str {
+    token = take(c);
+    if !identifier(token.text) || token.text == "true" || token.text == "false" || token.text == "return" || token.text == "if" || token.text == "else" || token.text == "while" || token.text == "mut" || token.text == "own" || token.text == "write" {
+        diagnostic(token, "expected identifier");
+    }
+    return token.text;
+}
+
+fn read_type(c: write Compiler) -> str {
+    mut result = name(c);
+    if eat(c, "[") {
+        item = read_type(c);
+        need(c, "]");
+        result = result + "[" + item + "]";
+    }
+    return result;
+}
+
+fn record_index(c: Compiler, wanted: str) -> int {
+    mut index = 0;
+    while index < list_len(c.records) {
+        if list_get(c.records, index).name == wanted {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn function_index(c: Compiler, wanted: str) -> int {
+    mut index = 0;
+    while index < list_len(c.functions) {
+        if list_get(c.functions, index).name == wanted {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn local_index(c: Compiler, wanted: str) -> int {
+    mut index = list_len(c.locals) - 1;
+    while index >= 0 {
+        if list_get(c.locals, index).name == wanted {
+            return index;
+        }
+        index = index - 1;
+    }
+    return -1;
+}
+
+fn list_type(typ: str) -> bool {
+    return text_starts(typ, "List[") && text_ends(typ, "]");
+}
+
+fn element_type(typ: str) -> str {
+    return text_slice(typ, 5, text_len(typ) - 1);
+}
+
+fn valid_type(c: Compiler, typ: str) -> bool {
+    if typ == "int" || typ == "bool" || typ == "str" || typ == "void" {
+        return true;
+    }
+    if list_type(typ) {
+        item = element_type(typ);
+        return item != "void" && valid_type(c, item);
+    }
+    return record_index(c, typ) >= 0;
+}
+
+fn native_type(typ: str) -> str {
+    if typ == "int" {
+        return "int64_t";
+    }
+    if typ == "str" {
+        return "std::string";
+    }
+    if typ == "bool" || typ == "void" {
+        return typ;
+    }
+    if list_type(typ) {
+        return "std::vector<" + native_type(element_type(typ)) + ">";
+    }
+    return "mana_type_" + typ;
+}
+
+fn contains(values: List[str], value: str) -> bool {
+    mut index = 0;
+    while index < list_len(values) {
+        if list_get(values, index) == value {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}

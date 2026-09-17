@@ -1,0 +1,135 @@
+import lexer;
+import emitter;
+
+fn usage() {
+    print("mana build [source.mana] [-o executable] [--release] [--sysroot path]");
+    print("mana run [source.mana] [-- program arguments]");
+    print("mana check|inspect|emit [source.mana]");
+}
+
+fn main() {
+    args = process_args();
+    if list_len(args) < 2 || list_get(args, 1) == "--help" || list_get(args, 1) == "-h" {
+        usage();
+        return;
+    }
+    command = list_get(args, 1);
+    if command == "--version" {
+        print("mana 0.1.0 bootstrap (C++ backend)");
+        return;
+    }
+    if command != "build" && command != "run" && command != "check" && command != "inspect" && command != "emit" {
+        process_error("unknown command: " + command);
+        usage();
+        process_exit(2);
+    }
+    mut source = "mana.mana";
+    mut output = "";
+    mut root = process_sysroot();
+    mut release = false;
+    mut source_set = false;
+    mut index = 2;
+    mut run_args = List[str]();
+    while index < list_len(args) {
+        argument = list_get(args, index);
+        if argument == "--json" && command == "inspect" {
+            index = index + 1;
+        } else if argument == "--" && command == "run" {
+            index = index + 1;
+            while index < list_len(args) {
+                list_push(run_args, list_get(args, index));
+                index = index + 1;
+            }
+        } else {
+            if argument == "-o" || argument == "--sysroot" {
+                index = index + 1;
+                if index >= list_len(args) {
+                    process_error("missing value for " + argument);
+                    process_exit(2);
+                }
+                if argument == "-o" {
+                    output = list_get(args, index);
+                } else {
+                    root = list_get(args, index);
+                }
+            } else if argument == "--release" {
+                release = true;
+            } else if text_starts(argument, "-") {
+                process_error("unknown option: " + argument);
+                process_exit(2);
+            } else {
+                if source_set {
+                    process_error("unexpected argument: " + argument);
+                    process_exit(2);
+                }
+                source = argument;
+                source_set = true;
+            }
+            index = index + 1;
+        }
+    }
+    root = path_absolute(root);
+    if output == "" {
+        output = path_join(".mana/build", path_stem(source));
+    }
+    output = path_absolute(output);
+    if output == path_absolute(source) || output + ".cpp" == path_absolute(source) {
+        process_error("output would overwrite the input source");
+        process_exit(2);
+    }
+    mut tokens = List[Token]();
+    mut seen = List[str]();
+    load_source(source, root, seen, tokens);
+    list_push(tokens, Token(text="", file=path_absolute(source), line=0, column=0));
+    mut compiler = Compiler(sysroot=root, tokens=tokens, pos=0, records=List[Record](), functions=List[Function](), locals=List[Local](), result="void");
+    code = compile(compiler);
+    if command == "check" {
+        print("ok");
+        return;
+    }
+    if command == "inspect" {
+        print(inspect(compiler));
+        return;
+    }
+    fs_mkdir(path_parent(output));
+    native = output + ".cpp";
+    fs_write(native, code);
+    if command == "emit" {
+        print(native);
+        return;
+    }
+    mut build_args = List[str]();
+    list_push(build_args, "clang++");
+    list_push(build_args, "-std=c++20");
+    if release {
+        list_push(build_args, "-O2");
+    } else {
+        list_push(build_args, "-O0");
+    }
+    list_push(build_args, "-Wall");
+    list_push(build_args, "-Wextra");
+    list_push(build_args, "-Werror");
+    if process_platform() == "macos" {
+        list_push(build_args, "-Wl,-reproducible");
+    }
+    list_push(build_args, "-I");
+    list_push(build_args, path_join(root, "std"));
+    list_push(build_args, native);
+    list_push(build_args, "-o");
+    list_push(build_args, output);
+    status = process_run(build_args);
+    if status != 0 {
+        process_exit(status);
+    }
+    if command == "run" {
+        mut invocation = List[str]();
+        list_push(invocation, output);
+        index = 0;
+        while index < list_len(run_args) {
+            list_push(invocation, list_get(run_args, index));
+            index = index + 1;
+        }
+        process_exit(process_run(invocation));
+    }
+    print(output);
+}

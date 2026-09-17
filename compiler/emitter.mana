@@ -1,0 +1,67 @@
+import declarations;
+import statements;
+
+fn compile(c: write Compiler) -> str {
+    declarations(c);
+    validate_declarations(c);
+    mut code = "#define MANA_SYSROOT " + text_quote(c.sysroot) + "\n#include \"native.hpp\"\n";
+    text_append(code, native_records(c));
+    mut index = 0;
+    while index < list_len(c.functions) {
+        function = list_get(c.functions, index);
+        if !function.external {
+            text_append(code, native_signature(function) + ";\n");
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(c.functions) {
+        function = list_get(c.functions, index);
+        if !function.external {
+            c.pos = function.start;
+            c.result = function.result;
+            c.locals = List[Local]();
+            mut param_index = 0;
+            while param_index < list_len(function.params) {
+                param = list_get(function.params, param_index);
+                list_push(c.locals, Local(name=param.name, typ=param.typ, mutable=param.mode != "read", mode=param.mode, moved=false));
+                param_index = param_index + 1;
+            }
+            body = block(c);
+            if function.result != "void" && !body.returns {
+                diagnostic(list_get(c.tokens, function.start), "not all paths return a value in " + function.name);
+            }
+            if c.pos != function.finish {
+                diagnostic(peek(c), "function body did not consume its declaration");
+            }
+            text_append(code, native_signature(function) + "{" + body.code + "}\n");
+        }
+        index = index + 1;
+    }
+    text_append(code, "int main(int argc,char** argv){return mana_start(argc,argv,mana_fn_main);}\n");
+    return code;
+}
+
+fn inspect(c: Compiler) -> str {
+    mut output = "{\"backend\":\"cpp\",\"functions\":[";
+    mut index = 0;
+    while index < list_len(c.functions) {
+        function = list_get(c.functions, index);
+        if index > 0 {
+            text_append(output, ",");
+        }
+        text_append(output, "{\"name\":" + text_quote(function.name) + ",\"return\":" + text_quote(function.result) + ",\"params\":[");
+        mut param_index = 0;
+        while param_index < list_len(function.params) {
+            param = list_get(function.params, param_index);
+            if param_index > 0 {
+                text_append(output, ",");
+            }
+            text_append(output, "{\"name\":" + text_quote(param.name) + ",\"type\":" + text_quote(param.typ) + ",\"authority\":" + text_quote(param.mode) + "}");
+            param_index = param_index + 1;
+        }
+        text_append(output, "]}");
+        index = index + 1;
+    }
+    return output + "]}";
+}

@@ -1,0 +1,161 @@
+import authority;
+import calls;
+
+fn precedence(operator: str) -> int {
+    if operator == "||" {
+        return 5;
+    }
+    if operator == "&&" {
+        return 6;
+    }
+    if operator == "==" || operator == "!=" {
+        return 10;
+    }
+    if operator == "<" || operator == "<=" || operator == ">" || operator == ">=" {
+        return 15;
+    }
+    if operator == "+" || operator == "-" {
+        return 20;
+    }
+    if operator == "*" || operator == "/" || operator == "%" {
+        return 30;
+    }
+    return -1;
+}
+
+fn primary(c: write Compiler) -> Expr {
+    token = peek(c);
+    mut value = Expr(code="", typ="void", path="");
+    if eat(c, "!") || eat(c, "-") {
+        operand = expression(c, 50);
+        expected = "bool";
+        if token.text == "!" {
+            if operand.typ != expected {
+                diagnostic(token, "! requires bool");
+            }
+            value = Expr(code="(!" + operand.code + ")", typ="bool", path="");
+        } else {
+            if operand.typ != "int" {
+                diagnostic(token, "unary - requires int");
+            }
+            value = Expr(code="mana_neg(" + operand.code + ")", typ="int", path="");
+        }
+    } else if eat(c, "(") {
+        value = expression(c, 0);
+        need(c, ")");
+    } else if eat(c, "true") || eat(c, "false") {
+        value = Expr(code=token.text, typ="bool", path="");
+    } else if text_len(token.text) > 0 && text_byte(token.text, 0) == 34 {
+        take(c);
+        value = Expr(code=token.text + "s", typ="str", path="");
+    } else if text_len(token.text) > 0 && ascii_digit(text_byte(token.text, 0)) {
+        take(c);
+        number = text_number(text_int(token.text));
+        value = Expr(code="int64_t{" + number + "}", typ="int", path="");
+    } else {
+        mut symbol = name(c);
+        if eat(c, "[") {
+            element = read_type(c);
+            need(c, "]");
+            symbol = symbol + "[" + element + "]";
+        }
+        if eat(c, "(") {
+            if list_type(symbol) {
+                need(c, ")");
+                if !valid_type(c, symbol) {
+                    diagnostic(token, "invalid list element type");
+                }
+                value = Expr(code=native_type(symbol) + "{}", typ=symbol, path="");
+            } else if record_index(c, symbol) >= 0 {
+                value = construct(c, symbol, token);
+            } else {
+                value = call(c, symbol, token);
+            }
+        } else {
+            index = local_index(c, symbol);
+            if index < 0 {
+                diagnostic(token, "unknown binding: " + symbol);
+            }
+            local = list_get(c.locals, index);
+            if local.moved {
+                diagnostic(token, "use of moved value: " + symbol);
+            }
+            value = Expr(code="v_" + symbol, typ=local.typ, path=symbol);
+        }
+    }
+    while eat(c, ".") {
+        field_name = name(c);
+        record_id = record_index(c, value.typ);
+        if record_id < 0 {
+            diagnostic(token, "type has no fields: " + value.typ);
+        }
+        record = list_get(c.records, record_id);
+        mut index = 0;
+        mut typ = "";
+        while index < list_len(record.fields) {
+            field = list_get(record.fields, index);
+            if field.name == field_name {
+                typ = field.typ;
+            }
+            index = index + 1;
+        }
+        if typ == "" {
+            diagnostic(token, "unknown field: " + field_name);
+        }
+        mut path = "";
+        if value.path != "" {
+            path = value.path + "." + field_name;
+        }
+        value = Expr(code="(" + value.code + ").v_" + field_name, typ=typ, path=path);
+    }
+    return value;
+}
+
+fn expression(c: write Compiler, minimum: int) -> Expr {
+    mut left = primary(c);
+    while precedence(peek(c).text) >= minimum {
+        operator = take(c);
+        right = expression(c, precedence(operator.text) + 1);
+        mut typ = "bool";
+        mut code = "(" + left.code + operator.text + right.code + ")";
+        if operator.text == "&&" || operator.text == "||" {
+            if left.typ != "bool" || right.typ != "bool" {
+                diagnostic(operator, "logical operators require bool operands");
+            }
+        } else if operator.text == "==" || operator.text == "!=" {
+            if left.typ != right.typ || (left.typ != "int" && left.typ != "str" && left.typ != "bool") {
+                diagnostic(operator, "equality requires matching scalar types");
+            }
+        } else if precedence(operator.text) == 15 {
+            if left.typ != "int" || right.typ != "int" {
+                diagnostic(operator, "ordered comparison requires int operands");
+            }
+        } else {
+            typ = "int";
+            if operator.text == "+" && left.typ == "str" && right.typ == "str" {
+                typ = "str";
+            } else if left.typ != "int" || right.typ != "int" {
+                diagnostic(operator, "arithmetic requires int operands");
+            }
+        }
+        if operator.text != "&&" && operator.text != "||" {
+            mut operation = "(mana_left" + operator.text + "mana_right)";
+            if precedence(operator.text) >= 20 {
+                mut function = "add";
+                if operator.text == "-" {
+                    function = "sub";
+                } else if operator.text == "*" {
+                    function = "mul";
+                } else if operator.text == "/" {
+                    function = "div";
+                } else if operator.text == "%" {
+                    function = "rem";
+                }
+                operation = "mana_" + function + "(mana_left,mana_right)";
+            }
+            code = "([&](){" + native_type(left.typ) + " mana_left=" + left.code + ";" + native_type(right.typ) + " mana_right=" + right.code + ";return " + operation + ";}())";
+        }
+        left = Expr(code=code, typ=typ, path="");
+    }
+    return left;
+}
