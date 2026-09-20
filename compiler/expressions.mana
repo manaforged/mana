@@ -1,5 +1,34 @@
-import authority;
-import calls;
+import authority.{borrow, end_loans, own_value};
+import calls.{call, construct, intrinsic_name};
+import errors.{propagate};
+import generics.{materialize};
+import model.{
+    Compiler,
+    Expr,
+    ascii_digit,
+    diagnostic,
+    eat,
+    local_index,
+    name,
+    need,
+    peek,
+    read_type,
+    take,
+    temporary,
+};
+import names.{module_alias, resolve_type};
+import numbers.{number_cast, number_literal};
+import text.{text_append, text_byte, text_len, text_starts};
+import types.{
+    enum_index,
+    integer_type,
+    list_type,
+    native_type,
+    numeric_type,
+    record_index,
+    valid_type,
+    variant_index,
+};
 
 fn precedence(operator: str) -> int {
     if operator == "||" {
@@ -23,123 +52,245 @@ fn precedence(operator: str) -> int {
     return -1;
 }
 
-fn primary(c: write Compiler) -> Expr {
-    token = peek(c);
-    mut value = Expr(code="", typ="void", path="");
-    if eat(c, "!") || eat(c, "-") {
-        operand = expression(c, 50);
+fn primary(compiler: write Compiler) -> Expr {
+    token = peek(compiler);
+    mut value = Expr(setup = "", code = "", type_name = "void", path = "", borrowed = false);
+    if peek(compiler).text == "-"
+        && text_len(list_get(compiler.tokens, compiler.position + 1).text) > 0
+        && ascii_digit(text_byte(list_get(compiler.tokens, compiler.position + 1).text, 0)) {
+        take(compiler);
+        literal = take(compiler);
+        value = number_literal(literal, true);
+    } else if eat(compiler, "!") || eat(compiler, "-") {
+        operand = expression(compiler, 50);
         expected = "bool";
         if token.text == "!" {
-            if operand.typ != expected {
+            if operand.type_name != expected {
                 diagnostic(token, "! requires bool");
             }
-            value = Expr(code="(!" + operand.code + ")", typ="bool", path="");
+            own_value(compiler, operand, token);
+            value = Expr(
+                setup = copy(operand.setup),
+                code = "!(" + operand.code + ")",
+                type_name = "bool",
+                path = "",
+                borrowed = false,
+            );
         } else {
-            if operand.typ != "int" {
-                diagnostic(token, "unary - requires int");
+            if !numeric_type(operand.type_name) || text_starts(operand.type_name, "u") {
+                diagnostic(token, "unary - requires a signed number");
             }
-            value = Expr(code="mana_neg(" + operand.code + ")", typ="int", path="");
+            own_value(compiler, operand, token);
+            value = Expr(
+                setup = copy(operand.setup),
+                code = "mana_neg(" + operand.code + ")",
+                type_name = copy(operand.type_name),
+                path = "",
+                borrowed = false,
+            );
         }
-    } else if eat(c, "(") {
-        value = expression(c, 0);
-        need(c, ")");
-    } else if eat(c, "true") || eat(c, "false") {
-        value = Expr(code=token.text, typ="bool", path="");
+    } else if eat(compiler, "(") {
+        value = expression(compiler, 0);
+        need(compiler, ")");
+    } else if eat(compiler, "true") || eat(compiler, "false") {
+        value = Expr(
+            setup = "",
+            code = copy(token.text),
+            type_name = "bool",
+            path = "",
+            borrowed = false,
+        );
     } else if text_len(token.text) > 0 && text_byte(token.text, 0) == 34 {
-        take(c);
-        value = Expr(code=token.text + "s", typ="str", path="");
+        take(compiler);
+        value = Expr(
+            setup = "",
+            code = token.text + "s",
+            type_name = "str",
+            path = "",
+            borrowed = false,
+        );
     } else if text_len(token.text) > 0 && ascii_digit(text_byte(token.text, 0)) {
-        take(c);
-        number = text_number(text_int(token.text));
-        value = Expr(code="int64_t{" + number + "}", typ="int", path="");
+        take(compiler);
+        value = number_literal(token, false);
     } else {
-        mut symbol = name(c);
-        if eat(c, "[") {
-            element = read_type(c);
-            need(c, "]");
-            symbol = symbol + "[" + element + "]";
+        mut symbol = name(compiler);
+        if local_index(compiler, symbol) < 0 && module_alias(compiler, symbol) >= 0 {
+            need(compiler, ".");
+            symbol = symbol + "." + name(compiler);
         }
-        if eat(c, "(") {
-            if list_type(symbol) {
-                need(c, ")");
-                if !valid_type(c, symbol) {
+        if eat(compiler, "[") {
+            symbol = symbol + "[" + read_type(compiler);
+            while eat(compiler, ",") {
+                symbol = symbol + "," + read_type(compiler);
+            }
+            need(compiler, "]");
+            symbol = symbol + "]";
+        }
+        if local_index(compiler, symbol) < 0 && !intrinsic_name(symbol) {
+            symbol = resolve_type(compiler, symbol, token);
+            materialize(compiler, symbol, token);
+        }
+        enumeration = enum_index(compiler, symbol);
+        if enumeration >= 0 && eat(compiler, ".") {
+            variant_name = name(compiler);
+            enum_type = copy(list_get(compiler.enums, enumeration));
+            variant_id = variant_index(enum_type, variant_name);
+            if variant_id < 0 {
+                diagnostic(token, "unknown variant: " + symbol + "." + variant_name);
+            }
+            variant = copy(list_get(enum_type.variants, variant_id));
+            native = native_type(symbol) + "::mana_case_" + variant.name;
+            if eat(compiler, "(") {
+                value = construct(compiler, symbol, variant.fields, native, token);
+            } else {
+                if list_len(variant.fields) != 0 {
+                    diagnostic(token, "variant requires payload fields: " + variant.name);
+                }
+                value = Expr(
+                    setup = "",
+                    code = native + "{}",
+                    type_name = copy(symbol),
+                    path = "",
+                    borrowed = false,
+                );
+            }
+            value.code = native_type(symbol) + "{" + value.code + "}";
+        } else if eat(compiler, "(") {
+            if numeric_type(symbol) {
+                value = number_cast(compiler, symbol, token);
+            } else if list_type(symbol) {
+                need(compiler, ")");
+                if !valid_type(compiler, symbol) {
                     diagnostic(token, "invalid list element type");
                 }
-                value = Expr(code=native_type(symbol) + "{}", typ=symbol, path="");
-            } else if record_index(c, symbol) >= 0 {
-                value = construct(c, symbol, token);
+                value = Expr(
+                    setup = "",
+                    code = native_type(symbol) + "{}",
+                    type_name = copy(symbol),
+                    path = "",
+                    borrowed = false,
+                );
+            } else if record_index(compiler, symbol) >= 0 {
+                fields = copy(list_get(compiler.records, record_index(compiler, symbol)).fields);
+                value = construct(compiler, symbol, fields, native_type(symbol), token);
             } else {
-                value = call(c, symbol, token);
+                value = call(compiler, symbol, token);
             }
         } else {
-            index = local_index(c, symbol);
+            index = local_index(compiler, symbol);
             if index < 0 {
                 diagnostic(token, "unknown binding: " + symbol);
             }
-            local = list_get(c.locals, index);
+            local = copy(list_get(compiler.locals, index));
             if local.moved {
                 diagnostic(token, "use of moved value: " + symbol);
             }
-            value = Expr(code="v_" + symbol, typ=local.typ, path=symbol);
+            value = Expr(
+                setup = "",
+                code = "v_" + symbol,
+                type_name = copy(local.type_name),
+                path = symbol,
+                borrowed = local.mode != "own",
+            );
         }
     }
-    while eat(c, ".") {
-        field_name = name(c);
-        record_id = record_index(c, value.typ);
-        if record_id < 0 {
-            diagnostic(token, "type has no fields: " + value.typ);
-        }
-        record = list_get(c.records, record_id);
-        mut index = 0;
-        mut typ = "";
-        while index < list_len(record.fields) {
-            field = list_get(record.fields, index);
-            if field.name == field_name {
-                typ = field.typ;
+    while true {
+        if eat(compiler, "?") {
+            value = propagate(compiler, value, token);
+        } else if eat(compiler, ".") {
+            field_name = name(compiler);
+            record_id = record_index(compiler, value.type_name);
+            if record_id < 0 {
+                diagnostic(token, "type has no fields: " + value.type_name);
             }
-            index = index + 1;
+            record = copy(list_get(compiler.records, record_id));
+            mut index = 0;
+            mut type_name = "";
+            while index < list_len(record.fields) {
+                field = copy(list_get(record.fields, index));
+                if field.name == field_name {
+                    type_name = copy(field.type_name);
+                }
+                index = index + 1;
+            }
+            if type_name == "" {
+                diagnostic(token, "unknown field: " + field_name);
+            }
+            mut path = "";
+            if value.path != "" {
+                path = value.path + "." + field_name;
+            }
+            base = temporary(compiler);
+            mut receiver = copy(base);
+            if value.path == "" && !value.borrowed {
+                receiver = "std::move(" + base + ")";
+            }
+            value = Expr(
+                setup = value.setup + "auto&& " + base + "=" + value.code + ";",
+                code = receiver + ".v_" + field_name,
+                type_name = type_name,
+                path = path,
+                borrowed = value.borrowed,
+            );
+        } else {
+            return value;
         }
-        if typ == "" {
-            diagnostic(token, "unknown field: " + field_name);
-        }
-        mut path = "";
-        if value.path != "" {
-            path = value.path + "." + field_name;
-        }
-        value = Expr(code="(" + value.code + ").v_" + field_name, typ=typ, path=path);
     }
     return value;
 }
 
-fn expression(c: write Compiler, minimum: int) -> Expr {
-    mut left = primary(c);
-    while precedence(peek(c).text) >= minimum {
-        operator = take(c);
-        right = expression(c, precedence(operator.text) + 1);
-        mut typ = "bool";
-        mut code = "(" + left.code + operator.text + right.code + ")";
+pub fn expression(compiler: write Compiler, minimum: int) -> Expr {
+    mut left = primary(compiler);
+    while precedence(peek(compiler).text) >= minimum {
+        operator = take(compiler);
+        base = list_len(compiler.loans);
+        borrow(compiler, left, "read", operator);
+        right = expression(compiler, precedence(operator.text) + 1);
+        borrow(compiler, right, "read", operator);
+        end_loans(compiler, base);
+        mut type_name = "bool";
+        mut code = "";
+        mut setup = copy(left.setup);
+        left_name = temporary(compiler);
+        right_name = temporary(compiler);
         if operator.text == "&&" || operator.text == "||" {
-            if left.typ != "bool" || right.typ != "bool" {
+            if left.type_name != "bool" || right.type_name != "bool" {
                 diagnostic(operator, "logical operators require bool operands");
             }
+            mut condition = copy(left_name);
+            if operator.text == "||" {
+                condition = "!" + condition;
+            }
+            text_append(
+                setup,
+                "bool " + left_name + "=" + left.code + ";if(" + condition + "){"
+                    + right.setup + left_name + "=" + right.code + ";}",
+            );
+            code = copy(left_name);
         } else if operator.text == "==" || operator.text == "!=" {
-            if left.typ != right.typ || (left.typ != "int" && left.typ != "str" && left.typ != "bool") {
+            scalar = numeric_type(left.type_name)
+                || left.type_name == "str"
+                || left.type_name == "bool";
+            if left.type_name != right.type_name || !scalar {
                 diagnostic(operator, "equality requires matching scalar types");
             }
         } else if precedence(operator.text) == 15 {
-            if left.typ != "int" || right.typ != "int" {
-                diagnostic(operator, "ordered comparison requires int operands");
+            if !numeric_type(left.type_name) || left.type_name != right.type_name {
+                diagnostic(operator, "ordered comparison requires matching numeric types");
             }
         } else {
-            typ = "int";
-            if operator.text == "+" && left.typ == "str" && right.typ == "str" {
-                typ = "str";
-            } else if left.typ != "int" || right.typ != "int" {
-                diagnostic(operator, "arithmetic requires int operands");
+            type_name = copy(left.type_name);
+            if operator.text == "+" && left.type_name == "str" && right.type_name == "str" {
+                type_name = "str";
+            } else if !numeric_type(left.type_name) || left.type_name != right.type_name {
+                diagnostic(operator, "arithmetic requires matching numeric types");
+            }
+            if operator.text == "%" && !integer_type(left.type_name) {
+                diagnostic(operator, "% requires integer operands");
             }
         }
         if operator.text != "&&" && operator.text != "||" {
-            mut operation = "(mana_left" + operator.text + "mana_right)";
+            mut operation = left_name + operator.text + right_name;
             if precedence(operator.text) >= 20 {
                 mut function = "add";
                 if operator.text == "-" {
@@ -151,11 +302,20 @@ fn expression(c: write Compiler, minimum: int) -> Expr {
                 } else if operator.text == "%" {
                     function = "rem";
                 }
-                operation = "mana_" + function + "(mana_left,mana_right)";
+                operation = "mana_" + function + "(" + left_name + "," + right_name + ")";
             }
-            code = "([&](){" + native_type(left.typ) + " mana_left=" + left.code + ";" + native_type(right.typ) + " mana_right=" + right.code + ";return " + operation + ";}())";
+            mut native = native_type(left.type_name);
+            if left.type_name == "str" {
+                native = "const " + native + "&";
+            }
+            text_append(
+                setup,
+                native + " " + left_name + "=" + left.code + ";"
+                    + right.setup + native + " " + right_name + "=" + right.code + ";",
+            );
+            code = operation;
         }
-        left = Expr(code=code, typ=typ, path="");
+        left = Expr(setup = setup, code = code, type_name = type_name, path = "", borrowed = false);
     }
     return left;
 }

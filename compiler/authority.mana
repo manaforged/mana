@@ -1,9 +1,15 @@
-import model;
+import model.{Compiler, Expr, Field, Loan, Local, Token, contains, diagnostic, local_index};
+import text.{text_find, text_slice, text_starts};
+import types.{enum_index, numeric_type, record_index};
 
-fn root_name(path: str) -> str {
-    dot = text_find(path, ".", 0);
+pub fn root_name(path: str) -> str {
+    mut dot = text_find(path, ".", 0);
+    bracket = text_find(path, "[", 0);
+    if bracket >= 0 && (dot < 0 || bracket < dot) {
+        dot = bracket;
+    }
     if dot < 0 {
-        return path;
+        return copy(path);
     }
     return text_slice(path, 0, dot);
 }
@@ -12,43 +18,129 @@ fn paths_overlap(left: str, right: str) -> bool {
     if left == "" || right == "" {
         return false;
     }
-    return left == right || text_starts(left, right + ".") || text_starts(right, left + ".");
+    return left == right
+        || text_starts(left, right + ".")
+        || text_starts(right, left + ".")
+        || text_starts(left, right + "[")
+        || text_starts(right, left + "[");
 }
 
-fn require_write(c: Compiler, value: Expr, token: Token) {
-    index = local_index(c, root_name(value.path));
+pub fn trivial_type(compiler: Compiler, type_name: str) -> bool {
+    return trivial_visit(compiler, type_name, List[str]());
+}
+
+fn trivial_visit(compiler: Compiler, type_name: str, visited: List[str]) -> bool {
+    if numeric_type(type_name) || type_name == "bool" {
+        return true;
+    }
+    enumeration = enum_index(compiler, type_name);
+    record_id = record_index(compiler, type_name);
+    if enumeration < 0 && record_id < 0 {
+        return false;
+    }
+    if contains[str](visited, type_name) {
+        return false;
+    }
+    mut path = copy(visited);
+    list_push(path, own copy(type_name));
+    if enumeration >= 0 {
+        variants = copy(list_get(compiler.enums, enumeration).variants);
+        mut index = 0;
+        while index < list_len(variants) {
+            if !trivial_fields(compiler, list_get(variants, index).fields, path) {
+                return false;
+            }
+            index = index + 1;
+        }
+        return true;
+    }
+    return trivial_fields(compiler, list_get(compiler.records, record_id).fields, path);
+}
+
+fn trivial_fields(compiler: Compiler, fields: List[Field], path: List[str]) -> bool {
+    mut field_index = 0;
+    while field_index < list_len(fields) {
+        if !trivial_visit(compiler, list_get(fields, field_index).type_name, path) {
+            return false;
+        }
+        field_index = field_index + 1;
+    }
+    return true;
+}
+
+pub fn check_access(compiler: Compiler, value: Expr, mode: str, token: Token) {
+    mut index = 0;
+    while index < list_len(compiler.loans) {
+        loan = copy(list_get(compiler.loans, index));
+        if paths_overlap(loan.path, value.path) && (loan.mode != "read" || mode != "read") {
+            diagnostic(token, "overlapping authority grants: " + loan.path + " and " + value.path);
+        }
+        index = index + 1;
+    }
+}
+
+pub fn borrow(compiler: write Compiler, value: Expr, mode: str, token: Token) {
+    check_access(compiler, value, mode, token);
+    if value.path != "" {
+        list_push(compiler.loans, own Loan(path = copy(value.path), mode = copy(mode)));
+    }
+}
+
+pub fn end_loans(compiler: write Compiler, base: int) {
+    while list_len(compiler.loans) > base {
+        list_pop(compiler.loans);
+    }
+}
+
+pub fn require_write(compiler: Compiler, value: Expr, token: Token) {
+    index = local_index(compiler, root_name(value.path));
     if value.path == "" || index < 0 {
         diagnostic(token, "WRITE requires a writable binding or field");
     }
-    local = list_get(c.locals, index);
+    local = copy(list_get(compiler.locals, index));
     if !local.mutable || local.mode == "read" {
         diagnostic(token, "cannot grant WRITE to '" + value.path + "'");
     }
     if local.moved {
         diagnostic(token, "use of moved value: " + local.name);
     }
+    if text_find(value.path, "[", 0) >= 0 {
+        diagnostic(token, "a list view cannot grant WRITE");
+    }
 }
 
-fn transfer(c: write Compiler, value: Expr, token: Token) {
-    index = local_index(c, value.path);
-    if index < 0 || text_find(value.path, ".", 0) >= 0 {
-        diagnostic(token, "OWN requires a whole named value");
+pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> str {
+    if trivial_type(compiler, value.type_name) {
+        check_access(compiler, value, "read", token);
+        return copy(value.code);
     }
-    mut local = list_get(c.locals, index);
+    if value.borrowed {
+        diagnostic(token, "cannot move a borrowed value; use copy(...)");
+    }
+    if value.path == "" {
+        return copy(value.code);
+    }
+    check_access(compiler, value, "own", token);
+    index = local_index(compiler, value.path);
+    if index < 0 || text_find(value.path, ".", 0) >= 0 {
+        diagnostic(token, "cannot move a field; use copy(...) or move the whole value");
+    }
+    mut local = copy(list_get(compiler.locals, index));
     if local.mode != "own" || local.moved {
         diagnostic(token, "cannot transfer OWN from '" + value.path + "'");
     }
     local.moved = true;
-    list_set(c.locals, index, local);
+    list_set(compiler.locals, index, own local);
+    return "std::move(" + value.code + ")";
 }
 
-fn merge_moves(c: write Compiler, branch: List[Local]) {
+pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
     mut index = 0;
     while index < list_len(branch) {
-        mut local = list_get(c.locals, index);
+        mut local = copy(list_get(compiler.locals, index));
         if list_get(branch, index).moved {
             local.moved = true;
-            list_set(c.locals, index, local);
+            list_set(compiler.locals, index, own local);
         }
         index = index + 1;
     }

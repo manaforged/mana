@@ -1,66 +1,182 @@
-import declarations;
-import statements;
+import declarations.{declarations, native_signature, validate_declarations};
+import errors.{declare_results, native_success};
+import generics.{materialize_declarations};
+import layouts.{native_records};
+import model.{Compiler, Loan, Local, diagnostic, peek};
+import names.{resolve_declarations};
+import statements.{block};
+import text.{text_append, text_number, text_quote};
+import types.{function_name, native_name, qualified};
 
-fn compile(c: write Compiler) -> str {
-    declarations(c);
-    validate_declarations(c);
-    mut code = "#define MANA_SYSROOT " + text_quote(c.sysroot) + "\n#include \"native.hpp\"\n";
-    text_append(code, native_records(c));
+pub fn compile(compiler: write Compiler) -> str {
+    declarations(compiler);
+    resolve_declarations(compiler);
+    validate_declarations(compiler);
+    materialize_declarations(compiler);
+    declare_results(compiler);
+    mut bodies = "";
     mut index = 0;
-    while index < list_len(c.functions) {
-        function = list_get(c.functions, index);
-        if !function.external {
+    while index < list_len(compiler.functions) {
+        function = copy(list_get(compiler.functions, index));
+        if !function.external && list_len(function.type_params) == 0 {
+            compiler.position = function.start;
+            compiler.scope = function.scope;
+            compiler.bindings = copy(function.bindings);
+            compiler.result = copy(function.result);
+            compiler.error = copy(function.error);
+            compiler.temporary = 0;
+            compiler.function = function_name(function);
+            compiler.locals = List[Local]();
+            compiler.loans = List[Loan]();
+            mut parameter_index = 0;
+            while parameter_index < list_len(function.params) {
+                parameter = copy(list_get(function.params, parameter_index));
+                list_push(
+                    compiler.locals,
+                    own Local(
+                        name = copy(parameter.name),
+                        type_name = copy(parameter.type_name),
+                        mutable = parameter.mode != "read",
+                        mode = copy(parameter.mode),
+                        moved = false,
+                    ),
+                );
+                parameter_index = parameter_index + 1;
+            }
+            body = block(compiler);
+            if function.result != "void" && !body.returns {
+                diagnostic(
+                    list_get(compiler.tokens, function.start),
+                    "not all paths return a value in " + function.name,
+                );
+            }
+            if compiler.position != function.finish {
+                diagnostic(peek(compiler), "function body did not consume its declaration");
+            }
+            text_append(bodies, native_signature(function) + "{" + body.code);
+            if function.result == "void" && function.error != "" && !body.returns {
+                text_append(bodies, "return " + native_success(compiler, "") + ";");
+            }
+            text_append(bodies, "}\n");
+        }
+        index = index + 1;
+    }
+    mut code = "#include \"native.hpp\"\n";
+    text_append(code, native_records(compiler));
+    index = 0;
+    while index < list_len(compiler.functions) {
+        function = copy(list_get(compiler.functions, index));
+        if !function.external && list_len(function.type_params) == 0 {
             text_append(code, native_signature(function) + ";\n");
         }
         index = index + 1;
     }
-    index = 0;
-    while index < list_len(c.functions) {
-        function = list_get(c.functions, index);
-        if !function.external {
-            c.pos = function.start;
-            c.result = function.result;
-            c.locals = List[Local]();
-            mut param_index = 0;
-            while param_index < list_len(function.params) {
-                param = list_get(function.params, param_index);
-                list_push(c.locals, Local(name=param.name, typ=param.typ, mutable=param.mode != "read", mode=param.mode, moved=false));
-                param_index = param_index + 1;
-            }
-            body = block(c);
-            if function.result != "void" && !body.returns {
-                diagnostic(list_get(c.tokens, function.start), "not all paths return a value in " + function.name);
-            }
-            if c.pos != function.finish {
-                diagnostic(peek(c), "function body did not consume its declaration");
-            }
-            text_append(code, native_signature(function) + "{" + body.code + "}\n");
-        }
-        index = index + 1;
-    }
-    text_append(code, "int main(int argc,char** argv){return mana_start(argc,argv,mana_fn_main);}\n");
+    text_append(code, bodies);
+    text_append(
+        code,
+        "int main(int argc,char** argv){return mana_start(argc,argv,mana_fn_"
+            + native_name(qualified(0, "main")) + ");}\n",
+    );
     return code;
 }
 
-fn inspect(c: Compiler) -> str {
-    mut output = "{\"backend\":\"cpp\",\"functions\":[";
+pub fn inspect(compiler: Compiler) -> str {
+    mut output = "{\"backend\":\"cpp\",\"modules\":[";
     mut index = 0;
-    while index < list_len(c.functions) {
-        function = list_get(c.functions, index);
+    while index < list_len(compiler.modules) {
         if index > 0 {
             text_append(output, ",");
         }
-        text_append(output, "{\"name\":" + text_quote(function.name) + ",\"return\":" + text_quote(function.result) + ",\"params\":[");
-        mut param_index = 0;
-        while param_index < list_len(function.params) {
-            param = list_get(function.params, param_index);
-            if param_index > 0 {
+        text_append(
+            output,
+            "{\"id\":" + text_number(index) + ",\"file\":"
+                + text_quote(list_get(compiler.modules, index).file) + "}",
+        );
+        index = index + 1;
+    }
+    text_append(output, "],\"functions\":[");
+    index = 0;
+    while index < list_len(compiler.functions) {
+        function = copy(list_get(compiler.functions, index));
+        if index > 0 {
+            text_append(output, ",");
+        }
+        mut exported = "false";
+        if function.exported {
+            exported = "true";
+        }
+        text_append(
+            output,
+            "{\"name\":"
+                + text_quote(function_name(function))
+                + ",\"public\":" + exported
+                + ",\"type_parameters\":[",
+        );
+        mut type_parameter = 0;
+        while type_parameter < list_len(function.type_params) {
+            if type_parameter > 0 {
                 text_append(output, ",");
             }
-            text_append(output, "{\"name\":" + text_quote(param.name) + ",\"type\":" + text_quote(param.typ) + ",\"authority\":" + text_quote(param.mode) + "}");
-            param_index = param_index + 1;
+            text_append(output, text_quote(list_get(function.type_params, type_parameter)));
+            type_parameter = type_parameter + 1;
+        }
+        text_append(
+            output,
+            "]"
+                + ",\"return\":"
+                + text_quote(function.result)
+                + ",\"error\":"
+                + text_quote(function.error)
+                + ",\"params\":[",
+        );
+        mut parameter_index = 0;
+        while parameter_index < list_len(function.params) {
+            parameter = copy(list_get(function.params, parameter_index));
+            if parameter_index > 0 {
+                text_append(output, ",");
+            }
+            text_append(
+                output,
+                "{\"name\":"
+                    + text_quote(parameter.name)
+                    + ",\"type\":"
+                    + text_quote(parameter.type_name)
+                    + ",\"authority\":"
+                    + text_quote(parameter.mode)
+                    + "}",
+            );
+            parameter_index = parameter_index + 1;
         }
         text_append(output, "]}");
+        index = index + 1;
+    }
+    text_append(output, "],\"copies\":[");
+    index = 0;
+    while index < list_len(compiler.copies) {
+        fact = copy(list_get(compiler.copies, index));
+        if index > 0 {
+            text_append(output, ",");
+        }
+        mut allocation = "false";
+        if fact.may_allocate {
+            allocation = "true";
+        }
+        text_append(
+            output,
+            "{\"function\":"
+                + text_quote(fact.function)
+                + ",\"type\":"
+                + text_quote(fact.type_name)
+                + ",\"file\":"
+                + text_quote(fact.token.file)
+                + ",\"line\":"
+                + text_number(int(fact.token.line))
+                + ",\"column\":"
+                + text_number(int(fact.token.column))
+                + ",\"may_allocate\":"
+                + allocation
+                + "}",
+        );
         index = index + 1;
     }
     return output + "]}";

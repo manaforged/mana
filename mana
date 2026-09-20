@@ -1,4 +1,63 @@
 #!/bin/sh
 set -eu
-mana_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-MANA_HOME="${MANA_HOME:-$mana_root}" exec "$mana_root/.mana/build/mana" "$@"
+mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+export MANA_HOME="${MANA_HOME:-$mana_root}"
+if [ "${1:-}" = "verify" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "usage: mana verify" >&2
+        exit 2
+    fi
+    exec sh "$mana_root/tests/verify.sh"
+fi
+if [ "${1:-}" = "check-style" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "usage: mana check-style" >&2
+        exit 2
+    fi
+    exec awk '
+        function report(message) {
+            print FILENAME ":" FNR ": " message
+            failed = 1
+        }
+        length($0) > 100 { report("line exceeds 100 columns") }
+        FNR == 401 { report("file exceeds 400 lines") }
+        /\t/ { report("tab character") }
+        /[ \t]+$/ { report("trailing whitespace") }
+        /^[ ]+[^ ]/ {
+            match($0, /[^ ]/)
+            if ((RSTART - 1) % 4 != 0) {
+                report("indentation must use multiples of four spaces")
+            }
+        }
+        END { exit failed }
+    ' "$mana_root/mana" "$mana_root/mana.mana" "$mana_root"/compiler/*.mana \
+        "$mana_root"/std/*.mana "$mana_root"/std/*.hpp "$mana_root"/examples/*.mana \
+        "$mana_root"/tests/*.sh "$mana_root"/tests/*/*.mana
+fi
+if [ "${1:-}" = "snapshot" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "usage: mana snapshot" >&2
+        exit 2
+    fi
+    "$mana_root/.mana/build/mana" emit "$mana_root/mana.mana" \
+        -o "$mana_root/.mana/build/snapshot"
+    cp "$mana_root/.mana/build/snapshot.cpp" "$mana_root/bootstrap/mana.cpp"
+    exit 0
+fi
+if [ "${1:-}" = "bootstrap" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "usage: mana bootstrap" >&2
+        exit 2
+    fi
+    mkdir -p "$mana_root/.mana/build"
+    set -- clang++ -std=c++20 -O0 -Wall -Wextra -Werror
+    if [ "$(uname -s)" = "Darwin" ]; then
+        set -- "$@" -Wl,-reproducible
+    fi
+    "$@" -I "$mana_root/std" "$mana_root/bootstrap/mana.cpp" \
+        -o "$mana_root/.mana/build/mana-bootstrap"
+    mv "$mana_root/.mana/build/mana-bootstrap" "$mana_root/.mana/build/mana"
+    echo "$mana_root/.mana/build/mana"
+    exit 0
+fi
+exec "$mana_root/.mana/build/mana" "$@"

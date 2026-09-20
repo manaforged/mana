@@ -1,111 +1,174 @@
-import text;
-import fs;
-import process;
+import names.{module_alias};
+import process.{process_error, process_exit};
+import text.{text_byte, text_len, text_number};
 
-struct Token {
+pub struct Token {
     text: str;
     file: str;
-    line: int;
-    column: int;
+    line: u32;
+    column: u32;
 }
 
-struct Field {
+pub struct Field {
     name: str;
-    typ: str;
+    type_name: str;
 }
 
-struct Record {
+pub struct Record {
+    name: str;
+    type_params: List[str];
+    fields: List[Field];
+    scope: int;
+    exported: bool;
+}
+
+pub struct Variant {
     name: str;
     fields: List[Field];
 }
 
-struct Parameter {
+pub struct Enumeration {
     name: str;
-    typ: str;
+    type_params: List[str];
+    variants: List[Variant];
+    scope: int;
+    exported: bool;
+}
+
+pub struct Parameter {
+    name: str;
+    type_name: str;
     mode: str;
 }
 
-struct Function {
+pub struct Function {
     name: str;
+    type_params: List[str];
+    bindings: List[Field];
     params: List[Parameter];
     result: str;
     start: int;
     finish: int;
+    scope: int;
+    exported: bool;
     external: bool;
+    error: str;
 }
 
-struct Local {
+pub struct Local {
     name: str;
-    typ: str;
+    type_name: str;
     mutable: bool;
     mode: str;
     moved: bool;
 }
 
-struct Expr {
+pub struct Expr {
+    setup: str;
     code: str;
-    typ: str;
+    type_name: str;
     path: str;
+    borrowed: bool;
 }
 
-struct Block {
+pub struct Loan {
+    path: str;
+    mode: str;
+}
+
+pub struct CopyFact {
+    function: str;
+    type_name: str;
+    token: Token;
+    may_allocate: bool;
+}
+
+pub struct Block {
     code: str;
     returns: bool;
 }
 
-struct Compiler {
+pub struct Import {
+    name: str;
+    target: int;
+    symbol: str;
+}
+
+pub struct Module {
+    file: str;
+    imports: List[Import];
+}
+
+pub struct Compiler {
+    modules: List[Module];
+    scope: int;
+    bindings: List[Field];
     sysroot: str;
     tokens: List[Token];
-    pos: int;
+    position: int;
     records: List[Record];
+    enums: List[Enumeration];
     functions: List[Function];
     locals: List[Local];
     result: str;
+    error: str;
+    temporary: int;
+    function: str;
+    loans: List[Loan];
+    copies: List[CopyFact];
 }
 
-fn diagnostic(token: Token, message: str) {
-    process_error(token.file + ":" + text_number(token.line) + ":" + text_number(token.column) + ": " + message);
+pub fn diagnostic(token: Token, message: str) {
+    process_error(
+        token.file
+            + ":"
+            + text_number(int(token.line))
+            + ":"
+            + text_number(int(token.column))
+            + ": "
+            + message,
+    );
     process_exit(1);
 }
 
-fn peek(c: Compiler) -> Token {
-    return list_get(c.tokens, c.pos);
+pub fn peek(compiler: Compiler) -> Token {
+    return copy(list_get(compiler.tokens, compiler.position));
 }
 
-fn take(c: write Compiler) -> Token {
-    token = peek(c);
+pub fn take(compiler: write Compiler) -> Token {
+    token = peek(compiler);
     if token.text == "" {
         diagnostic(token, "unexpected end of source");
     }
-    c.pos = c.pos + 1;
+    compiler.position = compiler.position + 1;
     return token;
 }
 
-fn eat(c: write Compiler, expected: str) -> bool {
-    if peek(c).text == expected {
-        c.pos = c.pos + 1;
+pub fn eat(compiler: write Compiler, expected: str) -> bool {
+    if peek(compiler).text == expected {
+        compiler.position = compiler.position + 1;
         return true;
     }
     return false;
 }
 
-fn need(c: write Compiler, expected: str) -> Token {
-    token = take(c);
+pub fn need(compiler: write Compiler, expected: str) -> Token {
+    token = take(compiler);
     if token.text != expected {
         diagnostic(token, "expected '" + expected + "', got '" + token.text + "'");
     }
     return token;
 }
 
-fn ascii_letter(byte: int) -> bool {
+pub fn ascii_letter(byte: int) -> bool {
     return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95;
 }
 
-fn ascii_digit(byte: int) -> bool {
+pub fn ascii_digit(byte: int) -> bool {
     return byte >= 48 && byte <= 57;
 }
 
-fn identifier(value: str) -> bool {
+pub fn identifier(value: str) -> bool {
     if text_len(value) == 0 {
         return false;
     }
@@ -123,50 +186,65 @@ fn identifier(value: str) -> bool {
     return true;
 }
 
-fn name(c: write Compiler) -> str {
-    token = take(c);
-    if !identifier(token.text) || token.text == "true" || token.text == "false" || token.text == "return" || token.text == "if" || token.text == "else" || token.text == "while" || token.text == "mut" || token.text == "own" || token.text == "write" {
-        diagnostic(token, "expected identifier");
-    }
-    return token.text;
+pub fn valid_name(value: str) -> bool {
+    return identifier(value)
+        && value != "true"
+        && value != "false"
+        && value != "return"
+        && value != "if"
+        && value != "else"
+        && value != "while"
+        && value != "mut"
+        && value != "own"
+        && value != "write"
+        && value != "enum"
+        && value != "match"
+        && value != "throw"
+        && value != "pub"
+        && value != "import"
+        && value != "as"
+        && value != "extern"
+        && value != "fn"
+        && value != "struct"
+        && value != "ref"
+        && value != "unsafe"
+        && value != "trait"
+        && value != "impl";
 }
 
-fn read_type(c: write Compiler) -> str {
-    mut result = name(c);
-    if eat(c, "[") {
-        item = read_type(c);
-        need(c, "]");
-        result = result + "[" + item + "]";
+pub fn name(compiler: write Compiler) -> str {
+    token = take(compiler);
+    if !valid_name(token.text) {
+        diagnostic(token, "expected identifier");
+    }
+    return copy(token.text);
+}
+
+pub fn read_type(compiler: write Compiler) -> str {
+    mut result = name(compiler);
+    if module_alias(compiler, result) >= 0 && eat(compiler, ".") {
+        result = result + "." + name(compiler);
+    }
+    if eat(compiler, "[") {
+        result = result + "[" + read_type(compiler);
+        while eat(compiler, ",") {
+            result = result + "," + read_type(compiler);
+        }
+        need(compiler, "]");
+        result = result + "]";
     }
     return result;
 }
 
-fn record_index(c: Compiler, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(c.records) {
-        if list_get(c.records, index).name == wanted {
-            return index;
-        }
-        index = index + 1;
-    }
-    return -1;
+pub fn temporary(compiler: write Compiler) -> str {
+    compiler.temporary = compiler.temporary + 1;
+    return "mana_temp_" + text_number(compiler.temporary);
 }
 
-fn function_index(c: Compiler, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(c.functions) {
-        if list_get(c.functions, index).name == wanted {
-            return index;
-        }
-        index = index + 1;
-    }
-    return -1;
-}
-
-fn local_index(c: Compiler, wanted: str) -> int {
-    mut index = list_len(c.locals) - 1;
+pub fn local_index(compiler: Compiler, wanted: str) -> int {
+    mut index = list_len(compiler.locals) - 1;
     while index >= 0 {
-        if list_get(c.locals, index).name == wanted {
+        if list_get(compiler.locals, index).name == wanted {
             return index;
         }
         index = index - 1;
@@ -174,42 +252,7 @@ fn local_index(c: Compiler, wanted: str) -> int {
     return -1;
 }
 
-fn list_type(typ: str) -> bool {
-    return text_starts(typ, "List[") && text_ends(typ, "]");
-}
-
-fn element_type(typ: str) -> str {
-    return text_slice(typ, 5, text_len(typ) - 1);
-}
-
-fn valid_type(c: Compiler, typ: str) -> bool {
-    if typ == "int" || typ == "bool" || typ == "str" || typ == "void" {
-        return true;
-    }
-    if list_type(typ) {
-        item = element_type(typ);
-        return item != "void" && valid_type(c, item);
-    }
-    return record_index(c, typ) >= 0;
-}
-
-fn native_type(typ: str) -> str {
-    if typ == "int" {
-        return "int64_t";
-    }
-    if typ == "str" {
-        return "std::string";
-    }
-    if typ == "bool" || typ == "void" {
-        return typ;
-    }
-    if list_type(typ) {
-        return "std::vector<" + native_type(element_type(typ)) + ">";
-    }
-    return "mana_type_" + typ;
-}
-
-fn contains(values: List[str], value: str) -> bool {
+pub fn contains[T](values: List[T], value: T) -> bool {
     mut index = 0;
     while index < list_len(values) {
         if list_get(values, index) == value {

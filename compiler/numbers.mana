@@ -1,0 +1,209 @@
+import authority.{own_value};
+import expressions.{expression};
+import model.{Compiler, Expr, Token, diagnostic, need};
+import text.{
+    text_byte,
+    text_char,
+    text_find,
+    text_float_valid,
+    text_len,
+    text_replace,
+    text_slice,
+    text_starts,
+};
+import types.{integer_type, native_type, numeric_type};
+
+fn integer_limit(type_name: str, negative: bool) -> str {
+    if type_name == "u8" {
+        return "255";
+    }
+    if type_name == "u16" {
+        return "65535";
+    }
+    if type_name == "u32" {
+        return "4294967295";
+    }
+    if type_name == "u64" {
+        return "18446744073709551615";
+    }
+    if type_name == "i8" {
+        if negative {
+            return "128";
+        }
+        return "127";
+    }
+    if type_name == "i16" {
+        if negative {
+            return "32768";
+        }
+        return "32767";
+    }
+    if type_name == "i32" {
+        if negative {
+            return "2147483648";
+        }
+        return "2147483647";
+    }
+    if negative {
+        return "9223372036854775808";
+    }
+    return "9223372036854775807";
+}
+
+fn exceeds_limit(value: str, limit: str) -> bool {
+    if text_len(value) != text_len(limit) {
+        return text_len(value) > text_len(limit);
+    }
+    mut index = 0;
+    while index < text_len(value) {
+        left = text_byte(value, index);
+        right = text_byte(limit, index);
+        if left != right {
+            return left > right;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn decimal_step(value: str, base: int, digit: int) -> str {
+    mut result = "";
+    mut carry = digit;
+    mut index = text_len(value) - 1;
+    while index >= 0 {
+        next = (text_byte(value, index) - 48) * base + carry;
+        result = text_char(48 + next % 10) + result;
+        carry = next / 10;
+        index = index - 1;
+    }
+    while carry > 0 {
+        result = text_char(48 + carry % 10) + result;
+        carry = carry / 10;
+    }
+    return result;
+}
+
+fn integer_digits(value: str, type_name: str, negative: bool, token: Token) -> str {
+    if negative && text_starts(type_name, "u") {
+        diagnostic(token, "unsigned integer cannot be negative");
+    }
+    limit = integer_limit(type_name, negative);
+    mut base = 10;
+    mut index = 0;
+    if text_starts(value, "0x") || text_starts(value, "0X") {
+        base = 16;
+        index = 2;
+    } else if text_starts(value, "0b") || text_starts(value, "0B") {
+        base = 2;
+        index = 2;
+    } else if text_starts(value, "0o") || text_starts(value, "0O") {
+        base = 8;
+        index = 2;
+    }
+    if index == text_len(value) {
+        diagnostic(token, "integer literal requires digits");
+    }
+    mut result = "0";
+    while index < text_len(value) {
+        byte = text_byte(value, index);
+        mut digit = byte - 48;
+        if byte >= 65 && byte <= 70 {
+            digit = byte - 65 + 10;
+        } else if byte >= 97 && byte <= 102 {
+            digit = byte - 97 + 10;
+        }
+        if digit < 0 || digit >= base {
+            diagnostic(token, "invalid integer literal");
+        }
+        result = decimal_step(result, base, digit);
+        if exceeds_limit(result, limit) {
+            diagnostic(token, "integer literal is out of range for " + type_name);
+        }
+        index = index + 1;
+    }
+    if negative && result != "0" {
+        if result == integer_limit(type_name, true) {
+            return "(-" + integer_limit(type_name, false) + "LL-1)";
+        }
+        return "-" + result + "LL";
+    }
+    if text_starts(type_name, "u") {
+        return result + "ULL";
+    }
+    return result + "LL";
+}
+
+pub fn number_literal(token: Token, negative: bool) -> Expr {
+    mut value = text_replace(token.text, "_", "");
+    mut type_name = "int";
+    mut suffix = "";
+    mut width = 2;
+    while width <= 3 {
+        if text_len(value) > width {
+            candidate = text_slice(value, text_len(value) - width, text_len(value));
+            hexadecimal = text_starts(value, "0x") || text_starts(value, "0X");
+            if numeric_type(candidate) && candidate != "int"
+                && (!hexadecimal || integer_type(candidate)) {
+                suffix = candidate;
+            }
+        }
+        width = width + 1;
+    }
+    if suffix != "" {
+        type_name = copy(suffix);
+        value = text_slice(value, 0, text_len(value) - text_len(suffix));
+    } else if !text_starts(value, "0x") && !text_starts(value, "0X")
+        && (text_find(value, ".", 0) >= 0 || text_find(value, "e", 0) >= 0
+            || text_find(value, "E", 0) >= 0) {
+        type_name = "f64";
+    }
+    if type_name == "i64" {
+        type_name = "int";
+    }
+    mut code = "";
+    if integer_type(type_name) {
+        code = integer_digits(value, type_name, negative, token);
+    } else {
+        mut bits = 64;
+        if type_name == "f32" {
+            bits = 32;
+        }
+        if !text_float_valid(value, bits) {
+            diagnostic(token, "invalid or out-of-range " + type_name + " literal");
+        }
+        if text_find(value, ".", 0) < 0 && text_find(value, "e", 0) < 0
+            && text_find(value, "E", 0) < 0 {
+            value = value + ".0";
+        }
+        if negative {
+            value = "-" + value;
+        }
+        if type_name == "f32" {
+            value = value + "F";
+        }
+        code = value;
+    }
+    return Expr(
+        setup = "",
+        code = native_type(type_name) + "{" + code + "}",
+        type_name = type_name,
+        path = "",
+        borrowed = false,
+    );
+}
+
+pub fn number_cast(compiler: write Compiler, type_name: str, token: Token) -> Expr {
+    value = expression(compiler, 0);
+    need(compiler, ")");
+    if !numeric_type(value.type_name) {
+        diagnostic(token, "numeric conversion requires a number");
+    }
+    stored = own_value(compiler, value, token);
+    return Expr(
+        setup = copy(value.setup),
+        code = "mana_cast<" + native_type(type_name) + ">(" + stored + ")",
+        type_name = copy(type_name),
+        path = "",
+        borrowed = false,
+    );
+}

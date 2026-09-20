@@ -1,0 +1,151 @@
+import fs.{fs_exists, fs_read, path_absolute, path_join, path_parent};
+import io.{IOError};
+import lexer.{lex_source};
+import model.{Import, Module, Token, diagnostic, identifier, valid_name};
+import names.{module_index};
+import text.{text_append};
+
+fn source_token(tokens: List[Token], index: int, origin: Token) -> Token {
+    if index >= list_len(tokens) {
+        diagnostic(origin, "incomplete import");
+    }
+    return copy(list_get(tokens, index));
+}
+
+pub fn load_source(
+    path: str,
+    root: str,
+    modules: write List[Module],
+    output: write List[Token],
+) -> int ! IOError {
+    absolute = path_absolute(path)?;
+    match own module_index(modules, absolute) {
+        .Some(value = existing) => {
+            return existing;
+        },
+        .None => {},
+    }
+    module_id = list_len(modules);
+    list_push(modules, own Module(file = copy(absolute), imports = List[Import]()));
+    tokens = lex_source(fs_read(absolute)?, absolute);
+    mut imports = List[Import]();
+    mut index = 0;
+    mut depth = 0;
+    while index < list_len(tokens) {
+        token = copy(list_get(tokens, index));
+        if token.text == "import" && depth == 0 {
+            if index > 0 && list_get(tokens, index - 1).text == "pub" {
+                diagnostic(token, "pub requires a declaration, not an import");
+            }
+            index = index + 1;
+            mut relative = "";
+            mut alias = "";
+            mut scanning = true;
+            while scanning {
+                part = source_token(tokens, index, token);
+                if !identifier(part.text) {
+                    diagnostic(part, "expected module name");
+                }
+                alias = copy(part.text);
+                text_append(relative, part.text);
+                index = index + 1;
+                next = source_token(tokens, index, token);
+                if next.text == "." && source_token(tokens, index + 1, token).text != "{" {
+                    text_append(relative, "/");
+                    index = index + 1;
+                } else {
+                    scanning = false;
+                }
+            }
+            mut selected = List[Import]();
+            if source_token(tokens, index, token).text == "." {
+                index = index + 1;
+                if source_token(tokens, index, token).text != "{" {
+                    diagnostic(token, "expected named imports in braces");
+                }
+                index = index + 1;
+                while source_token(tokens, index, token).text != "}" {
+                    symbol = source_token(tokens, index, token);
+                    if !valid_name(symbol.text) {
+                        diagnostic(symbol, "expected imported declaration name");
+                    }
+                    index = index + 1;
+                    mut binding = copy(symbol.text);
+                    if source_token(tokens, index, token).text == "as" {
+                        index = index + 1;
+                        binding = copy(source_token(tokens, index, token).text);
+                        if !valid_name(binding) {
+                            diagnostic(token, "expected import alias");
+                        }
+                        index = index + 1;
+                    }
+                    list_push(
+                        selected,
+                        own Import(name = binding, target = -1, symbol = copy(symbol.text)),
+                    );
+                    next = source_token(tokens, index, token);
+                    if next.text != "}" {
+                        if next.text != "," {
+                            diagnostic(next, "expected ',' or '}' in import");
+                        }
+                        index = index + 1;
+                    }
+                }
+                index = index + 1;
+                if list_len(selected) == 0 {
+                    diagnostic(token, "named import must contain a declaration");
+                }
+            } else {
+                if source_token(tokens, index, token).text == "as" {
+                    index = index + 1;
+                    alias = copy(source_token(tokens, index, token).text);
+                    if !valid_name(alias) {
+                        diagnostic(token, "expected module alias");
+                    }
+                    index = index + 1;
+                }
+                if !valid_name(alias) {
+                    diagnostic(token, "module name requires an import alias");
+                }
+                list_push(selected, own Import(name = alias, target = -1, symbol = ""));
+            }
+            if source_token(tokens, index, token).text != ";" {
+                diagnostic(token, "expected ';' after import");
+            }
+            relative = relative + ".mana";
+            mut imported = path_join(path_parent(absolute), relative);
+            if !fs_exists(imported)? {
+                imported = path_join(path_join(root, "std"), relative);
+            }
+            if !fs_exists(imported)? {
+                diagnostic(token, "module not found: " + relative);
+            }
+            target = load_source(imported, root, modules, output)?;
+            mut selected_index = 0;
+            while selected_index < list_len(selected) {
+                mut item = copy(list_get(selected, selected_index));
+                item.target = target;
+                mut previous = 0;
+                while previous < list_len(imports) {
+                    if list_get(imports, previous).name == item.name {
+                        diagnostic(token, "duplicate import name: " + item.name);
+                    }
+                    previous = previous + 1;
+                }
+                list_push(imports, own item);
+                selected_index = selected_index + 1;
+            }
+        } else {
+            if token.text == "{" {
+                depth = depth + 1;
+            }
+            if token.text == "}" {
+                depth = depth - 1;
+            }
+            list_push(output, own token);
+        }
+        index = index + 1;
+    }
+    list_set(modules, module_id, own Module(file = copy(absolute), imports = imports));
+    return module_id;
+}

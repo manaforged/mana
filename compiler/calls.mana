@@ -1,46 +1,92 @@
-import model;
+import authority.{borrow, end_loans, own_value, require_write, trivial_type};
+import errors.{result_type};
+import expressions.{expression};
+import model.{
+    Compiler,
+    CopyFact,
+    Expr,
+    Field,
+    Function,
+    Parameter,
+    Token,
+    contains,
+    diagnostic,
+    eat,
+    name,
+    need,
+    temporary,
+};
+import text.{text_append, text_find, text_len, text_number, text_slice};
+import types.{element_type, function_index, list_type, native_function, native_type, numeric_type};
 
-fn intrinsic_name(symbol: str) -> bool {
-    return symbol == "print" || symbol == "list_len" || symbol == "list_get" || symbol == "list_push" || symbol == "list_set" || symbol == "list_pop";
+pub fn intrinsic_name(symbol: str) -> bool {
+    return symbol == "copy"
+        || symbol == "print"
+        || symbol == "list_len"
+        || symbol == "list_get"
+        || symbol == "list_push"
+        || symbol == "list_set"
+        || symbol == "list_pop";
 }
 
-fn construct(c: write Compiler, symbol: str, token: Token) -> Expr {
-    record = list_get(c.records, record_index(c, symbol));
+pub fn construct(
+    compiler: write Compiler,
+    symbol: str,
+    fields: List[Field],
+    native: str,
+    token: Token,
+) -> Expr {
     mut names = List[str]();
     mut values = List[Expr]();
-    mut done = eat(c, ")");
+    mut done = eat(compiler, ")");
     while !done {
-        field_name = name(c);
-        if contains(names, field_name) {
+        field_name = name(compiler);
+        if contains[str](names, field_name) {
             diagnostic(token, "duplicate constructor field: " + field_name);
         }
-        need(c, "=");
-        value = expression(c, 0);
-        list_push(names, field_name);
-        list_push(values, value);
-        done = eat(c, ")");
+        need(compiler, "=");
+        value = expression(compiler, 0);
+        list_push(names, own field_name);
+        stored = own_value(compiler, value, token);
+        list_push(
+            values,
+            own Expr(
+                setup = copy(value.setup),
+                code = stored,
+                type_name = copy(value.type_name),
+                path = "",
+                borrowed = false,
+            ),
+        );
+        done = eat(compiler, ")");
         if !done {
-            need(c, ",");
-            done = eat(c, ")");
+            need(compiler, ",");
+            done = eat(compiler, ")");
         }
     }
-    if list_len(names) != list_len(record.fields) {
+    if list_len(names) != list_len(fields) {
         diagnostic(token, "constructor requires every field of " + symbol);
     }
-    mut code = "([&](){";
+    mut setup = "";
+    mut temporaries = List[str]();
     mut index = 0;
     while index < list_len(values) {
-        value = list_get(values, index);
-        if value.typ == "void" {
+        value = copy(list_get(values, index));
+        if value.type_name == "void" {
             diagnostic(token, "field cannot contain void");
         }
-        text_append(code, native_type(value.typ) + " mana_field_" + text_number(index) + "=" + value.code + ";");
+        stored = temporary(compiler);
+        text_append(
+            setup,
+            value.setup + native_type(value.type_name) + " " + stored + "=" + value.code + ";",
+        );
+        list_push(temporaries, own stored);
         index = index + 1;
     }
-    text_append(code, "return " + native_type(symbol) + "{");
+    mut code = native + "{";
     index = 0;
-    while index < list_len(record.fields) {
-        field = list_get(record.fields, index);
+    while index < list_len(fields) {
+        field = copy(list_get(fields, index));
         mut found = -1;
         mut position = 0;
         while position < list_len(names) {
@@ -52,31 +98,51 @@ fn construct(c: write Compiler, symbol: str, token: Token) -> Expr {
         if found < 0 {
             diagnostic(token, "missing constructor field: " + field.name);
         }
-        value = list_get(values, found);
-        if value.typ != field.typ {
-            diagnostic(token, "field '" + field.name + "' expects " + field.typ + ", got " + value.typ);
+        value = copy(list_get(values, found));
+        if value.type_name != field.type_name {
+            diagnostic(
+                token,
+                "field '"
+                    + field.name
+                    + "' expects "
+                    + field.type_name
+                    + ", got "
+                    + value.type_name,
+            );
         }
         if index > 0 {
             text_append(code, ",");
         }
-        text_append(code, "std::move(mana_field_" + text_number(found) + ")");
+        text_append(code, "std::move(" + list_get(temporaries, found) + ")");
         index = index + 1;
     }
-    return Expr(code=code + "};}())", typ=symbol, path="");
+    return Expr(
+        setup = setup,
+        code = code + "}",
+        type_name = copy(symbol),
+        path = "",
+        borrowed = false,
+    );
 }
 
-fn intrinsic(symbol: str, args: List[Expr], token: Token) -> Function {
+fn intrinsic(symbol: str, arguments: List[Expr], token: Token) -> Function {
     mut params = List[Parameter]();
     mut result = "void";
-    if symbol == "print" {
-        if list_len(args) != 1 {
+    if symbol == "copy" {
+        if list_len(arguments) != 1 || list_get(arguments, 0).type_name == "void" {
+            diagnostic(token, "copy expects one value");
+        }
+        result = copy(list_get(arguments, 0).type_name);
+        list_push(params, own Parameter(name = "value", type_name = copy(result), mode = "read"));
+    } else if symbol == "print" {
+        if list_len(arguments) != 1 {
             diagnostic(token, "print expects one argument");
         }
-        typ = list_get(args, 0).typ;
-        if typ != "int" && typ != "bool" && typ != "str" {
-            diagnostic(token, "print requires int, bool, or str");
+        type_name = copy(list_get(arguments, 0).type_name);
+        if !numeric_type(type_name) && type_name != "bool" && type_name != "str" {
+            diagnostic(token, "print requires a number, bool, or str");
         }
-        list_push(params, Parameter(name="value", typ=typ, mode="read"));
+        list_push(params, own Parameter(name = "value", type_name = type_name, mode = "read"));
     } else {
         mut count = 1;
         if symbol == "list_get" || symbol == "list_push" {
@@ -86,104 +152,191 @@ fn intrinsic(symbol: str, args: List[Expr], token: Token) -> Function {
         } else if symbol != "list_len" && symbol != "list_pop" {
             diagnostic(token, "unknown list operation: " + symbol);
         }
-        if list_len(args) != count {
+        if list_len(arguments) != count {
             diagnostic(token, symbol + " expects " + text_number(count) + " arguments");
         }
-        typ = list_get(args, 0).typ;
-        if !list_type(typ) {
+        type_name = copy(list_get(arguments, 0).type_name);
+        if !list_type(type_name) {
             diagnostic(token, "expected List argument");
         }
         mut mode = "read";
         if symbol == "list_push" || symbol == "list_set" || symbol == "list_pop" {
             mode = "write";
         }
-        list_push(params, Parameter(name="list", typ=typ, mode=mode));
+        list_push(params, own Parameter(name = "list", type_name = copy(type_name), mode = mode));
         if symbol == "list_get" || symbol == "list_set" {
-            list_push(params, Parameter(name="index", typ="int", mode="read"));
+            list_push(params, own Parameter(name = "index", type_name = "int", mode = "read"));
         }
         if symbol == "list_push" || symbol == "list_set" {
-            list_push(params, Parameter(name="value", typ=element_type(typ), mode="read"));
+            list_push(
+                params,
+                own Parameter(name = "value", type_name = element_type(type_name), mode = "own"),
+            );
         }
         if symbol == "list_len" {
             result = "int";
         } else if symbol == "list_get" {
-            result = element_type(typ);
+            result = element_type(type_name);
         }
     }
-    return Function(name=symbol, params=params, result=result, start=0, finish=0, external=true);
+    return Function(
+        name = copy(symbol),
+        type_params = List[str](),
+        bindings = List[Field](),
+        params = params,
+        result = result,
+        start = 0,
+        finish = 0,
+        scope = -1,
+        exported = true,
+        external = true,
+        error = "",
+    );
 }
 
-fn call(c: write Compiler, symbol: str, token: Token) -> Expr {
-    mut args = List[Expr]();
-    mut done = eat(c, ")");
-    while !done {
-        value = expression(c, 0);
-        list_push(args, value);
-        done = eat(c, ")");
-        if !done {
-            need(c, ",");
-            done = eat(c, ")");
-        }
+fn call_mode(symbol: str, index: int) -> str {
+    if (symbol == "list_push" && index == 1) || (symbol == "list_set" && index == 2) {
+        return "own";
     }
-    mut function = Function(name="", params=List[Parameter](), result="void", start=0, finish=0, external=false);
-    if intrinsic_name(symbol) {
-        function = intrinsic(symbol, args, token);
-    } else {
-        index = function_index(c, symbol);
+    if index == 0 && (symbol == "list_push" || symbol == "list_set" || symbol == "list_pop") {
+        return "write";
+    }
+    return "read";
+}
+
+pub fn call(compiler: write Compiler, symbol: str, token: Token) -> Expr {
+    mut function = Function(
+        name = "",
+        type_params = List[str](),
+        bindings = List[Field](),
+        params = List[Parameter](),
+        result = "void",
+        start = 0,
+        finish = 0,
+        scope = -1,
+        exported = false,
+        external = false,
+        error = "",
+    );
+    if !intrinsic_name(symbol) {
+        index = function_index(compiler, symbol);
         if index < 0 {
             diagnostic(token, "unknown function: " + symbol);
         }
-        function = list_get(c.functions, index);
+        function = copy(list_get(compiler.functions, index));
     }
-    if list_len(args) != list_len(function.params) {
-        diagnostic(token, "incorrect argument count for " + symbol);
+    base = list_len(compiler.loans);
+    mut arguments = List[Expr]();
+    mut code = "";
+    mut invocation = "mana_fn_" + symbol;
+    if !intrinsic_name(symbol) {
+        invocation = native_function(function);
     }
-    mut code = "([&](){";
-    mut invocation = "mana_fn_" + symbol + "(";
-    mut index = 0;
-    while index < list_len(args) {
-        value = list_get(args, index);
-        param = list_get(function.params, index);
-        if value.typ != param.typ {
-            diagnostic(token, "argument '" + param.name + "' expects " + param.typ + ", got " + value.typ);
-        }
-        if value.path != "" {
-            binding = local_index(c, root_name(value.path));
-            if binding >= 0 && list_get(c.locals, binding).moved {
-                diagnostic(token, "argument uses a value moved during argument evaluation: " + value.path);
+    if function.external && function.error != "" {
+        invocation = invocation + "<"
+            + native_type(result_type(function.result, function.error)) + ">";
+    }
+    invocation = invocation + "(";
+    mut done = eat(compiler, ")");
+    while !done {
+        index = list_len(arguments);
+        mut mode = call_mode(symbol, index);
+        if !intrinsic_name(symbol) {
+            if index >= list_len(function.params) {
+                diagnostic(token, "incorrect argument count for " + symbol);
             }
+            mode = copy(list_get(function.params, index).mode);
         }
-        mut native = native_type(param.typ);
-        mut argument = value.code;
-        if param.mode == "write" {
-            require_write(c, value, token);
-            native = native + "&";
-        } else if param.mode == "own" {
-            transfer(c, value, token);
-            argument = "std::move(" + argument + ")";
-        } else if value.typ != "int" && value.typ != "bool" {
-            native = "const " + native + "&";
+        explicit_own = eat(compiler, "own");
+        value = expression(compiler, 0);
+        if explicit_own != (mode == "own") {
+            diagnostic(token, "OWN arguments require 'own'; READ and WRITE arguments stay bare");
         }
-        mut prior = 0;
-        while prior < index {
-            earlier = list_get(args, prior);
-            earlier_param = list_get(function.params, prior);
-            if paths_overlap(value.path, earlier.path) && (param.mode != "read" || earlier_param.mode != "read") {
-                diagnostic(token, "overlapping authority grants: " + earlier.path + " and " + value.path);
+        mut native = native_type(value.type_name);
+        mut argument = copy(value.code);
+        if mode == "own" {
+            argument = own_value(compiler, value, token);
+        } else {
+            if mode == "write" {
+                require_write(compiler, value, token);
+                native = native + "&";
+            } else if !trivial_type(compiler, value.type_name) {
+                native = "const " + native + "&";
             }
-            prior = prior + 1;
+            borrow(compiler, value, mode, token);
         }
-        temporary = "mana_arg_" + text_number(index);
-        text_append(code, native + " " + temporary + "=" + argument + ";");
+        argument_name = temporary(compiler);
+        text_append(code, value.setup + native + " " + argument_name + "=" + argument + ";");
         if index > 0 {
             text_append(invocation, ",");
         }
-        if param.mode == "own" {
-            text_append(invocation, "std::move(" + temporary + ")");
+        if mode == "own" {
+            text_append(invocation, "std::move(" + argument_name + ")");
         } else {
-            text_append(invocation, temporary);
+            text_append(invocation, argument_name);
+        }
+        list_push(arguments, own value);
+        done = eat(compiler, ")");
+        if !done {
+            need(compiler, ",");
+            done = eat(compiler, ")");
+        }
+    }
+    if intrinsic_name(symbol) {
+        function = intrinsic(symbol, arguments, token);
+    }
+    if list_len(arguments) != list_len(function.params) {
+        diagnostic(token, "incorrect argument count for " + symbol);
+    }
+    mut index = 0;
+    while index < list_len(arguments) {
+        value = copy(list_get(arguments, index));
+        parameter = copy(list_get(function.params, index));
+        if value.type_name != parameter.type_name {
+            diagnostic(
+                token,
+                "argument '"
+                    + parameter.name
+                    + "' expects "
+                    + parameter.type_name
+                    + ", got "
+                    + value.type_name,
+            );
         }
         index = index + 1;
     }
-    return Expr(code=code + "return " + invocation + ");}())", typ=function.result, path="");
+    end_loans(compiler, base);
+    mut path = "";
+    mut borrowed = false;
+
+    if symbol == "list_get" && !trivial_type(compiler, function.result) {
+        path = copy(list_get(arguments, 0).path);
+        if path == "" {
+            diagnostic(token, "list_get needs a named list for a non-trivial element");
+        }
+        path = path + "[]";
+        borrowed = true;
+    }
+    if symbol == "copy" {
+        may_allocate = !trivial_type(compiler, function.result);
+        list_push(
+            compiler.copies,
+            own CopyFact(
+                function = copy(compiler.function),
+                type_name = copy(function.result),
+                token = copy(token),
+                may_allocate = may_allocate,
+            ),
+        );
+        opening = text_find(invocation, "(", 0);
+        invocation = native_type(function.result)
+            + text_slice(invocation, opening, text_len(invocation));
+    }
+    return Expr(
+        setup = code,
+        code = invocation + ")",
+        type_name = result_type(function.result, function.error),
+        path = path,
+        borrowed = borrowed,
+    );
 }

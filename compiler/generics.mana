@@ -1,0 +1,210 @@
+import errors.{declare_result};
+import model.{Compiler, Field, Token, diagnostic};
+import text.{text_append, text_byte, text_len, text_slice, text_starts};
+import types.{
+    enum_index,
+    function_index,
+    record_index,
+    type_arguments,
+    type_base,
+    type_parameters,
+    valid_type,
+};
+
+fn bind_arguments(parameters: List[str], arguments: List[str]) -> List[Field] {
+    mut bindings = List[Field]();
+    mut index = 0;
+    while index < list_len(parameters) {
+        list_push(
+            bindings,
+            own Field(
+                name = copy(list_get(parameters, index)),
+                type_name = copy(list_get(arguments, index)),
+            ),
+        );
+        index = index + 1;
+    }
+    return bindings;
+}
+
+fn substitute(type_name: str, bindings: List[Field]) -> str {
+    mut index = 0;
+    while index < list_len(bindings) {
+        binding = copy(list_get(bindings, index));
+        if type_name == "$" + binding.name {
+            return copy(binding.type_name);
+        }
+        index = index + 1;
+    }
+    arguments = type_arguments(type_name);
+    if list_len(arguments) == 0 {
+        return copy(type_name);
+    }
+    mut result = type_base(type_name) + "[";
+    index = 0;
+    while index < list_len(arguments) {
+        if index > 0 {
+            text_append(result, ",");
+        }
+        text_append(result, substitute(list_get(arguments, index), bindings));
+        index = index + 1;
+    }
+    return result + "]";
+}
+
+fn specialize_fields(
+    compiler: write Compiler,
+    fields: write List[Field],
+    bindings: List[Field],
+    token: Token,
+) {
+    mut index = 0;
+    while index < list_len(fields) {
+        mut field = copy(list_get(fields, index));
+        field.type_name = substitute(field.type_name, bindings);
+        materialize(compiler, field.type_name, token);
+        list_set(fields, index, own field);
+        index = index + 1;
+    }
+}
+
+pub fn materialize(compiler: write Compiler, symbol: str, token: Token) {
+    mut depth = 0;
+    mut offset = 0;
+    while offset < text_len(symbol) {
+        byte = text_byte(symbol, offset);
+        if byte == 91 {
+            depth = depth + 1;
+        } else if byte == 93 {
+            depth = depth - 1;
+        }
+        if depth > 64 {
+            diagnostic(token, "generic type nesting exceeds 64 levels");
+        }
+        offset = offset + 1;
+    }
+    base = type_base(symbol);
+    arguments = type_arguments(symbol);
+    parameters = type_parameters(compiler, base);
+    if list_len(arguments) == 0 {
+        if list_len(parameters) > 0 {
+            diagnostic(token, "type arguments required: " + symbol);
+        }
+        return;
+    }
+    if !valid_type(compiler, symbol) && function_index(compiler, base) < 0 {
+        diagnostic(token, "invalid generic type: " + symbol);
+    }
+    mut index = 0;
+    while index < list_len(arguments) {
+        argument = copy(list_get(arguments, index));
+        if !valid_type(compiler, argument) || text_starts(argument, "$")
+            || (argument == "void" && !(base == "Result" && index == 0)) {
+            diagnostic(token, "invalid type argument: " + argument);
+        }
+        materialize(compiler, argument, token);
+        index = index + 1;
+    }
+    if base == "List" {
+        return;
+    }
+    if base == "Result" {
+        declare_result(compiler, list_get(arguments, 0), list_get(arguments, 1), token);
+        return;
+    }
+    if list_len(parameters) != list_len(arguments) {
+        diagnostic(token, "incorrect type argument count: " + symbol);
+    }
+    bindings = bind_arguments(parameters, arguments);
+    record_id = record_index(compiler, base);
+    enum_id = enum_index(compiler, base);
+    function_id = function_index(compiler, base);
+    if record_id >= 0 && record_index(compiler, symbol) < 0 {
+        mut record = copy(list_get(compiler.records, record_id));
+        record.name = copy(symbol);
+        record.scope = -1;
+        record.type_params = List[str]();
+        target = list_len(compiler.records);
+        list_push(compiler.records, own copy(record));
+        specialize_fields(compiler, record.fields, bindings, token);
+        list_set(compiler.records, target, own record);
+    } else if enum_id >= 0 && enum_index(compiler, symbol) < 0 {
+        mut enumeration = copy(list_get(compiler.enums, enum_id));
+        enumeration.name = copy(symbol);
+        enumeration.scope = -1;
+        enumeration.type_params = List[str]();
+        target = list_len(compiler.enums);
+        list_push(compiler.enums, own copy(enumeration));
+        index = 0;
+        while index < list_len(enumeration.variants) {
+            mut variant = copy(list_get(enumeration.variants, index));
+            specialize_fields(compiler, variant.fields, bindings, token);
+            list_set(enumeration.variants, index, own variant);
+            index = index + 1;
+        }
+        list_set(compiler.enums, target, own enumeration);
+    } else if function_id >= 0 && function_index(compiler, symbol) < 0 {
+        mut function = copy(list_get(compiler.functions, function_id));
+        function.name = function.name + text_slice(symbol, text_len(base), text_len(symbol));
+        function.type_params = List[str]();
+        function.bindings = copy(bindings);
+        function.result = substitute(function.result, bindings);
+        function.error = substitute(function.error, bindings);
+        materialize(compiler, function.result, token);
+        if function.error != "" {
+            materialize(compiler, function.error, token);
+        }
+        index = 0;
+        while index < list_len(function.params) {
+            mut parameter = copy(list_get(function.params, index));
+            parameter.type_name = substitute(parameter.type_name, bindings);
+            materialize(compiler, parameter.type_name, token);
+            list_set(function.params, index, own parameter);
+            index = index + 1;
+        }
+        declare_result(compiler, function.result, function.error, token);
+        list_push(compiler.functions, own function);
+    }
+}
+
+pub fn materialize_declarations(compiler: write Compiler) {
+    token = copy(list_get(compiler.tokens, 0));
+    mut index = 0;
+    while index < list_len(compiler.records) {
+        mut record = copy(list_get(compiler.records, index));
+        if list_len(record.type_params) == 0 {
+            specialize_fields(compiler, record.fields, List[Field](), token);
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(compiler.enums) {
+        enumeration = copy(list_get(compiler.enums, index));
+        if list_len(enumeration.type_params) == 0 {
+            mut variant = 0;
+            while variant < list_len(enumeration.variants) {
+                mut fields = copy(list_get(enumeration.variants, variant).fields);
+                specialize_fields(compiler, fields, List[Field](), token);
+                variant = variant + 1;
+            }
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(compiler.functions) {
+        function = copy(list_get(compiler.functions, index));
+        if list_len(function.type_params) == 0 {
+            location = copy(list_get(compiler.tokens, function.start));
+            materialize(compiler, function.result, location);
+            if function.error != "" {
+                materialize(compiler, function.error, location);
+            }
+            mut parameter = 0;
+            while parameter < list_len(function.params) {
+                materialize(compiler, list_get(function.params, parameter).type_name, location);
+                parameter = parameter + 1;
+            }
+        }
+        index = index + 1;
+    }
+}

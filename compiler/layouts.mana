@@ -1,0 +1,109 @@
+import model.{Compiler, Enumeration, Field, contains, diagnostic};
+import text.{text_append};
+import types.{enum_index, native_type, qualified, record_index};
+
+fn fields_ready(compiler: Compiler, fields: List[Field], emitted: List[str]) -> bool {
+    mut index = 0;
+    while index < list_len(fields) {
+        type_name = copy(list_get(fields, index).type_name);
+        declared = record_index(compiler, type_name) >= 0 || enum_index(compiler, type_name) >= 0;
+        if declared && !contains[str](emitted, type_name) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn native_fields(fields: List[Field]) -> str {
+    mut code = "";
+    mut index = 0;
+    while index < list_len(fields) {
+        field = copy(list_get(fields, index));
+        text_append(code, native_type(field.type_name) + " v_" + field.name + ";");
+        index = index + 1;
+    }
+    return code;
+}
+
+fn native_enum(enumeration: Enumeration) -> str {
+    mut code = "struct " + native_type(qualified(enumeration.scope, enumeration.name)) + "{";
+    mut types = "";
+    mut index = 0;
+    while index < list_len(enumeration.variants) {
+        variant = copy(list_get(enumeration.variants, index));
+        native = "mana_case_" + variant.name;
+        text_append(code, "struct " + native + "{" + native_fields(variant.fields) + "};");
+        if index > 0 {
+            text_append(types, ",");
+        }
+        text_append(types, native);
+        index = index + 1;
+    }
+    return code + "std::variant<" + types + "> mana_value;};\n";
+}
+
+pub fn native_records(compiler: Compiler) -> str {
+    mut code = "";
+    mut emitted = List[str]();
+    mut total = 0;
+    mut index = 0;
+    while index < list_len(compiler.records) {
+        record = copy(list_get(compiler.records, index));
+        if list_len(record.type_params) == 0 {
+            key = qualified(record.scope, record.name);
+            text_append(code, "struct " + native_type(key) + ";\n");
+            total = total + 1;
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(compiler.enums) {
+        enumeration = copy(list_get(compiler.enums, index));
+        key = qualified(enumeration.scope, enumeration.name);
+        if list_len(enumeration.type_params) == 0 {
+            text_append(code, "struct " + native_type(key) + ";\n");
+            total = total + 1;
+        }
+        index = index + 1;
+    }
+    while list_len(emitted) < total {
+        before = list_len(emitted);
+        index = 0;
+        while index < list_len(compiler.records) {
+            record = copy(list_get(compiler.records, index));
+            key = qualified(record.scope, record.name);
+            if list_len(record.type_params) == 0 && !contains[str](emitted, key)
+                && fields_ready(compiler, record.fields, emitted) {
+                text_append(
+                    code,
+                    "struct " + native_type(key)
+                        + "{" + native_fields(record.fields) + "};\n",
+                );
+                list_push(emitted, own key);
+            }
+            index = index + 1;
+        }
+        index = 0;
+        while index < list_len(compiler.enums) {
+            enumeration = copy(list_get(compiler.enums, index));
+            key = qualified(enumeration.scope, enumeration.name);
+            mut ready = list_len(enumeration.type_params) == 0 && !contains[str](emitted, key);
+            mut variant = 0;
+            while variant < list_len(enumeration.variants) {
+                fields = copy(list_get(enumeration.variants, variant).fields);
+                ready = ready && fields_ready(compiler, fields, emitted);
+                variant = variant + 1;
+            }
+            if ready {
+                text_append(code, native_enum(enumeration));
+                list_push(emitted, own key);
+            }
+            index = index + 1;
+        }
+        if before == list_len(emitted) {
+            diagnostic(list_get(compiler.tokens, 0), "recursive inline type layout");
+        }
+    }
+    return code;
+}

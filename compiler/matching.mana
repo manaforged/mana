@@ -1,0 +1,199 @@
+import authority.{borrow, end_loans, merge_moves, own_value, require_write};
+import expressions.{expression};
+import model.{
+    Block,
+    Compiler,
+    Local,
+    Token,
+    Variant,
+    contains,
+    diagnostic,
+    eat,
+    local_index,
+    name,
+    need,
+    peek,
+    read_type,
+};
+import names.{resolve_type};
+import statements.{block};
+import text.{text_append, text_number};
+import types.{enum_index, native_type, variant_index};
+
+fn match_bindings(
+    compiler: write Compiler,
+    variant: Variant,
+    mode: str,
+    payload: str,
+    token: Token,
+) -> str {
+    mut code = "";
+    mut fields = List[str]();
+    if eat(compiler, "(") {
+        mut done = eat(compiler, ")");
+        while !done {
+            field_name = name(compiler);
+            if contains[str](fields, field_name) {
+                diagnostic(token, "duplicate pattern field: " + field_name);
+            }
+            list_push(fields, own copy(field_name));
+            mut type_name = "";
+            mut index = 0;
+            while index < list_len(variant.fields) {
+                field = copy(list_get(variant.fields, index));
+                if field.name == field_name {
+                    type_name = copy(field.type_name);
+                }
+                index = index + 1;
+            }
+            if type_name == "" {
+                diagnostic(token, "unknown pattern field: " + field_name);
+            }
+            need(compiler, "=");
+            binding = name(compiler);
+            if binding != "_" {
+                if local_index(compiler, binding) >= 0 {
+                    diagnostic(token, "pattern binding already exists: " + binding);
+                }
+                mut native = native_type(type_name);
+                mut value = payload + ".v_" + field_name;
+                if mode == "own" {
+                    value = "std::move(" + value + ")";
+                } else if mode == "write" {
+                    native = native + "&";
+                } else {
+                    native = "const " + native + "&";
+                }
+                text_append(
+                    code,
+                    "[[maybe_unused]] " + native + " v_" + binding + "=" + value + ";",
+                );
+                list_push(
+                    compiler.locals,
+                    own Local(
+                        name = binding,
+                        type_name = type_name,
+                        mutable = mode == "write",
+                        mode = copy(mode),
+                        moved = false,
+                    ),
+                );
+            }
+            done = eat(compiler, ")");
+            if !done {
+                need(compiler, ",");
+                done = eat(compiler, ")");
+            }
+        }
+    }
+    if list_len(fields) != list_len(variant.fields) {
+        diagnostic(token, "pattern requires every field of " + variant.name);
+    }
+    return code;
+}
+
+pub fn match_statement(compiler: write Compiler, token: Token) -> Block {
+    mut mode = "read";
+    if eat(compiler, "own") {
+        mode = "own";
+    } else if eat(compiler, "write") {
+        mode = "write";
+    }
+    value = expression(compiler, 0);
+    index = enum_index(compiler, value.type_name);
+    if index < 0 {
+        diagnostic(token, "match requires an enum value");
+    }
+    enumeration = copy(list_get(compiler.enums, index));
+    loans = list_len(compiler.loans);
+    mut native = "const auto&";
+    mut initializer = copy(value.code);
+    if mode == "own" {
+        initializer = own_value(compiler, value, token);
+        native = "auto";
+    } else {
+        if mode == "write" {
+            require_write(compiler, value, token);
+            native = "auto&";
+        }
+        borrow(compiler, value, mode, token);
+    }
+    subject = "mana_match_" + text_number(compiler.position);
+    mut code = "{" + value.setup + native + " " + subject + "=" + initializer
+        + ";switch(" + subject + ".mana_value.index()){ ";
+    before = copy(compiler.locals);
+    mut joined = copy(before);
+    mut covered = List[str]();
+    mut wildcard = false;
+    mut returns = true;
+    need(compiler, "{");
+    while !eat(compiler, "}") {
+        arm_token = peek(compiler);
+        if wildcard || list_len(covered) == list_len(enumeration.variants) {
+            diagnostic(arm_token, "unreachable match arm");
+        }
+        compiler.locals = copy(before);
+        if eat(compiler, "_") {
+            wildcard = true;
+            text_append(code, "default:{");
+        } else {
+            if !eat(compiler, ".") {
+                arm_name = read_type(compiler);
+                arm_type = resolve_type(compiler, arm_name, arm_token);
+                if arm_type != value.type_name {
+                    diagnostic(arm_token, "expected variant of " + enumeration.name);
+                }
+                need(compiler, ".");
+            }
+            variant_name = name(compiler);
+            variant_id = variant_index(enumeration, variant_name);
+            if variant_id < 0 {
+                diagnostic(arm_token, "unknown variant: " + variant_name);
+            }
+            if contains[str](covered, variant_name) {
+                diagnostic(arm_token, "duplicate match arm: " + variant_name);
+            }
+            list_push(covered, own variant_name);
+            payload = "std::get<" + text_number(variant_id) + ">(" + subject + ".mana_value)";
+            bindings = match_bindings(
+                compiler,
+                list_get(enumeration.variants, variant_id),
+                mode,
+                payload,
+                arm_token,
+            );
+            text_append(code, "case " + text_number(variant_id) + ":{" + bindings);
+        }
+        need(compiler, "=>");
+        body = block(compiler);
+        text_append(code, body.code + "break;}");
+        while list_len(compiler.locals) > list_len(before) {
+            list_pop(compiler.locals);
+        }
+        if !body.returns {
+            if !returns {
+                merge_moves(compiler, joined);
+            }
+            joined = copy(compiler.locals);
+            returns = false;
+        }
+        eat(compiler, ",");
+    }
+    if !wildcard {
+        mut variant = 0;
+        while variant < list_len(enumeration.variants) {
+            variant_name = copy(list_get(enumeration.variants, variant).name);
+            if !contains[str](covered, variant_name) {
+                diagnostic(
+                    token,
+                    "non-exhaustive match; missing " + enumeration.name + "." + variant_name,
+                );
+            }
+            variant = variant + 1;
+        }
+        text_append(code, "default:std::terminate();");
+    }
+    compiler.locals = joined;
+    end_loans(compiler, loans);
+    return Block(code = code + "}}", returns = returns);
+}

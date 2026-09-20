@@ -1,141 +1,147 @@
-import model;
+import model.{Token, ascii_digit, ascii_letter, diagnostic};
+import text.{text_byte, text_char, text_find, text_len, text_slice};
 
-fn lex_source(source: str, file: str) -> List[Token] {
+pub fn lex_source(source: str, file: str) -> List[Token] {
     mut tokens = List[Token]();
-    mut pos = 0;
-    mut line = 1;
-    mut column = 1;
-    while pos < text_len(source) {
-        start = pos;
+    mut position = 0;
+    mut line = 1u32;
+    mut column = 1u32;
+    while position < text_len(source) {
+        start = position;
         start_line = line;
         start_column = column;
-        byte = text_byte(source, pos);
+        byte = text_byte(source, position);
         mut emit = true;
         if byte == 32 || byte == 9 || byte == 13 || byte == 10 {
             emit = false;
-            pos = pos + 1;
-        } else if byte == 47 && pos + 1 < text_len(source) && text_byte(source, pos + 1) == 47 {
+            position = position + 1;
+        } else if byte == 47
+            && position
+            + 1 < text_len(source)
+            && text_byte(source, position + 1) == 47 {
             emit = false;
-            while pos < text_len(source) && text_byte(source, pos) != 10 {
-                pos = pos + 1;
+            while position < text_len(source) && text_byte(source, position) != 10 {
+                position = position + 1;
             }
         } else if ascii_letter(byte) || ascii_digit(byte) {
-            pos = pos + 1;
+            position = position + 1;
+            hexadecimal = byte == 48 && position < text_len(source)
+                && (text_byte(source, position) == 120 || text_byte(source, position) == 88);
             mut scanning = true;
-            while pos < text_len(source) && scanning {
-                next = text_byte(source, pos);
-                if ascii_digit(next) || (ascii_letter(byte) && ascii_letter(next)) {
-                    pos = pos + 1;
+            while position < text_len(source) && scanning {
+                next = text_byte(source, position);
+                numeric = ascii_digit(byte);
+                exponent_sign = numeric && !hexadecimal && (next == 43 || next == 45)
+                    && (text_byte(source, position - 1) == 101
+                        || text_byte(source, position - 1) == 69);
+                decimal_point = numeric && next == 46 && position + 1 < text_len(source)
+                    && ascii_digit(text_byte(source, position + 1));
+                if ascii_digit(next) || ascii_letter(next) || exponent_sign || decimal_point {
+                    position = position + 1;
                 } else {
                     scanning = false;
                 }
             }
         } else if byte == 34 {
-            pos = pos + 1;
+            position = position + 1;
             mut closed = false;
-            while pos < text_len(source) && !closed {
-                next = text_byte(source, pos);
+            while position < text_len(source) && !closed {
+                next = text_byte(source, position);
                 if next == 10 || next == 13 {
-                    diagnostic(Token(text="", file=file, line=start_line, column=start_column), "newline in string literal");
+                    diagnostic(
+                        Token(
+                            text = "",
+                            file = copy(file),
+                            line = start_line,
+                            column = start_column,
+                        ),
+                        "newline in string literal",
+                    );
                 }
                 if next == 92 {
-                    pos = pos + 1;
-                    if pos >= text_len(source) {
-                        diagnostic(Token(text="", file=file, line=start_line, column=start_column), "unterminated string escape");
+                    position = position + 1;
+                    if position >= text_len(source) {
+                        diagnostic(
+                            Token(
+                                text = "",
+                                file = copy(file),
+                                line = start_line,
+                                column = start_column,
+                            ),
+                            "unterminated string escape",
+                        );
                     }
-                    escape = text_byte(source, pos);
-                    if escape != 110 && escape != 114 && escape != 116 && escape != 48 && escape != 34 && escape != 92 {
-                        diagnostic(Token(text="", file=file, line=start_line, column=start_column), "invalid string escape");
+                    escape = text_byte(source, position);
+                    if escape != 110
+                        && escape != 114
+                        && escape != 116
+                        && escape != 48
+                        && escape != 34
+                        && escape != 92 {
+                        diagnostic(
+                            Token(
+                                text = "",
+                                file = copy(file),
+                                line = start_line,
+                                column = start_column,
+                            ),
+                            "invalid string escape",
+                        );
                     }
                 } else if next == 34 {
                     closed = true;
                 }
-                pos = pos + 1;
+                position = position + 1;
             }
             if !closed {
-                diagnostic(Token(text="", file=file, line=start_line, column=start_column), "unterminated string literal");
+                diagnostic(
+                    Token(text = "", file = copy(file), line = start_line, column = start_column),
+                    "unterminated string literal",
+                );
             }
         } else {
-            pos = pos + 1;
+            position = position + 1;
             mut pair = "";
-            if pos < text_len(source) {
-                pair = text_slice(source, start, pos + 1);
+            if position < text_len(source) {
+                pair = text_slice(source, start, position + 1);
             }
-            if pair == "->" || pair == "==" || pair == "!=" || pair == "<=" || pair == ">=" || pair == "&&" || pair == "||" {
-                pos = pos + 1;
-            } else if text_find("(){}[];,:.=+-*/%<>!", text_char(byte), 0) < 0 {
-                diagnostic(Token(text="", file=file, line=start_line, column=start_column), "invalid token");
+            if pair == "->"
+                || pair == "=>"
+                || pair == "=="
+                || pair == "!="
+                || pair == "<="
+                || pair == ">="
+                || pair == "&&"
+                || pair == "||" {
+                position = position + 1;
+            } else if text_find("(){}[];,:.=+-*/%<>!?", text_char(byte), 0) < 0 {
+                diagnostic(
+                    Token(text = "", file = copy(file), line = start_line, column = start_column),
+                    "invalid token",
+                );
             }
         }
         mut offset = start;
-        while offset < pos {
+        while offset < position {
             if text_byte(source, offset) == 10 {
-                line = line + 1;
-                column = 1;
+                line = line + 1u32;
+                column = 1u32;
             } else {
-                column = column + 1;
+                column = column + 1u32;
             }
             offset = offset + 1;
         }
         if emit {
-            list_push(tokens, Token(text=text_slice(source, start, pos), file=file, line=start_line, column=start_column));
+            list_push(
+                tokens,
+                own Token(
+                    text = text_slice(source, start, position),
+                    file = copy(file),
+                    line = start_line,
+                    column = start_column,
+                ),
+            );
         }
     }
     return tokens;
-}
-
-fn load_source(path: str, root: str, seen: write List[str], output: write List[Token]) {
-    absolute = path_absolute(path);
-    if contains(seen, absolute) {
-        return;
-    }
-    list_push(seen, absolute);
-    tokens = lex_source(fs_read(absolute), absolute);
-    mut index = 0;
-    mut depth = 0;
-    while index < list_len(tokens) {
-        token = list_get(tokens, index);
-        if token.text == "import" && depth == 0 {
-            index = index + 1;
-            mut relative = "";
-            mut want_name = true;
-            while index < list_len(tokens) && list_get(tokens, index).text != ";" {
-                part = list_get(tokens, index);
-                if want_name {
-                    if !identifier(part.text) {
-                        diagnostic(part, "expected module name");
-                    }
-                    text_append(relative, part.text);
-                } else {
-                    if part.text != "." {
-                        diagnostic(part, "expected '.' or ';' in import");
-                    }
-                    text_append(relative, "/");
-                }
-                want_name = !want_name;
-                index = index + 1;
-            }
-            if index == list_len(tokens) || want_name {
-                diagnostic(token, "incomplete import");
-            }
-            relative = relative + ".mana";
-            mut imported = path_join(path_parent(absolute), relative);
-            if !fs_exists(imported) {
-                imported = path_join(path_join(root, "std"), relative);
-            }
-            if !fs_exists(imported) {
-                diagnostic(token, "module not found: " + relative);
-            }
-            load_source(imported, root, seen, output);
-        } else {
-            if token.text == "{" {
-                depth = depth + 1;
-            }
-            if token.text == "}" {
-                depth = depth - 1;
-            }
-            list_push(output, token);
-        }
-        index = index + 1;
-    }
 }
