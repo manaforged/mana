@@ -1,258 +1,309 @@
-import authority.{check_access, merge_moves, own_value, root_name};
-import errors.{fallible, native_failure, native_success};
-import expressions.{expression};
-import generics.{materialize};
-import matching.{match_statement};
-import model.{
-    Block,
-    Compiler,
-    Expr,
-    Local,
-    Token,
-    diagnostic,
-    eat,
-    identifier,
-    local_index,
-    name,
-    need,
-    peek,
-    read_type,
-    take,
-};
-import names.{resolve_type};
-import text.{text_append, text_find};
-import types.{native_type, valid_type};
-
-pub fn block(compiler: write Compiler) -> Block {
-    need(compiler, "{");
-    base = list_len(compiler.locals);
-    mut code = "";
-    mut returns = false;
-    while !eat(compiler, "}") {
-        if returns {
-            diagnostic(peek(compiler), "unreachable statement after return");
-        }
-        statement = statement(compiler);
-        text_append(code, statement.code);
-        returns = statement.returns;
-    }
-    while list_len(compiler.locals) > base {
-        list_pop(compiler.locals);
-    }
-    return Block(code = code, returns = returns);
-}
-
-fn conditional(compiler: write Compiler) -> Block {
-    token = peek(compiler);
-    condition = expression(compiler, 0);
-    if condition.type_name != "bool" {
-        diagnostic(token, "if condition must be bool");
-    }
-    before = copy(compiler.locals);
-    then_block = block(compiler);
-    then_locals = copy(compiler.locals);
-    compiler.locals = before;
-    mut else_block = Block(code = "", returns = false);
-    if eat(compiler, "else") {
-        if eat(compiler, "if") {
-            else_block = conditional(compiler);
-        } else {
-            else_block = block(compiler);
-        }
-    }
-    if !then_block.returns && !else_block.returns {
-        merge_moves(compiler, then_locals);
-    } else if else_block.returns && !then_block.returns {
-        compiler.locals = then_locals;
-    }
-    return Block(
-        code = condition.setup + "if(" + condition.code + "){"
-            + then_block.code + "}else{" + else_block.code + "}",
-        returns = then_block.returns && else_block.returns,
-    );
-}
-
-fn declaration(compiler: write Compiler, mutable: bool) -> Block {
-    token = peek(compiler);
-    binding = name(compiler);
-    mut type_name = "";
-    if eat(compiler, ":") {
-        type_name = read_type(compiler);
-        type_name = resolve_type(compiler, type_name, token);
-        materialize(compiler, type_name, token);
-    }
-    need(compiler, "=");
-    value = expression(compiler, 0);
-    need(compiler, ";");
-    if type_name == "" {
-        type_name = copy(value.type_name);
-    }
-    if type_name == "void" || type_name != value.type_name || !valid_type(compiler, type_name) {
-        diagnostic(
-            token,
-            "invalid initializer for " + binding + ": " + type_name + " from " + value.type_name,
-        );
-    }
-    native = native_type(type_name);
-    code = own_value(compiler, value, token);
-    list_push(
-        compiler.locals,
-        own Local(
-            name = copy(binding),
-            type_name = type_name,
-            mutable = mutable,
-            mode = "own",
-            moved = false,
-        ),
-    );
-    return Block(
-        code = value.setup + native + " v_" + binding + "=" + code + ";",
-        returns = false,
-    );
-}
-
-fn assignment(compiler: write Compiler, target: Expr, token: Token) -> Block {
-    index = local_index(compiler, root_name(target.path));
-    if index < 0 {
-        diagnostic(token, "assignment requires a writable binding or field");
-    }
-    local = copy(list_get(compiler.locals, index));
-    if !local.mutable || local.mode == "read" || text_find(target.path, "[", 0) >= 0 {
-        diagnostic(token, "cannot grant WRITE to '" + target.path + "'");
-    }
-    if local.moved && target.path != local.name {
-        diagnostic(token, "use of moved value: " + local.name);
-    }
-    check_access(compiler, target, "write", token);
-    value = expression(compiler, 0);
-    if target.type_name != value.type_name {
-        diagnostic(token, "assignment expects " + target.type_name + ", got " + value.type_name);
-    }
-    code = own_value(compiler, value, token);
-    need(compiler, ";");
-    mut after = copy(list_get(compiler.locals, index));
-    if target.path == after.name {
-        after.moved = false;
-        list_set(compiler.locals, index, own after);
-    } else if after.moved {
-        diagnostic(token, "assignment target was moved during evaluation: " + target.path);
-    }
-    return Block(
-        code = "{"
-            + target.setup
-            + value.setup
-            + native_type(value.type_name)
-            + " mana_value="
-            + code
-            + ";"
-            + target.code
-            + "=std::move(mana_value);}",
-        returns = false,
-    );
-}
-
-fn statement(compiler: write Compiler) -> Block {
-    token = peek(compiler);
-    if eat(compiler, "throw") {
-        value = expression(compiler, 0);
-        need(compiler, ";");
-        if compiler.error == "" || value.type_name != compiler.error {
-            diagnostic(token, "throw requires the declared error set: " + compiler.error);
-        }
-        stored = own_value(compiler, value, token);
-        return Block(
-            code = value.setup + "return " + native_failure(compiler, stored) + ";",
-            returns = true,
-        );
-    }
-    if eat(compiler, "return") {
-        mut setup = "";
-        mut code = "";
-        mut type_name = "void";
-        if peek(compiler).text != ";" {
-            value = expression(compiler, 0);
-            type_name = copy(value.type_name);
-            stored = own_value(compiler, value, token);
-            setup = copy(value.setup);
-            code = copy(value.code);
-            if compiler.error != "" {
-                code = stored;
+import ir.{Operation, append, edges};
+import diagnostics.{FrontendError, record};
+import symbols.{intern, spelling};
+import text.{text_len, text_slice};
+import type_model.{never_id};
+import syntax.{Authority, child, rank};
+import authority.{align_return, check_access, list_view, mark_written, merge_moves, merge_written};
+import authority.{own_value, path_name, return_store, root_local, set_loan};
+import errors.{fallible, member_variant};
+import expressions.{expression, local_value};
+import matching.{guard_statement, if_let_statement, match_statement};
+import model.{Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding, local_index};
+import model.{node_token};
+import bindings.{assignment, assignment_value, declaration};
+import operators.{binary};
+import resolve_types.{current_type};
+import loops.{extra_statement};
+import methods.{with_drops};
+import method_calls.{index_assign};
+import calls.{shorthand_value};
+import conditions.{conditional};
+import tuples.{tuple_bind};
+import type_display.{type_name};
+pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
+    let node = list_get(compiler.tree.nodes, id);
+    var statements = List[int]();
+    match node.kind {
+        .Block(statements = range) => {
+            var index = 0;
+            while index < range.count {
+                list_push(statements, own child(compiler.tree, range, index));
+                index = index + 1;
             }
-        }
-        need(compiler, ";");
-        if type_name != compiler.result {
-            diagnostic(token, "expected return " + compiler.result + ", got " + type_name);
-        }
-        if compiler.error != "" {
-            code = native_success(compiler, code);
-        }
-        return Block(code = setup + "return " + code + ";", returns = true);
+        },
+        _ => {
+            list_push(statements, own id);
+        },
     }
-    if eat(compiler, "if") {
-        return conditional(compiler);
-    }
-    if eat(compiler, "match") {
-        return match_statement(compiler, token);
-    }
-    if eat(compiler, "while") {
-        before = copy(compiler.locals);
-        condition = expression(compiler, 0);
-        if condition.type_name != "bool" {
-            diagnostic(token, "while condition must be bool");
-        }
-        after_condition = copy(compiler.locals);
-        body = block(compiler);
-        mut index = 0;
-        while index < list_len(before) {
-            if list_get(compiler.locals, index).moved && !list_get(before, index).moved {
-                diagnostic(token, "OWN transfer of an outer binding inside a loop is unsupported");
+    let base = list_len(compiler.flow.locals);
+    var checked_statements = List[int]();
+    var returns = false;
+    var index = 0;
+    while index < list_len(statements) {
+        if returns {
+            let at = node_token(compiler, list_get(statements, index));
+            fail(
+                write compiler,
+                "E_TYPE",
+                at,
+                "unreachable statement after return",
+            );
+            index = list_len(statements);
+        } else {
+            let saved_locals = copy(compiler.flow.locals);
+            let saved_loans = copy(compiler.flow.loans);
+            let saved_bindings = list_len(compiler.bindings);
+            let saved_unsafe = compiler.flow.unsafe;
+            let saved_expected = compiler.expected;
+            match own statement(write compiler, list_get(statements, index)) {
+                .Ok(value = checked) => {
+                    if checked.id >= 0 {
+                        list_push(checked_statements, own checked.id);
+                    }
+                    returns = checked.returns;
+                },
+                .Err(error = error) => {
+                    record(write compiler.diagnostics, own error);
+                    compiler.flow.locals = saved_locals;
+                    compiler.flow.loans = saved_loans;
+                    while list_len(compiler.bindings) > saved_bindings {
+                        list_pop(compiler.bindings);
+                    }
+                    compiler.flow.unsafe = saved_unsafe;
+                    compiler.expected = saved_expected;
+                    match list_get(compiler.tree.nodes, list_get(statements, index)).kind {
+                        .Return(value = _) => {
+                            returns = true;
+                        },
+                        _ => {},
+                    }
+                },
             }
             index = index + 1;
         }
-        merge_moves(compiler, before);
-        merge_moves(compiler, after_condition);
-        return Block(
-            code = "while(true){" + condition.setup + "if(!(" + condition.code
-                + ")){break;}" + body.code + "}",
-            returns = false,
-        );
     }
-    mutable = eat(compiler, "mut");
-    candidate = peek(compiler);
-    if identifier(candidate.text) && local_index(compiler, candidate.text) < 0 {
-        following = copy(list_get(compiler.tokens, compiler.position + 1).text);
-        if following == ":" || following == "=" {
-            return declaration(compiler, mutable);
-        }
+    if id != list_get(compiler.types.functions, compiler.flow.function).body {
+        while list_len(compiler.flow.locals) > base { list_pop(compiler.flow.locals); }
     }
-    if mutable {
-        diagnostic(candidate, "mut must introduce a new binding");
+    let range = edges(write compiler, checked_statements);
+    let token = node_token(compiler, id);
+    let result = append(write compiler, own Operation.Block(statements = range), 0, token);
+    return Block(id = result, returns = returns);
+}
+fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
+    let node = list_get(compiler.tree.nodes, id);
+    let token = node_token(compiler, id);
+    match node.kind {
+        .Return(value = value_id) => {
+            var stored = -1;
+            var type_id = 0;
+            var inner = value_id;
+            var failed = false;
+            if value_id >= 0 {
+                let returned = list_get(compiler.tree.nodes, value_id).kind;
+                match returned {
+                    .Shorthand(name = name_id, arguments = arguments) => {
+                        let result_name = spelling(compiler.symbols, name_id);
+                        if result_name == "Err" || result_name == "Ok" {
+                            if result_name == "Err" {
+                                failed = true;
+                            }
+                            inner = shorthand_value(compiler, token, arguments)?;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            if failed {
+                compiler.expected = compiler.flow.error;
+                let error_value = expression(write compiler, inner)?;
+                compiler.expected = -1;
+                if compiler.flow.error < 0 {
+                    diagnostic("E_ERROR_SET", token, "return .Err needs a declared error set")?;
+                }
+                let variant = member_variant(compiler, compiler.flow.error, error_value.type_id);
+                if variant == -2 {
+                    diagnostic(
+                        "E_TYPE",
+                        token,
+                        ".Err expects " + type_name(compiler, compiler.flow.error)
+                            + ", got " + type_name(compiler, error_value.type_id),
+                    )?;
+                }
+                stored = own_value(write compiler, error_value, token)?;
+                let failed_op = append(
+                    write compiler,
+                    own Operation.Failure(value = stored, variant = variant),
+                    0,
+                    token,
+                );
+                let result = with_drops(write compiler, token, failed_op);
+                return Block(id = result, returns = true);
+            }
+            if inner >= 0 {
+                compiler.expected = compiler.flow.result;
+                let value = expression(write compiler, inner)?;
+                compiler.expected = -1;
+                type_id = align_return(compiler, value, compiler.flow.result, token)?;
+                stored = return_store(write compiler, value, token)?;
+            }
+            if type_id == never_id() {
+                let result = append(
+                    write compiler,
+                    own Operation.Evaluate(value = stored),
+                    0,
+                    token,
+                );
+                return Block(id = result, returns = true);
+            }
+            if type_id != compiler.flow.result {
+                diagnostic(
+                    "E_TYPE",
+                    token,
+                    "expected return " + type_name(compiler, compiler.flow.result)
+                        + ", got " + type_name(compiler, type_id),
+                )?;
+            }
+            let returned = append(write compiler, own Operation.Return(value = stored), 0, token);
+            let result = with_drops(write compiler, token, returned);
+            return Block(id = result, returns = true);
+        },
+        .Unsafe(body = body) => {
+            compiler.flow.unsafe = compiler.flow.unsafe + 1;
+            let inner = block(write compiler, body)?;
+            compiler.flow.unsafe = compiler.flow.unsafe - 1;
+            return Block(id = inner.id, returns = inner.returns);
+        },
+        .If(condition = condition, yes = yes, no = no) => {
+            return conditional(write compiler, condition, yes, no)?;
+        },
+        .Guard(pattern = pattern, value = value, fallback = fallback) => {
+            return guard_statement(write compiler, pattern, value, fallback, token)?;
+        },
+        .IfLet(pattern = pattern, value = value, yes = yes, no = no) => {
+            return if_let_statement(write compiler, pattern, value, yes, no, token)?;
+        },
+        .Match(value = value, mode = mode, arms = arms) => {
+            return match_statement(write compiler, token, value, mode, arms)?;
+        },
+        .While(condition = condition_id, body = body_id) => {
+            let before = copy(compiler.flow.locals);
+            let condition = expression(write compiler, condition_id)?;
+            if condition.type_id != 1 && condition.type_id != never_id() {
+                diagnostic("E_TYPE", token, "while condition must be bool")?;
+            }
+            let after_condition = copy(compiler.flow.locals);
+            let body = block(write compiler, body_id)?;
+            var index = 0;
+            while index < list_len(before) {
+                if list_get(compiler.flow.locals, index).moved && !list_get(before, index).moved {
+                    diagnostic(
+                        "E_TYPE",
+                        token,
+                        "OWN transfer of an outer binding inside a loop is unsupported",
+                    )?;
+                }
+                index = index + 1;
+            }
+            merge_moves(write compiler, before);
+            merge_moves(write compiler, after_condition);
+            let result = append(
+                write compiler,
+                own Operation.While(condition = condition.id, body = body.id),
+                0,
+                token,
+            );
+            return Block(id = result, returns = false);
+        },
+        .TupleBinding(names = names, value = value) => {
+            var pair = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
+            match own expression(write compiler, value) {
+                .Ok(value = checked_pair) => {
+                    pair = checked_pair;
+                },
+                .Err(error = error) => {
+                    record(write compiler.diagnostics, own error);
+                },
+            }
+            return tuple_bind(write compiler, names, pair, token)?;
+        },
+        .Binding(name = symbol, mutable = mutable, hint = hint, value = value, kw = kw) => {
+            var location = token;
+            if mutable { location = list_get(compiler.tokens, node.token + 1); }
+            if !kw {
+                var form = "'let'";
+                if mutable { form = "'var'"; }
+                diagnostic("E_TYPE", token, "declare bindings with " + form)?;
+            }
+            return declaration(write compiler, symbol, mutable, hint, value, location)?;
+        },
+        .CompoundAssign(target = target_id, operator = operator, value = value_id) => {
+            let target_node = list_get(compiler.tree.nodes, target_id);
+            var target = Expr(id = -1, type_id = 0, path = -1, borrowed = false);
+            match target_node.kind {
+                .Name(symbol = symbol) => {
+                    if local_index(compiler, symbol) < 0 {
+                        diagnostic(
+                            "E_TYPE",
+                            token,
+                            "compound assignment needs an existing binding: "
+                                + spelling(compiler.symbols, symbol),
+                        )?;
+                    }
+                    target = local_value(write compiler, symbol, token, true)?;
+                },
+                _ => {
+                    target = expression(write compiler, target_id)?;
+                },
+            }
+            let full = spelling(compiler.symbols, operator);
+            let simple = intern(write compiler.symbols, text_slice(full, 0, text_len(full) - 1));
+            let operator_token = Token(symbol = simple, span = token.span);
+            let combined = binary(write compiler, target_id, value_id, operator_token)?;
+            return assignment_value(write compiler, target, token, combined)?;
+        },
+        .Assign(target = target_id, value = value) => {
+            let target_node = list_get(compiler.tree.nodes, target_id);
+            match target_node.kind {
+                .Name(symbol = symbol) => {
+                    let binding = symbol;
+                    if local_index(compiler, binding) < 0 {
+                        diagnostic(
+                            "E_TYPE",
+                            token,
+                            "unknown binding: " + spelling(compiler.symbols, symbol),
+                        )?;
+                    }
+                    let target = local_value(write compiler, binding, token, true)?;
+                    return assignment(write compiler, target, token, value)?;
+                },
+                .Index(value = receiver, index = index) => {
+                    let assigned = index_assign(
+                        write compiler, receiver, index, value, token, node.token,
+                    )?;
+                    return Block(id = assigned.id, returns = false);
+                },
+                _ => {
+                    compiler.expected = -2;
+                    let target = expression(write compiler, target_id)?;
+                    return assignment(write compiler, target, token, value)?;
+                },
+            }
+        },
+        .Evaluate(value = value) => {
+            let target = expression(write compiler, value)?;
+            if fallible(compiler, target.type_id) { diagnostic("E_TYPE", token, "use ?")?; }
+            let result = append(
+                write compiler,
+                own Operation.Evaluate(value = target.id),
+                0,
+                token,
+            );
+            return Block(id = result, returns = false);
+        },
+        _ => {
+            return extra_statement(write compiler, id, token)?;
+        },
     }
-    index = local_index(compiler, candidate.text);
-    if index >= 0 && list_get(compiler.tokens, compiler.position + 1).text == "=" {
-        take(compiler);
-        need(compiler, "=");
-        local = copy(list_get(compiler.locals, index));
-        target = Expr(
-            setup = "",
-            code = "v_" + candidate.text,
-            type_name = copy(local.type_name),
-            path = copy(candidate.text),
-            borrowed = local.mode != "own",
-        );
-        return assignment(compiler, target, token);
-    }
-    target = expression(compiler, 0);
-    if eat(compiler, "=") {
-        return assignment(compiler, target, token);
-    }
-    need(compiler, ";");
-    if fallible(target.type_name) {
-        diagnostic(token, "fallible result must be matched or propagated with ?");
-    }
-    mut code = "";
-    if target.code != "" {
-        code = "(void)(" + target.code + ");";
-    }
-    return Block(code = target.setup + code, returns = false);
 }

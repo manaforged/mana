@@ -1,6 +1,9 @@
+import ir.{Operation, checked};
+import symbols.{intern};
+import diagnostics.{FrontendError};
 import authority.{own_value};
 import expressions.{expression};
-import model.{Compiler, Expr, Token, diagnostic, need};
+import model.{token_text, Compiler, Expr, Token, diagnostic};
 import text.{
     text_byte,
     text_char,
@@ -11,7 +14,8 @@ import text.{
     text_slice,
     text_starts,
 };
-import types.{integer_type, native_type, numeric_type};
+import type_model.{pointer_element};
+import types.{integer_type, numeric_type, primitive_id, primitive_name};
 
 fn integer_limit(type_name: str, negative: bool) -> str {
     if type_name == "u8" {
@@ -54,10 +58,10 @@ fn exceeds_limit(value: str, limit: str) -> bool {
     if text_len(value) != text_len(limit) {
         return text_len(value) > text_len(limit);
     }
-    mut index = 0;
+    var index = 0;
     while index < text_len(value) {
-        left = text_byte(value, index);
-        right = text_byte(limit, index);
+        let left = text_byte(value, index);
+        let right = text_byte(limit, index);
         if left != right {
             return left > right;
         }
@@ -67,11 +71,11 @@ fn exceeds_limit(value: str, limit: str) -> bool {
 }
 
 fn decimal_step(value: str, base: int, digit: int) -> str {
-    mut result = "";
-    mut carry = digit;
-    mut index = text_len(value) - 1;
+    var result = "";
+    var carry = digit;
+    var index = text_len(value) - 1;
     while index >= 0 {
-        next = (text_byte(value, index) - 48) * base + carry;
+        let next = (text_byte(value, index) - 48) * base + carry;
         result = text_char(48 + next % 10) + result;
         carry = next / 10;
         index = index - 1;
@@ -83,13 +87,19 @@ fn decimal_step(value: str, base: int, digit: int) -> str {
     return result;
 }
 
-fn integer_digits(value: str, type_name: str, negative: bool, token: Token) -> str {
+fn integer_digits(
+    value: str,
+    type_name: str,
+    negative: bool,
+    token: Token,
+    range_code: str,
+) -> str ! FrontendError {
     if negative && text_starts(type_name, "u") {
-        diagnostic(token, "unsigned integer cannot be negative");
+        diagnostic("E_NUMBER", token, "unsigned integer cannot be negative")?;
     }
-    limit = integer_limit(type_name, negative);
-    mut base = 10;
-    mut index = 0;
+    let limit = integer_limit(type_name, negative);
+    var base = 10;
+    var index = 0;
     if text_starts(value, "0x") || text_starts(value, "0X") {
         base = 16;
         index = 2;
@@ -101,49 +111,48 @@ fn integer_digits(value: str, type_name: str, negative: bool, token: Token) -> s
         index = 2;
     }
     if index == text_len(value) {
-        diagnostic(token, "integer literal requires digits");
+        diagnostic("E_NUMBER", token, "integer literal requires digits")?;
     }
-    mut result = "0";
+    var result = "0";
     while index < text_len(value) {
-        byte = text_byte(value, index);
-        mut digit = byte - 48;
+        let byte = text_byte(value, index);
+        var digit = byte - 48;
         if byte >= 65 && byte <= 70 {
             digit = byte - 65 + 10;
         } else if byte >= 97 && byte <= 102 {
             digit = byte - 97 + 10;
         }
         if digit < 0 || digit >= base {
-            diagnostic(token, "invalid integer literal");
+            diagnostic("E_NUMBER", token, "invalid integer literal")?;
         }
         result = decimal_step(result, base, digit);
         if exceeds_limit(result, limit) {
-            diagnostic(token, "integer literal is out of range for " + type_name);
+            diagnostic(range_code, token, "integer literal is out of range for " + type_name)?;
         }
         index = index + 1;
     }
     if negative && result != "0" {
-        if result == integer_limit(type_name, true) {
-            return "(-" + integer_limit(type_name, false) + "LL-1)";
-        }
-        return "-" + result + "LL";
+        return "-" + result;
     }
-    if text_starts(type_name, "u") {
-        return result + "ULL";
-    }
-    return result + "LL";
+    return result;
 }
 
-pub fn number_literal(token: Token, negative: bool) -> Expr {
-    mut value = text_replace(token.text, "_", "");
-    mut type_name = "int";
-    mut suffix = "";
-    mut width = 2;
+pub fn number_literal(
+    compiler: write Compiler,
+    token: Token,
+    negative: bool,
+) -> Expr ! FrontendError {
+    var value = text_replace(token_text(compiler.symbols, token), "_", "");
+    var type_name = "int";
+    var suffix = "";
+    var expected_type = false;
+    var width = 2;
     while width <= 3 {
         if text_len(value) > width {
-            candidate = text_slice(value, text_len(value) - width, text_len(value));
-            hexadecimal = text_starts(value, "0x") || text_starts(value, "0X");
-            if numeric_type(candidate) && candidate != "int"
-                && (!hexadecimal || integer_type(candidate)) {
+            let candidate = text_slice(value, text_len(value) - width, text_len(value));
+            let hexadecimal = text_starts(value, "0x") || text_starts(value, "0X");
+            if numeric_type(primitive_id(candidate)) && candidate != "int"
+                && (!hexadecimal || integer_type(primitive_id(candidate))) {
                 suffix = candidate;
             }
         }
@@ -156,20 +165,30 @@ pub fn number_literal(token: Token, negative: bool) -> Expr {
         && (text_find(value, ".", 0) >= 0 || text_find(value, "e", 0) >= 0
             || text_find(value, "E", 0) >= 0) {
         type_name = "f64";
+    } else if compiler.expected >= 3 && compiler.expected <= 12 {
+        type_name = primitive_name(compiler.expected);
+        if type_name == "i64" {
+            type_name = "int";
+        }
+        expected_type = true;
     }
     if type_name == "i64" {
         type_name = "int";
     }
-    mut code = "";
-    if integer_type(type_name) {
-        code = integer_digits(value, type_name, negative, token);
+    var normalized = "";
+    var range_code = "E_NUMBER";
+    if expected_type {
+        range_code = "E_LITERAL";
+    }
+    if integer_type(primitive_id(type_name)) {
+        normalized = integer_digits(value, type_name, negative, token, range_code)?;
     } else {
-        mut bits = 64;
+        var bits = 64;
         if type_name == "f32" {
             bits = 32;
         }
         if !text_float_valid(value, bits) {
-            diagnostic(token, "invalid or out-of-range " + type_name + " literal");
+            diagnostic("E_NUMBER", token, "invalid or out-of-range " + type_name + " literal")?;
         }
         if text_find(value, ".", 0) < 0 && text_find(value, "e", 0) < 0
             && text_find(value, "E", 0) < 0 {
@@ -178,32 +197,27 @@ pub fn number_literal(token: Token, negative: bool) -> Expr {
         if negative {
             value = "-" + value;
         }
-        if type_name == "f32" {
-            value = value + "F";
-        }
-        code = value;
+        normalized = value;
     }
-    return Expr(
-        setup = "",
-        code = native_type(type_name) + "{" + code + "}",
-        type_name = type_name,
-        path = "",
-        borrowed = false,
+    let literal = intern(write compiler.checked.literals, normalized);
+    return checked(
+        write compiler,
+        own Operation.Number(value = literal),
+        primitive_id(type_name),
+        token,
     );
 }
 
-pub fn number_cast(compiler: write Compiler, type_name: str, token: Token) -> Expr {
-    value = expression(compiler, 0);
-    need(compiler, ")");
-    if !numeric_type(value.type_name) {
-        diagnostic(token, "numeric conversion requires a number");
+pub fn number_cast(
+    compiler: write Compiler,
+    type_id: int,
+    token: Token,
+    id: int,
+) -> Expr ! FrontendError {
+    let value = expression(write compiler, id)?;
+    if !numeric_type(value.type_id) && pointer_element(compiler.types, value.type_id) < 0 {
+        diagnostic("E_NUMBER", token, "numeric conversion requires a number")?;
     }
-    stored = own_value(compiler, value, token);
-    return Expr(
-        setup = copy(value.setup),
-        code = "mana_cast<" + native_type(type_name) + ">(" + stored + ")",
-        type_name = copy(type_name),
-        path = "",
-        borrowed = false,
-    );
+    let stored = own_value(write compiler, value, token)?;
+    return checked(write compiler, own Operation.Cast(value = stored), type_id, token);
 }

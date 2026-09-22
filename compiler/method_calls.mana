@@ -1,0 +1,382 @@
+import calls.{call};
+import construct.{enum_value};
+import ir.{Operation, append, checked, edges};
+import functions.{specialize};
+import names.{imported_name, module_alias};
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import list_access.{list_at_mut};
+import split_text.{map_list, str_split};
+import methods.{find_method, receiver_method, type_owner};
+import model.{Compiler, Expr, Token, diagnostic, local_index};
+import parser.{node};
+import resolve_types.{current_type};
+import symbols.{intern, spelling};
+import syntax.{Authority, Range, Syntax, child, children};
+import type_display.{type_name};
+import type_model.{never_id};
+import types.{enum_type, list_type, named_name};
+
+fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
+    return node(
+        write compiler,
+        own Syntax.Argument(name = -1, value = value, mode = mode),
+        token,
+    );
+}
+
+fn with_receiver(
+    compiler: write Compiler,
+    receiver: int,
+    mode: Authority,
+    arguments: Range,
+    token: int,
+) -> Range {
+    var nodes = List[int]();
+    list_push(nodes, own receiver_argument(write compiler, receiver, mode, token));
+    var index = 0;
+    while index < arguments.count {
+        list_push(nodes, own child(compiler.tree, arguments, index));
+        index = index + 1;
+    }
+    return children(write compiler.tree, nodes);
+}
+
+fn list_method(
+    compiler: write Compiler,
+    receiver: int,
+    name: str,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    var intrinsic = "";
+    var mode = Authority.Read;
+    if name == "iter" || name == "to_list" {
+        return expression(write compiler, receiver)?;
+    }
+    if name == "map" {
+        return map_list(write compiler, receiver, arguments, token, token_id)?;
+    }
+    if name == "len" {
+        intrinsic = "list_len";
+    } else if name == "push" {
+        intrinsic = "list_push";
+        mode = Authority.Write;
+    } else if name == "pop" {
+        intrinsic = "list_pop";
+        mode = Authority.Write;
+    } else if name == "set" {
+        intrinsic = "list_set";
+        mode = Authority.Write;
+    } else if name == "get" || name == "at" {
+        intrinsic = "list_get";
+    } else if name == "remove" {
+        intrinsic = "list_remove";
+        mode = Authority.Write;
+    }
+    if intrinsic == "" {
+        diagnostic("E_CALL", token, "unknown list method: " + name)?;
+    }
+    let symbol = intern(write compiler.symbols, intrinsic);
+    let nodes = with_receiver(write compiler, receiver, mode, arguments, token_id);
+    return call(write compiler, -1, symbol, token, nodes)?;
+}
+
+fn resolve_text(compiler: Compiler, symbol: int, token: Token) -> int ! FrontendError {
+    var index = 0;
+    while index < list_len(compiler.types.functions) {
+        let function = list_get(compiler.types.functions, index);
+        let declaration = list_get(compiler.declarations, function.declaration);
+        if declaration.name == symbol {
+            return index;
+        }
+        index = index + 1;
+    }
+    diagnostic("E_CALL", token, "unknown function: " + spelling(compiler.symbols, symbol))?;
+    return -1;
+}
+
+fn str_method(
+    compiler: write Compiler,
+    receiver: int,
+    name: str,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    var intrinsic = "";
+    var mode = Authority.Read;
+    if name == "len" {
+        intrinsic = "text_len";
+    } else if name == "byte" {
+        intrinsic = "text_byte";
+    } else if name == "slice" {
+        intrinsic = "text_slice";
+    } else if name == "append" {
+        intrinsic = "text_append";
+        mode = Authority.Write;
+    } else if name == "replace" {
+        intrinsic = "text_replace";
+    } else if name == "starts_with" {
+        intrinsic = "text_starts";
+    } else if name == "ends_with" {
+        intrinsic = "text_ends";
+    } else if name == "quote" {
+        intrinsic = "text_quote";
+    } else if name == "to_int" {
+        intrinsic = "text_int";
+    } else if name == "to_str" {
+        return expression(write compiler, receiver)?;
+    } else if name == "split_whitespace" || name == "split" {
+        var sep = -1;
+        if name == "split_whitespace" {
+            let empty = intern(write compiler.checked.literals, "");
+            sep = append(write compiler, own Operation.String(value = empty), 2, token);
+        } else {
+            if arguments.count != 1 {
+                diagnostic("E_CALL", token, "split expects a separator")?;
+            }
+            let arg = list_get(compiler.tree.nodes, child(compiler.tree, arguments, 0));
+            match arg.kind {
+                .Argument(name = _, value = value, mode = _) => {
+                    let sep_expr = expression(write compiler, value)?;
+                    sep = sep_expr.id;
+                },
+                _ => {
+                    diagnostic("E_CALL", token, "split expects a separator")?;
+                },
+            }
+        }
+        return str_split(write compiler, receiver, sep, token)?;
+    }
+    if intrinsic == "" {
+        diagnostic("E_CALL", token, "unknown str method: " + name)?;
+    }
+    let symbol = intern(write compiler.symbols, intrinsic);
+    let nodes = with_receiver(write compiler, receiver, mode, arguments, token_id);
+    let target = resolve_text(compiler, symbol, token)?;
+    return call(write compiler, target, symbol, token, nodes)?;
+}
+
+pub fn method_invoke(
+    compiler: write Compiler,
+    receiver: int,
+    name: int,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    let value = expression(write compiler, receiver)?;
+    if value.type_id == never_id() {
+        return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
+    }
+    let owner = type_owner(compiler, value.type_id);
+    let text = spelling(compiler.symbols, name);
+    let generic_id = find_method(compiler, owner, name);
+    if generic_id < 0 {
+        if owner == -1 {
+            if text == "at_mut" {
+                return list_at_mut(write compiler, receiver, arguments, token, token_id)?;
+            }
+            var result = list_method(write compiler, receiver, text, arguments, token, token_id)?;
+            if text != "map" {
+                result.path = value.path;
+            }
+            return result;
+        }
+        if owner == -2 {
+            var result = str_method(write compiler, receiver, text, arguments, token, token_id)?;
+            if named_name(compiler, result.type_id) != "SplitWords" {
+                result.path = value.path;
+            }
+            return result;
+        }
+        diagnostic(
+            "E_CALL",
+            token,
+            "unknown method " + text + " on " + type_name(compiler, value.type_id),
+        )?;
+    }
+    let function_id = receiver_method(write compiler, generic_id, value.type_id, token)?;
+    let function = list_get(compiler.types.functions, function_id);
+    var mode = Authority.Read;
+    if function.params.count > 0 {
+        mode = list_get(compiler.types.parameters, function.params.start).mode;
+    }
+    let nodes = with_receiver(write compiler, receiver, mode, arguments, token_id);
+    var result = call(write compiler, function_id, -1, token, nodes)?;
+    if named_name(compiler, value.type_id) != "SplitWords" && result.path < 0 {
+        result.path = value.path;
+    }
+    return result;
+}
+
+pub fn index_value(
+    compiler: write Compiler,
+    receiver: int,
+    index: int,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    let value = expression(write compiler, receiver)?;
+    if value.type_id == never_id() {
+        return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
+    }
+    if named_name(compiler, value.type_id) == "Map" {
+        return map_index(write compiler, receiver, index, value, token, token_id)?;
+    }
+    if !list_type(compiler, value.type_id) {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "indexing requires a list, got " + type_name(compiler, value.type_id),
+        )?;
+    }
+    let symbol = intern(write compiler.symbols, "list_get");
+    var mode = Authority.Read;
+    if compiler.expected == -2 {
+        mode = Authority.Write;
+    }
+    var nodes = List[int]();
+    list_push(nodes, own receiver_argument(write compiler, receiver, mode, token_id));
+    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
+    let range = children(write compiler.tree, nodes);
+    var result = call(write compiler, -1, symbol, token, range)?;
+    result.path = value.path;
+    return result;
+}
+
+fn map_index(
+    compiler: write Compiler,
+    receiver: int,
+    index: int,
+    value: Expr,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    let owner = type_owner(compiler, value.type_id);
+    let at_name = intern(write compiler.symbols, "at");
+    let generic_id = find_method(compiler, owner, at_name);
+    if generic_id < 0 {
+        diagnostic("E_CALL", token, "Map has no at method")?;
+    }
+    let function_id = receiver_method(write compiler, generic_id, value.type_id, token)?;
+    var nodes = List[int]();
+    list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Read, token_id));
+    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
+    let range = children(write compiler.tree, nodes);
+    let found = call(write compiler, function_id, -1, token, range)?;
+    let variants = list_get(compiler.types.values, found.type_id).variants;
+    var variant = -1;
+    var payload = -1;
+    var position = 0;
+    while position < variants.count {
+        let item = list_get(compiler.types.variants, variants.start + position);
+        if item.fields.count == 1 {
+            variant = position;
+            payload = item.fields.start;
+        }
+        position = position + 1;
+    }
+    if variant < 0 {
+        diagnostic("E_TYPE", token, "Map index needs an Option result")?;
+    }
+    let field_type = list_get(compiler.types.fields, payload).type_id;
+    let message = intern(write compiler.checked.literals, "map key not found");
+    let text_node = append(write compiler, own Operation.String(value = message), 2, token);
+    var panic_args = List[int]();
+    list_push(
+        panic_args,
+        own append(
+            write compiler,
+            own Operation.Argument(value = text_node, mode = Authority.Read, field = 0),
+            2,
+            token,
+        ),
+    );
+    let panic_name = intern(write compiler.symbols, "panic");
+    let panic_range = edges(write compiler, panic_args);
+    let fail = append(
+        write compiler,
+        own Operation.Intrinsic(name = panic_name, arguments = panic_range),
+        never_id(),
+        token,
+    );
+    var result = checked(
+        write compiler,
+        own Operation.Coalesce(
+            value = found.id,
+            fallback = fail,
+            variant = variant,
+            field = payload,
+        ),
+        field_type,
+        token,
+    );
+    result.path = value.path;
+    return result;
+}
+
+pub fn index_assign(
+    compiler: write Compiler,
+    receiver: int,
+    index: int,
+    value: int,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    let symbol = intern(write compiler.symbols, "list_set");
+    var nodes = List[int]();
+    list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Write, token_id));
+    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
+    list_push(nodes, own receiver_argument(write compiler, value, Authority.Own, token_id));
+    let range = children(write compiler.tree, nodes);
+    let stored = call(write compiler, -1, symbol, token, range)?;
+    let id = append(write compiler, own Operation.Evaluate(value = stored.id), 0, token);
+    return Expr(id = id, type_id = 0, path = -1, borrowed = false);
+}
+
+pub fn call_field(
+    compiler: write Compiler,
+    base: int,
+    field: int,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    var alias = -1;
+    let base_kind = list_get(compiler.tree.nodes, base).kind;
+    match base_kind {
+        .Name(symbol = name) => {
+            if local_index(compiler, name) >= 0 {
+                return method_invoke(write compiler, base, field, arguments, token, token_id)?;
+            }
+            alias = module_alias(compiler, compiler.flow.scope, name);
+        },
+        _ => {},
+    }
+    if alias < 0 {
+        var typed = false;
+        match base_kind {
+            .Name(symbol = _) => {
+                typed = true;
+            },
+            .Apply(value = _, arguments = _) => {
+                typed = true;
+            },
+            _ => {},
+        }
+        if typed {
+            let type_id = current_type(write compiler, base)?;
+            if enum_type(compiler, type_id) {
+                return enum_value(write compiler, type_id, field, arguments, token)?;
+            }
+        }
+        return method_invoke(write compiler, base, field, arguments, token, token_id)?;
+    }
+    let target = imported_name(compiler, compiler.flow.scope, alias, field, token)?;
+    let empty = Range(start = 0, count = 0);
+    let function_id = specialize(write compiler, target, empty, token, -1)?;
+    return call(write compiler, function_id, -1, token, arguments)?;
+}

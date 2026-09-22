@@ -1,0 +1,139 @@
+import fs.{fs_exists, fs_mkdir, fs_read, fs_write, path_join, path_parent};
+import io.{IOError};
+import process.{process_error, process_exit, process_platform, process_run};
+import text.{text_len, text_slice};
+
+fn run_or_exit(arguments: List[str]) ! IOError {
+    let status = process_run(arguments)?;
+    if status != 0 {
+        process_exit(status);
+    }
+}
+
+fn macos_sdk(root: str) -> str ! IOError {
+    var candidates = List[str]();
+    list_push(
+        candidates,
+        own "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    );
+    list_push(
+        candidates,
+        own "/Applications/Xcode.app/Contents/Developer/Platforms/"
+            + "MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    );
+    var i = 0;
+    while i < list_len(candidates) {
+        let candidate = list_get(candidates, i);
+        if fs_exists(candidate)? {
+            return candidate;
+        }
+        i = i + 1;
+    }
+    let tmp = path_join(root, ".mana/build/sdkpath");
+    var probe = List[str]();
+    list_push(probe, own "sh");
+    list_push(probe, own "-c");
+    list_push(probe, own "xcrun -sdk macosx --show-sdk-path > " + tmp);
+    let status = process_run(probe)?;
+    if status != 0 {
+        return "";
+    }
+    let text = fs_read(tmp)?;
+    if text_len(text) > 0 && text_slice(text, text_len(text) - 1, text_len(text)) == "\n" {
+        return text_slice(text, 0, text_len(text) - 1);
+    }
+    return text;
+}
+
+fn linux_dir(root: str, names: List[str]) -> str ! IOError {
+    var dirs = List[str]();
+    list_push(dirs, own "/usr/lib/x86_64-linux-gnu");
+    list_push(dirs, own "/lib/x86_64-linux-gnu");
+    list_push(dirs, own "/usr/lib64");
+    list_push(dirs, own "/usr/lib");
+    list_push(dirs, own "/lib64");
+    var i = 0;
+    while i < list_len(dirs) {
+        let dir = list_get(dirs, i);
+        var ok = true;
+        var j = 0;
+        while j < list_len(names) {
+            if !fs_exists(path_join(dir, list_get(names, j)))? {
+                ok = false;
+            }
+            j = j + 1;
+        }
+        if ok {
+            return dir;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn dynamic_linker() -> str ! IOError {
+    var candidates = List[str]();
+    list_push(candidates, own "/lib64/ld-linux-x86-64.so.2");
+    list_push(candidates, own "/lib/ld-linux-x86-64.so.2");
+    var i = 0;
+    while i < list_len(candidates) {
+        let candidate = list_get(candidates, i);
+        if fs_exists(candidate)? {
+            return candidate;
+        }
+        i = i + 1;
+    }
+    return "/lib64/ld-linux-x86-64.so.2";
+}
+
+pub fn link_native(root: str, output: str) ! IOError {
+    let target = output + ".s";
+    let object = output + ".o";
+    var assemble = List[str]();
+    list_push(assemble, own "as");
+    if process_platform() == "macos" {
+        list_push(assemble, own "-arch");
+        list_push(assemble, own "arm64");
+    }
+    list_push(assemble, own "-o");
+    list_push(assemble, own copy(object));
+    list_push(assemble, own copy(target));
+    run_or_exit(assemble)?;
+    let runtime = path_join(root, ".mana/build/runtime.o");
+    var link = List[str]();
+    list_push(link, own "ld");
+    if process_platform() == "macos" {
+        let sdk = macos_sdk(root)?;
+        list_push(link, own "-arch");
+        list_push(link, own "arm64");
+        list_push(link, own "-o");
+        list_push(link, own copy(output));
+        list_push(link, own copy(object));
+        list_push(link, own copy(runtime));
+        list_push(link, own "-lSystem");
+        list_push(link, own "-e");
+        list_push(link, own "_main");
+        if text_len(sdk) > 0 {
+            list_push(link, own "-syslibroot");
+            list_push(link, own copy(sdk));
+        }
+        run_or_exit(link)?;
+        return;
+    }
+    var names = List[str]();
+    list_push(names, own "libc.so");
+    let dir = linux_dir(root, names)?;
+    if text_len(dir) == 0 {
+        process_error("aot: cannot find libc.so");
+        process_exit(1);
+    }
+    list_push(link, own "-o");
+    list_push(link, own copy(output));
+    list_push(link, own copy(object));
+    list_push(link, own copy(runtime));
+    list_push(link, own "-lc");
+    list_push(link, own "-dynamic-linker");
+    list_push(link, own dynamic_linker()?);
+    list_push(link, own "-L" + dir);
+    run_or_exit(link)?;
+}

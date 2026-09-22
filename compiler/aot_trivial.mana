@@ -1,0 +1,146 @@
+import aot.{Aot};
+import diagnostics.{path_of};
+import ir.{CheckedNode};
+import model.{Compiler};
+import syntax.{rank};
+import text.{text_find};
+import type_model.{pointer_element};
+import types.{integer_type, unsigned_type};
+
+pub fn is_refslot(a: Aot, slot: int) -> bool {
+    var i = 0;
+    while i < list_len(a.refslots) {
+        if list_get(a.refslots, i) == slot {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn trivial_id(compiler: Compiler, type_id: int) -> bool {
+    return type_id == 1 || type_id >= 3 && type_id <= 15
+        || pointer_element(compiler.types, type_id) >= 0;
+}
+
+pub fn signed_int(type_id: int) -> bool {
+    return type_id >= 3 && type_id <= 6;
+}
+
+pub fn bit_op(name: str, lty: int, rty: int) -> bool {
+    return (name == "&" || name == "|" || name == "^" || name == "<<"
+        || name == ">>") && lty == rty && integer_type(lty);
+}
+
+pub fn rt_fn(compiler: Compiler, fid: int) -> bool {
+    let f = list_get(compiler.types.functions, fid);
+    if f.declaration < 0 {
+        return false;
+    }
+    let d = list_get(compiler.declarations, f.declaration);
+    let t = list_get(compiler.tokens, d.name_token);
+    let path = path_of(compiler.sources, compiler.sysroot, t.span.source);
+    if text_find(path, "std/rt", 0) < 0 {
+        return false;
+    }
+    var i = 0;
+    while i < f.params.count {
+        let p = list_get(compiler.types.parameters, f.params.start + i);
+        if rank(p.mode) != 0 || !trivial_id(compiler, p.type_id) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return f.result == 0 || trivial_id(compiler, f.result);
+}
+
+pub fn trivial_expr(compiler: Compiler, id: int) -> bool {
+    if id < 0 {
+        return true;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = _) => { return trivial_id(compiler, node.type_id); },
+        .Number(value = _) => { return trivial_id(compiler, node.type_id); },
+        .Boolean(value = _) => { return trivial_id(compiler, node.type_id); },
+        .Argument(value = v, mode = _, field = _) => {
+            return trivial_expr(compiler, v);
+        },
+        .Move(value = v) => { return trivial_expr(compiler, v); },
+        .Copy(value = v) => { return trivial_expr(compiler, v); },
+        .Cast(value = v) => { return trivial_expr(compiler, v); },
+        .Unary(operator = _, value = v) => { return trivial_expr(compiler, v); },
+        .Binary(operator = _, left = l, right = r) => {
+            return trivial_expr(compiler, l) && trivial_expr(compiler, r);
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn trivial_place(compiler: Compiler, id: int) -> bool {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = _) => { return true; },
+        .Argument(value = v, mode = _, field = _) => {
+            return trivial_place(compiler, v);
+        },
+        .Move(value = v) => { return trivial_place(compiler, v); },
+        .Copy(value = v) => { return trivial_place(compiler, v); },
+        .Field(value = v, name = _, owned = _) => {
+            return trivial_place(compiler, v);
+        },
+        _ => {},
+    }
+    return false;
+}
+
+pub fn trivial_stmt(compiler: Compiler, node: CheckedNode) -> bool {
+    match node.kind {
+        .Bind(name = name, value = v) => {
+            let binding = list_get(compiler.bindings, name);
+            if rank(binding.mode) == 1 {
+                return false;
+            }
+            return trivial_expr(compiler, v);
+        },
+        .Assign(target = t, value = v) => {
+            return trivial_place(compiler, t) && trivial_expr(compiler, v);
+        },
+        .Evaluate(value = v) => { return trivial_expr(compiler, v); },
+        .If(condition = c, yes = _, no = _) => {
+            return trivial_expr(compiler, c);
+        },
+        .While(condition = c, body = _) => { return trivial_expr(compiler, c); },
+        .Block(statements = _) => { return true; },
+        .Defer(body = _) => { return true; },
+        .Break => { return true; },
+        .Continue => { return true; },
+        .Todo(value = _) => { return true; },
+        _ => {},
+    }
+    return false;
+}
+
+pub fn raw_cast_kind(compiler: Compiler, a: Aot, node: CheckedNode, v: int) -> int {
+    let from = list_get(compiler.checked.nodes, v).type_id;
+    if !a.raw || !trivial_id(compiler, node.type_id) || !trivial_id(compiler, from)
+        || node.type_id == 11 || node.type_id == 12 || from == 11 || from == 12 {
+        return -1;
+    }
+    if node.type_id == 1 {
+        return 1;
+    }
+    if unsigned_type(node.type_id)
+        || pointer_element(compiler.types, node.type_id) >= 0 {
+        return 10;
+    }
+    return 2;
+}
+
+pub fn loop_from(a: Aot) -> int {
+    if list_len(a.loops) > 0 {
+        return list_get(a.loops, list_len(a.loops) - 1);
+    }
+    return 0;
+}

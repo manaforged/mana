@@ -1,0 +1,163 @@
+import authority.{check_access, own_value};
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import ir.{Operation, append, checked, edges};
+import model.{Compiler, Expr, Token, contains, diagnostic};
+import symbols.{spelling};
+import syntax.{Authority, Range, child, rank};
+import type_display.{type_name};
+import type_model.{never_id};
+import types.{holds_view, types_match, variant_index};
+
+pub fn enum_value(
+    compiler: write Compiler,
+    type_id: int,
+    name: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let index = variant_index(compiler, type_id, name);
+    if index < 0 {
+        diagnostic("E_TYPE", token, "unknown variant: " + spelling(compiler.symbols, name))?;
+    }
+    let variants = list_get(compiler.types.values, type_id).variants;
+    let fields = list_get(compiler.types.variants, variants.start + index).fields;
+    return construct(write compiler, type_id, fields, index, token, arguments)?;
+}
+
+pub fn construct(
+    compiler: write Compiler,
+    type_id: int,
+    fields: Range,
+    variant: int,
+    token: Token,
+    nodes: Range,
+) -> Expr ! FrontendError {
+    var names = List[int]();
+    var arguments = List[int]();
+    var index = 0;
+    while index < nodes.count {
+        let argument = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
+        var field_name = -1;
+        var value_id = -1;
+        match argument.kind {
+            .Argument(name = name, value = value, mode = mode) => {
+                if rank(mode) != 0 {
+                    diagnostic("E_CALL", token, "constructor requires bare fields")?;
+                }
+                field_name = name;
+                if field_name < 0 && fields.count == 1 && nodes.count == 1 {
+                    field_name = list_get(compiler.types.fields, fields.start).name;
+                }
+                if field_name < 0 {
+                    diagnostic("E_CALL", token, "constructor requires named fields")?;
+                }
+                value_id = value;
+            },
+            _ => {
+                diagnostic("E_CALL", token, "invalid constructor argument")?;
+            },
+        }
+        if contains[int](names, field_name) {
+            diagnostic("E_CALL", token, "duplicate constructor field")?;
+        }
+        var field_index = 0;
+        while field_index < fields.count
+            && list_get(compiler.types.fields, fields.start + field_index).name != field_name {
+            field_index = field_index + 1;
+        }
+        if field_index == fields.count {
+            diagnostic("E_CALL", token, "unknown constructor field")?;
+        }
+        let field = list_get(compiler.types.fields, fields.start + field_index);
+        let value = expression(write compiler, value_id)?;
+        if value.type_id != never_id()
+            && !types_match(compiler, value.type_id, field.type_id) {
+            if holds_view(compiler, value.type_id) && !holds_view(compiler, field.type_id) {
+                diagnostic("E_VIEW_STORE", token, "cannot store a view in an owned field")?;
+            }
+            diagnostic(
+                "E_CALL",
+                token,
+                "invalid type for field: "
+                    + spelling(compiler.symbols, field_name),
+            )?;
+        }
+        var stored = 0;
+        var store_mode = Authority.Own;
+        if holds_view(compiler, field.type_id) {
+            check_access(compiler, value, Authority.Read, token)?;
+            stored = value.id;
+            store_mode = Authority.Read;
+        } else {
+            stored = own_value(write compiler, value, token)?;
+        }
+        let item = append(
+            write compiler,
+            own Operation.Argument(value = stored, mode = store_mode, field = field_index),
+            value.type_id,
+            token,
+        );
+        list_push(arguments, own item);
+        list_push(names, own field_name);
+        index = index + 1;
+    }
+    var field_index = 0;
+    while field_index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + field_index);
+        if !contains[int](names, field.name) {
+            if field.default < 0 {
+                diagnostic(
+                    "E_CALL",
+                    token,
+                    "constructor requires every field of " + type_name(compiler, type_id),
+                )?;
+            }
+            let fallback = expression(write compiler, field.default)?;
+            if fallback.type_id != field.type_id {
+                diagnostic(
+                    "E_CALL",
+                    token,
+                    "invalid default for field: " + spelling(compiler.symbols, field.name),
+                )?;
+            }
+            var default_stored = 0;
+            var default_mode = Authority.Own;
+            if holds_view(compiler, field.type_id) {
+                check_access(compiler, fallback, Authority.Read, token)?;
+                default_stored = fallback.id;
+                default_mode = Authority.Read;
+            } else {
+                default_stored = own_value(write compiler, fallback, token)?;
+            }
+            let default_item = append(
+                write compiler,
+                own Operation.Argument(
+                    value = default_stored,
+                    mode = default_mode,
+                    field = field_index,
+                ),
+                field.type_id,
+                token,
+            );
+            list_push(arguments, own default_item);
+            list_push(names, own field.name);
+        }
+        field_index = field_index + 1;
+    }
+    if list_len(names) != fields.count {
+        diagnostic(
+            "E_CALL",
+            token,
+            "constructor requires every field of "
+                + type_name(compiler, type_id),
+        )?;
+    }
+    let range = edges(write compiler, arguments);
+    return checked(
+        write compiler,
+        own Operation.Construct(variant = variant, arguments = range),
+        type_id,
+        token,
+    );
+}

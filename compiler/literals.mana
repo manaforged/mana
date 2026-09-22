@@ -1,0 +1,262 @@
+import authority.{check_noalloc, own_value};
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import ir.{Operation, append, checked, edges};
+import model.{Compiler, Expr, Token, diagnostic};
+import syntax.{Authority, Range, child};
+import text.{text_byte, text_char, text_len, text_number, text_replace};
+import type_display.{type_name};
+import generics.{intern_tuple};
+import types.{
+    display_type, element_type, list_of, list_type, numeric_type, view_inner, view_type,
+};
+import type_model.{argument, char_id};
+import symbols.{intern, spelling};
+
+pub fn string_value(value: str) -> str {
+    var result = "";
+    var index = 1;
+    while index < text_len(value) - 1 {
+        var byte = text_byte(value, index);
+        if byte == 92 {
+            index = index + 1;
+            byte = text_byte(value, index);
+            if byte == 110 {
+                byte = 10;
+            } else if byte == 114 {
+                byte = 13;
+            } else if byte == 116 {
+                byte = 9;
+            } else if byte == 48 {
+                byte = 0;
+            }
+        }
+        result = result + text_char(byte);
+        index = index + 1;
+    }
+    return result;
+}
+
+
+pub fn list_value(
+    compiler: write Compiler,
+    token: Token,
+    elements: Range,
+) -> Expr ! FrontendError {
+    var type_id = compiler.expected;
+    if type_id < 0 || !list_type(compiler, type_id) {
+        if elements.count == 0 {
+            diagnostic("E_TYPE", token, "an empty list needs an expected type")?;
+        }
+        let first_id = child(compiler.tree, elements, 0);
+        let first = expression(write compiler, first_id)?;
+        type_id = list_of(write compiler, first.type_id, token)?;
+    }
+    let element = element_type(compiler, type_id);
+    var checked_arguments = List[int]();
+    var index = 0;
+    while index < elements.count {
+        let item_id = child(compiler.tree, elements, index);
+        let item = expression(write compiler, item_id)?;
+        if item.type_id != element {
+            diagnostic(
+                "E_TYPE",
+                token,
+                "list element expects " + type_name(compiler, element) + ", got "
+                    + type_name(compiler, item.type_id),
+            )?;
+        }
+        let stored = own_value(write compiler, item, token)?;
+        let argument = append(
+            write compiler,
+            own Operation.Argument(value = stored, mode = Authority.Own, field = index),
+            element,
+            token,
+        );
+        list_push(checked_arguments, own argument);
+        index = index + 1;
+    }
+    let range = edges(write compiler, checked_arguments);
+    return checked(
+        write compiler,
+        own Operation.Construct(variant = -1, arguments = range),
+        type_id,
+        token,
+    );
+}
+
+pub fn tuple_value(
+    compiler: write Compiler,
+    token: Token,
+    elements: Range,
+) -> Expr ! FrontendError {
+    if elements.count != 2 {
+        diagnostic("E_TYPE", token, "a tuple has two elements")?;
+    }
+    var members = List[int]();
+    var stored = List[int]();
+    var index = 0;
+    let expected = compiler.expected;
+    while index < elements.count {
+        var wanted = -1;
+        if expected >= 0 {
+            match list_get(compiler.types.values, expected).kind {
+                .Tuple(members = types) => {
+                    wanted = argument(compiler.types, types, index);
+                },
+                _ => {},
+            }
+        }
+        compiler.expected = wanted;
+        let item_id = child(compiler.tree, elements, index);
+        let item = expression(write compiler, item_id)?;
+        compiler.expected = expected;
+        if wanted >= 0 && item.type_id != wanted {
+            diagnostic(
+                "E_TYPE",
+                token,
+                "tuple element expects " + type_name(compiler, wanted) + ", got "
+                    + type_name(compiler, item.type_id),
+            )?;
+        }
+        list_push(members, own item.type_id);
+        let owned = own_value(write compiler, item, token)?;
+        let argument_id = append(
+            write compiler,
+            own Operation.Argument(value = owned, mode = Authority.Own, field = index),
+            item.type_id,
+            token,
+        );
+        list_push(stored, own argument_id);
+        index = index + 1;
+    }
+    let type_id = intern_tuple(write compiler, members, token)?;
+    if expected >= 0 && expected != type_id {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "expected " + type_name(compiler, expected) + ", got " + type_name(compiler, type_id),
+        )?;
+    }
+    let range = edges(write compiler, stored);
+    return checked(
+        write compiler,
+        own Operation.Construct(variant = -1, arguments = range),
+        type_id,
+        token,
+    );
+}
+
+pub fn character_value(
+    compiler: write Compiler,
+    symbol: int,
+    token: Token,
+) -> Expr ! FrontendError {
+    let raw = spelling(compiler.symbols, symbol);
+    var code = 0;
+    if text_len(raw) >= 3 && text_byte(raw, 0) == 39 {
+        if text_byte(raw, 1) == 92 {
+            let escape = text_byte(raw, 2);
+            if escape == 110 {
+                code = 10;
+            } else if escape == 116 {
+                code = 9;
+            } else {
+                code = escape;
+            }
+        } else {
+            code = text_byte(raw, 1);
+        }
+    }
+    if compiler.expected == 7 {
+        if code > 127 {
+            diagnostic("E_LITERAL", token, "character is not ASCII for u8")?;
+        }
+        let text = intern(write compiler.checked.literals, text_number(code));
+        return checked(write compiler, own Operation.Number(value = text), 7, token);
+    }
+    let text = intern(write compiler.checked.literals, text_number(code));
+    return checked(write compiler, own Operation.Number(value = text), char_id(), token);
+}
+
+pub fn format_value(
+    compiler: write Compiler,
+    parts: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let plus = intern(write compiler.symbols, "+");
+    var acc = -1;
+    var index = 0;
+    while index < parts.count {
+        let part_id = child(compiler.tree, parts, index);
+        let part = list_get(compiler.tree.nodes, part_id);
+        var piece = -1;
+        match part.kind {
+            .FText(symbol = symbol) => {
+                let raw = spelling(compiler.symbols, symbol);
+                let value = text_replace(text_replace(raw, "{{", "{"), "}}", "}");
+                let name_id = intern(write compiler.checked.literals, value);
+                piece = append(
+                    write compiler,
+                    own Operation.String(value = name_id),
+                    2,
+                    token,
+                );
+            },
+            .FHole(value = value) => {
+                let item = expression(write compiler, value)?;
+                var hole = item.type_id;
+                if view_type(compiler, hole) {
+                    hole = view_inner(compiler, hole);
+                }
+                if hole == 2 {
+                    piece = item.id;
+                } else if numeric_type(hole) || hole == 1 || hole == 14
+                    || display_type(compiler, hole) {
+                    let display = intern(write compiler.symbols, "text_display");
+                    let arg = append(
+                        write compiler,
+                        own Operation.Argument(
+                            value = item.id,
+                            mode = Authority.Read,
+                            field = 0,
+                        ),
+                        item.type_id,
+                        token,
+                    );
+                    var nodes = List[int]();
+                    list_push(nodes, own arg);
+                    let range = edges(write compiler, nodes);
+                    piece = append(
+                        write compiler,
+                        own Operation.Intrinsic(name = display, arguments = range),
+                        2,
+                        token,
+                    );
+                } else {
+                    diagnostic("E_TYPE", token, "formatted hole needs str")?;
+                }
+            },
+            _ => {
+                diagnostic("E_TYPE", token, "invalid formatted string part")?;
+            },
+        }
+        if acc < 0 {
+            acc = piece;
+        } else {
+            acc = append(
+                write compiler,
+                own Operation.Binary(operator = plus, left = acc, right = piece),
+                2,
+                token,
+            );
+        }
+        index = index + 1;
+    }
+    if acc < 0 {
+        let name_id = intern(write compiler.checked.literals, "");
+        acc = append(write compiler, own Operation.String(value = name_id), 2, token);
+    }
+    check_noalloc(compiler, token)?;
+    return Expr(id = acc, type_id = 2, path = -1, borrowed = false);
+}

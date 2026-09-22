@@ -1,0 +1,380 @@
+import aot.{Aot};
+import aot_arm64.{addr, addroff, li};
+import aot_x64.{reg, x64_box, x64_load, x64_spec, x64_store};
+import ir.{edge};
+import model.{Compiler};
+import syntax.{Range};
+import text.{text_append, text_number};
+import type_model.{pointer_element};
+
+fn puts(out: write str, s: str) {
+    text_append(write out, s);
+}
+
+fn arm64_arg(out: write str, reg: str, e: int) {
+    if e >= 0 {
+        addroff(write out, "x9", e * 48);
+        puts(write out, "ldr x9, [x9, #8]\n");
+    } else if e == -1 {
+        puts(write out, "mov x9, x21\n");
+    } else if e == -2 {
+        puts(write out, "mov x9, x20\n");
+    } else {
+        li(write out, "x9", -e - 3);
+    }
+    puts(write out, "mov " + reg + ", x9\n");
+}
+
+fn arm64_foreign(out: write str, sym: str, result: int, spec: List[int], kind: int, nodrop: bool) {
+    let n = list_len(spec);
+    var over = n - 8;
+    if over < 0 {
+        over = 0;
+    }
+    var pad = over * 8;
+    if pad % 16 != 0 {
+        pad = pad + 8;
+    }
+    if pad > 0 {
+        puts(write out, "sub sp, sp, #" + text_number(pad) + "\n");
+    }
+    var i = 8;
+    while i < n {
+        arm64_arg(write out, "x9", list_get(spec, i));
+        puts(write out, "str x9, [sp, #" + text_number((i - 8) * 8) + "]\n");
+        i = i + 1;
+    }
+    if result >= 0 && !nodrop {
+        puts(write out, "mov x0, x21\n");
+        addr(write out, "x1", result);
+        li(write out, "x2", 1);
+        puts(write out, "bl _mana_frame_drop\n");
+    }
+    i = 0;
+    while i < n && i < 8 {
+        arm64_arg(write out, "x" + text_number(i), list_get(spec, i));
+        i = i + 1;
+    }
+    puts(write out, "bl _" + sym + "\n");
+    if pad > 0 {
+        puts(write out, "add sp, sp, #" + text_number(pad) + "\n");
+    }
+    if result >= 0 {
+        addr(write out, "x9", result);
+        puts(write out, "mov w10, #" + text_number(kind) + "\n");
+        puts(write out, "str w10, [x9]\nstr x0, [x9, #8]\n");
+    }
+}
+
+fn x64_arg(out: write str, i: int, e: int) {
+    let r = reg(i);
+    if e >= 0 {
+        puts(write out, "mov " + r + ", [r15+" + text_number(e * 48 + 8)
+            + "]\n");
+        return;
+    }
+    if e == -1 {
+        puts(write out, "mov " + r + ", r14\n");
+        return;
+    }
+    if e == -2 {
+        puts(write out, "mov " + r + ", r15\n");
+        return;
+    }
+    puts(write out, "mov " + r + ", " + text_number(-e - 3) + "\n");
+}
+
+fn x64_stack(out: write str, i: int, e: int) {
+    if e >= 0 {
+        puts(write out, "mov rax, [r15+" + text_number(e * 48 + 8) + "]\n");
+    } else if e == -1 {
+        puts(write out, "mov rax, r14\n");
+    } else if e == -2 {
+        puts(write out, "mov rax, r15\n");
+    } else {
+        puts(write out, "mov rax, " + text_number(-e - 3) + "\n");
+    }
+    puts(write out, "mov [rsp+" + text_number((i - 6) * 8) + "], rax\n");
+}
+
+fn x64_foreign(out: write str, sym: str, result: int, spec: List[int], kind: int, nodrop: bool) {
+    let n = list_len(spec);
+    var over = n - 6;
+    if over < 0 {
+        over = 0;
+    }
+    var pad = over * 8;
+    if pad % 16 != 0 {
+        pad = pad + 8;
+    }
+    if pad > 0 {
+        puts(write out, "sub rsp, " + text_number(pad) + "\n");
+    }
+    var i = 6;
+    while i < n {
+        x64_stack(write out, i, list_get(spec, i));
+        i = i + 1;
+    }
+    if result >= 0 && !nodrop {
+        puts(write out, "mov rdi, r14\nlea rsi, [r15+"
+            + text_number(result * 48) + "]\nmov rdx, 1\n"
+            + "call mana_frame_drop\n");
+    }
+    i = 0;
+    while i < n && i < 6 {
+        x64_arg(write out, i, list_get(spec, i));
+        i = i + 1;
+    }
+    puts(write out, "call " + sym + "\n");
+    if pad > 0 {
+        puts(write out, "add rsp, " + text_number(pad) + "\n");
+    }
+    if result >= 0 {
+        puts(write out, "lea r9, [r15+" + text_number(result * 48) + "]\n"
+            + "mov dword ptr [r9], " + text_number(kind) + "\n"
+            + "mov [r9+8], rax\n");
+    }
+}
+
+pub fn call_foreign(
+    a: write Aot,
+    sym: str,
+    result: int,
+    spec: List[int],
+    kind: int,
+) {
+    if a.arch == 0 {
+        arm64_foreign(write a.out, sym, result, spec, kind, a.nodrop);
+    } else {
+        x64_foreign(write a.out, sym, result, spec, kind, a.nodrop);
+    }
+}
+
+fn elem_size(compiler: Compiler, element: int) -> int {
+    if element == 1 || element == 4 || element == 7 {
+        return 1;
+    }
+    if element == 5 || element == 8 {
+        return 2;
+    }
+    if element == 6 || element == 9 || element == 14 {
+        return 4;
+    }
+    if element == 3 || element == 10 || element == 15
+        || pointer_element(compiler.types, element) >= 0 {
+        return 8;
+    }
+    return 48;
+}
+
+fn elem_signed(element: int) -> bool {
+    return element == 3 || element == 4 || element == 5 || element == 6;
+}
+
+fn elem_kind(compiler: Compiler, element: int) -> int {
+    if element == 1 {
+        return 1;
+    }
+    if elem_signed(element) || element == 14 {
+        return 2;
+    }
+    return 10;
+}
+
+fn arm64_load(out: write str, size: int, signed: bool) {
+    var op = "ldr x10";
+    if size == 1 && signed {
+        op = "ldrsb x10";
+    } else if size == 1 {
+        op = "ldrb w10";
+    } else if size == 2 && signed {
+        op = "ldrsh x10";
+    } else if size == 2 {
+        op = "ldrh w10";
+    } else if size == 4 && signed {
+        op = "ldrsw x10";
+    } else if size == 4 {
+        op = "ldr w10";
+    }
+    puts(write out, op + ", [x9]\n");
+}
+
+fn arm64_store(out: write str, size: int) {
+    if size == 1 {
+        puts(write out, "strb w10, [x9]\n");
+    } else if size == 2 {
+        puts(write out, "strh w10, [x9]\n");
+    } else if size == 4 {
+        puts(write out, "str w10, [x9]\n");
+    } else {
+        puts(write out, "str x10, [x9]\n");
+    }
+}
+
+fn arm64_spec(out: write str, reg: str, e: int) {
+    addroff(write out, "x9", e * 48);
+    puts(write out, "ldr x9, [x9, #8]\nmov " + reg + ", x9\n");
+}
+
+fn arm64_box(out: write str, dst: int, kind: int) {
+    addr(write out, "x9", dst);
+    li(write out, "w11", kind);
+    puts(write out, "str w11, [x9]\nstr x10, [x9, #8]\n");
+}
+
+fn arm64_pointer(
+    out: write str,
+    name: str,
+    spec: List[int],
+    dst: int,
+    size: int,
+    signed: bool,
+    kind: int,
+    nodrop: bool,
+) {
+    if !nodrop {
+        puts(write out, "mov x0, x21\n");
+        addr(write out, "x1", dst);
+        li(write out, "x2", 1);
+        puts(write out, "bl _mana_frame_drop\n");
+    }
+    if name == "sys_errno" {
+        puts(write out, "bl ___error\nldrsw x10, [x0]\n");
+        arm64_box(write out, dst, 2);
+        return;
+    }
+    if name == "str_from_bytes" {
+        arm64_spec(write out, "x1", list_get(spec, 0));
+        arm64_spec(write out, "x2", list_get(spec, 1));
+        addr(write out, "x0", dst);
+        puts(write out, "bl _mana_str_lit\n");
+        return;
+    }
+    if name == "str_bytes" {
+        addroff(write out, "x9", list_get(spec, 0) * 48);
+        puts(write out, "ldr x10, [x9, #16]\n");
+        arm64_box(write out, dst, 10);
+        return;
+    }
+    arm64_spec(write out, "x9", list_get(spec, 0));
+    if name == "ptr_cast" {
+        puts(write out, "mov x10, x9\n");
+        arm64_box(write out, dst, 10);
+        return;
+    }
+    if name == "ptr_add" {
+        arm64_spec(write out, "x10", list_get(spec, 1));
+        arm64_spec(write out, "x9", list_get(spec, 0));
+        if size == 1 || size == 2 || size == 4 || size == 8 {
+            var shift = 0;
+            if size == 2 {
+                shift = 1;
+            } else if size == 4 {
+                shift = 2;
+            } else if size == 8 {
+                shift = 3;
+            }
+            puts(write out, "add x9, x9, x10, lsl #" + text_number(shift) + "\n");
+        } else {
+            li(write out, "x11", size);
+            puts(write out, "mul x10, x10, x11\nadd x9, x9, x10\n");
+        }
+        puts(write out, "mov x10, x9\n");
+        arm64_box(write out, dst, 10);
+        return;
+    }
+    if name == "ptr_write" {
+        puts(write out, "mov x11, x9\n");
+        arm64_spec(write out, "x10", list_get(spec, 1));
+        puts(write out, "mov x9, x11\n");
+        arm64_store(write out, size);
+        addr(write out, "x9", dst);
+        puts(write out, "str wzr, [x9]\n");
+        return;
+    }
+    arm64_load(write out, size, signed);
+    arm64_box(write out, dst, kind);
+}
+
+fn x64_pointer(
+    out: write str,
+    name: str,
+    spec: List[int],
+    dst: int,
+    size: int,
+    signed: bool,
+    kind: int,
+    nodrop: bool,
+) {
+    if !nodrop {
+        puts(write out, "mov rdi, r14\nlea rsi, [r15+" + text_number(dst * 48)
+            + "]\nmov rdx, 1\ncall mana_frame_drop\n");
+    }
+    if name == "sys_errno" {
+        puts(write out, "call __errno_location\nmovsxd r10, dword ptr [rax]\n");
+        x64_box(write out, dst, 2);
+        return;
+    }
+    if name == "str_from_bytes" {
+        x64_spec(write out, "rsi", list_get(spec, 0));
+        x64_spec(write out, "rdx", list_get(spec, 1));
+        puts(write out, "lea rdi, [r15+" + text_number(dst * 48)
+            + "]\ncall mana_str_lit\n");
+        return;
+    }
+    if name == "str_bytes" {
+        puts(write out, "mov r10, [r15+" + text_number(list_get(spec, 0) * 48 + 16)
+            + "]\n");
+        x64_box(write out, dst, 10);
+        return;
+    }
+    x64_spec(write out, "r9", list_get(spec, 0));
+    if name == "ptr_cast" {
+        puts(write out, "mov r10, r9\n");
+        x64_box(write out, dst, 10);
+        return;
+    }
+    if name == "ptr_add" {
+        x64_spec(write out, "r10", list_get(spec, 1));
+        puts(write out, "imul r10, r10, " + text_number(size) + "\nadd r9, r10\n"
+            + "mov r10, r9\n");
+        x64_box(write out, dst, 10);
+        return;
+    }
+    if name == "ptr_write" {
+        puts(write out, "mov r11, r9\n");
+        x64_spec(write out, "r10", list_get(spec, 1));
+        puts(write out, "mov r9, r11\n");
+        x64_store(write out, size);
+        puts(write out, "lea r9, [r15+" + text_number(dst * 48)
+            + "]\nmov dword ptr [r9], 0\n");
+        return;
+    }
+    x64_load(write out, size, signed);
+    x64_box(write out, dst, kind);
+}
+
+pub fn emit_pointer(
+    compiler: Compiler,
+    a: write Aot,
+    name: str,
+    args: Range,
+    spec: List[int],
+    dst: int,
+) {
+    var size = 8;
+    var signed = false;
+    var kind = 10;
+    if name == "ptr_read" || name == "ptr_write" || name == "ptr_add" {
+        let arg = list_get(compiler.checked.nodes, edge(compiler, args, 0));
+        let element = pointer_element(compiler.types, arg.type_id);
+        size = elem_size(compiler, element);
+        signed = elem_signed(element);
+        kind = elem_kind(compiler, element);
+    }
+    if a.arch == 0 {
+        arm64_pointer(write a.out, name, spec, dst, size, signed, kind, a.nodrop);
+    } else {
+        x64_pointer(write a.out, name, spec, dst, size, signed, kind, a.nodrop);
+    }
+}

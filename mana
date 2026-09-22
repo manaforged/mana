@@ -31,7 +31,7 @@ if [ "${1:-}" = "check-style" ]; then
         }
         END { exit failed }
     ' "$mana_root/mana" "$mana_root/mana.mana" "$mana_root"/compiler/*.mana \
-        "$mana_root"/std/*.mana "$mana_root"/std/*.hpp "$mana_root"/examples/*.mana \
+        "$mana_root"/std/*.mana "$mana_root"/examples/*.mana \
         "$mana_root"/tests/*.sh "$mana_root"/tests/*/*.mana
 fi
 if [ "${1:-}" = "snapshot" ]; then
@@ -40,8 +40,13 @@ if [ "${1:-}" = "snapshot" ]; then
         exit 2
     fi
     "$mana_root/.mana/build/mana" emit "$mana_root/mana.mana" \
-        -o "$mana_root/.mana/build/snapshot"
-    cp "$mana_root/.mana/build/snapshot.cpp" "$mana_root/bootstrap/mana.cpp"
+        --target macos -o "$mana_root/.mana/build/snapshot-macos"
+    cp "$mana_root/.mana/build/snapshot-macos.s" \
+        "$mana_root/bootstrap/mana-darwin-arm64.s"
+    "$mana_root/.mana/build/mana" emit "$mana_root/mana.mana" \
+        --target linux -o "$mana_root/.mana/build/snapshot-linux"
+    cp "$mana_root/.mana/build/snapshot-linux.s" \
+        "$mana_root/bootstrap/mana-linux-x86_64.s"
     exit 0
 fi
 if [ "${1:-}" = "bootstrap" ]; then
@@ -49,12 +54,21 @@ if [ "${1:-}" = "bootstrap" ]; then
         echo "usage: mana bootstrap" >&2
         exit 2
     fi
-    mkdir -p "$mana_root/.mana/build"
-    set -- clang++ -std=c++20 -O0 -Wall -Wextra -Werror
-    if [ "$(uname -s)" = "Darwin" ]; then
-        set -- "$@" -Wl,-reproducible
+    mana_os=$(uname -s | tr '[:upper:]' '[:lower:]')
+    mana_arch=$(uname -m)
+    mana_snap="$mana_root/bootstrap/mana-$mana_os-$mana_arch.s"
+    if [ ! -f "$mana_snap" ]; then
+        echo "no bootstrap snapshot for $mana_os-$mana_arch" >&2
+        exit 1
     fi
-    "$@" -I "$mana_root/std" "$mana_root/bootstrap/mana.cpp" \
+    mkdir -p "$mana_root/.mana/build"
+    cc -std=c11 -O0 -c "$mana_root/std/runtime.c" \
+        -o "$mana_root/.mana/build/runtime.o"
+    mana_start=
+    if [ "$mana_os" = "linux" ] && grep -q '^_start:' "$mana_snap"; then
+        mana_start=-nostartfiles
+    fi
+    cc $mana_start "$mana_snap" "$mana_root/.mana/build/runtime.o" \
         -o "$mana_root/.mana/build/mana-bootstrap"
     mv "$mana_root/.mana/build/mana-bootstrap" "$mana_root/.mana/build/mana"
     echo "$mana_root/.mana/build/mana"

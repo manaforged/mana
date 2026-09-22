@@ -1,0 +1,193 @@
+import diagnostics.{FrontendError};
+import model.{Compiler, Expr, Token, diagnostic};
+import syntax.{Authority};
+import text.{text_number};
+import type_intern.{intern_type};
+import type_model.{TypeKind, never_id, pointer_element};
+import types.{
+    display_type, element_type, holds_view, integer_type, list_type, numeric_type,
+    types_match, view_inner, view_type,
+};
+
+pub fn intrinsic_name(symbol: str) -> bool {
+    return symbol == "copy" || symbol == "print" || symbol == "eprint"
+        || symbol == "panic" || symbol == "list_len"
+        || symbol == "list_get" || symbol == "list_push" || symbol == "list_set"
+        || symbol == "list_pop" || symbol == "list_remove" || symbol == "list_map"
+        || pointer_intrinsic(symbol);
+}
+
+pub fn pointer_intrinsic(symbol: str) -> bool {
+    return symbol == "ptr_read" || symbol == "ptr_write" || symbol == "ptr_add"
+        || symbol == "ptr_cast" || symbol == "str_bytes"
+        || symbol == "str_from_bytes" || symbol == "sys_errno";
+}
+
+pub fn intrinsic_mode(symbol: str, index: int) -> Authority {
+    if (symbol == "list_push" && index == 1) || (symbol == "list_set" && index == 2) {
+        return Authority.Own;
+    }
+    if index == 0 && (symbol == "list_push" || symbol == "list_set" || symbol == "list_pop"
+        || symbol == "list_remove") {
+        return Authority.Write;
+    }
+    return Authority.Read;
+}
+
+pub fn intrinsic_result(
+    compiler: write Compiler,
+    symbol: str,
+    arguments: List[Expr],
+    token: Token,
+) -> int ! FrontendError {
+    if symbol == "panic" {
+        if list_len(arguments) != 1 || list_get(arguments, 0).type_id != 2 {
+            diagnostic("E_CALL", token, "panic expects one str")?;
+        }
+        return never_id();
+    }
+    if symbol == "copy" || symbol == "print" || symbol == "eprint" {
+        if list_len(arguments) != 1 || list_get(arguments, 0).type_id == 0 {
+            diagnostic("E_CALL", token, symbol + " expects one value")?;
+        }
+        var type_id = list_get(arguments, 0).type_id;
+        if view_type(compiler, type_id) {
+            type_id = view_inner(compiler, type_id);
+        }
+        if symbol == "copy" {
+            return type_id;
+        }
+        if !numeric_type(type_id) && type_id != 1 && type_id != 2 && type_id != 14
+            && type_id != never_id() && !display_type(compiler, type_id) {
+            diagnostic("E_CALL", token, "print requires a Display value")?;
+        }
+        return 0;
+    }
+    if pointer_intrinsic(symbol) {
+        return pointer_result(write compiler, symbol, arguments, token)?;
+    }
+    let type_id = list_get(arguments, 0).type_id;
+    var count = 1;
+    if symbol == "list_get" || symbol == "list_push" || symbol == "list_remove" {
+        count = 2;
+    } else if symbol == "list_set" {
+        count = 3;
+    }
+    if list_len(arguments) != count {
+        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+    }
+    if !list_type(compiler, type_id) && type_id != never_id() {
+        diagnostic("E_CALL", token, "expected List argument")?;
+    }
+    if type_id == never_id() {
+        return never_id();
+    }
+    let element = element_type(compiler, type_id);
+    if (symbol == "list_get" || symbol == "list_set" || symbol == "list_remove")
+        && list_get(arguments, 1).type_id != 3 {
+        diagnostic("E_CALL", token, "list index must be int")?;
+    }
+    if (symbol == "list_push" || symbol == "list_set")
+        && !types_match(compiler, list_get(arguments, count - 1).type_id, element) {
+        diagnostic("E_CALL", token, "list value has the wrong element type")?;
+    }
+    if symbol == "list_push" && holds_view(compiler, list_get(arguments, 1).type_id)
+        && !holds_view(compiler, element) {
+        diagnostic("E_VIEW_STORE", token, "cannot store a view in an owned field")?;
+    }
+    if symbol == "list_len" {
+        return 3;
+    }
+    if symbol == "list_get" || symbol == "list_remove" {
+        return element;
+    }
+    return 0;
+}
+
+fn ptr_scalar(compiler: Compiler, type_id: int) -> bool {
+    return type_id == 1 || type_id == 14 || integer_type(type_id)
+        || pointer_element(compiler.types, type_id) >= 0;
+}
+
+fn pointer_result(
+    compiler: write Compiler,
+    symbol: str,
+    arguments: List[Expr],
+    token: Token,
+) -> int ! FrontendError {
+    if compiler.flow.unsafe <= 0 {
+        diagnostic("E_UNSAFE", token, symbol + " requires unsafe")?;
+    }
+    if symbol == "str_bytes" {
+        if list_len(arguments) != 1 || list_get(arguments, 0).type_id != 2 {
+            diagnostic("E_CALL", token, "str_bytes expects one str")?;
+        }
+        return intern_type(
+            write compiler.types,
+            own TypeKind.Pointer(element = 7),
+            token,
+        )?;
+    }
+    if symbol == "str_from_bytes" {
+        if list_len(arguments) != 2 {
+            diagnostic("E_CALL", token, "str_from_bytes expects pointer and length")?;
+        }
+        if pointer_element(compiler.types, list_get(arguments, 0).type_id) != 7 {
+            diagnostic("E_CALL", token, "str_from_bytes expects a Ptr[u8]")?;
+        }
+        if !integer_type(list_get(arguments, 1).type_id) {
+            diagnostic("E_CALL", token, "str_from_bytes length must be an integer")?;
+        }
+        return 2;
+    }
+    if symbol == "sys_errno" {
+        if list_len(arguments) != 0 {
+            diagnostic("E_CALL", token, "sys_errno expects no arguments")?;
+        }
+        return 3;
+    }
+    if symbol == "ptr_cast" {
+        if list_len(arguments) != 1 {
+            diagnostic("E_CALL", token, "ptr_cast expects one argument")?;
+        }
+        let source = list_get(arguments, 0).type_id;
+        if !integer_type(source) && pointer_element(compiler.types, source) < 0 {
+            diagnostic("E_CALL", token, "ptr_cast expects an integer or pointer")?;
+        }
+        if compiler.expected < 0
+            || pointer_element(compiler.types, compiler.expected) < 0 {
+            diagnostic("E_CALL", token, "ptr_cast needs an expected Ptr[T] type")?;
+        }
+        return compiler.expected;
+    }
+    var count = 2;
+    if symbol == "ptr_read" {
+        count = 1;
+    }
+    if list_len(arguments) != count {
+        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+    }
+    let element = pointer_element(compiler.types, list_get(arguments, 0).type_id);
+    if element < 0 {
+        diagnostic("E_CALL", token, symbol + " expects a Ptr[T] argument")?;
+    }
+    if symbol == "ptr_add" {
+        if !integer_type(list_get(arguments, 1).type_id) {
+            diagnostic("E_CALL", token, "ptr_add offset must be an integer")?;
+        }
+        return list_get(arguments, 0).type_id;
+    }
+    if !ptr_scalar(compiler, element) {
+        diagnostic("E_CALL", token, symbol + " element must be a scalar type")?;
+    }
+    if symbol == "ptr_write" {
+        let value = list_get(arguments, 1).type_id;
+        if !types_match(compiler, value, element) {
+            diagnostic("E_CALL", token, "ptr_write value must match the element type")?;
+        }
+        return 0;
+    }
+    return element;
+}
+
+

@@ -1,0 +1,294 @@
+import core.{Val};
+import rt_copy.{vcp_into};
+import rt_val.{
+    c_free,
+    c_malloc,
+    copy48,
+    die,
+    KIND_MASK,
+    PACK,
+    rt_fop,
+    rt_global,
+    rt_oom,
+    rt_ptreq,
+    vderef,
+    K_FLOAT,
+    K_REF,
+    K_STR,
+    K_UINT,
+};
+
+pub fn mana_vfree(v: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(v);
+        let kq = ptr_read(q);
+        let k = kq & KIND_MASK;
+        if k == K_REF {
+            return;
+        }
+        let su = ptr_read(ptr_add(q, 2));
+        if su != 0 {
+            let rc: Ptr[int] = ptr_cast(su);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) - 1);
+            if ptr_read(rcp) == 0 {
+                let g: Ptr[int] = ptr_cast(rt_global(0));
+                let livep = ptr_add(g, 2);
+                ptr_write(livep, ptr_read(livep) - (8 + ptr_read(ptr_add(q, 4)) % PACK + 1));
+                c_free(ptr_cast(rcp));
+            }
+            ptr_write(ptr_add(q, 2), 0);
+        }
+        let iu = ptr_read(ptr_add(q, 3));
+        if iu != 0 && (k == 4 || k == 5 || k == 6 || k == 7) {
+            let rc: Ptr[int] = ptr_cast(iu);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) - 1);
+            if ptr_read(rcp) == 0 {
+                let items: Ptr[Val] = ptr_cast(iu);
+                let ncp = ptr_read(ptr_add(q, 4));
+                var i = 0;
+                let n = ncp % PACK;
+                while i < n {
+                    mana_vfree(ptr_add(items, i));
+                    i = i + 1;
+                }
+                var c = ncp / PACK;
+                if c == 0 {
+                    c = 1;
+                }
+                let g: Ptr[int] = ptr_cast(rt_global(0));
+                let livep = ptr_add(g, 2);
+                ptr_write(livep, ptr_read(livep) - (8 + c * 48));
+                c_free(ptr_cast(rcp));
+            }
+            ptr_write(ptr_add(q, 3), 0);
+        }
+        ptr_write(ptr_add(q, 4), 0);
+    }
+}
+
+fn vstash(out: Ptr[Val]) -> Ptr[Val] {
+    unsafe {
+        let h = c_malloc(48);
+        if h == 0 {
+            rt_oom();
+        }
+        let old: Ptr[Val] = ptr_cast(h);
+        copy48(old, out);
+        return old;
+    }
+}
+
+pub fn set_out(out: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        let old = vstash(out);
+        vcp_into(out, src);
+        mana_vfree(old);
+        c_free(ptr_cast(old));
+    }
+}
+
+pub fn move_out(out: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        let old = vstash(out);
+        copy48(out, src);
+        mana_vfree(old);
+        c_free(ptr_cast(old));
+    }
+}
+
+pub fn outnum(out: Ptr[Val], k: int, t: int, x: int) {
+    unsafe {
+        let old = vstash(out);
+        let q: Ptr[int] = ptr_cast(out);
+        var i = 1;
+        while i < 6 {
+            ptr_write(ptr_add(q, i), 0);
+            i = i + 1;
+        }
+        var tt = t % PACK;
+        if tt >= 2147483648 {
+            tt = tt - PACK;
+        }
+        if tt < -2147483648 {
+            tt = tt + PACK;
+        }
+        ptr_write(q, k + tt * PACK);
+        ptr_write(ptr_add(q, 1), x);
+        mana_vfree(old);
+        c_free(ptr_cast(old));
+    }
+}
+
+pub fn outstrp(out: Ptr[Val], s: Ptr[u8], n: int) {
+    unsafe {
+        let old = vstash(out);
+        let q: Ptr[int] = ptr_cast(out);
+        ptr_write(ptr_add(q, 1), 0);
+        let p: Ptr[Ptr[u8]] = ptr_cast(out);
+        ptr_write(ptr_add(p, 2), s);
+        ptr_write(ptr_add(q, 3), 0);
+        ptr_write(ptr_add(q, 5), 0);
+        ptr_write(q, K_STR);
+        ptr_write(ptr_add(q, 4), n);
+        mana_vfree(old);
+        c_free(ptr_cast(old));
+    }
+}
+
+pub fn outbox(out: Ptr[Val], k: int, t: int, n: int, c: int) {
+    unsafe {
+        let old = vstash(out);
+        let q: Ptr[int] = ptr_cast(out);
+        ptr_write(ptr_add(q, 1), 0);
+        ptr_write(ptr_add(q, 2), 0);
+        ptr_write(ptr_add(q, 3), 0);
+        ptr_write(ptr_add(q, 5), 0);
+        var tt = t % PACK;
+        if tt >= 2147483648 {
+            tt = tt - PACK;
+        }
+        if tt < -2147483648 {
+            tt = tt + PACK;
+        }
+        ptr_write(q, k + tt * PACK);
+        ptr_write(ptr_add(q, 4), n + c * PACK);
+        mana_vfree(old);
+        c_free(ptr_cast(old));
+    }
+}
+
+pub fn as_i(v: Ptr[Val]) -> int {
+    unsafe {
+        let p = vderef(v);
+        let q: Ptr[int] = ptr_cast(p);
+        let k = ptr_read(q) & KIND_MASK;
+        if k == 1 || k == 2 || k == K_UINT {
+            return ptr_read(ptr_add(q, 1));
+        }
+        if k == K_FLOAT {
+            return rt_fop(13, ptr_read(ptr_add(q, 1)), 0);
+        }
+        die("expected int");
+        return 0;
+    }
+}
+
+pub fn is_float(v: Ptr[Val]) -> bool {
+    unsafe {
+        let p = vderef(v);
+        let q: Ptr[int] = ptr_cast(p);
+        let k = ptr_read(q) & KIND_MASK;
+        return k == K_FLOAT;
+    }
+}
+
+pub fn as_f(v: Ptr[Val]) -> int {
+    unsafe {
+        let p = vderef(v);
+        let q: Ptr[int] = ptr_cast(p);
+        let k = ptr_read(q) & KIND_MASK;
+        let x = ptr_read(ptr_add(q, 1));
+        if k == K_FLOAT {
+            return x;
+        }
+        if k == 1 || k == 2 {
+            return rt_fop(11, x, 0);
+        }
+        if k == K_UINT {
+            return rt_fop(12, x, 0);
+        }
+        die("expected number");
+        return 0;
+    }
+}
+
+pub fn as_s(v: Ptr[Val]) -> Ptr[u8] {
+    unsafe {
+        let p = vderef(v);
+        let q: Ptr[int] = ptr_cast(p);
+        let k = ptr_read(q) & KIND_MASK;
+        let su = ptr_read(ptr_add(q, 2));
+        if k != K_STR || su == 0 {
+            die("expected str");
+        }
+        let s: Ptr[u8] = ptr_cast(su);
+        return s;
+    }
+}
+
+pub fn mana_vcopy(out: Ptr[Val], v: Ptr[Val]) {
+    unsafe {
+        set_out(out, v);
+    }
+}
+
+pub fn mana_vassign(dst: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        if rt_ptreq(dst, src) != 0 {
+            return;
+        }
+        let p = vderef(dst);
+        let s = vderef(src);
+        let sq: Ptr[int] = ptr_cast(s);
+        let sk = ptr_read(sq) & KIND_MASK;
+        let su = ptr_read(ptr_add(sq, 2));
+        if su != 0 {
+            let rc: Ptr[int] = ptr_cast(su);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) + 1);
+        }
+        let iu = ptr_read(ptr_add(sq, 3));
+        if iu != 0 && (sk == 4 || sk == 5 || sk == 6 || sk == 7) {
+            let rc: Ptr[int] = ptr_cast(iu);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) + 1);
+        }
+        let pq: Ptr[int] = ptr_cast(p);
+        let pk = ptr_read(pq) & KIND_MASK;
+        let lu = ptr_read(ptr_add(pq, 5));
+        if pk == K_REF && lu != 0 {
+            let t: Ptr[Val] = ptr_cast(lu);
+            mana_vfree(t);
+            copy48(t, s);
+        } else {
+            mana_vfree(p);
+            copy48(p, s);
+        }
+    }
+}
+
+pub fn mana_vmove(dst: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        let d: Ptr[int] = ptr_cast(dst);
+        let s: Ptr[int] = ptr_cast(src);
+        var i = 0;
+        while i < 6 {
+            ptr_write(ptr_add(d, i), ptr_read(ptr_add(s, i)));
+            i = i + 1;
+        }
+        i = 0;
+        while i < 6 {
+            ptr_write(ptr_add(s, i), 0);
+            i = i + 1;
+        }
+    }
+}
+
+pub fn mana_frame_drop(out: Ptr[Val], base: Ptr[Val], n: int) {
+    unsafe {
+        var i = 0;
+        while i < n {
+            let p = ptr_add(base, i);
+            mana_vfree(p);
+            let q: Ptr[int] = ptr_cast(p);
+            var j = 0;
+            while j < 6 {
+                ptr_write(ptr_add(q, j), 0);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+}

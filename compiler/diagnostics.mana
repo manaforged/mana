@@ -1,0 +1,192 @@
+import io.{IOError, io_message};
+import process.{process_error};
+import source.{Source, Span};
+import text.{text_len, text_number, text_quote, text_slice, text_starts};
+
+@derive(Display)
+pub enum FrontendError {
+    Reported(diagnostic: Diagnostic);
+}
+
+@derive(Display)
+pub struct Diagnostic {
+    code: str;
+    span: Span;
+    message: str;
+    related_span: Span;
+    related_message: str;
+}
+
+pub fn record(diagnostics: write List[Diagnostic], error: own FrontendError) {
+    match own error {
+        .Reported(diagnostic = diagnostic) => {
+            list_push(diagnostics, own diagnostic);
+        },
+    }
+}
+
+pub fn read_io[T](result: own Result[T, IOError], span: Span) -> T ! FrontendError {
+    match own result {
+        .Ok(value = value) => {
+            return value;
+        },
+        .Err(error = error) => {
+            let diagnostic = Diagnostic(
+                code = "E_IO",
+                span = span,
+                message = io_message(error),
+                related_span = Span(source = -1, start = 0, end = 0),
+                related_message = "",
+            );
+            return .Err(FrontendError.Reported(diagnostic = diagnostic));
+        },
+    }
+}
+
+pub fn line_at(sources: List[Source], span: Span) -> int {
+    if span.source < 0 {
+        return 0;
+    }
+    var low = 0;
+    var high = list_len(list_get(sources, span.source).lines);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if list_get(list_get(sources, span.source).lines, middle) <= span.start {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return low + 1;
+}
+
+pub fn column_at(sources: List[Source], span: Span) -> int {
+    let line = line_at(sources, span);
+    if line == 0 {
+        return 0;
+    }
+    return span.start - list_get(list_get(sources, span.source).lines, line - 1) + 1;
+}
+
+pub fn path_of(sources: List[Source], sysroot: str, source: int) -> str {
+    var path = copy(list_get(sources, source).path);
+    let prefix = sysroot + "/";
+    if text_starts(path, prefix) {
+        path = text_slice(path, text_len(prefix), text_len(path));
+    }
+    return path;
+}
+
+pub fn location(sources: List[Source], sysroot: str, span: Span) -> str {
+    return path_of(sources, sysroot, span.source) + ":"
+        + text_number(line_at(sources, span)) + ":"
+        + text_number(column_at(sources, span));
+}
+
+fn related_json(item: Diagnostic) -> str {
+    if item.related_span.source < 0 {
+        return "[]";
+    }
+    return "[{\"message\":" + text_quote(item.related_message)
+        + ",\"span\":{\"start\":" + text_number(item.related_span.start)
+        + ",\"end\":" + text_number(item.related_span.end) + "}}]";
+}
+
+fn fix_json(code: str) -> str {
+    if code == "W_VAR" {
+        return "{\"op\":\"drop_var\"}";
+    }
+    if code == "E_AUTHORITY" {
+        return "{\"op\":\"spell\"}";
+    }
+    return "null";
+}
+
+fn no_fix_reason(code: str) -> str {
+    if text_starts(code, "E_PARSE") {
+        return "parse";
+    }
+    if text_starts(code, "E_TYPE") || text_starts(code, "E_CALL") {
+        return "types";
+    }
+    if text_starts(code, "E_LOAN") || text_starts(code, "E_REGION")
+        || text_starts(code, "E_MOVE") || text_starts(code, "E_VIEW")
+        || text_starts(code, "E_NOALLOC") {
+        return "authority";
+    }
+    return "no automatic edit";
+}
+
+pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) {
+    var output = "{\"schema\":1,\"diagnostics\":[";
+    var index = 0;
+    while index < list_len(diagnostics) {
+        let item = copy(list_get(diagnostics, index));
+        var path = "";
+        if item.span.source >= 0 {
+            path = copy(list_get(sources, item.span.source).path);
+        }
+        let line = line_at(sources, item.span);
+        let column = column_at(sources, item.span);
+        if json {
+            if index > 0 {
+                output = output + ",";
+            }
+            var severity = "error";
+            if text_starts(item.code, "W_") {
+                severity = "warning";
+            }
+            var fix = fix_json(item.code);
+            output = output + "{\"code\":" + text_quote(item.code)
+                + ",\"severity\":" + text_quote(severity)
+                + ",\"message\":" + text_quote(item.message)
+                + ",\"file\":" + text_quote(path)
+                + ",\"span\":{\"start\":" + text_number(item.span.start)
+                + ",\"end\":" + text_number(item.span.end) + "}"
+                + ",\"related\":" + related_json(item)
+                + ",\"fix\":" + fix;
+            if fix == "null" {
+                output = output + ",\"no_fix\":" + text_quote(no_fix_reason(item.code));
+            }
+            output = output + "}";
+        } else {
+            process_error(
+                path + ":" + text_number(line) + ":" + text_number(column)
+                    + ": " + item.code + ": " + item.message,
+            );
+            if item.span.source >= 0 && line > 0 {
+                let source = copy(list_get(sources, item.span.source));
+                let line_start = list_get(source.lines, line - 1);
+                var line_end = text_len(source.text);
+                if line < list_len(source.lines) {
+                    line_end = list_get(source.lines, line) - 1;
+                }
+                process_error(text_slice(source.text, line_start, line_end));
+                var caret = "";
+                var pad = 1;
+                while pad < column {
+                    caret = caret + " ";
+                    pad = pad + 1;
+                }
+                var width = item.span.end - item.span.start;
+                let room = line_end - line_start - column + 1;
+                if width > room {
+                    width = room;
+                }
+                if width < 1 {
+                    width = 1;
+                }
+                var mark = 0;
+                while mark < width {
+                    caret = caret + "^";
+                    mark = mark + 1;
+                }
+                process_error(caret);
+            }
+        }
+        index = index + 1;
+    }
+    if json {
+        print(output + "]}");
+    }
+}

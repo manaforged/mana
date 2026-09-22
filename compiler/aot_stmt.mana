@@ -1,0 +1,400 @@
+import aot.{
+    Aot,
+    call_lit,
+    callx,
+    cmp_branch,
+    drop_temps,
+    fresh,
+    jump,
+    label,
+    load_dbl,
+    slot_of,
+    store_imm,
+    store_lit,
+    store_zero,
+};
+import aot_flow.{
+    emit_failure,
+    emit_guard,
+    emit_match,
+    emit_return,
+    emit_todo,
+    run_defers,
+};
+import aot_intern.{binary_symbol, emit_where, intern_double, intern_string};
+import aot_int.{copy16, die, drop_slot, int_bin, inv_cc};
+import aot_trivial.{bit_op, is_refslot, loop_from, raw_cast_kind, signed_int,
+    trivial_expr, trivial_id, trivial_stmt};
+import aot_text.{emit_field};
+import aot_call.{
+    emit_call,
+    emit_closure,
+    emit_int_cond,
+    emit_intrinsic,
+    emit_invoke,
+    slot_or_value,
+};
+import aot_value.{
+    emit_coalesce,
+    emit_construct,
+    emit_logic,
+    emit_propagate,
+};
+import aot_walk.{enc, field_off, tmp};
+import ir.{edge};
+import model.{Compiler};
+import symbols.{spelling};
+import syntax.{rank};
+import text.{text_len};
+
+pub fn place(compiler: Compiler, a: write Aot, id: int, dst: int, base: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = name) => {
+            let s = slot_of(write a, name);
+            if s != dst {
+                var spec = List[int]();
+                list_push(spec, own -2);
+                list_push(spec, own enc(s));
+                callx(write a, "mana_pl_local", dst, spec);
+            }
+        },
+        .Field(value = v, name = name, owned = _) => {
+            let t = tmp(a, base, 0);
+            place(compiler, write a, v, t, base + 1);
+            var spec = List[int]();
+            list_push(spec, own t);
+            list_push(spec, own enc(field_off(compiler, v, name)));
+            callx(write a, "mana_pl_field", dst, spec);
+        },
+        .Argument(value = v, mode = _, field = _) => {
+            place(compiler, write a, v, dst, base);
+        },
+        .Move(value = v) => {
+            place(compiler, write a, v, dst, base);
+        },
+        .Copy(value = v) => {
+            place(compiler, write a, v, dst, base);
+        },
+        _ => {
+            value(compiler, write a, id, dst, base);
+        },
+    }
+}
+
+pub fn stmt(compiler: Compiler, a: write Aot, id: int, base: int) {
+    if id < 0 {
+        return;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    let t0 = tmp(a, base, 0);
+    match node.kind {
+        .Block(statements = range) => {
+            let mark_at = list_len(a.defers);
+            var i = 0;
+            while i < range.count {
+                stmt(compiler, write a, edge(compiler, range, i), base);
+                i = i + 1;
+            }
+            run_defers(compiler, write a, mark_at, base);
+            while list_len(a.defers) > mark_at {
+                list_pop(a.defers);
+            }
+        },
+        .Defer(body = body) => {
+            list_push(a.defers, own body);
+        },
+        .Bind(name = name, value = v) => {
+            let target = slot_of(write a, name);
+            let binding = list_get(compiler.bindings, name);
+            if rank(binding.mode) == 1 {
+                place(compiler, write a, v, target, base);
+            } else {
+                value(compiler, write a, v, target, base);
+            }
+        },
+        .Assign(target = t, value = v) => {
+            let tnode = list_get(compiler.checked.nodes, t);
+            var direct = -1;
+            match tnode.kind {
+                .Local(name = tname) => {
+                    let tb = list_get(compiler.bindings, tname);
+                    let ts = slot_of(write a, tname);
+                    if trivial_id(compiler, tnode.type_id) && rank(tb.mode) != 1
+                        && !is_refslot(a, ts) {
+                        direct = ts;
+                    }
+                },
+                _ => {},
+            }
+            if direct >= 0 {
+                value(compiler, write a, v, direct, base + 2);
+            } else {
+                let t1 = tmp(a, base, 1);
+                place(compiler, write a, t, t0, base + 2);
+                value(compiler, write a, v, t1, base + 2);
+                var spec = List[int]();
+                list_push(spec, own t1);
+                callx(write a, "mana_vassign", t0, spec);
+            }
+        },
+        .Return(value = v) => {
+            emit_return(compiler, write a, v, base);
+        },
+        .Failure(value = v, variant = variant) => {
+            emit_failure(compiler, write a, v, variant, base);
+        },
+        .If(condition = c, yes = y, no = n) => {
+            let lno = fresh(write a);
+            let lend = fresh(write a);
+            let t1 = tmp(a, base, 1);
+            if !emit_int_cond(compiler, write a, c, lno, t0, t1, base + 2) {
+                value(compiler, write a, c, t0, base + 1);
+                cmp_branch(write a, t0, 8, true, 0, lno, 0);
+            }
+            stmt(compiler, write a, y, base + 1);
+            jump(write a, lend);
+            label(write a, lno);
+            stmt(compiler, write a, n, base + 1);
+            label(write a, lend);
+        },
+        .Guard(value = v, variant = variant, bindings = binds, fallback = fb) => {
+            emit_guard(compiler, write a, v, variant, binds, fb, base);
+        },
+        .While(condition = c, body = body) => {
+            let ltop = fresh(write a);
+            let lbrk = fresh(write a);
+            list_push(a.loops, own list_len(a.defers));
+            list_push(a.breaks, own copy(lbrk));
+            list_push(a.continues, own copy(ltop));
+            label(write a, ltop);
+            let t1 = tmp(a, base, 1);
+            if !emit_int_cond(compiler, write a, c, lbrk, t0, t1, base + 2) {
+                value(compiler, write a, c, t0, base + 1);
+                cmp_branch(write a, t0, 8, true, 0, lbrk, 0);
+            }
+            stmt(compiler, write a, body, base + 1);
+            jump(write a, ltop);
+            label(write a, lbrk);
+            list_pop(a.loops);
+            list_pop(a.breaks);
+            list_pop(a.continues);
+        },
+        .Match(value = v, mode = mode, arms = arms) => {
+            emit_match(compiler, write a, v, mode, arms, t0, base);
+        },
+        .Evaluate(value = v) => {
+            value(compiler, write a, v, t0, base + 1);
+        },
+        .Break => {
+            let from = loop_from(a);
+            run_defers(compiler, write a, from, base);
+            let target = list_get(a.breaks, list_len(a.breaks) - 1);
+            jump(write a, target);
+        },
+        .Continue => {
+            let from = loop_from(a);
+            run_defers(compiler, write a, from, base);
+            let target = list_get(a.continues, list_len(a.continues) - 1);
+            jump(write a, target);
+        },
+        .Todo(value = _) => {
+            emit_todo(compiler, write a, node.span, base + 1);
+        },
+        _ => {
+            value(compiler, write a, id, t0, base + 1);
+        },
+    }
+    if !trivial_stmt(compiler, node) {
+        drop_temps(write a, base);
+    }
+}
+
+pub fn value(compiler: Compiler, a: write Aot, id: int, dst: int, base: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    let t0 = tmp(a, base, 0);
+    match node.kind {
+        .Number(value = v) => {
+            let text = spelling(compiler.checked.literals, v);
+            store_zero(write a, dst);
+            if node.type_id == 11 || node.type_id == 12 {
+                store_imm(write a, dst, 0, false, 9);
+                let dlab = intern_double(write a, text);
+                load_dbl(write a, dst, dlab);
+            } else {
+                var kind = 2;
+                if node.type_id == 10 {
+                    kind = 10;
+                }
+                store_imm(write a, dst, 0, false, kind);
+                store_imm(write a, dst, 4, false, node.type_id);
+                store_lit(write a, dst, 8, text);
+            }
+        },
+        .String(value = v) => {
+            let text = spelling(compiler.checked.literals, v);
+            let lab = intern_string(write a, text);
+            call_lit(write a, dst, lab, text_len(text));
+        },
+        .Boolean(value = v) => {
+            store_zero(write a, dst);
+            store_imm(write a, dst, 0, false, 1);
+            var b = 0;
+            if v {
+                b = 1;
+            }
+            store_imm(write a, dst, 8, true, b);
+        },
+        .Local(name = name) => {
+            let lb = list_get(compiler.bindings, name);
+            let s = slot_of(write a, name);
+            if trivial_id(compiler, node.type_id) && rank(lb.mode) != 1
+                && !is_refslot(a, s) {
+                if s != dst {
+                    drop_slot(write a, dst);
+                    copy16(write a, s, dst);
+                }
+                return;
+            }
+            var spec = List[int]();
+            list_push(spec, own slot_of(write a, name));
+            callx(write a, "mana_vcopy", dst, spec);
+        },
+        .Field(value = v, name = name, owned = _) => {
+            value(compiler, write a, v, t0, base + 1);
+            if trivial_id(compiler, node.type_id) {
+                emit_field(write a, t0, field_off(compiler, v, name), dst);
+                return;
+            }
+            var spec = List[int]();
+            list_push(spec, own t0);
+            list_push(spec, own enc(field_off(compiler, v, name)));
+            callx(write a, "mana_field", dst, spec);
+        },
+        .Argument(value = v, mode = mode, field = _) => {
+            if rank(mode) == 0 {
+                value(compiler, write a, v, dst, base);
+            } else {
+                place(compiler, write a, v, dst, base);
+            }
+        },
+        .Call(function = fid, arguments = args) => {
+            emit_call(compiler, write a, fid, args, node.span, dst, base);
+        },
+        .Intrinsic(name = name, arguments = args) => {
+            emit_intrinsic(compiler, write a, name, args, node.span, dst, base);
+        },
+        .Construct(variant = variant, arguments = args) => {
+            emit_construct(compiler, write a, node, variant, args, dst, base);
+        },
+        .Unary(operator = op, value = v) => {
+            let name = spelling(compiler.symbols, op);
+            if name == "-"
+                && list_get(compiler.checked.nodes, v).type_id == 3 {
+                let s0 = slot_or_value(compiler, write a, v, t0, base + 1);
+                int_bin(compiler, write a, "neg", s0, -1, dst, node.span,
+                    node.type_id);
+                return;
+            }
+            value(compiler, write a, v, t0, base + 1);
+            var spec = List[int]();
+            list_push(spec, own t0);
+            if name == "-" {
+                list_push(spec, own enc(node.type_id));
+                emit_where(compiler, write a, node.span);
+                callx(write a, "mana_bin_neg", dst, spec);
+            } else if name == "!" {
+                callx(write a, "mana_bin_lnot", dst, spec);
+            } else {
+                die(write a, "aot: unknown unary operator");
+            }
+        },
+        .Binary(operator = op, left = l, right = r) => {
+            let name = spelling(compiler.symbols, op);
+            if name == "&&" || name == "||" {
+                emit_logic(compiler, write a, name, l, r, dst, base);
+                return;
+            }
+            let t1 = tmp(a, base, 1);
+            let lty = list_get(compiler.checked.nodes, l).type_id;
+            let rty = list_get(compiler.checked.nodes, r).type_id;
+            if lty == 3 && rty == 3 || lty == rty && signed_int(lty)
+                && text_len(inv_cc(name)) != 0 || bit_op(name, lty, rty) {
+                let s0 = slot_or_value(compiler, write a, l, t0, base + 2);
+                let s1 = slot_or_value(compiler, write a, r, t1, base + 2);
+                int_bin(compiler, write a, name, s0, s1, dst, node.span,
+                    node.type_id);
+                return;
+            }
+            let sym = binary_symbol(name);
+            if text_len(sym) == 0 {
+                die(write a, "aot: unknown binary operator");
+                return;
+            }
+            value(compiler, write a, l, t0, base + 2);
+            value(compiler, write a, r, t1, base + 2);
+            var spec = List[int]();
+            list_push(spec, own t0);
+            list_push(spec, own t1);
+            if name == "+" || name == "-" || name == "*" || name == "/"
+                || name == "%" {
+                list_push(spec, own enc(node.type_id));
+                emit_where(compiler, write a, node.span);
+            }
+            callx(write a, sym, dst, spec);
+        },
+        .Move(value = v) => {
+            value(compiler, write a, v, dst, base);
+        },
+        .Copy(value = v) => {
+            value(compiler, write a, v, dst, base);
+        },
+        .Cast(value = v) => {
+            let rk = raw_cast_kind(compiler, a, node, v);
+            if rk >= 0 {
+                value(compiler, write a, v, dst, base);
+                store_imm(write a, dst, 0, false, rk);
+                return;
+            }
+            value(compiler, write a, v, t0, base + 1);
+            var spec = List[int]();
+            list_push(spec, own t0);
+            list_push(spec, own enc(node.type_id));
+            emit_where(compiler, write a, node.span);
+            callx(write a, "mana_cast", dst, spec);
+        },
+        .Propagate(value = v, variant = variant) => {
+            emit_propagate(compiler, write a, id, v, variant, dst, base);
+        },
+        .Coalesce(value = v, fallback = fb, variant = variant, field = field) => {
+            emit_coalesce(compiler, write a, v, fb, variant, field, dst, base);
+        },
+        .Conditional(condition = c, yes = y, no = n) => {
+            let lno = fresh(write a);
+            let lend = fresh(write a);
+            value(compiler, write a, c, t0, base + 1);
+            cmp_branch(write a, t0, 8, true, 0, lno, 0);
+            value(compiler, write a, y, dst, base + 1);
+            jump(write a, lend);
+            label(write a, lno);
+            value(compiler, write a, n, dst, base + 1);
+            label(write a, lend);
+        },
+        .Match(value = v, mode = mode, arms = arms) => {
+            emit_match(compiler, write a, v, mode, arms, dst, base);
+        },
+        .Closure(body = _, captures = caps, params = _) => {
+            emit_closure(compiler, write a, id, node, caps, dst, base);
+        },
+        .Invoke(value = v, arguments = args) => {
+            emit_invoke(compiler, write a, v, args, dst, base);
+        },
+        .Todo(value = _) => {
+            emit_todo(compiler, write a, node.span, base);
+        },
+        _ => {
+            stmt(compiler, write a, id, base);
+            store_zero(write a, dst);
+        },
+    }
+}

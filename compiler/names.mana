@@ -1,21 +1,11 @@
-import calls.{intrinsic_name};
-import model.{Compiler, Field, Import, Module, Token, diagnostic};
+import diagnostics.{FrontendError};
+import model.{Compiler, Module, Token, diagnostic};
+import name_index.{find};
 import option.{Option};
-import text.{text_append, text_find, text_len, text_slice};
-import types.{
-    enum_index,
-    function_index,
-    numeric_type,
-    qualified,
-    record_index,
-    type_arguments,
-    type_base,
-    type_parameters,
-    valid_type,
-};
+import symbols.{spelling};
 
 pub fn module_index(modules: List[Module], file: str) -> Option[int] {
-    mut index = 0;
+    var index = 0;
     while index < list_len(modules) {
         if list_get(modules, index).file == file {
             return Option[int].Some(value = index);
@@ -25,10 +15,10 @@ pub fn module_index(modules: List[Module], file: str) -> Option[int] {
     return Option[int].None;
 }
 
-fn import_index(imports: List[Import], name: str) -> int {
-    mut index = 0;
-    while index < list_len(imports) {
-        if list_get(imports, index).name == name {
+fn import_index(compiler: Compiler, scope: int, name: int) -> int {
+    var index = 0;
+    while index < list_len(list_get(compiler.modules, scope).imports) {
+        if list_get(list_get(compiler.modules, scope).imports, index).name == name {
             return index;
         }
         index = index + 1;
@@ -36,253 +26,96 @@ fn import_index(imports: List[Import], name: str) -> int {
     return -1;
 }
 
-pub fn module_alias(compiler: Compiler, name: str) -> int {
-    index = import_index(list_get(compiler.modules, compiler.scope).imports, name);
+pub fn module_alias(compiler: Compiler, scope: int, name: int) -> int {
+    let index = import_index(compiler, scope, name);
     if index < 0 {
         return -1;
     }
-    imported = copy(list_get(list_get(compiler.modules, compiler.scope).imports, index));
-    if imported.symbol != "" {
+    let imported = list_get(list_get(compiler.modules, scope).imports, index);
+    if imported.symbol >= 0 {
         return -1;
     }
     return imported.target;
 }
 
-pub fn symbol_exists(compiler: Compiler, key: str) -> bool {
-    return record_index(compiler, key) >= 0
-        || enum_index(compiler, key) >= 0
-        || function_index(compiler, key) >= 0;
-}
-
-fn symbol_exported(compiler: Compiler, key: str) -> bool {
-    record = record_index(compiler, key);
-    if record >= 0 {
-        return list_get(compiler.records, record).exported;
+pub fn resolve_name(
+    compiler: Compiler,
+    scope: int,
+    name: int,
+    token: Token,
+) -> int ! FrontendError {
+    let local = find(compiler.names, scope, name);
+    if local >= 0 {
+        return local;
     }
-    enumeration = enum_index(compiler, key);
-    if enumeration >= 0 {
-        return list_get(compiler.enums, enumeration).exported;
-    }
-    function = function_index(compiler, key);
-    if function >= 0 {
-        return list_get(compiler.functions, function).exported;
-    }
-    return false;
-}
-
-fn resolve_symbol(compiler: Compiler, symbol: str, token: Token) -> str {
-    dot = text_find(symbol, ".", 0);
-    mut target = compiler.scope;
-    mut member = copy(symbol);
-    if dot >= 0 {
-        alias = text_slice(symbol, 0, dot);
-        target = module_alias(compiler, alias);
-        if target < 0 {
-            diagnostic(token, "unknown module: " + alias);
-        }
-        member = text_slice(symbol, dot + 1, text_len(symbol));
-    } else {
-        key = qualified(target, symbol);
-        if symbol_exists(compiler, key) {
-            return key;
-        }
-        index = import_index(list_get(compiler.modules, compiler.scope).imports, symbol);
-        if index < 0 {
-            diagnostic(token, "unknown symbol: " + symbol);
-        }
-        imported = copy(list_get(list_get(compiler.modules, compiler.scope).imports, index));
-        if imported.symbol == "" {
-            diagnostic(token, "module requires a qualified member: " + symbol);
-        }
-        target = imported.target;
-        member = copy(imported.symbol);
-    }
-    key = qualified(target, member);
-    if !symbol_exists(compiler, key) {
-        diagnostic(token, "unknown imported symbol: " + symbol);
-    }
-    if target != compiler.scope && !symbol_exported(compiler, key) {
-        diagnostic(token, "private declaration: " + symbol);
-    }
-    return key;
-}
-
-fn parameter_bindings(parameters: List[str]) -> List[Field] {
-    mut bindings = List[Field]();
-    mut index = 0;
-    while index < list_len(parameters) {
-        parameter = copy(list_get(parameters, index));
-        list_push(bindings, own Field(name = copy(parameter), type_name = "$" + parameter));
-        index = index + 1;
-    }
-    return bindings;
-}
-
-pub fn resolve_type(compiler: Compiler, type_name: str, token: Token) -> str {
-    mut binding = 0;
-    while binding < list_len(compiler.bindings) {
-        value = copy(list_get(compiler.bindings, binding));
-        if value.name == type_name {
-            return copy(value.type_name);
-        }
-        binding = binding + 1;
-    }
-    if type_name == "i64" {
-        return "int";
-    }
-    if numeric_type(type_name) || type_name == "bool" || type_name == "str" || type_name == "void" {
-        return copy(type_name);
-    }
-    opening = text_find(type_name, "[", 0);
-    if opening >= 0 {
-        mut base = text_slice(type_name, 0, opening);
-        arguments = type_arguments(type_name);
-        mut count = 0;
-        if base == "List" {
-            count = 1;
-        } else if base == "Result" {
-            count = 2;
-        } else {
-            base = resolve_symbol(compiler, base, token);
-            count = list_len(type_parameters(compiler, base));
-        }
-        if count == 0 || count != list_len(arguments) {
-            diagnostic(token, "incorrect type argument count: " + type_name);
-        }
-        mut result = base + "[";
-        mut index = 0;
-        while index < list_len(arguments) {
-            if index > 0 {
-                text_append(result, ",");
+    let index = import_index(compiler, scope, name);
+    if index < 0 {
+        if compiler.implicit >= 0 && compiler.implicit != scope {
+            let id = find(compiler.names, compiler.implicit, name);
+            if id >= 0 {
+                if !list_get(compiler.declarations, id).exported {
+                    diagnostic(
+                        "E_NAME",
+                        token,
+                        "private declaration: " + spelling(compiler.symbols, name),
+                    )?;
+                }
+                return id;
             }
-            text_append(result, resolve_type(compiler, list_get(arguments, index), token));
-            index = index + 1;
         }
-        return result + "]";
+        diagnostic("E_NAME", token, "unknown symbol: " + spelling(compiler.symbols, name))?;
     }
-    return resolve_symbol(compiler, type_name, token);
+    let imported = list_get(list_get(compiler.modules, scope).imports, index);
+    if imported.symbol < 0 {
+        diagnostic("E_NAME", token, "module requires a qualified member")?;
+    }
+    return imported_name(compiler, scope, imported.target, imported.symbol, token)?;
 }
 
-fn public_type(compiler: Compiler, type_name: str) -> bool {
-    base = type_base(type_name);
-    if symbol_exists(compiler, base) && !symbol_exported(compiler, base) {
-        return false;
+pub fn imported_name(
+    compiler: Compiler,
+    scope: int,
+    target: int,
+    name: int,
+    token: Token,
+) -> int ! FrontendError {
+    let id = find(compiler.names, target, name);
+    if id < 0 {
+        diagnostic(
+            "E_NAME",
+            token,
+            "unknown imported symbol: " + spelling(compiler.symbols, name),
+        )?;
     }
-    arguments = type_arguments(type_name);
-    if list_len(arguments) > 0 {
-        mut index = 0;
-        while index < list_len(arguments) {
-            if !public_type(compiler, list_get(arguments, index)) {
-                return false;
-            }
-            index = index + 1;
-        }
-        return true;
+    if target != scope && !list_get(compiler.declarations, id).exported {
+        diagnostic("E_NAME", token, "private declaration: " + spelling(compiler.symbols, name))?;
     }
-    return !symbol_exists(compiler, type_name) || symbol_exported(compiler, type_name);
+    return id;
 }
 
-fn resolve_fields(compiler: Compiler, fields: write List[Field], exported: bool, token: Token) {
-    mut index = 0;
-    while index < list_len(fields) {
-        mut field = copy(list_get(fields, index));
-        field.type_name = resolve_type(compiler, field.type_name, token);
-        if exported && !public_type(compiler, field.type_name) {
-            diagnostic(token, "public declaration exposes a private field type: " + field.name);
-        }
-        list_set(fields, index, own field);
-        index = index + 1;
-    }
-}
-
-pub fn resolve_declarations(compiler: write Compiler) {
-    mut index = 0;
-    while index < list_len(compiler.records) {
-        mut record = copy(list_get(compiler.records, index));
-        compiler.scope = record.scope;
-        compiler.bindings = parameter_bindings(record.type_params);
-        token = Token(
-            text = "",
-            file = copy(list_get(compiler.modules, record.scope).file),
-            line = 1u32,
-            column = 1u32,
-        );
-        resolve_fields(compiler, record.fields, record.exported, token);
-        list_set(compiler.records, index, own record);
-        index = index + 1;
-    }
-    index = 0;
-    while index < list_len(compiler.enums) {
-        mut enumeration = copy(list_get(compiler.enums, index));
-        compiler.scope = enumeration.scope;
-        compiler.bindings = parameter_bindings(enumeration.type_params);
-        token = Token(
-            text = "",
-            file = copy(list_get(compiler.modules, enumeration.scope).file),
-            line = 1u32,
-            column = 1u32,
-        );
-        mut variant = 0;
-        while variant < list_len(enumeration.variants) {
-            mut value = copy(list_get(enumeration.variants, variant));
-            resolve_fields(compiler, value.fields, enumeration.exported, token);
-            list_set(enumeration.variants, variant, own value);
-            variant = variant + 1;
-        }
-        list_set(compiler.enums, index, own enumeration);
-        index = index + 1;
-    }
-    index = 0;
-    while index < list_len(compiler.functions) {
-        mut function = copy(list_get(compiler.functions, index));
-        compiler.scope = function.scope;
-        compiler.bindings = parameter_bindings(function.type_params);
-        token = copy(list_get(compiler.tokens, function.start));
-        function.result = resolve_type(compiler, function.result, token);
-        if function.error != "" {
-            function.error = resolve_type(compiler, function.error, token);
-        }
-        if function.exported
-            && (!public_type(compiler, function.result) || !public_type(compiler, function.error)) {
-            diagnostic(token, "public function exposes a private return or error type");
-        }
-        mut parameter = 0;
-        while parameter < list_len(function.params) {
-            mut value = copy(list_get(function.params, parameter));
-            value.type_name = resolve_type(compiler, value.type_name, token);
-            if function.exported && !public_type(compiler, value.type_name) {
-                diagnostic(
-                    token,
-                    "public function exposes a private parameter type: " + value.name,
-                );
+pub fn resolve_symbol(compiler: Compiler, scope: int, id: int) -> int ! FrontendError {
+    let node = list_get(compiler.tree.nodes, id);
+    let token = list_get(compiler.tokens, node.token);
+    match node.kind {
+        .Name(symbol = name) => {
+            return resolve_name(compiler, scope, name, token)?;
+        },
+        .Field(value = base, name = member) => {
+            var target = -1;
+            match list_get(compiler.tree.nodes, base).kind {
+                .Name(symbol = name) => {
+                    target = module_alias(compiler, scope, name);
+                },
+                _ => {},
             }
-            list_set(function.params, parameter, own value);
-            parameter = parameter + 1;
-        }
-        list_set(compiler.functions, index, own function);
-        index = index + 1;
+            if target < 0 {
+                diagnostic("E_NAME", token, "unknown module in qualified name")?;
+            }
+            return imported_name(compiler, scope, target, member, token)?;
+        },
+        _ => {
+            diagnostic("E_NAME", token, "expected a declaration name")?;
+        },
     }
-    index = 0;
-    compiler.bindings = List[Field]();
-    while index < list_len(compiler.modules) {
-        compiler.scope = index;
-        module = copy(list_get(compiler.modules, index));
-        token = Token(text = "", file = copy(module.file), line = 1u32, column = 1u32);
-        mut imported = 0;
-        while imported < list_len(module.imports) {
-            item = copy(list_get(module.imports, imported));
-            if intrinsic_name(item.name) || valid_type(compiler, item.name)
-                || item.name == "List" || item.name == "Result" {
-                diagnostic(token, "reserved import name: " + item.name);
-            }
-            if symbol_exists(compiler, qualified(index, item.name)) {
-                diagnostic(token, "import conflicts with a declaration: " + item.name);
-            }
-            if item.symbol != "" {
-                resolve_symbol(compiler, item.name, token);
-            }
-            imported = imported + 1;
-        }
-        index = index + 1;
-    }
+    return -1;
 }

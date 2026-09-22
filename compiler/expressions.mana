@@ -1,321 +1,377 @@
-import authority.{borrow, end_loans, own_value};
-import calls.{call, construct, intrinsic_name};
+import authority.{own_value, place, trivial_type};
+import calls.{call};
+import construct.{construct, enum_value};
+import declarations.{constant_index, constant_value};
+import diagnostics.{FrontendError, column_at, line_at, location};
+import collections.{collection_construct};
+import conditions.{conditional_value};
 import errors.{propagate};
-import generics.{materialize};
-import model.{
-    Compiler,
-    Expr,
-    ascii_digit,
-    diagnostic,
-    eat,
-    local_index,
-    name,
-    need,
-    peek,
-    read_type,
-    take,
-    temporary,
-};
-import names.{module_alias, resolve_type};
+import infer.{call_decl};
+import intrinsics.{intrinsic_name};
+import literals.{character_value, format_value, list_value, string_value, tuple_value};
+import method_calls.{call_field, index_value};
+import matching.{match_value};
+import ir.{Operation, append, checked, edges};
+import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
+import names.{module_alias, resolve_symbol};
 import numbers.{number_cast, number_literal};
-import text.{text_append, text_byte, text_len, text_starts};
+import operators.{binary, unary};
+import resolve_types.{current_type, type_arguments, type_binding};
+import symbols.{intern, spelling};
+import syntax.{Authority, Range, child, rank};
+import text.{text_len, text_number};
+import type_display.{type_name};
+import type_model.{never_id};
+import closures.{closure_value, invoke_fn};
+import generics.{intern_view};
 import types.{
-    enum_index,
-    integer_type,
-    list_type,
-    native_type,
-    numeric_type,
-    record_index,
-    valid_type,
-    variant_index,
+    element_type, enum_type, field_index, fn_type, holds_view, list_of, list_type, numeric_type,
+    primitive_id, record_type, unsigned_type, variant_index, view_inner, view_type,
 };
-
-fn precedence(operator: str) -> int {
-    if operator == "||" {
-        return 5;
+fn invocation(
+    compiler: write Compiler,
+    receiver: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let node = list_get(compiler.tree.nodes, receiver);
+    match node.kind {
+        .Field(value = base, name = field) => {
+            return call_field(write compiler, base, field, arguments, token, node.token)?;
+        },
+        .Name(symbol = name) => {
+            let text = spelling(compiler.symbols, name);
+            if local_index(compiler, name) >= 0 {
+                let callee = local_value(write compiler, name, token, false)?;
+                if fn_type(compiler, callee.type_id) {
+                    return invoke_fn(write compiler, callee, arguments, token)?;
+                }
+            }
+            if intrinsic_name(text) {
+                return call(write compiler, -1, name, token, arguments)?;
+            }
+            let bound = type_binding(compiler, name);
+            var scalar = primitive_id(text);
+            if bound >= 0 {
+                scalar = bound;
+            }
+            if numeric_type(scalar) {
+                if arguments.count != 1 {
+                    diagnostic("E_TYPE", token, "numeric conversion expects one argument")?;
+                }
+                let argument = list_get(compiler.tree.nodes, child(compiler.tree, arguments, 0));
+                match argument.kind {
+                    .Argument(name = field, value = value, mode = mode) => {
+                        if field >= 0 || rank(mode) != 0 {
+                            diagnostic(
+                                "E_TYPE",
+                                token,
+                                "numeric conversion requires a bare argument",
+                            )?;
+                        }
+                        return number_cast(write compiler, scalar, token, value)?;
+                    },
+                    _ => {
+                        diagnostic("E_TYPE", token, "invalid numeric argument")?;
+                    },
+                }
+            }
+            if bound >= 0 {
+                if record_type(compiler, bound) {
+                    let fields = list_get(compiler.types.values, bound).fields;
+                    return construct(write compiler, bound, fields, -1, token, arguments)?;
+                }
+                if list_type(compiler, bound) && arguments.count == 0 {
+                    return checked(
+                        write compiler,
+                        own Operation.Construct(variant = -1, arguments = arguments),
+                        bound,
+                        token,
+                    );
+                }
+                diagnostic("E_TYPE", token, "invalid constructor for type parameter")?;
+            }
+        },
+        _ => {},
     }
-    if operator == "&&" {
-        return 6;
+    var base = receiver;
+    var values = Range(start = 0, count = 0);
+    match node.kind {
+        .Apply(value = value, arguments = nodes) => {
+            base = value;
+            let function = list_get(compiler.types.functions, compiler.flow.function);
+            values = type_arguments(
+                write compiler,
+                nodes,
+                function.declaration,
+                function.arguments,
+            )?;
+        },
+        _ => {},
     }
-    if operator == "==" || operator == "!=" {
-        return 10;
+    var list_constructor = false;
+    var collection = false;
+    match list_get(compiler.tree.nodes, base).kind {
+        .Name(symbol = name) => {
+            let spelled = spelling(compiler.symbols, name);
+            list_constructor = spelled == "List";
+            collection = spelled == "Map" || spelled == "Set";
+        },
+        _ => {},
     }
-    if operator == "<" || operator == "<=" || operator == ">" || operator == ">=" {
-        return 15;
+    if list_constructor {
+        let type_id = current_type(write compiler, receiver)?;
+        if arguments.count != 0 {
+            diagnostic("E_TYPE", token, "list constructor takes no values")?;
+        }
+        return checked(
+            write compiler,
+            own Operation.Construct(variant = -1, arguments = arguments),
+            type_id,
+            token,
+        );
     }
-    if operator == "+" || operator == "-" {
-        return 20;
+    if collection {
+        return collection_construct(write compiler, receiver, arguments, token)?;
     }
-    if operator == "*" || operator == "/" || operator == "%" {
-        return 30;
+    let target = resolve_symbol(compiler, compiler.flow.scope, base)?;
+    let declaration = list_get(compiler.declarations, target);
+    let kind = list_get(compiler.tree.nodes, declaration.value).kind;
+    match kind {
+        .Record(fields = _) => {
+            var type_id = -1;
+            if compiler.expected >= 0 {
+                match list_get(compiler.types.values, compiler.expected).kind {
+                    .Named(declaration = named_decl, arguments = _) => {
+                        if target == named_decl {
+                            type_id = compiler.expected;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            if type_id < 0 {
+                type_id = current_type(write compiler, receiver)?;
+            }
+            let fields = list_get(compiler.types.values, type_id).fields;
+            return construct(write compiler, type_id, fields, -1, token, arguments)?;
+        },
+        .Function(parameters = _, result = _, error = _, body = _) => {
+            return call_decl(write compiler, target, values, token, arguments)?;
+        },
+        _ => {
+            diagnostic("E_TYPE", token, "enum constructor requires a variant")?;
+        },
     }
-    return -1;
+    return Expr(id = -1, type_id = 0, path = -1, borrowed = false);
 }
 
-fn primary(compiler: write Compiler) -> Expr {
-    token = peek(compiler);
-    mut value = Expr(setup = "", code = "", type_name = "void", path = "", borrowed = false);
-    if peek(compiler).text == "-"
-        && text_len(list_get(compiler.tokens, compiler.position + 1).text) > 0
-        && ascii_digit(text_byte(list_get(compiler.tokens, compiler.position + 1).text, 0)) {
-        take(compiler);
-        literal = take(compiler);
-        value = number_literal(literal, true);
-    } else if eat(compiler, "!") || eat(compiler, "-") {
-        operand = expression(compiler, 50);
-        expected = "bool";
-        if token.text == "!" {
-            if operand.type_name != expected {
-                diagnostic(token, "! requires bool");
-            }
-            own_value(compiler, operand, token);
-            value = Expr(
-                setup = copy(operand.setup),
-                code = "!(" + operand.code + ")",
-                type_name = "bool",
-                path = "",
-                borrowed = false,
-            );
-        } else {
-            if !numeric_type(operand.type_name) || text_starts(operand.type_name, "u") {
-                diagnostic(token, "unary - requires a signed number");
-            }
-            own_value(compiler, operand, token);
-            value = Expr(
-                setup = copy(operand.setup),
-                code = "mana_neg(" + operand.code + ")",
-                type_name = copy(operand.type_name),
-                path = "",
-                borrowed = false,
-            );
-        }
-    } else if eat(compiler, "(") {
-        value = expression(compiler, 0);
-        need(compiler, ")");
-    } else if eat(compiler, "true") || eat(compiler, "false") {
-        value = Expr(
-            setup = "",
-            code = copy(token.text),
-            type_name = "bool",
-            path = "",
-            borrowed = false,
-        );
-    } else if text_len(token.text) > 0 && text_byte(token.text, 0) == 34 {
-        take(compiler);
-        value = Expr(
-            setup = "",
-            code = token.text + "s",
-            type_name = "str",
-            path = "",
-            borrowed = false,
-        );
-    } else if text_len(token.text) > 0 && ascii_digit(text_byte(token.text, 0)) {
-        take(compiler);
-        value = number_literal(token, false);
-    } else {
-        mut symbol = name(compiler);
-        if local_index(compiler, symbol) < 0 && module_alias(compiler, symbol) >= 0 {
-            need(compiler, ".");
-            symbol = symbol + "." + name(compiler);
-        }
-        if eat(compiler, "[") {
-            symbol = symbol + "[" + read_type(compiler);
-            while eat(compiler, ",") {
-                symbol = symbol + "," + read_type(compiler);
-            }
-            need(compiler, "]");
-            symbol = symbol + "]";
-        }
-        if local_index(compiler, symbol) < 0 && !intrinsic_name(symbol) {
-            symbol = resolve_type(compiler, symbol, token);
-            materialize(compiler, symbol, token);
-        }
-        enumeration = enum_index(compiler, symbol);
-        if enumeration >= 0 && eat(compiler, ".") {
-            variant_name = name(compiler);
-            enum_type = copy(list_get(compiler.enums, enumeration));
-            variant_id = variant_index(enum_type, variant_name);
-            if variant_id < 0 {
-                diagnostic(token, "unknown variant: " + symbol + "." + variant_name);
-            }
-            variant = copy(list_get(enum_type.variants, variant_id));
-            native = native_type(symbol) + "::mana_case_" + variant.name;
-            if eat(compiler, "(") {
-                value = construct(compiler, symbol, variant.fields, native, token);
-            } else {
-                if list_len(variant.fields) != 0 {
-                    diagnostic(token, "variant requires payload fields: " + variant.name);
-                }
-                value = Expr(
-                    setup = "",
-                    code = native + "{}",
-                    type_name = copy(symbol),
-                    path = "",
-                    borrowed = false,
-                );
-            }
-            value.code = native_type(symbol) + "{" + value.code + "}";
-        } else if eat(compiler, "(") {
-            if numeric_type(symbol) {
-                value = number_cast(compiler, symbol, token);
-            } else if list_type(symbol) {
-                need(compiler, ")");
-                if !valid_type(compiler, symbol) {
-                    diagnostic(token, "invalid list element type");
-                }
-                value = Expr(
-                    setup = "",
-                    code = native_type(symbol) + "{}",
-                    type_name = copy(symbol),
-                    path = "",
-                    borrowed = false,
-                );
-            } else if record_index(compiler, symbol) >= 0 {
-                fields = copy(list_get(compiler.records, record_index(compiler, symbol)).fields);
-                value = construct(compiler, symbol, fields, native_type(symbol), token);
-            } else {
-                value = call(compiler, symbol, token);
-            }
-        } else {
-            index = local_index(compiler, symbol);
-            if index < 0 {
-                diagnostic(token, "unknown binding: " + symbol);
-            }
-            local = copy(list_get(compiler.locals, index));
-            if local.moved {
-                diagnostic(token, "use of moved value: " + symbol);
-            }
-            value = Expr(
-                setup = "",
-                code = "v_" + symbol,
-                type_name = copy(local.type_name),
-                path = symbol,
-                borrowed = local.mode != "own",
-            );
+fn field_value(
+    compiler: write Compiler,
+    receiver: int,
+    field: int,
+    token: Token,
+) -> Expr ! FrontendError {
+    var root = receiver;
+    var finding = true;
+    while finding {
+        let kind = list_get(compiler.tree.nodes, root).kind;
+        match kind {
+            .Field(value = base, name = _) => {
+                root = base;
+            },
+            .Apply(value = base, arguments = _) => {
+                root = base;
+            },
+            _ => {
+                finding = false;
+            },
         }
     }
-    while true {
-        if eat(compiler, "?") {
-            value = propagate(compiler, value, token);
-        } else if eat(compiler, ".") {
-            field_name = name(compiler);
-            record_id = record_index(compiler, value.type_name);
-            if record_id < 0 {
-                diagnostic(token, "type has no fields: " + value.type_name);
-            }
-            record = copy(list_get(compiler.records, record_id));
-            mut index = 0;
-            mut type_name = "";
-            while index < list_len(record.fields) {
-                field = copy(list_get(record.fields, index));
-                if field.name == field_name {
-                    type_name = copy(field.type_name);
+    let kind = list_get(compiler.tree.nodes, root).kind;
+    match kind {
+        .Name(symbol = name) => {
+            if local_index(compiler, name) < 0 {
+                let type_id = current_type(write compiler, receiver)?;
+                if enum_type(compiler, type_id) {
+                    return enum_value(
+                        write compiler,
+                        type_id,
+                        field,
+                        Range(start = 0, count = 0),
+                        token,
+                    )?;
                 }
-                index = index + 1;
             }
-            if type_name == "" {
-                diagnostic(token, "unknown field: " + field_name);
-            }
-            mut path = "";
-            if value.path != "" {
-                path = value.path + "." + field_name;
-            }
-            base = temporary(compiler);
-            mut receiver = copy(base);
-            if value.path == "" && !value.borrowed {
-                receiver = "std::move(" + base + ")";
-            }
-            value = Expr(
-                setup = value.setup + "auto&& " + base + "=" + value.code + ";",
-                code = receiver + ".v_" + field_name,
-                type_name = type_name,
-                path = path,
-                borrowed = value.borrowed,
-            );
-        } else {
-            return value;
-        }
+        },
+        _ => {},
     }
-    return value;
+    let value = expression(write compiler, receiver)?;
+    if value.type_id == never_id() {
+        return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
+    }
+    var record = value.type_id;
+    if view_type(compiler, record) {
+        record = view_inner(compiler, record);
+    }
+    if !record_type(compiler, record) {
+        diagnostic("E_TYPE", token, "type has no fields: " + type_name(compiler, value.type_id))?;
+    }
+    let member_id = field_index(compiler, record, field);
+    if member_id < 0 {
+        diagnostic("E_TYPE", token, "unknown field: " + spelling(compiler.symbols, field))?;
+    }
+    let member = list_get(compiler.types.fields, member_id);
+    var path = -1;
+    if value.path >= 0 {
+        let root_binding = list_get(compiler.places, value.path).root;
+        path = place(write compiler, root_binding, value.path, member_id);
+    }
+    var field_type = member.type_id;
+    if view_type(compiler, value.type_id)
+        && !holds_view(compiler, field_type)
+        && !trivial_type(compiler, field_type) {
+        var sources = List[int]();
+        field_type = intern_view(write compiler, field_type, false, sources, token)?;
+    }
+    var result = checked(
+        write compiler,
+        own Operation.Field(
+            value = value.id,
+            name = member_id,
+            owned = value.path < 0 && !value.borrowed,
+        ),
+        field_type,
+        token,
+    );
+    result.path = path;
+    result.borrowed = value.borrowed;
+    return result;
 }
 
-pub fn expression(compiler: write Compiler, minimum: int) -> Expr {
-    mut left = primary(compiler);
-    while precedence(peek(compiler).text) >= minimum {
-        operator = take(compiler);
-        base = list_len(compiler.loans);
-        borrow(compiler, left, "read", operator);
-        right = expression(compiler, precedence(operator.text) + 1);
-        borrow(compiler, right, "read", operator);
-        end_loans(compiler, base);
-        mut type_name = "bool";
-        mut code = "";
-        mut setup = copy(left.setup);
-        left_name = temporary(compiler);
-        right_name = temporary(compiler);
-        if operator.text == "&&" || operator.text == "||" {
-            if left.type_name != "bool" || right.type_name != "bool" {
-                diagnostic(operator, "logical operators require bool operands");
-            }
-            mut condition = copy(left_name);
-            if operator.text == "||" {
-                condition = "!" + condition;
-            }
-            text_append(
-                setup,
-                "bool " + left_name + "=" + left.code + ";if(" + condition + "){"
-                    + right.setup + left_name + "=" + right.code + ";}",
-            );
-            code = copy(left_name);
-        } else if operator.text == "==" || operator.text == "!=" {
-            scalar = numeric_type(left.type_name)
-                || left.type_name == "str"
-                || left.type_name == "bool";
-            if left.type_name != right.type_name || !scalar {
-                diagnostic(operator, "equality requires matching scalar types");
-            }
-        } else if precedence(operator.text) == 15 {
-            if !numeric_type(left.type_name) || left.type_name != right.type_name {
-                diagnostic(operator, "ordered comparison requires matching numeric types");
-            }
-        } else {
-            type_name = copy(left.type_name);
-            if operator.text == "+" && left.type_name == "str" && right.type_name == "str" {
-                type_name = "str";
-            } else if !numeric_type(left.type_name) || left.type_name != right.type_name {
-                diagnostic(operator, "arithmetic requires matching numeric types");
-            }
-            if operator.text == "%" && !integer_type(left.type_name) {
-                diagnostic(operator, "% requires integer operands");
-            }
-        }
-        if operator.text != "&&" && operator.text != "||" {
-            mut operation = left_name + operator.text + right_name;
-            if precedence(operator.text) >= 20 {
-                mut function = "add";
-                if operator.text == "-" {
-                    function = "sub";
-                } else if operator.text == "*" {
-                    function = "mul";
-                } else if operator.text == "/" {
-                    function = "div";
-                } else if operator.text == "%" {
-                    function = "rem";
-                }
-                operation = "mana_" + function + "(" + left_name + "," + right_name + ")";
-            }
-            mut native = native_type(left.type_name);
-            if left.type_name == "str" {
-                native = "const " + native + "&";
-            }
-            text_append(
-                setup,
-                native + " " + left_name + "=" + left.code + ";"
-                    + right.setup + native + " " + right_name + "=" + right.code + ";",
-            );
-            code = operation;
-        }
-        left = Expr(setup = setup, code = code, type_name = type_name, path = "", borrowed = false);
+pub fn local_value(
+    compiler: write Compiler,
+    name: int,
+    token: Token,
+    assignment: bool,
+) -> Expr ! FrontendError {
+    let index = local_index(compiler, name);
+    if index < 0 {
+        diagnostic("E_TYPE", token, "unknown binding: " + spelling(compiler.symbols, name))?;
     }
-    return left;
+    let local = list_get(compiler.flow.locals, index);
+    let binding = local_binding(compiler, index);
+    if local.moved && !assignment && !fn_type(compiler, binding.type_id) {
+        diagnostic("E_TYPE", token, "use of moved value: " + spelling(compiler.symbols, name))?;
+    }
+    var result = checked(
+        write compiler,
+        own Operation.Local(name = local.binding),
+        binding.type_id,
+        token,
+    );
+    result.path = place(write compiler, local.binding, -1, -2);
+    result.borrowed = rank(binding.mode) != 2;
+    return result;
+}
+
+
+pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
+    let node = list_get(compiler.tree.nodes, id);
+    let token = list_get(compiler.tokens, node.token);
+    match node.kind {
+        .Name(symbol = symbol) => {
+            let index = constant_index(compiler, symbol);
+            if index >= 0 {
+                let item = constant_value(write compiler, index)?;
+                return Expr(id = item.value, type_id = item.type_id, path = -1, borrowed = false);
+            }
+            return local_value(write compiler, symbol, token, false)?;
+        },
+        .Number(symbol = _) => {
+            return number_literal(write compiler, token, false)?;
+        },
+        .String(symbol = symbol) => {
+            let value = string_value(spelling(compiler.symbols, symbol));
+            let name_id = intern(write compiler.checked.literals, value);
+            return checked(write compiler, own Operation.String(value = name_id), 2, token);
+        },
+        .Boolean(value = value) => {
+            return checked(write compiler, own Operation.Boolean(value = value), 1, token);
+        },
+        .Unary(operator = operator, value = value) => {
+            return unary(write compiler, operator, value, token)?;
+        },
+        .Binary(operator = _, left = left, right = right) => {
+            return binary(write compiler, left, right, token)?;
+        },
+        .Field(value = receiver, name = field) => {
+            return field_value(write compiler, receiver, field, token)?;
+        },
+        .Call(value = receiver, arguments = arguments) => {
+            return invocation(write compiler, receiver, arguments, token)?;
+        },
+        .Propagate(value = value) => {
+            let operand = expression(write compiler, value)?;
+            return propagate(write compiler, operand, token)?;
+        },
+        .ListLiteral(elements = elements) => {
+            return list_value(write compiler, token, elements)?;
+        },
+        .TupleValue(elements = elements) => {
+            return tuple_value(write compiler, token, elements)?;
+        },
+        .TupleField(value = receiver, name = field) => {
+            return field_value(write compiler, receiver, field, token)?;
+        },
+        .Index(value = receiver, index = index) => {
+            return index_value(write compiler, receiver, index, token, node.token)?;
+        },
+        .FString(parts = parts) => {
+            return format_value(write compiler, parts, token)?;
+        },
+        .Character(symbol = symbol) => {
+            return character_value(write compiler, symbol, token)?;
+        },
+        .Todo => {
+            if compiler.expected < 0 {
+                diagnostic("E_TYPE", token, "todo needs an expected type")?;
+            }
+            let expected = compiler.expected;
+            let where = location(compiler.sources, compiler.sysroot, token.span);
+            let literal = intern(write compiler.checked.literals, where);
+            list_push(compiler.holes, own token);
+            return checked(write compiler, own Operation.Todo(value = literal), expected, token);
+        },
+        .If(condition = condition_id, yes = yes_id, no = no_id) => {
+            return conditional_value(write compiler, token, condition_id, yes_id, no_id)?;
+        },
+        .Match(value = value_id, mode = mode, arms = arms) => {
+            return match_value(write compiler, token, value_id, mode, arms)?;
+        },
+        .Prefixed(mode = _, value = inner) => {
+            return expression(write compiler, inner)?;
+        },
+        .Closure(parameters = _, result = _, authority = _, body = _) => {
+            return closure_value(write compiler, id, token)?;
+        },
+        .Shorthand(name = name_id, arguments = arguments) => {
+            if compiler.expected < 0 {
+                diagnostic("E_TYPE", token, "a variant needs an expected type")?;
+            }
+            let expected = compiler.expected;
+            if !enum_type(compiler, expected) {
+                diagnostic(
+                    "E_TYPE",
+                    token,
+                    "expected type is not an enum: " + type_name(compiler, expected),
+                )?;
+            }
+            return enum_value(write compiler, expected, name_id, arguments, token)?;
+        },
+        _ => {
+            diagnostic("E_TYPE", token, "expected a value expression")?;
+        },
+    }
+    return Expr(id = -1, type_id = 0, path = -1, borrowed = false);
 }

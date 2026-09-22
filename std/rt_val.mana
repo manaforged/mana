@@ -1,0 +1,295 @@
+import core.{Val};
+
+pub extern "mana_die" fn rt_die(m: Ptr[u8]);
+pub extern "mana_oom" fn rt_oom();
+pub extern "mana_global" fn rt_global(id: int) -> int;
+pub extern "mana_fop" fn rt_fop(op: int, a: int, b: int) -> int;
+pub extern "mana_uop" fn rt_uop(op: int, a: int, b: int) -> int;
+pub extern "mana_fmt_i" fn rt_fmt_i(b: Ptr[u8], x: int) -> int;
+pub extern "mana_fmt_u" fn rt_fmt_u(b: Ptr[u8], x: int) -> int;
+pub extern "mana_fmt_g" fn rt_fmt_g(b: Ptr[u8], x: int) -> int;
+pub extern "fwrite" fn rt_fwrite(p: Ptr[u8], sz: int, n: int, f: int) -> int;
+pub extern "fputc" fn rt_fputc(c: int, f: int) -> int;
+pub extern "mana_callf" fn rt_callf(out: Ptr[Val], f: int, a: Ptr[Val], b: Ptr[Val]);
+pub extern "mana_fvalid" fn rt_fvalid(p: Ptr[u8], w: int) -> int;
+pub extern "mana_ptreq" fn rt_ptreq(a: Ptr[Val], b: Ptr[Val]) -> int;
+pub extern "malloc" fn c_malloc(n: int) -> int;
+pub extern "calloc" fn c_calloc(n: int, sz: int) -> int;
+pub extern "realloc" fn c_realloc(p: Ptr[u8], n: int) -> int;
+pub extern "free" fn c_free(p: Ptr[u8]);
+pub extern "memcpy" fn c_memcpy(d: Ptr[u8], s: Ptr[u8], n: int) -> int;
+pub extern "strlen" fn c_strlen(p: Ptr[u8]) -> int;
+pub extern "strcmp" fn c_strcmp(a: Ptr[u8], b: Ptr[u8]) -> int;
+pub extern "strstr" fn c_strstr(a: Ptr[u8], b: Ptr[u8]) -> int;
+
+pub const PACK: int = 4294967296;
+pub const KIND_MASK: int = 4294967295;
+pub const K_BOOL: int = 1;
+pub const K_INT: int = 2;
+pub const K_STR: int = 3;
+pub const K_LIST: int = 4;
+pub const K_REC: int = 5;
+pub const K_VAR: int = 6;
+pub const K_FN: int = 7;
+pub const K_REF: int = 8;
+pub const K_FLOAT: int = 9;
+pub const K_UINT: int = 10;
+
+pub fn die(m: str) {
+    unsafe {
+        rt_die(str_bytes(m));
+    }
+}
+
+fn qp(v: Ptr[Val], lane: int) -> Ptr[int] {
+    unsafe {
+        let p: Ptr[int] = ptr_cast(v);
+        return ptr_add(p, lane);
+    }
+}
+
+pub fn vl(v: Ptr[Val], lane: int) -> int {
+    unsafe {
+        return ptr_read(qp(v, lane));
+    }
+}
+
+pub fn wl(v: Ptr[Val], lane: int, x: int) {
+    unsafe {
+        ptr_write(qp(v, lane), x);
+    }
+}
+
+pub fn vkind(v: Ptr[Val]) -> int {
+    return vl(v, 0) & KIND_MASK;
+}
+
+pub fn vtag(v: Ptr[Val]) -> int {
+    return (vl(v, 0) - vkind(v)) / PACK;
+}
+
+pub fn wkt(v: Ptr[Val], k: int, t: int) {
+    var tt = t % PACK;
+    if tt >= 2147483648 {
+        tt = tt - PACK;
+    }
+    if tt < -2147483648 {
+        tt = tt + PACK;
+    }
+    wl(v, 0, k + tt * PACK);
+}
+
+pub fn vint(v: Ptr[Val]) -> int {
+    return vl(v, 1);
+}
+
+pub fn wint(v: Ptr[Val], x: int) {
+    wl(v, 1, x);
+}
+
+pub fn vstru(v: Ptr[Val]) -> int {
+    return vl(v, 2);
+}
+
+pub fn vitemsu(v: Ptr[Val]) -> int {
+    return vl(v, 3);
+}
+
+pub fn vlinku(v: Ptr[Val]) -> int {
+    return vl(v, 5);
+}
+
+pub fn vstr(v: Ptr[Val]) -> Ptr[u8] {
+    unsafe {
+        return ptr_cast(vstru(v));
+    }
+}
+
+pub fn vitems(v: Ptr[Val]) -> Ptr[Val] {
+    unsafe {
+        return ptr_cast(vitemsu(v));
+    }
+}
+
+pub fn vlink(v: Ptr[Val]) -> Ptr[Val] {
+    unsafe {
+        return ptr_cast(vlinku(v));
+    }
+}
+
+pub fn vn(v: Ptr[Val]) -> int {
+    return vl(v, 4) % PACK;
+}
+
+pub fn vc(v: Ptr[Val]) -> int {
+    return vl(v, 4) / PACK;
+}
+
+pub fn wnc(v: Ptr[Val], n: int, c: int) {
+    wl(v, 4, n + c * PACK);
+}
+
+pub fn wstrp(v: Ptr[Val], s: Ptr[u8]) {
+    unsafe {
+        let p: Ptr[Ptr[u8]] = ptr_cast(v);
+        ptr_write(ptr_add(p, 2), s);
+    }
+}
+
+pub fn witemp(v: Ptr[Val], items: Ptr[Val]) {
+    unsafe {
+        let p: Ptr[Ptr[Val]] = ptr_cast(v);
+        ptr_write(ptr_add(p, 3), items);
+    }
+}
+
+pub fn wlinkp(v: Ptr[Val], link: Ptr[Val]) {
+    unsafe {
+        let p: Ptr[Ptr[Val]] = ptr_cast(v);
+        ptr_write(ptr_add(p, 5), link);
+    }
+}
+
+pub fn vzero(v: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(v);
+        var i = 0;
+        while i < 6 {
+            ptr_write(ptr_add(q, i), 0);
+            i = i + 1;
+        }
+    }
+}
+
+pub fn copy48(dst: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        let d: Ptr[int] = ptr_cast(dst);
+        let s: Ptr[int] = ptr_cast(src);
+        var i = 0;
+        while i < 6 {
+            ptr_write(ptr_add(d, i), ptr_read(ptr_add(s, i)));
+            i = i + 1;
+        }
+    }
+}
+
+pub fn is_container(k: int) -> bool {
+    return k == K_LIST || k == K_REC || k == K_VAR || k == K_FN;
+}
+
+pub fn stat_alloc(b: int) {
+    unsafe {
+        let s: Ptr[int] = ptr_cast(rt_global(0));
+        ptr_write(ptr_add(s, 0), ptr_read(ptr_add(s, 0)) + 1);
+        ptr_write(ptr_add(s, 1), ptr_read(ptr_add(s, 1)) + b);
+        let live = ptr_read(ptr_add(s, 2)) + b;
+        ptr_write(ptr_add(s, 2), live);
+        if live > ptr_read(ptr_add(s, 3)) {
+            ptr_write(ptr_add(s, 3), live);
+        }
+    }
+}
+
+pub fn stat_free(b: int) {
+    unsafe {
+        let s: Ptr[int] = ptr_cast(rt_global(0));
+        ptr_write(ptr_add(s, 2), ptr_read(ptr_add(s, 2)) - b);
+    }
+}
+
+pub fn stat_cow(b: int) {
+    unsafe {
+        let s: Ptr[int] = ptr_cast(rt_global(0));
+        ptr_write(ptr_add(s, 4), ptr_read(ptr_add(s, 4)) + 1);
+        ptr_write(ptr_add(s, 5), ptr_read(ptr_add(s, 5)) + b);
+    }
+}
+
+pub fn vderef(v: Ptr[Val]) -> Ptr[Val] {
+    unsafe {
+        var p = v;
+        var go = true;
+        while go {
+            let q: Ptr[int] = ptr_cast(p);
+            let k = ptr_read(q) & KIND_MASK;
+            let u = ptr_read(ptr_add(q, 5));
+            if k == K_REF && u != 0 {
+                let t: Ptr[Val] = ptr_cast(u);
+                p = t;
+            } else {
+                go = false;
+            }
+        }
+        return p;
+    }
+}
+
+pub fn unbox_arg(v: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(v);
+        let k = ptr_read(q) & KIND_MASK;
+        if k == K_REF {
+            let t = vderef(v);
+            let tq: Ptr[int] = ptr_cast(t);
+            let tk = ptr_read(tq) & KIND_MASK;
+            let su = ptr_read(ptr_add(tq, 2));
+            if su != 0 {
+                let rc: Ptr[int] = ptr_cast(su);
+                let rcp = ptr_add(rc, -1);
+                ptr_write(rcp, ptr_read(rcp) + 1);
+            }
+            let iu = ptr_read(ptr_add(tq, 3));
+            if iu != 0 && (tk == K_LIST || tk == K_REC || tk == K_VAR
+                || tk == K_FN) {
+                let rc: Ptr[int] = ptr_cast(iu);
+                let rcp = ptr_add(rc, -1);
+                ptr_write(rcp, ptr_read(rcp) + 1);
+            }
+            copy48(v, t);
+        }
+    }
+}
+
+pub fn salloc(n: int) -> Ptr[u8] {
+    unsafe {
+        stat_alloc(8 + n + 1);
+        let h = c_malloc(8 + n + 1);
+        if h == 0 {
+            rt_oom();
+        }
+        let r: Ptr[int] = ptr_cast(h);
+        ptr_write(r, 1);
+        return ptr_cast(h + 8);
+    }
+}
+
+pub fn srefc(s: int) -> Ptr[int] {
+    unsafe {
+        let p: Ptr[int] = ptr_cast(s);
+        return ptr_add(p, -1);
+    }
+}
+
+pub fn ialloc(n: int) -> Ptr[Val] {
+    unsafe {
+        var cnt = n;
+        if cnt == 0 {
+            cnt = 1;
+        }
+        stat_alloc(8 + cnt * 48);
+        let h = c_calloc(1, 8 + cnt * 48);
+        if h == 0 {
+            rt_oom();
+        }
+        let r: Ptr[int] = ptr_cast(h);
+        ptr_write(r, 1);
+        return ptr_cast(h + 8);
+    }
+}
+
+pub fn irefc(a: int) -> Ptr[int] {
+    unsafe {
+        let p: Ptr[int] = ptr_cast(a);
+        return ptr_add(p, -1);
+    }
+}

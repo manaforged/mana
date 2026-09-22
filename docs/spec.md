@@ -1,0 +1,193 @@
+# The Mana Language Reference
+
+Status: draft, 2026-09-20. This page is a readable restatement of the
+locked design for a new user. Where it disagrees with
+[surface.md](surface.md) or [regions.md](regions.md), those pages win.
+It reflects decisions D1 to D4 of 2026-09-20: `let` introduces bindings,
+view materialization is implicit only for `ref str` into `str`, user
+derives are pure Mana `@derive` declarations, and per-target code uses
+file suffixes.
+
+## 1. Programs
+
+A program is a set of modules; each file is one module. Execution starts
+at `fn main()`, which may declare an error set. A `.Err` return from
+`main` prints the error and exits with code 1.
+
+```mana
+import process;
+
+fn main() ! TodoError {
+    var tasks: List[Task] = [];
+    ...
+    return .Ok;
+}
+```
+
+## 2. Lexical
+
+Statements, struct fields, enum variants, and module declarations end
+with `;`. A statement that ends in a block (`if`, `for`, `while`,
+`match`, `guard`, `defer`) needs no `;`. Blocks use braces. A line
+comment starts with `//`. Comments are notes, not documentation;
+`example` declarations are the documentation. Source is UTF-8.
+
+## 3. Bindings and assignment
+
+`let name = expr;` introduces a binding. `var name` is assignable;
+`let name: Type` annotates the type. Assignment to an existing name
+requires it to be declared with `var`. A later `let` of the same name
+in one block shadows the earlier binding for the rest of the block.
+
+Assignment moves. `copy(x)` duplicates a value whose type implements
+`Copy`. Numbers, `bool`, `char`, views, and aggregates of them are
+trivial and copy on assignment.
+
+## 4. Types
+
+- Integers: `int` is `i64`; `i8` to `i64` and `u8` to `u64`; floats
+  `f32`, `f64`. Literals take the expected type, else `int`; out of
+  range is a compile error. Division truncates toward zero; division by
+  zero and overflow fail at runtime in every build. Widening is
+  explicit: `i64(x)`.
+- `bool`, `char` (a Unicode scalar), `str` (UTF-8, byte-indexed),
+  `Never` (the type of `process.exit`, `panic`, and expression `return`;
+  unifies with every type).
+- `struct` with named fields and optional defaults; `enum` with payload
+  variants; 2-tuples `(A, B)` with fields `.0` and `.1`.
+- Generics: `List[T]`, `Map[K, V]`, `Set[T]`, `Option[T]`,
+  `Result[T, E]`, `Buffer[T]`. Type arguments are inferred from argument
+  types and the expected type only; explicit `[T]` always wins.
+- `ref T` and `write ref T` are view types; see section 8.
+
+## 5. Functions and authority
+
+```mana
+fn rename(user: write User, name: str) { ... }
+fn enqueue(user: own User) { ... }
+```
+
+A parameter is READ unless spelled `write` or `own`. The call spells the
+same word on every non-trivial argument, temporary or place:
+
+```mana
+rename(write user, "new");
+queue.push(own build_user());
+```
+
+Trivial arguments pass bare. A `write` or `own` parameter is a `var`
+binding inside the function. OWN reduces to WRITE reduces to READ, never
+the reverse. `own` applies to a whole value: moving a field out of its
+owner is `E_MOVE_FIELD`; use `copy(x.f)` or edit in place.
+
+Methods are functions in an `impl` block; the first parameter is `self`
+with a spelled authority. Method call form is canonical.
+
+Closures are anonymous `fn` values: `fn(n) n * 2` or `fn() { ... }`.
+Function types record capture authority and an effect row;
+`own fn() -> ()` is callable once.
+
+## 6. Control flow
+
+`if`/`else if`/`else`, `while`, `for x in e`, `match`, `guard`, `defer`.
+No parentheses on `if`, `for`, `while`. `if` and `match` are expressions
+where a value is expected; every branch yields the one type or is
+`Never`. `break` and `continue` exist.
+
+```mana
+for word in words { ... }          // READ views
+for word in write words { ... }    // write ref views
+for word in own words { ... }      // moves each element
+for (i, word) in words.enumerate() { ... }
+for i in 0..words.len() { ... }    // half-open Range
+```
+
+`for` iterates any `Iterator`; adaptors are lazy. `defer { ... }` runs
+at scope exit, in reverse order, on every exit path including `?`.
+
+`match` is exhaustive. `guard pattern = expr else { diverge }` binds for
+the rest of the block. `if let` matches one variant.
+
+## 7. Errors
+
+`fn f() -> T ! E` returns `Result[T, E]`; `fn f() ! E` returns
+`Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum
+with one variant per member. `return .Err(e)` fails; `return .Ok(v)` or
+`.Ok` succeeds; `?` propagates, wrapping on subset. `?` on `Option[T]`
+in an `Option` function returns `.None`. `a ?? b` is `unwrap_or`. There
+is no `unwrap`, no `throw`, no exceptions. An enum in an error set must
+derive `Display`. A `Result` must be consumed or stored.
+
+## 8. Views and regions
+
+A view is a value whose type contains `ref`: `ref str`, `write ref Task`,
+`List[ref str]`. Every other type is owned. A view carries a region: a
+set of source paths fixed by the signature, never by the body.
+
+- A view's source is a READ, WRITE, or view parameter of the enclosing
+  function, or `static`. A view derived from a local cannot be
+  returned.
+- `-> ref T` with one candidate parameter derives from it; with several,
+  the signature names them: `-> ref(a, b) str`.
+- A live view holds a loan on its sources: READ for `ref`, WRITE for
+  `write ref`. Loans conflict exactly like argument authority: at most
+  one WRITE on overlapping paths, no READ overlapping a WRITE.
+- A view is live to its last use on every path.
+- A view may be bound to a local, passed as READ, returned within its
+  region, or stored into a wider view-typed slot. Storing `ref str`
+  into `str` materializes a copy implicitly; every other `ref T` into
+  `T` needs `copy(x)`. Any other store into an owned slot is
+  `E_VIEW_STORE`.
+- A view is not shareable and cannot cross a task boundary. Closures
+  capturing views are view-typed.
+
+Indexing `items[i]` yields a view for non-trivial elements; out of range
+is a runtime failure. `items.at(i)` returns `Option[ref T]` when the
+index is data.
+
+## 9. Equality, derives, destruction
+
+`==` needs `Eq`; `<` needs `Ord`. `@derive(Eq, Ord, Hash, Display, Copy)`
+generates impls from fields in order. A user derive is a pure Mana
+declaration that receives the field list as data and returns
+declarations; it runs inside the compiler with no IO. A type owning a
+resource implements `Drop`; locals and temporaries drop in reverse
+creation order on every exit.
+
+## 10. Modules and targets
+
+`import fs;` binds a module name; calls are qualified (`fs.read(path)?`).
+`import time.{Duration};` selects names, for types. Declarations are
+private unless `pub`; a `pub` signature cannot expose a private type.
+Order is free.
+
+Per-target code lives in suffixed files: `fs_darwin.mana`,
+`fs_linux.mana`. Every target build checks the one required common
+signature set, so all targets expose the same public surface.
+
+`todo` is an expression of any expected type: it compiles, fails at
+runtime if reached, and is a tracked hole. `example name for f { ... }`
+at module scope is compiled and run as a test reaching `f`; every `pub`
+library entry point must have one.
+
+## 11. Attributes and small syntax
+
+`@derive`, `@noalloc` (a signature budget and a requirement on callees),
+`@renamed` (workspace-written alias; calls are `W_RENAMED`). Operators:
+`+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !` (short circuit),
+`+= -= *= /=` on WRITE places. Interpolation is `f"{expr}"`, each
+expression `Display`, `{{`/`}}` literal. `'a'` is `char`, or `u8` under
+that expected type. `const NAME: int = 10;` at module scope.
+
+## 12. Implicit scope
+
+Without an import: `List`, `Map`, `Set`, `Buffer`, `Option`, `Result`,
+`str`, `char`, `Never`, `print`, `eprint`, `copy`, `panic`.
+
+## v1 limits
+
+No macros, plugins, build scripts, or conditional compilation. No
+whole-function inference. No positional multi-field structs, map
+literals, or tuples wider than two. No scalar-indexed `str`, no
+ternary, no `throw`, no `unwrap`. An OWN transfer of an outer binding
+inside a loop body is rejected until flow-based liveness lands.

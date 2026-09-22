@@ -1,0 +1,197 @@
+import diagnostics.{FrontendError};
+import model.{token_text, Compiler, eat, look, need, peek, take};
+import parser.{node, symbol};
+import syntax.{Authority, Range, Syntax, children, rank};
+
+fn region_list(compiler: write Compiler) -> Range ! FrontendError {
+    var regions = List[int]();
+    var done = eat(write compiler, ")");
+    while !done {
+        let token = compiler.position;
+        let name_id = symbol(write compiler)?;
+        list_push(regions, own node(write compiler, own Syntax.Name(symbol = name_id), token));
+        done = eat(write compiler, ")");
+        if !done {
+            need(write compiler, ",")?;
+        }
+    }
+    return children(write compiler.tree, regions);
+}
+
+fn reference(compiler: write Compiler, token: int, mode: Authority) -> int ! FrontendError {
+    var regions = Range(start = 0, count = 0);
+    if eat(write compiler, "(") {
+        regions = region_list(write compiler)?;
+    }
+    let inner = parse_type(write compiler)?;
+    let writable = rank(mode) == 1;
+    return node(
+        write compiler,
+        own Syntax.RefType(value = inner, regions = regions, writable = writable),
+        token,
+    );
+}
+
+fn tuple_type(compiler: write Compiler, token: int) -> int ! FrontendError {
+    if eat(write compiler, ")") {
+        return node(write compiler, own Syntax.UnitType, token);
+    }
+    var values = List[int]();
+    let first = parse_type(write compiler)?;
+    if !eat(write compiler, ",") {
+        need(write compiler, ")")?;
+        return first;
+    }
+    list_push(values, own first);
+    var done = eat(write compiler, ")");
+    while !done {
+        let value = parse_type(write compiler)?;
+        list_push(values, own value);
+        done = eat(write compiler, ")");
+        if !done {
+            need(write compiler, ",")?;
+            done = eat(write compiler, ")");
+        }
+    }
+    let elements = children(write compiler.tree, values);
+    return node(write compiler, own Syntax.TupleType(elements = elements), token);
+}
+
+pub fn parameter_mode(compiler: Compiler) -> bool {
+    let text = token_text(compiler.symbols, peek(compiler));
+    if text != "write" && text != "own" {
+        return false;
+    }
+    return token_text(compiler.symbols, look(compiler, 1)) != "fn";
+}
+
+pub fn closure_parameters(compiler: write Compiler) -> Range ! FrontendError {
+    var values = List[int]();
+    var done = eat(write compiler, ")");
+    while !done {
+        let token = compiler.position;
+        var mode = Authority.Read;
+        if parameter_mode(compiler) && eat(write compiler, "write") {
+            mode = Authority.Write;
+        } else if parameter_mode(compiler) && eat(write compiler, "own") {
+            mode = Authority.Own;
+        }
+        let name_id = symbol(write compiler)?;
+        var type_name = -1;
+        if eat(write compiler, ":") {
+            type_name = parse_type(write compiler)?;
+        }
+        let parameter = node(
+            write compiler,
+            own Syntax.Parameter(name = name_id, type_name = type_name, mode = mode),
+            token,
+        );
+        list_push(values, own parameter);
+        done = eat(write compiler, ")");
+        if !done {
+            need(write compiler, ",")?;
+            done = eat(write compiler, ")");
+        }
+    }
+    return children(write compiler.tree, values);
+}
+
+fn function_type(compiler: write Compiler, token: int, mode: Authority) -> int ! FrontendError {
+    need(write compiler, "(")?;
+    let parameters = closure_parameters(write compiler)?;
+    var result = -1;
+    if eat(write compiler, "->") {
+        result = parse_type(write compiler)?;
+    }
+    return node(
+        write compiler,
+        own Syntax.FunctionType(parameters = parameters, result = result, authority = mode),
+        token,
+    );
+}
+
+pub fn type_arguments(compiler: write Compiler) -> Range ! FrontendError {
+    var arguments = List[int]();
+    var done = false;
+    while !done {
+        let argument = parse_type(write compiler)?;
+        list_push(arguments, own argument);
+        done = eat(write compiler, "]");
+        if !done {
+            need(write compiler, ",")?;
+        }
+    }
+    return children(write compiler.tree, arguments);
+}
+
+fn qualified(compiler: write Compiler, value: int, token: int) -> int ! FrontendError {
+    var result = value;
+    var scanning = true;
+    while scanning {
+        if eat(write compiler, ".") {
+            let field = symbol(write compiler)?;
+            result = node(write compiler, own Syntax.Field(value = result, name = field), token);
+        } else if eat(write compiler, "[") {
+            let arguments = type_arguments(write compiler)?;
+            result = node(
+                write compiler,
+                own Syntax.Apply(value = result, arguments = arguments),
+                token,
+            );
+        } else {
+            scanning = false;
+        }
+    }
+    return result;
+}
+
+fn union(compiler: write Compiler, value: int, token: int) -> int ! FrontendError {
+    if !eat(write compiler, "|") {
+        return value;
+    }
+    var members = List[int]();
+    list_push(members, own value);
+    var done = false;
+    while !done {
+        let member = parse_type(write compiler)?;
+        list_push(members, own member);
+        done = !eat(write compiler, "|");
+    }
+    let range = children(write compiler.tree, members);
+    return node(write compiler, own Syntax.ErrorUnion(members = range), token);
+}
+
+pub fn parse_type(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    var mode = Authority.Read;
+    let text = token_text(compiler.symbols, peek(compiler));
+    if text == "write" && attached(compiler, "ref") {
+        take(write compiler)?;
+        mode = Authority.Write;
+    } else if text == "write" && attached(compiler, "fn") {
+        take(write compiler)?;
+        mode = Authority.Write;
+    } else if text == "own" && attached(compiler, "fn") {
+        take(write compiler)?;
+        mode = Authority.Own;
+    }
+    var value = -1;
+    if eat(write compiler, "ref") {
+        value = reference(write compiler, token, mode)?;
+    } else if eat(write compiler, "(") {
+        value = tuple_type(write compiler, token)?;
+    } else if eat(write compiler, "fn") {
+        value = function_type(write compiler, token, mode)?;
+    } else if eat(write compiler, "Never") {
+        value = node(write compiler, own Syntax.NeverType, token);
+    } else {
+        let name_id = symbol(write compiler)?;
+        value = node(write compiler, own Syntax.Name(symbol = name_id), token);
+    }
+    value = qualified(write compiler, value, token)?;
+    return union(write compiler, value, token)?;
+}
+
+fn attached(compiler: Compiler, word: str) -> bool {
+    return token_text(compiler.symbols, look(compiler, 1)) == word;
+}

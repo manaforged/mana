@@ -1,0 +1,146 @@
+import core.{Val};
+import rt_val.{
+    c_memcpy,
+    c_realloc,
+    copy48,
+    ialloc,
+    rt_oom,
+    salloc,
+    stat_alloc,
+    stat_cow,
+    vzero,
+    KIND_MASK,
+    PACK,
+    K_LIST,
+    K_REC,
+    K_REF,
+    K_VAR,
+    K_FN,
+};
+
+pub fn vcp_into(dst: Ptr[Val], src: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(src);
+        let k = ptr_read(q) & KIND_MASK;
+        if k == K_REF {
+            let t: Ptr[Val] = ptr_cast(ptr_read(ptr_add(q, 5)));
+            vcp_into(dst, t);
+            return;
+        }
+        copy48(dst, src);
+        let su = ptr_read(ptr_add(q, 2));
+        if su != 0 {
+            let rc: Ptr[int] = ptr_cast(su);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) + 1);
+        }
+        let iu = ptr_read(ptr_add(q, 3));
+        if iu != 0 && (k == K_LIST || k == K_REC || k == K_VAR || k == K_FN) {
+            let rc: Ptr[int] = ptr_cast(iu);
+            let rcp = ptr_add(rc, -1);
+            ptr_write(rcp, ptr_read(rcp) + 1);
+        }
+    }
+}
+
+pub fn cow_items(v: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(v);
+        let iu = ptr_read(ptr_add(q, 3));
+        if iu == 0 {
+            return;
+        }
+        let rc: Ptr[int] = ptr_cast(iu);
+        let rcp = ptr_add(rc, -1);
+        if ptr_read(rcp) == 1 {
+            return;
+        }
+        let nc = ptr_read(ptr_add(q, 4));
+        let n = nc % PACK;
+        stat_cow(n * 48);
+        var c = nc / PACK;
+        if c < n {
+            c = n;
+        }
+        let a = ialloc(c);
+        let items: Ptr[Val] = ptr_cast(iu);
+        var i = 0;
+        while i < n {
+            let src = ptr_add(items, i);
+            let sq: Ptr[int] = ptr_cast(src);
+            let sk = ptr_read(sq) & KIND_MASK;
+            let dst = ptr_add(a, i);
+            if sk == K_REF {
+                copy48(dst, src);
+            } else {
+                vcp_into(dst, src);
+            }
+            i = i + 1;
+        }
+        ptr_write(rcp, ptr_read(rcp) - 1);
+        let p: Ptr[Ptr[Val]] = ptr_cast(v);
+        ptr_write(ptr_add(p, 3), a);
+    }
+}
+
+pub fn cow_s(v: Ptr[Val]) {
+    unsafe {
+        let q: Ptr[int] = ptr_cast(v);
+        let su = ptr_read(ptr_add(q, 2));
+        if su == 0 {
+            return;
+        }
+        let rc: Ptr[int] = ptr_cast(su);
+        let rcp = ptr_add(rc, -1);
+        if ptr_read(rcp) == 1 {
+            return;
+        }
+        let n = ptr_read(ptr_add(q, 4)) % PACK;
+        stat_cow(n + 1);
+        let b = salloc(n);
+        let sp: Ptr[u8] = ptr_cast(su);
+        c_memcpy(b, sp, n + 1);
+        ptr_write(rcp, ptr_read(rcp) - 1);
+        let p: Ptr[Ptr[u8]] = ptr_cast(v);
+        ptr_write(ptr_add(p, 2), b);
+    }
+}
+
+pub fn grow(l: Ptr[Val], item: Ptr[Val]) {
+    unsafe {
+        cow_items(l);
+        let q: Ptr[int] = ptr_cast(l);
+        let n = ptr_read(ptr_add(q, 4)) % PACK;
+        var c = ptr_read(ptr_add(q, 4)) / PACK;
+        if n >= c {
+            var nc = c * 2;
+            if c == 0 {
+                nc = 8;
+            }
+            if ptr_read(ptr_add(q, 3)) != 0 {
+                stat_alloc((nc - c) * 48);
+                let rc: Ptr[int] = ptr_cast(ptr_read(ptr_add(q, 3)));
+                let h = c_realloc(ptr_cast(ptr_add(rc, -1)), 8 + nc * 48);
+                if h == 0 {
+                    rt_oom();
+                }
+                ptr_write(ptr_add(q, 3), h + 8);
+            } else {
+                let a = ialloc(nc);
+                let p: Ptr[Ptr[Val]] = ptr_cast(l);
+                ptr_write(ptr_add(p, 3), a);
+            }
+            let items: Ptr[Val] = ptr_cast(ptr_read(ptr_add(q, 3)));
+            var i = c;
+            while i < nc {
+                vzero(ptr_add(items, i));
+                i = i + 1;
+            }
+            c = nc;
+            ptr_write(ptr_add(q, 4), n + c * PACK);
+        }
+        let items: Ptr[Val] = ptr_cast(ptr_read(ptr_add(q, 3)));
+        copy48(ptr_add(items, n), item);
+        ptr_write(ptr_add(q, 4), n + 1 + c * PACK);
+    }
+}

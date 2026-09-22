@@ -1,95 +1,70 @@
 import authority.{own_value};
-import model.{Compiler, Enumeration, Expr, Field, Token, Variant, diagnostic, temporary};
-import text.{text_starts};
-import types.{enum_index, native_type};
+import diagnostics.{FrontendError};
+import ir.{Operation, checked};
+import model.{Compiler, Expr, Token, diagnostic};
+import type_display.{type_name};
+import type_model.{argument, never_id};
 
-pub fn result_type(value: str, error: str) -> str {
-    if error == "" {
-        return copy(value);
-    }
-    return "Result[" + value + "," + error + "]";
-}
-
-pub fn declare_result(compiler: write Compiler, value: str, error: str, token: Token) {
-    if error == "" {
-        return;
-    }
-    if enum_index(compiler, error) < 0 {
-        diagnostic(token, "error set must be an enum: " + error);
-    }
-    type_name = result_type(value, error);
-    if enum_index(compiler, type_name) >= 0 {
-        return;
-    }
-    mut fields = List[Field]();
-    if value != "void" {
-        list_push(fields, own Field(name = "value", type_name = copy(value)));
-    }
-    mut variants = List[Variant]();
-    list_push(variants, own Variant(name = "Ok", fields = fields));
-    mut errors = List[Field]();
-    list_push(errors, own Field(name = "error", type_name = copy(error)));
-    list_push(variants, own Variant(name = "Err", fields = errors));
-    list_push(
-        compiler.enums,
-        own Enumeration(
-            name = type_name,
-            type_params = List[str](),
-            variants = variants,
-            scope = -1,
-            exported = true,
-        ),
-    );
-}
-
-pub fn declare_results(compiler: write Compiler) {
-    mut index = 0;
-    while index < list_len(compiler.functions) {
-        function = copy(list_get(compiler.functions, index));
-        if list_len(function.type_params) == 0 {
-            token = copy(list_get(compiler.tokens, function.start));
-            declare_result(compiler, function.result, function.error, token);
-        }
-        index = index + 1;
+pub fn fallible(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Result(value = _, error = _) => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
     }
 }
 
-pub fn fallible(type_name: str) -> bool {
-    return text_starts(type_name, "Result[");
+pub fn member_variant(compiler: Compiler, declared: int, member: int) -> int {
+    if declared == member {
+        return -1;
+    }
+    match list_get(compiler.types.values, declared).kind {
+        .Union(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if argument(compiler.types, members, index) == member {
+                    return index;
+                }
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return -2;
 }
 
-pub fn native_success(compiler: Compiler, value: str) -> str {
-    native = native_type(result_type(compiler.result, compiler.error));
-    return native + "{" + native + "::mana_case_Ok{" + value + "}}";
-}
-
-pub fn native_failure(compiler: Compiler, value: str) -> str {
-    native = native_type(result_type(compiler.result, compiler.error));
-    return native + "{" + native + "::mana_case_Err{" + value + "}}";
-}
-
-pub fn propagate(compiler: write Compiler, value: Expr, token: Token) -> Expr {
-    if !fallible(value.type_name) {
-        diagnostic(token, "? requires a fallible result");
+pub fn propagate(compiler: write Compiler, value: Expr, token: Token) -> Expr ! FrontendError {
+    if value.type_id == never_id() {
+        return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
-    enumeration = copy(list_get(compiler.enums, enum_index(compiler, value.type_name)));
-    failure = copy(list_get(enumeration.variants, 1));
-    error = copy(list_get(failure.fields, 0).type_name);
-    if error != compiler.error {
-        diagnostic(token, "? requires declared error set " + error);
+    let kind = list_get(compiler.types.values, value.type_id).kind;
+    match kind {
+        .Result(value = result, error = error) => {
+            if compiler.flow.error < 0 {
+                diagnostic("E_ERROR_SET", token, "? requires a declared error set")?;
+            }
+            let variant = member_variant(compiler, compiler.flow.error, error);
+            if variant == -2 {
+                diagnostic(
+                    "E_ERROR",
+                    token,
+                    "? propagates " + type_name(compiler, error) + ", the function declares "
+                        + type_name(compiler, compiler.flow.error),
+                )?;
+            }
+            let stored = own_value(write compiler, value, token)?;
+            return checked(
+                write compiler,
+                own Operation.Propagate(value = stored, variant = variant),
+                result,
+                token,
+            );
+        },
+        _ => {
+            diagnostic("E_ERROR", token, "? requires a fallible result")?;
+        },
     }
-    stored = own_value(compiler, value, token);
-    result = temporary(compiler);
-    failure_code = "std::move(std::get<1>(" + result + ".mana_value).v_error)";
-    setup = value.setup + "auto " + result + "=" + stored + ";if("
-        + result + ".mana_value.index()==1){return "
-        + native_failure(compiler, failure_code) + ";}";
-    success = copy(list_get(enumeration.variants, 0));
-    mut type_name = "void";
-    mut code = "";
-    if list_len(success.fields) != 0 {
-        type_name = copy(list_get(success.fields, 0).type_name);
-        code = "std::move(std::get<0>(" + result + ".mana_value).v_value)";
-    }
-    return Expr(setup = setup, code = code, type_name = type_name, path = "", borrowed = false);
+    return Expr(id = -1, type_id = 0, path = -1, borrowed = false);
 }

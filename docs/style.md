@@ -34,8 +34,8 @@ Do not align columns by adding spaces between tokens.
 
 ```mana
 return left == right
-    || text_starts(left, right + ".")
-    || text_starts(right, left + ".");
+    || left.starts_with(right + ".")
+    || right.starts_with(left + ".");
 ```
 
 ## Names and structure
@@ -58,9 +58,10 @@ belong in `compiler/authority.mana`. Every caller must use the same rule.
 
 ## Values and errors
 
-Use immutable bindings by default. Add `mut` when the binding must grant WRITE.
-Spell ownership transfers with `own` at call sites. Use `copy(value)` when both
-the source and the new value must remain available. Give each copy a reason.
+Use immutable bindings by default. Add `mut` when the binding must be assigned
+or grant WRITE. Spell `write` and `own` at call sites as the surface page
+requires. Use `copy(value)` when both the source and the new value must remain
+available. Give each copy a reason. Do not shadow a name in one block.
 
 Construct structs with named fields. Keep fields in declaration order unless
 evaluation order requires otherwise. Prefer a named intermediate value over
@@ -71,17 +72,18 @@ Do not turn an error into an empty result or a success status. Keep recoverable
 errors separate from broken compiler invariants.
 
 Keep comments out of source. Use precise names, small operations, and this guide
-to record conventions. Write new tests only in a requested test-writing task.
+to record conventions; an `example` declaration is the documentation form for a
+public entry point. Put an attribute on its own line before the declaration.
+Write new tests only in a requested test-writing task.
 
 ## Native code and generated snapshots
 
-The same indentation and width rules apply to authored C++. `.clang-format`
-owns its mechanical layout.
+The same indentation and width rules apply to authored C in
+`std/runtime.c`.
 
-The generated snapshot is one C++ file. It is exempt from formatting and line
-limits. Regenerate it from Mana; never fix language behavior in the snapshot.
-Snapshot regeneration does not require a formatter. The bootstrap needs
-`clang++` while the C++ backend remains in use.
+The generated snapshots are one assembly file per target. They are exempt
+from formatting and line limits. Regenerate them from Mana; never fix
+language behavior in a snapshot.
 
 ## Checks
 
@@ -89,10 +91,9 @@ Run `./mana check-style` before considering a unit complete. It checks source
 width, indentation, whitespace, and file length. It does not replace a review
 of names or structure. Mana does not have a canonical source formatter yet.
 
-Format authored C++ with `clang-format -i std/*.hpp`. Regenerate the compiler
-snapshot with `./mana snapshot`. Run `./mana verify` to rebuild the compiler
-through three stages, compare emitted C++, check snapshot freshness, and run
-the examples and conformance cases.
+The commands, what
+`./mana verify` runs, and the two-step rule for new syntax are in
+[repo-map.md](repo-map.md).
 
 After a semantic change, rebuild Mana with Mana and run the affected existing
 checks. Record the checks that actually ran. Do not commit or push without

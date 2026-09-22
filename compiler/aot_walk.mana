@@ -1,0 +1,397 @@
+import aot.{Aot};
+import ir.{edge};
+import model.{Compiler};
+import syntax.{Range};
+
+pub fn tmp(a: Aot, base: int, j: int) -> int {
+    return a.nslots + base + j;
+}
+
+pub fn enc(v: int) -> int {
+    return -v - 3;
+}
+
+fn add(slots: write List[int], name: int) {
+    var i = 0;
+    while i < list_len(slots) {
+        if list_get(slots, i) == name {
+            return;
+        }
+        i = i + 1;
+    }
+    list_push(slots, name);
+}
+
+fn mark(pool: write int, used: int) {
+    if used > pool {
+        pool = used;
+    }
+}
+
+fn scan_range(
+    compiler: Compiler,
+    range: Range,
+    base: int,
+    slots: write List[int],
+    pool: write int,
+    defs: write List[int],
+    loops: write List[int],
+) {
+    var i = 0;
+    while i < range.count {
+        scan(
+            compiler,
+            edge(compiler, range, i),
+            base,
+            write slots,
+            write pool,
+            write defs,
+            write loops,
+        );
+        i = i + 1;
+    }
+}
+
+fn scan_defers(
+    compiler: Compiler,
+    defs: List[int],
+    from: int,
+    base: int,
+    slots: write List[int],
+    pool: write int,
+    loops: write List[int],
+) {
+    var i = list_len(defs) - 1;
+    while i >= from {
+        var d = List[int]();
+        var lp = List[int]();
+        scan(compiler, list_get(defs, i), base, write slots, write pool, write d, write lp);
+        i = i - 1;
+    }
+}
+
+fn scan_patterns(compiler: Compiler, range: Range, slots: write List[int]) {
+    var i = 0;
+    while i < range.count {
+        let node = list_get(compiler.checked.nodes, edge(compiler, range, i));
+        match node.kind {
+            .Pattern(name = name, field = _, mode = _) => {
+                add(write slots, name);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+}
+
+pub fn scan(
+    compiler: Compiler,
+    id: int,
+    base: int,
+    slots: write List[int],
+    pool: write int,
+    defs: write List[int],
+    loops: write List[int],
+) {
+    if id < 0 {
+        return;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = name) => {
+            add(write slots, name);
+        },
+        .Field(value = v, name = _, owned = _) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Argument(value = v, mode = _, field = _) => {
+            scan(compiler, v, base, write slots, write pool, write defs, write loops);
+        },
+        .Move(value = v) => {
+            scan(compiler, v, base, write slots, write pool, write defs, write loops);
+        },
+        .Copy(value = v) => {
+            scan(compiler, v, base, write slots, write pool, write defs, write loops);
+        },
+        .Call(function = _, arguments = args) => {
+            scan_range(
+                compiler,
+                args,
+                base + args.count,
+                write slots,
+                write pool,
+                write defs,
+                write loops,
+            );
+            mark(write pool, base + args.count);
+        },
+        .Intrinsic(name = _, arguments = args) => {
+            scan_range(
+                compiler,
+                args,
+                base + args.count + 1,
+                write slots,
+                write pool,
+                write defs,
+                write loops,
+            );
+            mark(write pool, base + args.count + 1);
+        },
+        .Construct(variant = _, arguments = args) => {
+            scan_range(
+                compiler,
+                args,
+                base + 1,
+                write slots,
+                write pool,
+                write defs,
+                write loops,
+            );
+            mark(write pool, base + 1);
+        },
+        .Unary(operator = _, value = v) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Cast(value = v) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Binary(operator = _, left = l, right = r) => {
+            scan(compiler, l, base + 2, write slots, write pool, write defs, write loops);
+            scan(compiler, r, base + 2, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 2);
+        },
+        .Propagate(value = v, variant = _) => {
+            scan(compiler, v, base + 3, write slots, write pool, write defs, write loops);
+            scan_defers(compiler, defs, 0, base + 3, write slots, write pool, write loops);
+            mark(write pool, base + 3);
+        },
+        .Coalesce(value = v, fallback = fb, variant = _, field = _) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, fb, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Conditional(condition = c, yes = y, no = n) => {
+            scan(compiler, c, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, y, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, n, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Block(statements = range) => {
+            let mark_at = list_len(defs);
+            var i = 0;
+            while i < range.count {
+                scan(
+                    compiler,
+                    edge(compiler, range, i),
+                    base,
+                    write slots,
+                    write pool,
+                    write defs,
+                    write loops,
+                );
+                i = i + 1;
+            }
+            i = list_len(defs) - 1;
+            while i >= mark_at {
+                scan(
+                    compiler,
+                    list_get(defs, i),
+                    base,
+                    write slots,
+                    write pool,
+                    write defs,
+                    write loops,
+                );
+                list_pop(defs);
+                i = i - 1;
+            }
+        },
+        .Bind(name = name, value = v) => {
+            add(write slots, name);
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Assign(target = t, value = v) => {
+            scan(compiler, t, base + 2, write slots, write pool, write defs, write loops);
+            scan(compiler, v, base + 2, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 2);
+        },
+        .Return(value = v) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            scan_defers(compiler, defs, 0, base + 1, write slots, write pool, write loops);
+            mark(write pool, base + 1);
+        },
+        .Failure(value = v, variant = _) => {
+            scan(compiler, v, base + 2, write slots, write pool, write defs, write loops);
+            scan_defers(compiler, defs, 0, base + 2, write slots, write pool, write loops);
+            mark(write pool, base + 2);
+        },
+        .If(condition = c, yes = y, no = n) => {
+            scan(compiler, c, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, y, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, n, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Guard(value = v, variant = _, bindings = binds, fallback = fb) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, fb, base + 1, write slots, write pool, write defs, write loops);
+            scan_patterns(compiler, binds, write slots);
+            mark(write pool, base + 1);
+        },
+        .While(condition = c, body = body) => {
+            list_push(loops, own list_len(defs));
+            scan(compiler, c, base + 1, write slots, write pool, write defs, write loops);
+            scan(compiler, body, base + 1, write slots, write pool, write defs, write loops);
+            list_pop(loops);
+            mark(write pool, base + 1);
+        },
+        .Break => {
+            var from = 0;
+            if list_len(loops) > 0 {
+                from = list_get(loops, list_len(loops) - 1);
+            }
+            scan_defers(compiler, defs, from, base, write slots, write pool, write loops);
+        },
+        .Continue => {
+            var from = 0;
+            if list_len(loops) > 0 {
+                from = list_get(loops, list_len(loops) - 1);
+            }
+            scan_defers(compiler, defs, from, base, write slots, write pool, write loops);
+        },
+        .Match(value = v, mode = _, arms = arms) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            var i = 0;
+            while i < arms.count {
+                let arm = list_get(compiler.checked.nodes, edge(compiler, arms, i));
+                match arm.kind {
+                    .Arm(variant = _, bindings = binds, body = body, valued = _) => {
+                        scan_patterns(compiler, binds, write slots);
+                        scan(
+                            compiler,
+                            body,
+                            base + 1,
+                            write slots,
+                            write pool,
+                            write defs,
+                            write loops,
+                        );
+                    },
+                    _ => {},
+                }
+                i = i + 1;
+            }
+            mark(write pool, base + 2);
+        },
+        .Evaluate(value = v) => {
+            scan(compiler, v, base + 1, write slots, write pool, write defs, write loops);
+            mark(write pool, base + 1);
+        },
+        .Defer(body = body) => {
+            list_push(defs, own body);
+            scan(compiler, body, base, write slots, write pool, write defs, write loops);
+        },
+        .Closure(body = _, captures = caps, params = _) => {
+            scan_range(compiler, caps, base, write slots, write pool, write defs, write loops);
+            mark(write pool, base + caps.count + 1);
+        },
+        .Invoke(value = v, arguments = args) => {
+            scan(
+                compiler,
+                v,
+                base + args.count + 1,
+                write slots,
+                write pool,
+                write defs,
+                write loops,
+            );
+            scan_range(
+                compiler,
+                args,
+                base + args.count + 1,
+                write slots,
+                write pool,
+                write defs,
+                write loops,
+            );
+            mark(write pool, base + args.count + 1);
+        },
+        _ => {},
+    }
+}
+
+pub fn field_off(compiler: Compiler, recv: int, field_id: int) -> int {
+    var t = list_get(compiler.checked.nodes, recv).type_id;
+    var depth_guard = 0;
+    while depth_guard < 8 && t >= 0 && t < list_len(compiler.types.values) {
+        let kind = list_get(compiler.types.values, t).kind;
+        match kind {
+            .View(inner = inner, writable = _, sources = _) => {
+                t = inner;
+            },
+            _ => {
+                depth_guard = 100;
+            },
+        }
+        depth_guard = depth_guard + 1;
+    }
+    if t >= 0 && t < list_len(compiler.types.values) {
+        let type = list_get(compiler.types.values, t);
+        if field_id >= type.fields.start
+            && field_id < type.fields.start + type.fields.count {
+            return field_id - type.fields.start;
+        }
+        var vi = 0;
+        while vi < type.variants.count {
+            let v = list_get(compiler.types.variants, type.variants.start + vi);
+            if field_id >= v.fields.start
+                && field_id < v.fields.start + v.fields.count {
+                return field_id - v.fields.start;
+            }
+            vi = vi + 1;
+        }
+    }
+    return field_id;
+}
+
+pub fn variant_fields(compiler: Compiler, type_id: int, variant: int) -> int {
+    let type = list_get(compiler.types.values, type_id);
+    match type.kind {
+        .View(inner = inner, writable = _, sources = _) => {
+            return variant_fields(compiler, inner, variant);
+        },
+        _ => {},
+    }
+    if variant < 0 || variant >= type.variants.count {
+        return -1;
+    }
+    return list_get(compiler.types.variants, type.variants.start + variant)
+        .fields.start;
+}
+
+pub fn stable(compiler: Compiler, id: int) -> bool {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = _) => {
+            return true;
+        },
+        .Field(value = v, name = _, owned = _) => {
+            return stable(compiler, v);
+        },
+        .Argument(value = v, mode = _, field = _) => {
+            return stable(compiler, v);
+        },
+        .Move(value = v) => {
+            return stable(compiler, v);
+        },
+        .Copy(value = v) => {
+            return stable(compiler, v);
+        },
+        _ => {
+            return false;
+        },
+    }
+}

@@ -1,0 +1,191 @@
+import diagnostics.{FrontendError};
+import closures.{function_type};
+import generics.{intern_tuple, intern_view, named_type, result_type, union_type};
+import model.{Compiler, diagnostic};
+import names.{resolve_symbol};
+import symbols.{spelling};
+import syntax.{Range, child};
+import type_intern.{intern_type};
+import type_model.{never_id, TypeKind, argument, arguments};
+import types.{primitive_id};
+
+pub fn type_arguments(
+    compiler: write Compiler,
+    nodes: Range,
+    owner: int,
+    bindings: Range,
+) -> Range ! FrontendError {
+    var values = List[int]();
+    var index = 0;
+    while index < nodes.count {
+        let node = child(compiler.tree, nodes, index);
+        let value = resolve_type(write compiler, node, owner, bindings)?;
+        list_push(values, own value);
+        index = index + 1;
+    }
+    return arguments(write compiler.types, values);
+}
+
+pub fn resolve_type(
+    compiler: write Compiler,
+    id: int,
+    owner: int,
+    bindings: Range,
+) -> int ! FrontendError {
+    if id < 0 {
+        return 0;
+    }
+    let node = list_get(compiler.tree.nodes, id);
+    let token = list_get(compiler.tokens, node.token);
+    let declaration = list_get(compiler.declarations, owner);
+    var base = id;
+    var values = Range(start = 0, count = 0);
+    match node.kind {
+        .Apply(value = value, arguments = nodes) => {
+            base = value;
+            values = type_arguments(write compiler, nodes, owner, bindings)?;
+        },
+        _ => {},
+    }
+    let kind = list_get(compiler.tree.nodes, base).kind;
+    match kind {
+        .FunctionType(parameters = _, result = _, authority = _) => {
+            if values.count > 0 {
+                diagnostic("E_TYPE", token, "a function type takes no type arguments")?;
+            }
+            return function_type(write compiler, base, owner, bindings, token)?;
+        },
+        .NeverType => {
+            if values.count > 0 {
+                diagnostic("E_TYPE", token, "Never takes no type arguments")?;
+            }
+            return never_id();
+        },
+        .RefType(value = inner, regions = regions, writable = writable) => {
+            if values.count > 0 {
+                diagnostic("E_TYPE", token, "ref takes no type arguments")?;
+            }
+            let inner_type = resolve_type(write compiler, inner, owner, bindings)?;
+            var sources = List[int]();
+            var index = 0;
+            while index < regions.count {
+                let region = list_get(compiler.tree.nodes, child(compiler.tree, regions, index));
+                match region.kind {
+                    .Name(symbol = name) => {
+                        list_push(sources, own name);
+                    },
+                    _ => {
+                        diagnostic("E_TYPE", token, "region names a parameter")?;
+                    },
+                }
+                index = index + 1;
+            }
+            return intern_view(write compiler, inner_type, writable, sources, token)?;
+        },
+        .TupleType(elements = elements) => {
+            if values.count > 0 {
+                diagnostic("E_TYPE", token, "a tuple takes no type arguments")?;
+            }
+            var resolved = List[int]();
+            var index = 0;
+            while index < elements.count {
+                let item = child(compiler.tree, elements, index);
+                let member = resolve_type(write compiler, item, owner, bindings)?;
+                list_push(resolved, own member);
+                index = index + 1;
+            }
+            return intern_tuple(write compiler, resolved, token)?;
+        },
+        .ErrorUnion(members = members) => {
+            if values.count > 0 {
+                diagnostic("E_TYPE", token, "a union takes no type arguments")?;
+            }
+            var resolved = List[int]();
+            var index = 0;
+            while index < members.count {
+                let item = child(compiler.tree, members, index);
+                let member = resolve_type(write compiler, item, owner, bindings)?;
+                list_push(resolved, own member);
+                index = index + 1;
+            }
+            return union_type(write compiler, resolved, token)?;
+        },
+        .Name(symbol = name) => {
+            var index = 0;
+            while index < declaration.parameters.count {
+                if child(compiler.tree, declaration.parameters, index) == name {
+                    if values.count > 0 {
+                        diagnostic("E_TYPE", token, "type parameter cannot take arguments")?;
+                    }
+                    return argument(compiler.types, bindings, index);
+                }
+                index = index + 1;
+            }
+            let text = spelling(compiler.symbols, name);
+            let primitive = primitive_id(text);
+            if primitive >= 0 {
+                if values.count > 0 {
+                    diagnostic("E_TYPE", token, "scalar type cannot take arguments")?;
+                }
+                return primitive;
+            }
+            if text == "List" {
+                if values.count != 1 {
+                    diagnostic("E_TYPE", token, "List requires one type argument")?;
+                }
+                let element = argument(compiler.types, values, 0);
+                if element == 0 {
+                    diagnostic("E_TYPE", token, "invalid list element type")?;
+                }
+                return intern_type(
+                    write compiler.types,
+                    own TypeKind.List(element = element),
+                    token,
+                )?;
+            }
+            if text == "Ptr" {
+                if values.count != 1 {
+                    diagnostic("E_TYPE", token, "Ptr requires one type argument")?;
+                }
+                let element = argument(compiler.types, values, 0);
+                if element == 0 {
+                    diagnostic("E_TYPE", token, "invalid pointer element type")?;
+                }
+                return intern_type(
+                    write compiler.types,
+                    own TypeKind.Pointer(element = element),
+                    token,
+                )?;
+            }
+            if text == "Result" {
+                if values.count != 2 {
+                    diagnostic("E_TYPE", token, "Result requires two type arguments")?;
+                }
+                let value = argument(compiler.types, values, 0);
+                let error = argument(compiler.types, values, 1);
+                return result_type(write compiler, value, error, token)?;
+            }
+        },
+        _ => {},
+    }
+    let target = resolve_symbol(compiler, declaration.scope, base)?;
+    return named_type(write compiler, target, values, token)?;
+}
+
+pub fn current_type(compiler: write Compiler, id: int) -> int ! FrontendError {
+    let function = list_get(compiler.types.functions, compiler.flow.function);
+    return resolve_type(write compiler, id, function.declaration, function.arguments)?;
+}
+
+pub fn type_binding(compiler: Compiler, name: int) -> int {
+    let function = list_get(compiler.types.functions, compiler.flow.function);
+    let declaration = list_get(compiler.declarations, function.declaration);
+    var index = 0;
+    while index < declaration.parameters.count {
+        if child(compiler.tree, declaration.parameters, index) == name {
+            return argument(compiler.types, function.arguments, index);
+        }
+        index = index + 1;
+    }
+    return -1;
+}

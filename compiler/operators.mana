@@ -1,0 +1,184 @@
+import ir.{Operation, checked};
+import diagnostics.{FrontendError};
+import authority.{borrow, end_loans, own_value};
+import expressions.{expression};
+import model.{token_text, Compiler, Expr, Token, diagnostic};
+import syntax.{Authority};
+import symbols.{spelling};
+import numbers.{number_literal};
+import type_model.{never_id};
+import types.{integer_type, numeric_type, unsigned_type, view_inner};
+
+pub fn precedence(operator: str) -> int {
+    if operator == "??" {
+        return 4;
+    }
+    if operator == "||" {
+        return 5;
+    }
+    if operator == "&&" {
+        return 6;
+    }
+    if operator == ".." {
+        return 8;
+    }
+    if operator == "==" || operator == "!=" {
+        return 10;
+    }
+    if operator == "<" || operator == "<=" || operator == ">" || operator == ">=" {
+        return 15;
+    }
+    if operator == "|" {
+        return 16;
+    }
+    if operator == "^" {
+        return 17;
+    }
+    if operator == "&" {
+        return 18;
+    }
+    if operator == "<<" || operator == ">>" {
+        return 19;
+    }
+    if operator == "+" || operator == "-" {
+        return 20;
+    }
+    if operator == "*" || operator == "/" || operator == "%" {
+        return 30;
+    }
+    return -1;
+}
+
+pub fn binary(
+    compiler: write Compiler,
+    lhs: int,
+    rhs: int,
+    operator: Token,
+) -> Expr ! FrontendError {
+    let operator_text = token_text(compiler.symbols, operator);
+    let left = expression(write compiler, lhs)?;
+    let base = list_len(compiler.flow.loans);
+    borrow(write compiler, left, Authority.Read, operator)?;
+    let right = expression(write compiler, rhs)?;
+    borrow(write compiler, right, Authority.Read, operator)?;
+    end_loans(write compiler, base);
+    if left.type_id == never_id() || right.type_id == never_id() {
+        return Expr(id = left.id, type_id = never_id(), path = -1, borrowed = false);
+    }
+    var type_id = 1;
+    let left_ty = view_inner(compiler, left.type_id);
+    let right_ty = view_inner(compiler, right.type_id);
+    if operator_text == "&&" || operator_text == "||" {
+        if left_ty != 1 || right_ty != 1 {
+            diagnostic("E_TYPE", operator, "logical operators require bool operands")?;
+        }
+    } else if operator_text == "==" || operator_text == "!=" {
+        let scalar = numeric_type(left_ty) || left_ty == 2 || left_ty == 1;
+        if left_ty != right_ty || !scalar {
+            diagnostic("E_TYPE", operator, "equality requires matching scalar types")?;
+        }
+    } else if precedence(operator_text) == 15 {
+        if !numeric_type(left_ty) || left_ty != right_ty {
+            diagnostic("E_TYPE", operator, "ordered comparison requires matching numeric types")?;
+        }
+    } else {
+        type_id = left_ty;
+        if operator_text == "??" {
+            let variants = list_get(compiler.types.values, left.type_id).variants;
+            var variant_index = -1;
+            var payload = -1;
+            var index = 0;
+            while index < variants.count {
+                let variant = list_get(compiler.types.variants, variants.start + index);
+                if variant.fields.count == 1 {
+                    variant_index = index;
+                    payload = variant.fields.start;
+                }
+                index = index + 1;
+            }
+            if variant_index < 0 || variants.count != 2 {
+                diagnostic("E_TYPE", operator, "?? needs an Option value")?;
+            }
+            let field = list_get(compiler.types.fields, payload);
+            if field.type_id != right_ty {
+                diagnostic("E_TYPE", operator, "?? needs a matching fallback")?;
+            }
+            return checked(
+                write compiler,
+                own Operation.Coalesce(
+                    value = left.id,
+                    fallback = right.id,
+                    variant = variant_index,
+                    field = payload,
+                ),
+                field.type_id,
+                operator,
+            );
+        }
+        if operator_text == "+" && left_ty == 2 && right_ty == 2 {
+            type_id = 2;
+        } else if !numeric_type(left_ty) || left_ty != right_ty {
+            diagnostic("E_TYPE", operator, "arithmetic requires matching numeric types")?;
+        }
+        let bitwise = operator_text == "&" || operator_text == "|"
+            || operator_text == "^" || operator_text == "<<"
+            || operator_text == ">>";
+        if (operator_text == "%" || bitwise) && !integer_type(left_ty) {
+            diagnostic(
+                "E_TYPE",
+                operator,
+                operator_text + " requires integer operands",
+            )?;
+        }
+        if bitwise && left_ty != 3 && !unsigned_type(left_ty) {
+            diagnostic(
+                "E_TYPE",
+                operator,
+                operator_text + " requires int or unsigned operands",
+            )?;
+        }
+    }
+    return checked(
+        write compiler,
+        own Operation.Binary(operator = operator.symbol, left = left.id, right = right.id),
+        type_id,
+        operator,
+    );
+}
+
+pub fn unary(
+    compiler: write Compiler,
+    operator: int,
+    value: int,
+    token: Token,
+) -> Expr ! FrontendError {
+    let name = spelling(compiler.symbols, operator);
+    if name == "-" {
+        let literal = list_get(compiler.tree.nodes, value);
+        match literal.kind {
+            .Number(symbol = _) => {
+                let location = list_get(compiler.tokens, literal.token);
+                return number_literal(write compiler, location, true)?;
+            },
+            _ => {},
+        }
+    }
+    let operand = expression(write compiler, value)?;
+    if operand.type_id == never_id() {
+        return Expr(id = operand.id, type_id = never_id(), path = -1, borrowed = false);
+    }
+    own_value(write compiler, operand, token)?;
+    if name == "!" {
+        if operand.type_id != 1 {
+            diagnostic("E_TYPE", token, "! requires bool")?;
+        }
+    } else if !numeric_type(operand.type_id) || unsigned_type(operand.type_id) {
+        diagnostic("E_TYPE", token, "unary - requires a signed number")?;
+    }
+    return checked(
+        write compiler,
+        own Operation.Unary(operator = operator, value = operand.id),
+        operand.type_id,
+        token,
+    );
+}

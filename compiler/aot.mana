@@ -1,0 +1,255 @@
+import aot_arm64 as arm64;
+import aot_intern.{intern_string};
+import aot_x64 as x64;
+import aot_int.{drop_slot};
+import aot_walk.{enc};
+import text.{text_append, text_number};
+
+pub struct Aot {
+    out: str;
+    arch: int;
+    labels: int;
+    nslots: int;
+    depth: int;
+    texts: List[str];
+    labs: List[str];
+    doubles: List[str];
+    dlabs: List[str];
+    fnname: str;
+    defers: List[int];
+    loops: List[int];
+    breaks: List[str];
+    continues: List[str];
+    slots: List[int];
+    refslots: List[int];
+    err: int;
+    closures: List[int];
+    prof: bool;
+    profnext: int;
+    profid: int;
+    proflab: str;
+    wheresrc: int;
+    wlline: int;
+    oflab: str;
+    zlab: str;
+    raw: bool;
+    nodrop: bool;
+}
+
+pub fn text(a: write Aot, s: str) {
+    text_append(write a.out, s);
+}
+
+pub fn fresh(a: write Aot) -> str {
+    a.labels = a.labels + 1;
+    return "L" + text_number(a.labels);
+}
+
+pub fn eplabel(a: Aot) -> str {
+    return "L" + a.fnname + "_ep";
+}
+
+pub fn prof_set(a: write Aot, name: str) {
+    a.proflab = "";
+    a.profid = -1;
+    if a.prof {
+        a.profid = a.profnext;
+        a.profnext = a.profnext + 1;
+        a.proflab = intern_string(write a, name);
+    }
+}
+
+pub fn prologue(a: write Aot, name: str, frame: int, extra: int, params: List[int]) {
+    if a.arch == 0 {
+        arm64.prologue(write a.out, name, frame, extra, params, a.raw);
+        if a.proflab != "" {
+            arm64.prof_enter(write a.out, a.proflab, a.profid);
+        }
+    } else {
+        x64.prologue(write a.out, name, frame, extra, params, a.raw);
+        if a.proflab != "" {
+            x64.prof_enter(write a.out, a.proflab, a.profid);
+        }
+    }
+}
+
+pub fn epilogue(a: write Aot, name: str, frame: int, extra: int, vals: int) {
+    var nvals = vals;
+    if a.raw {
+        nvals = -1;
+    }
+    if a.arch == 0 {
+        arm64.epilogue(write a.out, name, frame, extra, nvals, a.profid);
+    } else {
+        x64.epilogue(write a.out, name, frame, extra, nvals, a.profid);
+    }
+}
+
+pub fn extra_bytes(a: Aot, params: int) -> int {
+    if a.arch == 0 {
+        return arm64.extra_bytes(params);
+    }
+    return x64.extra_bytes(params);
+}
+
+pub fn callx(a: write Aot, sym: str, result: int, spec: List[int]) {
+    if a.nodrop && result >= 0 {
+        store_zero(write a, result);
+    }
+    if a.arch == 0 {
+        arm64.callx(write a.out, sym, result, spec);
+    } else {
+        x64.callx(write a.out, sym, result, spec);
+    }
+}
+
+pub fn call_indirect(a: write Aot, callee: int, result: int, spec: List[int]) {
+    if a.arch == 0 {
+        arm64.call_indirect(write a.out, callee, result, spec);
+    } else {
+        x64.call_indirect(write a.out, callee, result, spec);
+    }
+}
+
+pub fn drop_temps(a: write Aot, base: int) {
+    if a.nodrop {
+        return;
+    }
+    var count = a.depth - base;
+    if count < 0 {
+        count = 0;
+    }
+    var spec = List[int]();
+    list_push(spec, own a.nslots + base);
+    list_push(spec, own enc(count));
+    callx(write a, "mana_frame_drop", -1, spec);
+}
+
+pub fn call_lit(a: write Aot, result: int, label: str, len: int) {
+    if a.nodrop {
+        store_zero(write a, result);
+    }
+    if a.arch == 0 {
+        arm64.call_lit(write a.out, result, label, len);
+    } else {
+        x64.call_lit(write a.out, result, label, len);
+    }
+}
+
+pub fn ret_copy(a: write Aot, slot: int) {
+    if a.arch == 0 {
+        let ep = eplabel(a);
+        arm64.ret_copy(write a.out, slot, ep);
+    } else {
+        let ep = eplabel(a);
+        x64.ret_copy(write a.out, slot, ep);
+    }
+}
+
+pub fn ret_void(a: write Aot) {
+    if a.arch == 0 {
+        let ep = eplabel(a);
+        arm64.ret_void(write a.out, ep);
+    } else {
+        let ep = eplabel(a);
+        x64.ret_void(write a.out, ep);
+    }
+}
+
+pub fn ret_scalar(a: write Aot, slot: int) {
+    if a.arch == 0 {
+        arm64.addr(write a.out, "x9", slot);
+        text_append(write a.out, "ldr x0, [x9, #8]\n");
+        return;
+    }
+    text_append(write a.out, "mov rax, [r15+" + text_number(slot * 48 + 8)
+        + "]\n");
+}
+
+pub fn cmp_branch(
+    a: write Aot,
+    slot: int,
+    off: int,
+    wide: bool,
+    imm: int,
+    label: str,
+    sense: int,
+) {
+    if a.arch == 0 {
+        arm64.cmp_branch(write a.out, slot, off, wide, imm, label, sense);
+    } else {
+        x64.cmp_branch(write a.out, slot, off, wide, imm, label, sense);
+    }
+}
+
+pub fn jump(a: write Aot, label: str) {
+    if a.arch == 0 {
+        arm64.jump(write a.out, label);
+    } else {
+        x64.jump(write a.out, label);
+    }
+}
+
+pub fn label(a: write Aot, name: str) {
+    if a.arch == 0 {
+        arm64.label(write a.out, name);
+    } else {
+        x64.label(write a.out, name);
+    }
+}
+
+pub fn store_imm(a: write Aot, slot: int, off: int, wide: bool, imm: int) {
+    if a.arch == 0 {
+        arm64.store_imm(write a.out, slot, off, wide, imm);
+    } else {
+        x64.store_imm(write a.out, slot, off, wide, imm);
+    }
+}
+
+pub fn store_lit(a: write Aot, slot: int, off: int, text: str) {
+    if a.arch == 0 {
+        arm64.store_lit(write a.out, slot, off, text);
+    } else {
+        x64.store_lit(write a.out, slot, off, text);
+    }
+}
+
+pub fn load_dbl(a: write Aot, slot: int, lab: str) {
+    if a.arch == 0 {
+        arm64.load_dbl(write a.out, slot, lab);
+    } else {
+        x64.load_dbl(write a.out, slot, lab);
+    }
+}
+
+pub fn store_fnptr(a: write Aot, slot: int, off: int, name: str) {
+    if a.arch == 0 {
+        arm64.store_fnptr(write a.out, slot, off, name);
+    } else {
+        x64.store_fnptr(write a.out, slot, off, name);
+    }
+}
+
+pub fn store_zero(a: write Aot, slot: int) {
+    if slot >= 0 {
+        drop_slot(write a, slot);
+    }
+    if a.arch == 0 {
+        arm64.store_zero(write a.out, slot);
+    } else {
+        x64.store_zero(write a.out, slot);
+    }
+}
+
+pub fn slot_of(a: write Aot, name: int) -> int {
+    let n = list_len(a.slots);
+    var i = 0;
+    while i < n {
+        if list_get(a.slots, i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    list_push(a.slots, name);
+    return n;
+}

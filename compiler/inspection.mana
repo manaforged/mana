@@ -1,0 +1,157 @@
+import diagnostics.{column_at, line_at};
+import inspect_ir.{checked_json};
+import inspect_syntax.{syntax_json};
+import inspect_types.{argument_json, boolean_json, types_json};
+import model.{Compiler};
+import syntax.{Authority, rank};
+import text.{text_number, text_quote};
+import type_display.{function_name};
+
+fn mode_name(mode: Authority) -> str {
+    if rank(mode) == 2 {
+        return "own";
+    }
+    if rank(mode) == 1 {
+        return "write";
+    }
+    return "read";
+}
+
+fn functions_json(compiler: Compiler) -> str {
+    var output = "\"functions\":[";
+    var index = 0;
+    while index < list_len(compiler.types.functions) {
+        let function = list_get(compiler.types.functions, index);
+        let declaration = list_get(compiler.declarations, function.declaration);
+        if index > 0 {
+            output = output + ",";
+        }
+        output = output + "{\"id\":" + text_number(index)
+            + ",\"declaration\":" + text_number(function.declaration)
+            + ",\"name\":" + text_quote(function_name(compiler, index))
+            + ",\"public\":" + boolean_json(declaration.exported)
+            + ",\"external\":" + boolean_json(function.external)
+            + ",\"arguments\":" + argument_json(compiler, function.arguments)
+            + ",\"return\":" + text_number(function.result)
+            + ",\"error\":" + text_number(function.error)
+            + ",\"output\":" + text_number(function.output) + ",\"params\":[";
+        var parameter_index = 0;
+        while parameter_index < function.params.count {
+            let parameter = list_get(
+                compiler.types.parameters,
+                function.params.start + parameter_index,
+            );
+            if parameter_index > 0 {
+                output = output + ",";
+            }
+            output = output + "{\"name\":" + text_number(parameter.name)
+                + ",\"type\":" + text_number(parameter.type_id)
+                + ",\"authority\":" + text_quote(mode_name(parameter.mode)) + "}";
+            parameter_index = parameter_index + 1;
+        }
+        output = output + "]}";
+        index = index + 1;
+    }
+    return output + "]";
+}
+
+fn bindings_json(compiler: Compiler) -> str {
+    var output = "\"bindings\":[";
+    var index = 0;
+    while index < list_len(compiler.bindings) {
+        let binding = list_get(compiler.bindings, index);
+        if index > 0 {
+            output = output + ",";
+        }
+        output = output + "{\"id\":" + text_number(index)
+            + ",\"name\":" + text_number(binding.name)
+            + ",\"type\":" + text_number(binding.type_id)
+            + ",\"function\":" + text_number(binding.function)
+            + ",\"mutable\":" + boolean_json(binding.mutable)
+            + ",\"authority\":" + text_quote(mode_name(binding.mode))
+            + ",\"source\":" + text_number(binding.token.span.source)
+            + ",\"start\":" + text_number(binding.token.span.start)
+            + ",\"end\":" + text_number(binding.token.span.end) + "}";
+        index = index + 1;
+    }
+    return output + "]";
+}
+
+fn holes_json(compiler: Compiler) -> str {
+    var output = "\"holes\":[";
+    var index = 0;
+    while index < list_len(compiler.holes) {
+        let token = list_get(compiler.holes, index);
+        if index > 0 {
+            output = output + ",";
+        }
+        output = output + "{\"entity\":\"todo\",\"file\":"
+            + text_quote(list_get(compiler.sources, token.span.source).path)
+            + ",\"span\":{\"start\":" + text_number(token.span.start)
+            + ",\"end\":" + text_number(token.span.end) + "}"
+            + ",\"line\":" + text_number(line_at(compiler.sources, token.span))
+            + ",\"column\":" + text_number(column_at(compiler.sources, token.span)) + "}";
+        index = index + 1;
+    }
+    return output + "]";
+}
+
+pub fn holes_report(compiler: Compiler) -> str {
+    return "{\"schema\":1," + holes_json(compiler) + "}";
+}
+
+fn examples_json(compiler: Compiler) -> str {
+    var output = "\"examples\":[";
+    var index = 0;
+    var count = 0;
+    while index < list_len(compiler.declarations) {
+        let declaration = list_get(compiler.declarations, index);
+        match list_get(compiler.tree.nodes, declaration.value).kind {
+            .Example(target = target, body = _) => {
+                if count > 0 {
+                    output = output + ",";
+                }
+                let token = list_get(compiler.tokens, list_get(compiler.tree.nodes, target).token);
+                output = output + "{\"id\":" + text_number(index)
+                    + ",\"entity\":" + text_number(declaration.name)
+                    + ",\"start\":" + text_number(token.span.start)
+                    + ",\"end\":" + text_number(token.span.end) + "}";
+                count = count + 1;
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return output + "]";
+}
+
+pub fn inspect(compiler: Compiler) -> str {
+    var output = "{\"backend\":\"cpp\",\"id_scope\":\"compilation\",\"modules\":[";
+    var index = 0;
+    while index < list_len(compiler.modules) {
+        if index > 0 {
+            output = output + ",";
+        }
+        output = output + "{\"id\":" + text_number(index) + ",\"file\":"
+            + text_quote(list_get(compiler.modules, index).file) + "}";
+        index = index + 1;
+    }
+    output = output + "]," + functions_json(compiler) + ",\"copies\":[";
+    index = 0;
+    while index < list_len(compiler.copies) {
+        let fact = list_get(compiler.copies, index);
+        if index > 0 {
+            output = output + ",";
+        }
+        output = output + "{\"function\":" + text_number(fact.function)
+            + ",\"type\":" + text_number(fact.type_id)
+            + ",\"file\":" + text_quote(list_get(compiler.sources, fact.token.span.source).path)
+            + ",\"line\":" + text_number(line_at(compiler.sources, fact.token.span))
+            + ",\"column\":" + text_number(column_at(compiler.sources, fact.token.span))
+            + ",\"may_allocate\":" + boolean_json(fact.may_allocate) + "}";
+        index = index + 1;
+    }
+    return output + "]," + syntax_json(compiler) + "," + checked_json(compiler)
+        + "," + types_json(compiler) + "," + bindings_json(compiler) + ","
+        + holes_json(compiler) + "," + examples_json(compiler) + "}";
+}

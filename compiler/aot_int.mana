@@ -1,0 +1,371 @@
+import aot.{Aot, callx, fresh};
+import aot_arm64 as arm64;
+import aot_intern.{emit_where, intern_string};
+import aot_walk.{enc};
+import aot_x64 as x64;
+import model.{Compiler};
+import source.{Span};
+import text.{text_append, text_len, text_number};
+import types.{unsigned_type};
+
+fn puts(a: write Aot, s: str) {
+    text_append(write a.out, s);
+}
+
+fn oflabel(compiler: Compiler, a: write Aot) -> str {
+    if text_len(a.oflab) == 0 {
+        a.oflab = intern_string(write a, "integer overflow");
+        a.zlab = intern_string(write a, "division by zero");
+    }
+    return a.oflab;
+}
+
+fn zlabel(compiler: Compiler, a: write Aot) -> str {
+    if text_len(a.zlab) == 0 {
+        a.zlab = intern_string(write a, "division by zero");
+    }
+    return a.zlab;
+}
+
+fn arm64_loadi(a: write Aot, reg: str, slot: int) {
+    arm64.addr(write a.out, "x12", slot);
+    if a.raw {
+        puts(write a, "ldr " + reg + ", [x12, #8]\n");
+        return;
+    }
+    let lab = fresh(write a);
+    puts(write a, lab + "q:\nldr w11, [x12]\ncmp w11, #8\nb.ne " + lab
+        + "r\nldr x11, [x12, #40]\ncbz x11, " + lab + "r\nmov x12, x11\nb "
+        + lab + "q\n" + lab + "r:\nldr " + reg + ", [x12, #8]\n");
+}
+
+pub fn die(a: write Aot, msg: str) {
+    let lab = intern_string(write a, msg);
+    if a.arch == 0 {
+        arm64.die(write a.out, lab);
+    } else {
+        x64.die(write a.out, lab);
+    }
+}
+
+pub fn drop_slot(a: write Aot, dst: int) {
+    if a.nodrop {
+        return;
+    }
+    let lab = fresh(write a);
+    if a.arch == 0 {
+        arm64.addr(write a.out, "x12", dst);
+        puts(write a, "ldr w10, [x12]\ncmp w10, #3\nb.lt " + lab + "f\n");
+    } else {
+        puts(write a, "cmp dword ptr [r15+" + text_number(dst * 48)
+            + "], 3\njl " + lab + "f\n");
+    }
+    var spec = List[int]();
+    list_push(spec, own dst);
+    list_push(spec, own enc(1));
+    callx(write a, "mana_frame_drop", -1, spec);
+    puts(write a, lab + "f:\n");
+}
+
+pub fn copy16(a: write Aot, src: int, dst: int) {
+    if a.arch == 0 {
+        arm64.addr(write a.out, "x12", src);
+        puts(write a, "ldp w9, w10, [x12]\nldr x11, [x12, #8]\n");
+        arm64.addr(write a.out, "x12", dst);
+        puts(write a, "stp w9, w10, [x12]\nstr x11, [x12, #8]\n");
+        return;
+    }
+    puts(write a, "lea r11, [r15+" + text_number(src * 48) + "]\n"
+        + "mov r10, [r11]\nmov r13, [r11+8]\nlea r11, [r15+"
+        + text_number(dst * 48) + "]\nmov [r11], r10\nmov [r11+8], r13\n");
+}
+
+
+pub fn inv_cc(op: str) -> str {
+    if op == "==" {
+        return "ne";
+    }
+    if op == "!=" {
+        return "eq";
+    }
+    if op == "<" {
+        return "ge";
+    }
+    if op == "<=" {
+        return "gt";
+    }
+    if op == ">" {
+        return "le";
+    }
+    if op == ">=" {
+        return "lt";
+    }
+    return "";
+}
+
+pub fn cmp_jump(a: write Aot, s0: int, s1: int, cc: str, lfail: str) {
+    if a.arch == 0 {
+        arm64_loadi(write a, "x9", s0);
+        arm64_loadi(write a, "x10", s1);
+        puts(write a, "cmp x9, x10\nb." + cc + " " + lfail + "\n");
+        return;
+    }
+    var xcc = "e";
+    if cc == "ne" {
+        xcc = "ne";
+    } else if cc == "lt" {
+        xcc = "l";
+    } else if cc == "le" {
+        xcc = "le";
+    } else if cc == "gt" {
+        xcc = "g";
+    } else if cc == "ge" {
+        xcc = "ge";
+    }
+    x64_loadi(write a, "rax", s0);
+    x64_loadi(write a, "rcx", s1);
+    puts(write a, "cmp rax, rcx\nj" + xcc + " " + lfail + "\n");
+}
+
+fn arm64_store(a: write Aot, dst: int, kind: int, tag: int) {
+    arm64.addr(write a.out, "x12", dst);
+    puts(write a, "mov w10, #" + text_number(kind) + "\nstr w10, [x12]\n");
+    if tag != 0 {
+        puts(write a, "mov w10, #" + text_number(tag)
+            + "\nstr w10, [x12, #4]\n");
+    }
+    puts(write a, "str x9, [x12, #8]\n");
+}
+
+fn arm64_int(
+    compiler: Compiler,
+    a: write Aot,
+    op: str,
+    s0: int,
+    s1: int,
+    dst: int,
+    span: Span,
+    ty: int,
+) {
+    if !a.raw {
+        emit_where(compiler, write a, span);
+    }
+    drop_slot(write a, dst);
+    arm64_loadi(write a, "x9", s0);
+    if s1 >= 0 {
+        arm64_loadi(write a, "x10", s1);
+    }
+    let lab = fresh(write a);
+    let oflab = oflabel(compiler, write a);
+    let zlab = zlabel(compiler, write a);
+    var kind = 2;
+    var tag = ty;
+    if unsigned_type(ty) {
+        kind = 10;
+    }
+    if op == "+" {
+        puts(write a, "adds x9, x9, x10\nb.vc " + lab + "k\n");
+        arm64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "-" {
+        puts(write a, "subs x9, x9, x10\nb.vc " + lab + "k\n");
+        arm64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "*" {
+        puts(write a, "smulh x11, x9, x10\nmul x9, x9, x10\n"
+            + "cmp x11, x9, asr #63\nb.eq " + lab + "k\n");
+        arm64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "/" || op == "%" {
+        puts(write a, "cbz x10, " + lab + "z\ncmp x10, #-1\nb.ne " + lab
+            + "s\n");
+        if op == "/" {
+            puts(write a, "subs x9, xzr, x9\nb.vs " + lab + "f\nb " + lab
+                + "d\n" + lab + "s: sdiv x9, x9, x10\nb " + lab + "d\n" + lab
+                + "z:\n");
+            arm64.die(write a.out, zlab);
+            puts(write a, lab + "f:\n");
+            arm64.die(write a.out, oflab);
+            puts(write a, lab + "d:\n");
+        } else {
+            puts(write a, "mov x9, #0\nb " + lab + "d\n" + lab
+                + "s: sdiv x11, x9, x10\nmsub x9, x11, x10, x9\nb " + lab
+                + "d\n" + lab + "z:\n");
+            arm64.die(write a.out, zlab);
+            puts(write a, lab + "d:\n");
+        }
+    } else if op == "neg" {
+        puts(write a, "subs x9, xzr, x9\nb.vc " + lab + "k\n");
+        arm64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "&" {
+        puts(write a, "and x9, x9, x10\n");
+    } else if op == "|" {
+        puts(write a, "orr x9, x9, x10\n");
+    } else if op == "^" {
+        puts(write a, "eor x9, x9, x10\n");
+    } else if op == "<<" || op == ">>" {
+        var ins = "lsl";
+        if op == ">>" {
+            ins = "asr";
+            if unsigned_type(ty) {
+                ins = "lsr";
+            }
+        }
+        puts(write a, "cmp x10, #63\nb.ls " + lab + "k\n");
+        die(write a, "shift count out of range");
+        puts(write a, lab + "k:\n" + ins + " x9, x9, x10\n");
+    } else {
+        var cc = "eq";
+        if op == "!=" {
+            cc = "ne";
+        } else if op == "<" {
+            cc = "lt";
+        } else if op == "<=" {
+            cc = "le";
+        } else if op == ">" {
+            cc = "gt";
+        } else if op == ">=" {
+            cc = "ge";
+        }
+        puts(write a, "cmp x9, x10\ncset w9, " + cc + "\n");
+        tag = 0;
+        kind = 1;
+    }
+    arm64_store(write a, dst, kind, tag);
+}
+
+fn x64_loadi(a: write Aot, reg: str, slot: int) {
+    if a.raw {
+        puts(write a, "mov " + reg + ", [r15+" + text_number(slot * 48 + 8)
+            + "]\n");
+        return;
+    }
+    let lab = fresh(write a);
+    puts(write a, "lea r11, [r15+" + text_number(slot * 48) + "]\n" + lab
+        + "q:\ncmp dword ptr [r11], 8\njne " + lab + "r\nmov r13, [r11+40]\n"
+        + "test r13, r13\njz " + lab + "r\nmov r11, r13\njmp " + lab + "q\n"
+        + lab + "r:\nmov " + reg + ", [r11+8]\n");
+}
+
+fn x64_store(a: write Aot, dst: int, kind: int, tag: int) {
+    puts(write a, "mov dword ptr [r15+" + text_number(dst * 48) + "], "
+        + text_number(kind) + "\n");
+    if tag != 0 {
+        puts(write a, "mov dword ptr [r15+" + text_number(dst * 48 + 4)
+            + "], " + text_number(tag) + "\n");
+    }
+    puts(write a, "mov [r15+" + text_number(dst * 48 + 8) + "], rax\n");
+}
+
+fn x64_int(
+    compiler: Compiler,
+    a: write Aot,
+    op: str,
+    s0: int,
+    s1: int,
+    dst: int,
+    span: Span,
+    ty: int,
+) {
+    if !a.raw {
+        emit_where(compiler, write a, span);
+    }
+    drop_slot(write a, dst);
+    x64_loadi(write a, "rax", s0);
+    if s1 >= 0 {
+        x64_loadi(write a, "rcx", s1);
+    }
+    let lab = fresh(write a);
+    let oflab = oflabel(compiler, write a);
+    let zlab = zlabel(compiler, write a);
+    var kind = 2;
+    var tag = ty;
+    if unsigned_type(ty) {
+        kind = 10;
+    }
+    if op == "+" {
+        puts(write a, "add rax, rcx\njno " + lab + "k\n");
+        x64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "-" {
+        puts(write a, "sub rax, rcx\njno " + lab + "k\n");
+        x64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "*" {
+        puts(write a, "imul rax, rcx\njno " + lab + "k\n");
+        x64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "/" || op == "%" {
+        puts(write a, "test rcx, rcx\njz " + lab + "z\ncmp rcx, -1\njne "
+            + lab + "s\n");
+        if op == "/" {
+            puts(write a, "neg rax\njno " + lab + "d\njmp " + lab + "f\n" + lab
+                + "z:\n");
+            x64.die(write a.out, zlab);
+            puts(write a, lab + "f:\n");
+            x64.die(write a.out, oflab);
+            puts(write a, lab + "s: cqo\nidiv rcx\n" + lab + "d:\n");
+        } else {
+            puts(write a, "xor eax, eax\njmp " + lab + "d\n" + lab + "z:\n");
+            x64.die(write a.out, zlab);
+            puts(write a, lab + "s: cqo\nidiv rcx\nmov rax, rdx\n" + lab
+                + "d:\n");
+        }
+    } else if op == "neg" {
+        puts(write a, "neg rax\njno " + lab + "k\n");
+        x64.die(write a.out, oflab);
+        puts(write a, lab + "k:\n");
+    } else if op == "&" {
+        puts(write a, "and rax, rcx\n");
+    } else if op == "|" {
+        puts(write a, "or rax, rcx\n");
+    } else if op == "^" {
+        puts(write a, "xor rax, rcx\n");
+    } else if op == "<<" || op == ">>" {
+        var ins = "shl";
+        if op == ">>" {
+            ins = "sar";
+            if unsigned_type(ty) {
+                ins = "shr";
+            }
+        }
+        puts(write a, "cmp rcx, 63\njbe " + lab + "k\n");
+        die(write a, "shift count out of range");
+        puts(write a, lab + "k:\n" + ins + " rax, cl\n");
+    } else {
+        var cc = "sete";
+        if op == "!=" {
+            cc = "setne";
+        } else if op == "<" {
+            cc = "setl";
+        } else if op == "<=" {
+            cc = "setle";
+        } else if op == ">" {
+            cc = "setg";
+        } else if op == ">=" {
+            cc = "setge";
+        }
+        puts(write a, "cmp rax, rcx\n" + cc + " al\nmovzx eax, al\n");
+        tag = 0;
+        kind = 1;
+    }
+    x64_store(write a, dst, kind, tag);
+}
+
+pub fn int_bin(
+    compiler: Compiler,
+    a: write Aot,
+    op: str,
+    s0: int,
+    s1: int,
+    dst: int,
+    span: Span,
+    ty: int,
+) {
+    if a.arch == 0 {
+        arm64_int(compiler, write a, op, s0, s1, dst, span, ty);
+        return;
+    }
+    x64_int(compiler, write a, op, s0, s1, dst, span, ty);
+}

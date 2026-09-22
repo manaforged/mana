@@ -1,0 +1,400 @@
+import aot.{
+    Aot,
+    call_lit,
+    callx,
+    cmp_branch,
+    eplabel,
+    epilogue,
+    extra_bytes,
+    fresh,
+    jump,
+    label,
+    prof_set,
+    prologue,
+    ret_copy,
+    ret_scalar,
+    ret_void,
+    slot_of,
+    store_zero,
+};
+import aot_int.{die};
+import aot_intern.{emit_where, intern_string};
+import aot_stmt.{place, stmt, value};
+import aot_walk.{enc, scan, stable, tmp, variant_fields};
+import ir.{edge};
+import model.{Compiler};
+import source.{Span};
+import syntax.{Authority, Range, rank};
+import text.{text_number};
+
+pub fn emit_todo(compiler: Compiler, a: write Aot, span: Span, base: int) {
+    let t0 = tmp(a, base, 0);
+    emit_where(compiler, write a, span);
+    let pre = intern_string(write a, "todo reached");
+    call_lit(write a, t0, pre, 12);
+    var spec = List[int]();
+    list_push(spec, own t0);
+    callx(write a, "mana_panic", t0, spec);
+}
+
+pub fn run_defers(compiler: Compiler, a: write Aot, from: int, base: int) {
+    var i = list_len(a.defers) - 1;
+    while i >= from {
+        let body = list_get(a.defers, i);
+        stmt(compiler, write a, body, base);
+        i = i - 1;
+    }
+}
+
+fn bind_pattern(
+    compiler: Compiler,
+    a: write Aot,
+    pattern_id: int,
+    subject: int,
+    variant_start: int,
+    placed: bool,
+) {
+    let pattern = list_get(compiler.checked.nodes, pattern_id);
+    match pattern.kind {
+        .Pattern(name = name, field = field, mode = mode) => {
+            var off = field;
+            if variant_start >= 0 {
+                off = field - variant_start;
+            }
+            var spec = List[int]();
+            list_push(spec, own subject);
+            list_push(spec, own enc(off));
+            let s = slot_of(write a, name);
+            if rank(mode) != 1 {
+                callx(write a, "mana_bind", s, spec);
+            } else if placed {
+                callx(write a, "mana_bind_ref", s, spec);
+            } else {
+                callx(write a, "mana_pl_bind", s, spec);
+            }
+        },
+        _ => {},
+    }
+}
+
+fn bind_patterns(
+    compiler: Compiler,
+    a: write Aot,
+    bindings: Range,
+    subject: int,
+    variant_start: int,
+    placed: bool,
+) {
+    var i = 0;
+    while i < bindings.count {
+        bind_pattern(
+            compiler,
+            write a,
+            edge(compiler, bindings, i),
+            subject,
+            variant_start,
+            placed,
+        );
+        i = i + 1;
+    }
+}
+
+pub fn emit_guard(
+    compiler: Compiler,
+    a: write Aot,
+    value_id: int,
+    variant: int,
+    bindings: Range,
+    fallback: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let lchk = fresh(write a);
+    let lbind = fresh(write a);
+    let ldone = fresh(write a);
+    value(compiler, write a, value_id, t0, base + 1);
+    cmp_branch(write a, t0, 0, false, 6, lchk, 0);
+    jump(write a, "Lguard_" + lchk);
+    label(write a, lchk);
+    cmp_branch(write a, t0, 4, false, variant, lbind, 0);
+    label(write a, "Lguard_" + lchk);
+    stmt(compiler, write a, fallback, base + 1);
+    jump(write a, ldone);
+    label(write a, lbind);
+    let subject_type = list_get(compiler.checked.nodes, value_id).type_id;
+    bind_patterns(
+        compiler,
+        write a,
+        bindings,
+        t0,
+        variant_fields(compiler, subject_type, variant),
+        false,
+    );
+    label(write a, ldone);
+}
+
+pub fn emit_match(
+    compiler: Compiler,
+    a: write Aot,
+    value_id: int,
+    mode: Authority,
+    arms: Range,
+    dst: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let lend = fresh(write a);
+    var labels = List[str]();
+    var wild = -1;
+    let placed = rank(mode) == 1 && stable(compiler, value_id);
+    if placed {
+        place(compiler, write a, value_id, t0, base + 1);
+        let t1 = tmp(a, base, 1);
+        var pspec = List[int]();
+        list_push(pspec, own t0);
+        callx(write a, "mana_vcopy", t1, pspec);
+    } else {
+        value(compiler, write a, value_id, t0, base + 1);
+    }
+    var tsub = t0;
+    if placed {
+        tsub = tmp(a, base, 1);
+    }
+    var i = 0;
+    while i < arms.count {
+        let arm = list_get(compiler.checked.nodes, edge(compiler, arms, i));
+        match arm.kind {
+            .Arm(variant = variant, bindings = _, body = _, valued = _) => {
+                list_push(labels, own fresh(write a));
+                if variant < 0 {
+                    wild = i;
+                }
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < arms.count {
+        let arm = list_get(compiler.checked.nodes, edge(compiler, arms, i));
+        match arm.kind {
+            .Arm(variant = variant, bindings = _, body = _, valued = _) => {
+                if variant >= 0 {
+                    cmp_branch(
+                        write a,
+                        tsub,
+                        4,
+                        false,
+                        variant,
+                        list_get(labels, i),
+                        0,
+                    );
+                }
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    if wild >= 0 {
+        jump(write a, list_get(labels, wild));
+    } else {
+        die(write a, "aot: non-exhaustive match");
+    }
+    let subject_type = list_get(compiler.checked.nodes, value_id).type_id;
+    i = 0;
+    while i < arms.count {
+        let arm = list_get(compiler.checked.nodes, edge(compiler, arms, i));
+        match arm.kind {
+            .Arm(variant = variant, bindings = binds, body = body, valued = valued) => {
+                label(write a, list_get(labels, i));
+                bind_patterns(
+                    compiler,
+                    write a,
+                    binds,
+                    t0,
+                    variant_fields(compiler, subject_type, variant),
+                    placed,
+                );
+                if valued {
+                    value(compiler, write a, body, dst, base + 1);
+                } else {
+                    stmt(compiler, write a, body, base + 1);
+                }
+                jump(write a, lend);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    label(write a, lend);
+}
+
+pub fn emit_return(compiler: Compiler, a: write Aot, value_id: int, base: int) {
+    let t0 = tmp(a, base, 0);
+    if a.raw {
+        if value_id >= 0 {
+            value(compiler, write a, value_id, t0, base + 1);
+        }
+        run_defers(compiler, write a, 0, base + 1);
+        if value_id >= 0 {
+            ret_scalar(write a, t0);
+        }
+        let ep = eplabel(a);
+        jump(write a, ep);
+        return;
+    }
+    if value_id >= 0 {
+        value(compiler, write a, value_id, t0, base + 1);
+    }
+    run_defers(compiler, write a, 0, base + 1);
+    if a.err >= 0 {
+        var spec = List[int]();
+        list_push(spec, own enc(0));
+        var n = 0;
+        if value_id >= 0 {
+            n = 1;
+        }
+        list_push(spec, own enc(n));
+        callx(write a, "mana_rec", -1, spec);
+        if value_id >= 0 {
+            var ispec = List[int]();
+            list_push(ispec, own enc(0));
+            list_push(ispec, own t0);
+            callx(write a, "mana_item", -1, ispec);
+        }
+        let ep = eplabel(a);
+        jump(write a, ep);
+        return;
+    }
+    if value_id >= 0 {
+        ret_copy(write a, t0);
+        return;
+    }
+    ret_void(write a);
+}
+
+pub fn emit_failure(
+    compiler: Compiler,
+    a: write Aot,
+    value_id: int,
+    variant: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let t1 = tmp(a, base, 1);
+    if value_id >= 0 {
+        value(compiler, write a, value_id, t0, base + 2);
+    } else {
+        store_zero(write a, t0);
+    }
+    run_defers(compiler, write a, 0, base + 2);
+    var failed = t0;
+    if variant >= 0 {
+        var spec = List[int]();
+        list_push(spec, own enc(variant));
+        list_push(spec, own enc(1));
+        callx(write a, "mana_rec", t1, spec);
+        var ispec = List[int]();
+        list_push(ispec, own enc(0));
+        list_push(ispec, own t0);
+        callx(write a, "mana_item", t1, ispec);
+        failed = t1;
+    }
+    var fspec = List[int]();
+    list_push(fspec, own failed);
+    callx(write a, "mana_fail", -1, fspec);
+    let ep = eplabel(a);
+    jump(write a, ep);
+}
+
+pub fn emit_closure(compiler: Compiler, a: write Aot, id: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    var body = -1;
+    var caps = Range(start = 0, count = 0);
+    var params = Range(start = 0, count = 0);
+    match node.kind {
+        .Closure(body = b, captures = c, params = p) => {
+            body = b;
+            caps = c;
+            params = p;
+        },
+        _ => {},
+    }
+    var by_ref = false;
+    match list_get(compiler.types.values, node.type_id).kind {
+        .Fn(params = _, result = _, mode = m, views = _) => {
+            by_ref = m >= 1;
+        },
+        _ => {},
+    }
+    let name = "mana_c" + text_number(id);
+    a.fnname = copy(name);
+    a.raw = false;
+    a.nodrop = false;
+    a.defers = List[int]();
+    a.loops = List[int]();
+    a.breaks = List[str]();
+    a.continues = List[str]();
+    a.slots = List[int]();
+    a.refslots = List[int]();
+    a.err = -1;
+    var depth = 0;
+    scan(
+        compiler,
+        body,
+        0,
+        write a.slots,
+        write depth,
+        write a.defers,
+        write a.loops,
+    );
+    let self_slot = list_len(a.slots);
+    list_push(a.slots, own -1);
+    var plist = List[int]();
+    list_push(plist, own self_slot);
+    var i = 0;
+    while i < params.count {
+        list_push(plist, own slot_of(write a, edge(compiler, params, i)));
+        i = i + 1;
+    }
+    var capslots = List[int]();
+    i = 0;
+    while i < caps.count {
+        let cap = list_get(compiler.checked.nodes, edge(compiler, caps, i));
+        match cap.kind {
+            .Local(name = cname) => {
+                list_push(capslots, own slot_of(write a, cname));
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    a.nslots = list_len(a.slots);
+    let frame = ((a.nslots + depth + 1) * 48 + 15) / 16 * 16;
+    let extra = extra_bytes(a, params.count + 1);
+    prof_set(write a, name);
+    prologue(write a, name, frame, extra, plist);
+    let scratch = a.nslots + depth;
+    a.depth = depth;
+    i = 0;
+    while i < list_len(capslots) {
+        let cs = list_get(capslots, i);
+        var fspec = List[int]();
+        list_push(fspec, own self_slot);
+        list_push(fspec, own enc(i));
+        if by_ref {
+            callx(write a, "mana_pl_field", scratch, fspec);
+            var mspec = List[int]();
+            list_push(mspec, own scratch);
+            callx(write a, "mana_vmove", cs, mspec);
+            list_push(a.refslots, own cs);
+        } else {
+            callx(write a, "mana_field", cs, fspec);
+        }
+        i = i + 1;
+    }
+    stmt(compiler, write a, body, 0);
+    ret_void(write a);
+    let nvals = a.nslots + depth + 1;
+    epilogue(write a, name, frame, extra, nvals);
+}

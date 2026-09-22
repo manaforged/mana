@@ -1,0 +1,218 @@
+import diagnostics.{FrontendError};
+import functions.{specialize};
+import generics.{parameter_bindings};
+import ir.{Operation, append, edges};
+import model.{Compiler, Method, Token, diagnostic};
+import resolve_types.{resolve_type};
+import symbols.{intern};
+import syntax.{Authority, Range, child};
+import traits.{record_impl};
+import type_model.{argument, arguments, char_id};
+import types.{numeric_type};
+
+pub fn type_owner(compiler: Compiler, type_id: int) -> int {
+    if type_id == 2 {
+        return -2;
+    }
+    if type_id == char_id() {
+        return -3;
+    }
+    if numeric_type(type_id) || type_id == 1 {
+        return -4;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .List(element = _) => {
+            return -1;
+        },
+        .Named(declaration = declaration, arguments = _) => {
+            return declaration;
+        },
+        _ => {
+            return -5;
+        },
+    }
+}
+
+pub fn find_method(compiler: Compiler, owner: int, name: int) -> int {
+    var index = 0;
+    while index < list_len(compiler.methods) {
+        let method = list_get(compiler.methods, index);
+        if method.owner == owner && method.name == name {
+            return method.function;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+pub fn receiver_method(
+    compiler: write Compiler,
+    function_id: int,
+    receiver_type: int,
+    token: Token,
+) -> int ! FrontendError {
+    let function = list_get(compiler.types.functions, function_id);
+    if function.arguments.count == 0 || function.params.count == 0 {
+        return function_id;
+    }
+    let self_type = list_get(compiler.types.parameters, function.params.start).type_id;
+    if self_type == receiver_type {
+        return function_id;
+    }
+    var pattern = Range(start = 0, count = 0);
+    match list_get(compiler.types.values, self_type).kind {
+        .Named(declaration = _, arguments = values) => {
+            pattern = values;
+        },
+        _ => {},
+    }
+    var concrete = Range(start = 0, count = 0);
+    match list_get(compiler.types.values, receiver_type).kind {
+        .Named(declaration = _, arguments = values) => {
+            concrete = values;
+        },
+        _ => {},
+    }
+    if pattern.count != concrete.count {
+        return function_id;
+    }
+    var values = List[int]();
+    var index = 0;
+    while index < function.arguments.count {
+        let wanted = argument(compiler.types, function.arguments, index);
+        var found = -1;
+        var position = 0;
+        while position < pattern.count {
+            if argument(compiler.types, pattern, position) == wanted {
+                found = argument(compiler.types, concrete, position);
+            }
+            position = position + 1;
+        }
+        if found < 0 {
+            return function_id;
+        }
+        list_push(values, own found);
+        index = index + 1;
+    }
+    let bindings = arguments(write compiler.types, values);
+    return specialize(write compiler, function.declaration, bindings, token, receiver_type)?;
+}
+
+fn item_token(compiler: Compiler, id: int) -> Token {
+    let node = list_get(compiler.declarations, id).value;
+    return list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
+}
+
+pub fn register_impls(compiler: write Compiler) ! FrontendError {
+    var index = 0;
+    let total = list_len(compiler.declarations);
+    while index < total {
+        let declaration = list_get(compiler.declarations, index);
+        let node = list_get(compiler.tree.nodes, declaration.value);
+        match node.kind {
+            .Impl(target = target, trait_name = trait_name, methods = methods) => {
+                let token = item_token(compiler, index);
+                let impl_bindings = parameter_bindings(write compiler, index, token)?;
+                let target_type = resolve_type(write compiler, target, index, impl_bindings)?;
+                let owner = type_owner(compiler, target_type);
+                if trait_name >= 0 {
+                    record_impl(
+                        write compiler,
+                        trait_name,
+                        owner,
+                        declaration.scope,
+                        token,
+                    )?;
+                }
+                var method_index = 0;
+                while method_index < methods.count {
+                    let item = list_get(
+                        compiler.tree.nodes,
+                        child(compiler.tree, methods, method_index),
+                    );
+                    match item.kind {
+                        .Method(name = name, value = value) => {
+                            var method_decl = copy(list_get(compiler.declarations, index));
+                            method_decl.name = name;
+                            method_decl.value = value;
+                            let id = list_len(compiler.declarations);
+                            list_push(compiler.declarations, own method_decl);
+                            var bindings = impl_bindings;
+                            match list_get(compiler.types.values, target_type).kind {
+                                .List(element = element) => {
+                                    if bindings.count == 0 {
+                                        var values = List[int]();
+                                        list_push(values, own element);
+                                        bindings = arguments(write compiler.types, values);
+                                    }
+                                },
+                                _ => {},
+                            }
+                            let function_id = specialize(
+                                write compiler,
+                                id,
+                                bindings,
+                                token,
+                                target_type,
+                            )?;
+                            list_push(
+                                compiler.methods,
+                                own Method(owner = owner, name = name, function = function_id),
+                            );
+                        },
+                        _ => {},
+                    }
+                    method_index = method_index + 1;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
+pub fn with_drops(compiler: write Compiler, token: Token, last: int) -> int {
+    let drop_name = intern(write compiler.symbols, "drop");
+    var statements = List[int]();
+    var index = list_len(compiler.flow.locals) - 1;
+    while index >= 0 {
+        let local = list_get(compiler.flow.locals, index);
+        let binding = list_get(compiler.bindings, local.binding);
+        let owner = type_owner(compiler, binding.type_id);
+        let function = find_method(compiler, owner, drop_name);
+        if function >= 0 {
+            let place = append(
+                write compiler,
+                own Operation.Local(name = local.binding),
+                binding.type_id,
+                token,
+            );
+            let arg = append(
+                write compiler,
+                own Operation.Argument(value = place, mode = Authority.Write, field = 0),
+                binding.type_id,
+                token,
+            );
+            var args = List[int]();
+            list_push(args, own arg);
+            let call_args = edges(write compiler, args);
+            let call_id = append(
+                write compiler,
+                own Operation.Call(function = function, arguments = call_args),
+                0,
+                token,
+            );
+            let eval = append(
+                write compiler,
+                own Operation.Evaluate(value = call_id),
+                0,
+                token,
+            );
+            list_push(statements, own eval);
+        }
+        index = index - 1;
+    }
+    list_push(statements, own last);
+    let range = edges(write compiler, statements);
+    return append(write compiler, own Operation.Block(statements = range), 0, token);
+}

@@ -1,0 +1,394 @@
+import aot.{
+    Aot,
+    call_indirect,
+    callx,
+    drop_temps,
+    slot_of,
+    store_fnptr,
+    cmp_branch,
+    eplabel,
+    fresh,
+    jump,
+    label,
+    store_imm,
+    store_zero,
+    text,
+};
+import aot_stmt.{place, value};
+import aot_walk.{enc, field_off, stable, tmp, variant_fields};
+import aot_flow.{run_defers};
+import aot_int.{cmp_jump, inv_cc};
+import aot_trivial.{rt_fn, signed_int};
+import aot_text.{emit_print, emit_text};
+import aot_intern.{emit_where, traps};
+import aot_foreign.{call_foreign, emit_pointer};
+import intrinsics.{pointer_intrinsic};
+import ir.{edge, CheckedNode};
+import model.{Compiler};
+import source.{Span};
+import symbols.{spelling};
+import syntax.{Range, rank};
+import text.{text_len, text_number, text_starts};
+import type_model.{pointer_element};
+import types.{display_type, unsigned_type, view_inner, view_type};
+
+pub fn call_args(
+    compiler: Compiler,
+    a: write Aot,
+    args: Range,
+    base: int,
+) -> List[int] {
+    var spec = List[int]();
+    var i = 0;
+    while i < args.count {
+        let arg = list_get(compiler.checked.nodes, edge(compiler, args, i));
+        match arg.kind {
+            .Argument(value = v, mode = mode, field = _) => {
+                let t = tmp(a, base, i);
+                if a.raw && rank(mode) == 0 {
+                    list_push(spec, own slot_or_value(compiler, write a, v, t,
+                        base + args.count));
+                } else {
+                    if rank(mode) == 1 && stable(compiler, v) {
+                        place(compiler, write a, v, t, base + args.count);
+                    } else {
+                        value(compiler, write a, v, t, base + args.count);
+                    }
+                    list_push(spec, own t);
+                }
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    return spec;
+}
+
+pub fn slot_or_value(
+    compiler: Compiler,
+    a: write Aot,
+    id: int,
+    t: int,
+    sub: int,
+) -> int {
+    var cur = id;
+    while cur >= 0 {
+        let node = list_get(compiler.checked.nodes, cur);
+        match node.kind {
+            .Local(name = name) => {
+                return slot_of(write a, name);
+            },
+            .Argument(value = v, mode = _, field = _) => {
+                cur = v;
+            },
+            .Move(value = v) => {
+                cur = v;
+            },
+            .Copy(value = v) => {
+                cur = v;
+            },
+            _ => {
+                cur = -1;
+            },
+        }
+    }
+    value(compiler, write a, id, t, sub);
+    return t;
+}
+
+pub fn emit_int_cond(
+    compiler: Compiler,
+    a: write Aot,
+    c: int,
+    lfail: str,
+    t0: int,
+    t1: int,
+    sub: int,
+) -> bool {
+    let node = list_get(compiler.checked.nodes, c);
+    match node.kind {
+        .Binary(operator = op, left = l, right = r) => {
+            let name = spelling(compiler.symbols, op);
+            let cc = inv_cc(name);
+            if text_len(cc) == 0 {
+                return false;
+            }
+            let lt = list_get(compiler.checked.nodes, l).type_id;
+            let rt = list_get(compiler.checked.nodes, r).type_id;
+            if lt != rt || !signed_int(lt) {
+                return false;
+            }
+            let s0 = slot_or_value(compiler, write a, l, t0, sub);
+            let s1 = slot_or_value(compiler, write a, r, t1, sub);
+            cmp_jump(write a, s0, s1, cc, lfail);
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+pub fn emit_invoke(
+    compiler: Compiler,
+    a: write Aot,
+    v: int,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    value(compiler, write a, v, t0, base + args.count + 1);
+    let cslot = t0;
+    var spec = List[int]();
+    list_push(spec, own cslot);
+    var i = 0;
+    while i < args.count {
+        let arg = list_get(compiler.checked.nodes, edge(compiler, args, i));
+        match arg.kind {
+            .Argument(value = av, mode = mode, field = _) => {
+                let t = tmp(a, base, i + 1);
+                if rank(mode) == 1 && stable(compiler, av) {
+                    place(compiler, write a, av, t, base + args.count + 1);
+                } else {
+                    value(compiler, write a, av, t, base + args.count + 1);
+                }
+                list_push(spec, own t);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    call_indirect(write a, cslot, dst, spec);
+    drop_temps(write a, base);
+}
+
+pub fn rest_of(spec: List[int]) -> List[int] {
+    var rest = List[int]();
+    var i = 1;
+    while i < list_len(spec) {
+        list_push(rest, own list_get(spec, i));
+        i = i + 1;
+    }
+    return rest;
+}
+
+pub fn extern_out(compiler: Compiler, fid: int) -> bool {
+    let f = list_get(compiler.types.functions, fid);
+    if f.params.count > 0 {
+        let p = list_get(compiler.types.parameters, f.params.start);
+        if rank(p.mode) == 1 {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn emit_call(
+    compiler: Compiler,
+    a: write Aot,
+    fid: int,
+    args: Range,
+    where_span: Span,
+    dst: int,
+    base: int,
+) {
+    let spec = call_args(compiler, write a, args, base);
+    let f = list_get(compiler.types.functions, fid);
+    if !f.external {
+        let d = list_get(compiler.declarations, f.declaration);
+        let dname = spelling(compiler.symbols, d.name);
+        if text_starts(dname, "mana_") {
+            call_foreign(write a, dname, -1, spec, 0);
+            drop_temps(write a, base);
+            return;
+        }
+        if rt_fn(compiler, fid) {
+            if f.result == 0 {
+                call_foreign(write a, dname, -1, spec, 0);
+            } else {
+                var kind = 2;
+                if f.result == 1 {
+                    kind = 1;
+                } else if unsigned_type(f.result)
+                    || pointer_element(compiler.types, f.result) >= 0 {
+                    kind = 10;
+                }
+                call_foreign(write a, dname, dst, spec, kind);
+            }
+            drop_temps(write a, base);
+            return;
+        }
+        callx(write a, "mana_f" + text_number(fid), dst, spec);
+        drop_temps(write a, base);
+        return;
+    }
+    if f.foreign >= 0 {
+        var kind = 0;
+        if f.result == 1 {
+            kind = 1;
+        } else if unsigned_type(f.result)
+            || pointer_element(compiler.types, f.result) >= 0 {
+            kind = 10;
+        } else if f.result > 0 {
+            kind = 2;
+        }
+        call_foreign(
+            write a,
+            spelling(compiler.symbols, f.foreign),
+            dst,
+            spec,
+            kind,
+        );
+        drop_temps(write a, base);
+        return;
+    }
+    let declaration = list_get(compiler.declarations, f.declaration);
+    let fname = spelling(compiler.symbols, declaration.name);
+    let sym = "mana_" + fname;
+    if traps(fname) {
+        emit_where(compiler, write a, where_span);
+    }
+    if fname == "text_len" || fname == "text_byte" {
+        emit_text(write a, fname, spec, dst);
+        drop_temps(write a, base);
+        return;
+    }
+    if extern_out(compiler, fid) {
+        callx(write a, sym, dst, spec);
+        drop_temps(write a, base);
+        return;
+    }
+    callx(write a, sym, list_get(spec, 0), rest_of(spec));
+    drop_temps(write a, base);
+}
+
+pub fn no_out_intrinsic(name: str) -> bool {
+    return name == "list_push" || name == "list_set" || name == "list_pop";
+}
+
+pub fn display_arg(compiler: Compiler, args: Range, index: int) -> int {
+    let arg = list_get(compiler.checked.nodes, edge(compiler, args, index));
+    let type_id = arg.type_id;
+    if view_type(compiler, type_id) {
+        return view_inner(compiler, type_id);
+    }
+    return type_id;
+}
+
+pub fn emit_intrinsic(
+    compiler: Compiler,
+    a: write Aot,
+    name: int,
+    args: Range,
+    where_span: Span,
+    dst: int,
+    base: int,
+) {
+    let label_text = spelling(compiler.symbols, name);
+    let spec = call_args(compiler, write a, args, base);
+    if label_text == "text_display" {
+        let type_id = display_arg(compiler, args, 0);
+        if display_type(compiler, type_id) {
+            callx(write a, "mana_display_" + text_number(type_id), dst, spec);
+        } else {
+            callx(write a, "mana_str_of", dst, spec);
+        }
+        drop_temps(write a, base);
+        return;
+    }
+    if label_text == "print" || label_text == "eprint" {
+        let type_id = display_arg(compiler, args, 0);
+        var source = list_get(spec, 0);
+        if display_type(compiler, type_id) {
+            let t = tmp(a, base, args.count);
+            var one = List[int]();
+            list_push(one, own source);
+            callx(write a, "mana_display_" + text_number(type_id), t, one);
+            source = t;
+        }
+        var fd = 1;
+        if label_text == "eprint" {
+            fd = 2;
+        }
+        emit_print(write a, source, spec, dst, fd);
+        drop_temps(write a, base);
+        return;
+    }
+    if traps(label_text) {
+        emit_where(compiler, write a, where_span);
+    }
+    if label_text == "list_get" && args.count >= 1 {
+        let first = list_get(compiler.checked.nodes, edge(compiler, args, 0));
+        var writable = false;
+        match first.kind {
+            .Argument(value = _, mode = m, field = _) => {
+                writable = rank(m) >= 1;
+            },
+            _ => {},
+        }
+        if writable {
+            callx(write a, "mana_list_at", dst, spec);
+            drop_temps(write a, base);
+            return;
+        }
+    }
+    if pointer_intrinsic(label_text) {
+        emit_pointer(compiler, write a, label_text, args, spec, dst);
+        drop_temps(write a, base);
+        return;
+    }
+    if no_out_intrinsic(label_text) {
+        callx(write a, "mana_" + label_text, list_get(spec, 0), rest_of(spec));
+        drop_temps(write a, base);
+        return;
+    }
+    callx(write a, "mana_" + label_text, dst, spec);
+    drop_temps(write a, base);
+}
+
+pub fn emit_closure(
+    compiler: Compiler,
+    a: write Aot,
+    id: int,
+    node: CheckedNode,
+    caps: Range,
+    dst: int,
+    base: int,
+) {
+    list_push(a.closures, own id);
+    var by_ref = false;
+    match list_get(compiler.types.values, node.type_id).kind {
+        .Fn(params = _, result = _, mode = m, views = _) => {
+            by_ref = m >= 1;
+        },
+        _ => {},
+    }
+    var nspec = List[int]();
+    list_push(nspec, own enc(caps.count));
+    callx(write a, "mana_fn", dst, nspec);
+    var i = 0;
+    while i < caps.count {
+        let cap = list_get(compiler.checked.nodes, edge(compiler, caps, i));
+        match cap.kind {
+            .Local(name = cname) => {
+                let t1 = tmp(a, base, i + 1);
+                var cspec = List[int]();
+                if by_ref {
+                    list_push(cspec, own -2);
+                    list_push(cspec, own enc(slot_of(write a, cname)));
+                    callx(write a, "mana_pl_local", t1, cspec);
+                } else {
+                    list_push(cspec, own slot_of(write a, cname));
+                    callx(write a, "mana_vcopy", t1, cspec);
+                }
+                var ispec = List[int]();
+                list_push(ispec, own enc(i));
+                list_push(ispec, own t1);
+                callx(write a, "mana_item", dst, ispec);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    store_fnptr(write a, dst, 40, "mana_c" + text_number(id));
+}

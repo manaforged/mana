@@ -1,97 +1,69 @@
-import names.{module_alias};
-import process.{process_error, process_exit};
-import text.{text_byte, text_len, text_number};
+import ir.{CheckedTree};
+import diagnostics.{Diagnostic, FrontendError};
+import source.{Source, Span};
+import symbols.{Symbols, spelling};
+import syntax.{Authority, Declaration, Tree};
+import name_index.{NameIndex};
+import type_model.{Types};
+import text.{text_byte, text_len};
 
 pub struct Token {
-    text: str;
-    file: str;
-    line: u32;
-    column: u32;
+    symbol: int;
+    span: Span;
 }
 
-pub struct Field {
-    name: str;
-    type_name: str;
-}
-
-pub struct Record {
-    name: str;
-    type_params: List[str];
-    fields: List[Field];
-    scope: int;
-    exported: bool;
-}
-
-pub struct Variant {
-    name: str;
-    fields: List[Field];
-}
-
-pub struct Enumeration {
-    name: str;
-    type_params: List[str];
-    variants: List[Variant];
-    scope: int;
-    exported: bool;
-}
-
-pub struct Parameter {
-    name: str;
-    type_name: str;
-    mode: str;
-}
-
-pub struct Function {
-    name: str;
-    type_params: List[str];
-    bindings: List[Field];
-    params: List[Parameter];
-    result: str;
-    start: int;
-    finish: int;
-    scope: int;
-    exported: bool;
-    external: bool;
-    error: str;
+pub struct Binding {
+    name: int;
+    type_id: int;
+    mutable: bool;
+    mode: Authority;
+    function: int;
+    token: Token;
 }
 
 pub struct Local {
-    name: str;
-    type_name: str;
-    mutable: bool;
-    mode: str;
+    binding: int;
     moved: bool;
+    written: bool;
+    loan: int;
 }
 
 pub struct Expr {
-    setup: str;
-    code: str;
-    type_name: str;
-    path: str;
+    id: int;
+    type_id: int;
+    path: int;
     borrowed: bool;
 }
 
+pub struct Place {
+    root: int;
+    parent: int;
+    field: int;
+}
+
 pub struct Loan {
-    path: str;
-    mode: str;
+    path: int;
+    mode: Authority;
+    span: Span;
 }
 
 pub struct CopyFact {
-    function: str;
-    type_name: str;
+    function: int;
+    type_id: int;
     token: Token;
     may_allocate: bool;
 }
 
 pub struct Block {
-    code: str;
+    id: int;
     returns: bool;
 }
 
 pub struct Import {
-    name: str;
+    name: int;
     target: int;
-    symbol: str;
+    symbol: int;
+    span: Span;
 }
 
 pub struct Module {
@@ -99,65 +71,138 @@ pub struct Module {
     imports: List[Import];
 }
 
-pub struct Compiler {
-    modules: List[Module];
+pub struct FunctionState {
     scope: int;
-    bindings: List[Field];
+    function: int;
+    result: int;
+    error: int;
+    unsafe: int;
+    depth: int;
+    locals: List[Local];
+    loans: List[Loan];
+}
+
+pub struct Constant {
+    name: int;
+    type_id: int;
+    value: int;
+    initializer: int;
+}
+
+pub struct Method {
+    owner: int;
+    name: int;
+    function: int;
+}
+
+pub struct TraitImpl {
+    trait_name: int;
+    owner: int;
+    scope: int;
+}
+
+pub struct Compiler {
+    sources: List[Source];
+    symbols: Symbols;
+    tree: Tree;
+    declarations: List[Declaration];
+    diagnostics: List[Diagnostic];
+    checked: CheckedTree;
+    flow: FunctionState;
+    layout: List[int];
+    names: NameIndex;
+    types: Types;
+    entry: int;
+    places: List[Place];
+    bindings: List[Binding];
+    modules: List[Module];
     sysroot: str;
     tokens: List[Token];
     position: int;
-    records: List[Record];
-    enums: List[Enumeration];
-    functions: List[Function];
-    locals: List[Local];
-    result: str;
-    error: str;
-    temporary: int;
-    function: str;
-    loans: List[Loan];
     copies: List[CopyFact];
+    holes: List[Token];
+    expected: int;
+    constants: List[Constant];
+    methods: List[Method];
+    impls: List[TraitImpl];
+    implicit: int;
 }
 
-pub fn diagnostic(token: Token, message: str) {
-    process_error(
-        token.file
-            + ":"
-            + text_number(int(token.line))
-            + ":"
-            + text_number(int(token.column))
-            + ": "
-            + message,
+pub fn diagnostic(code: str, token: Token, message: str) ! FrontendError {
+    let value = Diagnostic(
+        code = copy(code),
+        span = token.span,
+        message = copy(message),
+        related_span = Span(source = -1, start = 0, end = 0),
+        related_message = "",
     );
-    process_exit(1);
+    return .Err(FrontendError.Reported(diagnostic = value));
+}
+
+pub fn diagnostic_related(
+    code: str,
+    token: Token,
+    message: str,
+    related_span: Span,
+    related_message: str,
+) ! FrontendError {
+    let value = Diagnostic(
+        code = copy(code),
+        span = token.span,
+        message = copy(message),
+        related_span = related_span,
+        related_message = copy(related_message),
+    );
+    return .Err(FrontendError.Reported(diagnostic = value));
+}
+
+pub fn token_text(symbols: Symbols, token: Token) -> str {
+    return spelling(symbols, token.symbol);
+}
+
+pub fn look(compiler: Compiler, offset: int) -> Token {
+    var position = compiler.position + offset;
+    if position >= list_len(compiler.tokens) {
+        position = list_len(compiler.tokens) - 1;
+    }
+    return list_get(compiler.tokens, position);
 }
 
 pub fn peek(compiler: Compiler) -> Token {
-    return copy(list_get(compiler.tokens, compiler.position));
+    return look(compiler, 0);
 }
 
-pub fn take(compiler: write Compiler) -> Token {
-    token = peek(compiler);
-    if token.text == "" {
-        diagnostic(token, "unexpected end of source");
+pub fn take(compiler: write Compiler) -> Token ! FrontendError {
+    let token = peek(compiler);
+    if token_text(compiler.symbols, token) == "" {
+        diagnostic("E_PARSE", token, "unexpected end of source")?;
     }
     compiler.position = compiler.position + 1;
     return token;
 }
 
 pub fn eat(compiler: write Compiler, expected: str) -> bool {
-    if peek(compiler).text == expected {
+    if token_text(compiler.symbols, peek(compiler)) == expected {
         compiler.position = compiler.position + 1;
         return true;
     }
     return false;
 }
 
-pub fn need(compiler: write Compiler, expected: str) -> Token {
-    token = take(compiler);
-    if token.text != expected {
-        diagnostic(token, "expected '" + expected + "', got '" + token.text + "'");
+pub fn need(compiler: write Compiler, expected: str) -> Token ! FrontendError {
+    let token = take(write compiler)?;
+    if token_text(compiler.symbols, token) != expected {
+        diagnostic(
+            "E_PARSE",
+            token,
+            "expected '" + expected + "', got '" + token_text(compiler.symbols, token) + "'",
+        )?;
     }
     return token;
+}
+
+pub fn node_token(compiler: Compiler, id: int) -> Token {
+    return list_get(compiler.tokens, list_get(compiler.tree.nodes, id).token);
 }
 
 pub fn ascii_letter(byte: int) -> bool {
@@ -175,9 +220,9 @@ pub fn identifier(value: str) -> bool {
     if !ascii_letter(text_byte(value, 0)) {
         return false;
     }
-    mut index = 1;
+    var index = 1;
     while index < text_len(value) {
-        byte = text_byte(value, index);
+        let byte = text_byte(value, index);
         if !ascii_letter(byte) && !ascii_digit(byte) {
             return false;
         }
@@ -195,6 +240,7 @@ pub fn valid_name(value: str) -> bool {
         && value != "else"
         && value != "while"
         && value != "mut"
+        && value != "var"
         && value != "own"
         && value != "write"
         && value != "enum"
@@ -212,39 +258,27 @@ pub fn valid_name(value: str) -> bool {
         && value != "impl";
 }
 
-pub fn name(compiler: write Compiler) -> str {
-    token = take(compiler);
-    if !valid_name(token.text) {
-        diagnostic(token, "expected identifier");
+pub fn name(compiler: write Compiler) -> str ! FrontendError {
+    let token = take(write compiler)?;
+    let text = token_text(compiler.symbols, token);
+    if !identifier(text) {
+        diagnostic("E_PARSE", token, "expected identifier")?;
     }
-    return copy(token.text);
+    if !valid_name(text) && text != "unsafe" && text != "write" {
+        diagnostic(
+            "E_PARSE",
+            token,
+            text + " is a keyword and cannot be a name",
+        )?;
+    }
+    return text;
 }
 
-pub fn read_type(compiler: write Compiler) -> str {
-    mut result = name(compiler);
-    if module_alias(compiler, result) >= 0 && eat(compiler, ".") {
-        result = result + "." + name(compiler);
-    }
-    if eat(compiler, "[") {
-        result = result + "[" + read_type(compiler);
-        while eat(compiler, ",") {
-            result = result + "," + read_type(compiler);
-        }
-        need(compiler, "]");
-        result = result + "]";
-    }
-    return result;
-}
-
-pub fn temporary(compiler: write Compiler) -> str {
-    compiler.temporary = compiler.temporary + 1;
-    return "mana_temp_" + text_number(compiler.temporary);
-}
-
-pub fn local_index(compiler: Compiler, wanted: str) -> int {
-    mut index = list_len(compiler.locals) - 1;
+pub fn local_index(compiler: Compiler, wanted: int) -> int {
+    var index = list_len(compiler.flow.locals) - 1;
     while index >= 0 {
-        if list_get(compiler.locals, index).name == wanted {
+        let binding = list_get(compiler.flow.locals, index).binding;
+        if list_get(compiler.bindings, binding).name == wanted {
             return index;
         }
         index = index - 1;
@@ -252,8 +286,61 @@ pub fn local_index(compiler: Compiler, wanted: str) -> int {
     return -1;
 }
 
+pub fn local_binding(compiler: Compiler, index: int) -> Binding {
+    return list_get(compiler.bindings, list_get(compiler.flow.locals, index).binding);
+}
+
+pub fn bind(
+    compiler: write Compiler,
+    name: int,
+    type_id: int,
+    mutable: bool,
+    mode: Authority,
+    token: Token,
+) -> int {
+    let id = list_len(compiler.bindings);
+    let function = compiler.flow.function;
+    list_push(
+        compiler.bindings,
+        own Binding(
+            name = name,
+            type_id = type_id,
+            mutable = mutable,
+            mode = mode,
+            function = function,
+            token = token,
+        ),
+    );
+    list_push(
+        compiler.flow.locals,
+        own Local(binding = id, moved = false, written = false, loan = -1),
+    );
+    return id;
+}
+
+fn push(compiler: write Compiler, code: str, token: Token, message: str) {
+    list_push(
+        compiler.diagnostics,
+        own Diagnostic(
+            code = copy(code),
+            span = token.span,
+            message = copy(message),
+            related_span = Span(source = -1, start = 0, end = 0),
+            related_message = "",
+        ),
+    );
+}
+
+pub fn warn(compiler: write Compiler, code: str, token: Token, message: str) {
+    push(write compiler, code, token, message);
+}
+
+pub fn fail(compiler: write Compiler, code: str, token: Token, message: str) {
+    push(write compiler, code, token, message);
+}
+
 pub fn contains[T](values: List[T], value: T) -> bool {
-    mut index = 0;
+    var index = 0;
     while index < list_len(values) {
         if list_get(values, index) == value {
             return true;

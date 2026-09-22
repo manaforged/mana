@@ -1,199 +1,394 @@
-import authority.{borrow, end_loans, merge_moves, own_value, require_write};
+import authority.{borrow, end_loans, merge_moves, own_value, require_write, set_loan};
+import diagnostics.{FrontendError};
+import conditions.{branch_value};
 import expressions.{expression};
-import model.{
-    Block,
-    Compiler,
-    Local,
-    Token,
-    Variant,
-    contains,
-    diagnostic,
-    eat,
-    local_index,
-    name,
-    need,
-    peek,
-    read_type,
-};
-import names.{resolve_type};
+import ir.{Operation, append, edges};
+import model.{Block, Compiler, Expr, Token, bind, contains, diagnostic, local_index, node_token};
+import resolve_types.{current_type};
 import statements.{block};
-import text.{text_append, text_number};
-import types.{enum_index, native_type, variant_index};
+import symbols.{spelling};
+import syntax.{Authority, Range, child, rank};
+import type_display.{type_name};
+import type_model.{never_id};
+import types.{enum_type, variant_index, write_view_payload};
+
+pub struct MatchResult {
+    id: int;
+    returns: bool;
+    type_id: int;
+}
 
 fn match_bindings(
     compiler: write Compiler,
-    variant: Variant,
-    mode: str,
-    payload: str,
+    variant_id: int,
+    mode: Authority,
     token: Token,
-) -> str {
-    mut code = "";
-    mut fields = List[str]();
-    if eat(compiler, "(") {
-        mut done = eat(compiler, ")");
-        while !done {
-            field_name = name(compiler);
-            if contains[str](fields, field_name) {
-                diagnostic(token, "duplicate pattern field: " + field_name);
-            }
-            list_push(fields, own copy(field_name));
-            mut type_name = "";
-            mut index = 0;
-            while index < list_len(variant.fields) {
-                field = copy(list_get(variant.fields, index));
-                if field.name == field_name {
-                    type_name = copy(field.type_name);
+    patterns: Range,
+    path: int,
+) -> Range ! FrontendError {
+    let variant = list_get(compiler.types.variants, variant_id);
+    var bindings = List[int]();
+    var fields = List[int]();
+    var pattern_index = 0;
+    while pattern_index < patterns.count {
+        let pattern = list_get(compiler.tree.nodes, child(compiler.tree, patterns, pattern_index));
+        match pattern.kind {
+            .Pattern(field = name, binding = name_id) => {
+                var wanted = name;
+                if wanted < 0 && variant.fields.count == 1 {
+                    wanted = list_get(compiler.types.fields, variant.fields.start).name;
                 }
-                index = index + 1;
-            }
-            if type_name == "" {
-                diagnostic(token, "unknown pattern field: " + field_name);
-            }
-            need(compiler, "=");
-            binding = name(compiler);
-            if binding != "_" {
-                if local_index(compiler, binding) >= 0 {
-                    diagnostic(token, "pattern binding already exists: " + binding);
+                if contains[int](fields, wanted) {
+                    diagnostic("E_MATCH", token, "duplicate pattern field")?;
                 }
-                mut native = native_type(type_name);
-                mut value = payload + ".v_" + field_name;
-                if mode == "own" {
-                    value = "std::move(" + value + ")";
-                } else if mode == "write" {
-                    native = native + "&";
-                } else {
-                    native = "const " + native + "&";
+                list_push(fields, own wanted);
+                var index = 0;
+                while index < variant.fields.count
+                    && list_get(compiler.types.fields, variant.fields.start + index).name
+                        != wanted {
+                    index = index + 1;
                 }
-                text_append(
-                    code,
-                    "[[maybe_unused]] " + native + " v_" + binding + "=" + value + ";",
-                );
-                list_push(
-                    compiler.locals,
-                    own Local(
-                        name = binding,
-                        type_name = type_name,
-                        mutable = mode == "write",
-                        mode = copy(mode),
-                        moved = false,
-                    ),
-                );
-            }
-            done = eat(compiler, ")");
-            if !done {
-                need(compiler, ",");
-                done = eat(compiler, ")");
-            }
+                if index == variant.fields.count {
+                    diagnostic("E_MATCH", token, "unknown pattern field")?;
+                }
+                let field_id = variant.fields.start + index;
+                let field = list_get(compiler.types.fields, field_id);
+                if spelling(compiler.symbols, name_id) != "_" {
+                    if local_index(compiler, name_id) >= 0 {
+                        diagnostic("E_MATCH", token, "pattern binding already exists")?;
+                    }
+                    let location = list_get(compiler.tokens, pattern.token + 2);
+                    let binding = bind(
+                        write compiler,
+                        name_id,
+                        field.type_id,
+                        rank(mode) == 1,
+                        mode,
+                        location,
+                    );
+                    set_loan(write compiler, binding, path);
+                    let item = append(
+                        write compiler,
+                        own Operation.Pattern(name = binding, field = field_id, mode = mode),
+                        field.type_id,
+                        token,
+                    );
+                    list_push(bindings, own item);
+                }
+            },
+            _ => {
+                diagnostic("E_MATCH", token, "invalid pattern field")?;
+            },
         }
+        pattern_index = pattern_index + 1;
     }
-    if list_len(fields) != list_len(variant.fields) {
-        diagnostic(token, "pattern requires every field of " + variant.name);
+    if list_len(fields) != variant.fields.count {
+        diagnostic("E_MATCH", token, "pattern requires every field of "
+            + spelling(compiler.symbols, variant.name))?;
     }
-    return code;
+    return edges(write compiler, bindings);
 }
 
-pub fn match_statement(compiler: write Compiler, token: Token) -> Block {
-    mut mode = "read";
-    if eat(compiler, "own") {
-        mode = "own";
-    } else if eat(compiler, "write") {
-        mode = "write";
+fn matching(
+    compiler: write Compiler,
+    token: Token,
+    value_id: int,
+    mode: Authority,
+    arms: Range,
+    valued: bool,
+) -> MatchResult ! FrontendError {
+    let value = expression(write compiler, value_id)?;
+    if value.type_id == never_id() {
+        return MatchResult(id = value.id, returns = false, type_id = never_id());
     }
-    value = expression(compiler, 0);
-    index = enum_index(compiler, value.type_name);
-    if index < 0 {
-        diagnostic(token, "match requires an enum value");
+    if !enum_type(compiler, value.type_id) {
+        diagnostic("E_MATCH", token, "match requires an enum value")?;
     }
-    enumeration = copy(list_get(compiler.enums, index));
-    loans = list_len(compiler.loans);
-    mut native = "const auto&";
-    mut initializer = copy(value.code);
-    if mode == "own" {
-        initializer = own_value(compiler, value, token);
-        native = "auto";
+    let variants = list_get(compiler.types.values, value.type_id).variants;
+    let loans = list_len(compiler.flow.loans);
+    var initializer = value.id;
+    if rank(mode) == 2 {
+        initializer = own_value(write compiler, value, token)?;
     } else {
-        if mode == "write" {
-            require_write(compiler, value, token);
-            native = "auto&";
+        if rank(mode) == 1 {
+            require_write(write compiler, value, token)?;
         }
-        borrow(compiler, value, mode, token);
+        borrow(write compiler, value, mode, token)?;
     }
-    subject = "mana_match_" + text_number(compiler.position);
-    mut code = "{" + value.setup + native + " " + subject + "=" + initializer
-        + ";switch(" + subject + ".mana_value.index()){ ";
-    before = copy(compiler.locals);
-    mut joined = copy(before);
-    mut covered = List[str]();
-    mut wildcard = false;
-    mut returns = true;
-    need(compiler, "{");
-    while !eat(compiler, "}") {
-        arm_token = peek(compiler);
-        if wildcard || list_len(covered) == list_len(enumeration.variants) {
-            diagnostic(arm_token, "unreachable match arm");
+    var checked_arms = List[int]();
+    let before = copy(compiler.flow.locals);
+    var joined = copy(before);
+    var covered = List[int]();
+    var wildcard = false;
+    var returns = true;
+    var result_type = -1;
+    var arm_index = 0;
+    while arm_index < arms.count {
+        let arm_id = child(compiler.tree, arms, arm_index);
+        let arm_token = node_token(compiler, arm_id);
+        let arm = list_get(compiler.tree.nodes, arm_id);
+        var arm_type_id = -1;
+        var arm_variant = -1;
+        var arm_fields = Range(start = 0, count = 0);
+        var arm_body = -1;
+        match arm.kind {
+            .Arm(type_name = type_syntax, variant = variant, fields = fields, body = body) => {
+                arm_type_id = type_syntax;
+                arm_variant = variant;
+                arm_fields = fields;
+                arm_body = body;
+            },
+            _ => {
+                diagnostic("E_MATCH", arm_token, "invalid match arm")?;
+            },
         }
-        compiler.locals = copy(before);
-        if eat(compiler, "_") {
+        if wildcard || list_len(covered) == variants.count {
+            diagnostic("E_MATCH", arm_token, "unreachable match arm")?;
+        }
+        compiler.flow.locals = copy(before);
+        var variant_id = -1;
+        var bindings = Range(start = 0, count = 0);
+        if arm_variant < 0 {
             wildcard = true;
-            text_append(code, "default:{");
         } else {
-            if !eat(compiler, ".") {
-                arm_name = read_type(compiler);
-                arm_type = resolve_type(compiler, arm_name, arm_token);
-                if arm_type != value.type_name {
-                    diagnostic(arm_token, "expected variant of " + enumeration.name);
+            if arm_type_id >= 0 {
+                let arm_type = current_type(write compiler, arm_type_id)?;
+                if arm_type != value.type_id {
+                    diagnostic("E_MATCH", arm_token, "expected variant of "
+                        + type_name(compiler, value.type_id))?;
                 }
-                need(compiler, ".");
             }
-            variant_name = name(compiler);
-            variant_id = variant_index(enumeration, variant_name);
+            variant_id = variant_index(compiler, value.type_id, arm_variant);
             if variant_id < 0 {
-                diagnostic(arm_token, "unknown variant: " + variant_name);
+                diagnostic("E_MATCH", arm_token, "unknown variant")?;
             }
-            if contains[str](covered, variant_name) {
-                diagnostic(arm_token, "duplicate match arm: " + variant_name);
+            if contains[int](covered, variant_id) {
+                diagnostic("E_MATCH", arm_token, "duplicate match arm")?;
             }
-            list_push(covered, own variant_name);
-            payload = "std::get<" + text_number(variant_id) + ">(" + subject + ".mana_value)";
+            list_push(covered, own variant_id);
             bindings = match_bindings(
-                compiler,
-                list_get(enumeration.variants, variant_id),
+                write compiler,
+                variants.start + variant_id,
                 mode,
-                payload,
                 arm_token,
-            );
-            text_append(code, "case " + text_number(variant_id) + ":{" + bindings);
+                arm_fields,
+                value.path,
+            )?;
         }
-        need(compiler, "=>");
-        body = block(compiler);
-        text_append(code, body.code + "break;}");
-        while list_len(compiler.locals) > list_len(before) {
-            list_pop(compiler.locals);
-        }
-        if !body.returns {
-            if !returns {
-                merge_moves(compiler, joined);
+        var body_id = -1;
+        var arm_returns = false;
+        if valued {
+            let branch = branch_value(write compiler, arm_token, arm_body)?;
+            if result_type < 0 {
+                result_type = branch.type_id;
+            } else if result_type == never_id() {
+                result_type = branch.type_id;
+            } else if branch.type_id != never_id() && branch.type_id != result_type {
+                diagnostic(
+                    "E_MATCH",
+                    arm_token,
+                    "arms differ: " + type_name(compiler, result_type) + " and "
+                        + type_name(compiler, branch.type_id),
+                )?;
             }
-            joined = copy(compiler.locals);
+            body_id = branch.id;
+            arm_returns = true;
+        } else {
+            let body = block(write compiler, arm_body)?;
+            body_id = body.id;
+            arm_returns = body.returns;
+        }
+        let checked_arm = append(
+            write compiler,
+            own Operation.Arm(
+                variant = variant_id,
+                bindings = bindings,
+                body = body_id,
+                valued = valued,
+            ),
+            0,
+            arm_token,
+        );
+        list_push(checked_arms, own checked_arm);
+        while list_len(compiler.flow.locals) > list_len(before) {
+            list_pop(compiler.flow.locals);
+        }
+        if !arm_returns {
+            if !returns {
+                merge_moves(write compiler, joined);
+            }
+            joined = copy(compiler.flow.locals);
             returns = false;
         }
-        eat(compiler, ",");
+        arm_index = arm_index + 1;
     }
-    if !wildcard {
-        mut variant = 0;
-        while variant < list_len(enumeration.variants) {
-            variant_name = copy(list_get(enumeration.variants, variant).name);
-            if !contains[str](covered, variant_name) {
-                diagnostic(
-                    token,
-                    "non-exhaustive match; missing " + enumeration.name + "." + variant_name,
-                );
-            }
-            variant = variant + 1;
-        }
-        text_append(code, "default:std::terminate();");
+    if !wildcard && list_len(covered) != variants.count {
+        diagnostic(
+            "E_MATCH",
+            token,
+            "non-exhaustive match; missing variant of "
+                + type_name(compiler, value.type_id),
+        )?;
     }
-    compiler.locals = joined;
-    end_loans(compiler, loans);
-    return Block(code = code + "}}", returns = returns);
+    compiler.flow.locals = joined;
+    end_loans(write compiler, loans);
+    let range = edges(write compiler, checked_arms);
+    let id = append(
+        write compiler,
+        own Operation.Match(value = initializer, mode = mode, arms = range),
+        0,
+        token,
+    );
+    return MatchResult(id = id, returns = returns, type_id = result_type);
+}
+
+fn pattern_parts(
+    compiler: write Compiler,
+    value: Expr,
+    token: Token,
+    pattern_id: int,
+    mode: Authority,
+) -> Range ! FrontendError {
+    let node = list_get(compiler.tree.nodes, pattern_id);
+    var variant = -1;
+    var fields = Range(start = 0, count = 0);
+    match node.kind {
+        .PatternValue(type_name = _, variant = name, fields = values) => {
+            variant = name;
+            fields = values;
+        },
+        _ => {
+            diagnostic("E_MATCH", token, "invalid pattern")?;
+        },
+    }
+    let variants = list_get(compiler.types.values, value.type_id).variants;
+    let variant_id = variant_index(compiler, value.type_id, variant);
+    if variant_id < 0 {
+        diagnostic("E_MATCH", token, "unknown variant")?;
+    }
+    return match_bindings(
+        write compiler,
+        variants.start + variant_id,
+        mode,
+        token,
+        fields,
+        value.path,
+    )?;
+}
+
+pub fn guard_statement(
+    compiler: write Compiler,
+    pattern_id: int,
+    value_id: int,
+    fallback_id: int,
+    token: Token,
+) -> Block ! FrontendError {
+    let value = expression(write compiler, value_id)?;
+    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
+        diagnostic("E_MATCH", token, "guard requires an enum value")?;
+    }
+    let initializer = value.id;
+    var mode = Authority.Read;
+    if write_view_payload(compiler, value.type_id) {
+        mode = Authority.Write;
+    }
+    borrow(write compiler, value, mode, token)?;
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, mode)?;
+    let fallback = block(write compiler, fallback_id)?;
+    if !fallback.returns {
+        diagnostic("E_TYPE", token, "guard else must diverge")?;
+    }
+    let variants = list_get(compiler.types.values, value.type_id).variants;
+    var variant_id = -1;
+    match list_get(compiler.tree.nodes, pattern_id).kind {
+        .PatternValue(type_name = _, variant = name, fields = _) => {
+            variant_id = variant_index(compiler, value.type_id, name);
+        },
+        _ => {},
+    }
+    let id = append(
+        write compiler,
+        own Operation.Guard(
+            value = initializer,
+            variant = variant_id,
+            bindings = bindings,
+            fallback = fallback.id,
+        ),
+        0,
+        token,
+    );
+    return Block(id = id, returns = false);
+}
+
+pub fn if_let_statement(
+    compiler: write Compiler, pattern_id: int, value_id: int, yes_id: int, no_id: int, token: Token,
+) -> Block ! FrontendError {
+    let value = expression(write compiler, value_id)?;
+    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
+        diagnostic("E_MATCH", token, "if let requires an enum value")?;
+    }
+    let initializer = value.id;
+    borrow(write compiler, value, Authority.Read, token)?;
+    let before = copy(compiler.flow.locals);
+    var bindings = Range(start = 0, count = 0);
+    bindings = pattern_parts(write compiler, value, token, pattern_id, Authority.Read)?;
+    let yes = block(write compiler, yes_id)?;
+    compiler.flow.locals = copy(before);
+    var no = Block(id = -1, returns = false);
+    if no_id >= 0 {
+        no = block(write compiler, no_id)?;
+    }
+    var variant_id = -1;
+    match list_get(compiler.tree.nodes, pattern_id).kind {
+        .PatternValue(type_name = _, variant = name, fields = _) => {
+            variant_id = variant_index(compiler, value.type_id, name);
+        },
+        _ => {},
+    }
+    var checked_arms = List[int]();
+    let arm = append(
+        write compiler,
+        own Operation.Arm(variant = variant_id, bindings = bindings, body = yes.id, valued = false),
+        0,
+        token,
+    );
+    list_push(checked_arms, own arm);
+    let wildcard = append(
+        write compiler,
+        own Operation.Arm(
+            variant = -1,
+            bindings = Range(start = 0, count = 0),
+            body = no.id,
+            valued = false,
+        ),
+        0,
+        token,
+    );
+    list_push(checked_arms, own wildcard);
+    let range = edges(write compiler, checked_arms);
+    let id = append(
+        write compiler,
+        own Operation.Match(value = initializer, mode = Authority.Read, arms = range),
+        0,
+        token,
+    );
+    return Block(id = id, returns = yes.returns && no.returns);
+}
+
+pub fn match_statement(
+    compiler: write Compiler,
+    token: Token,
+    value_id: int,
+    mode: Authority,
+    arms: Range,
+) -> Block ! FrontendError {
+    let result = matching(write compiler, token, value_id, mode, arms, false)?;
+    return Block(id = result.id, returns = result.returns);
+}
+
+pub fn match_value(
+    compiler: write Compiler, token: Token, value_id: int, mode: Authority, arms: Range,
+) -> Expr ! FrontendError {
+    let result = matching(write compiler, token, value_id, mode, arms, true)?;
+    return Expr(id = result.id, type_id = result.type_id, path = -1, borrowed = false);
 }

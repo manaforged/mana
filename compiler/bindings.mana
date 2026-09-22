@@ -1,0 +1,140 @@
+import ir.{Operation, append};
+import diagnostics.{FrontendError, record};
+import symbols.{spelling};
+import type_model.{never_id};
+import syntax.{Authority, rank};
+import authority.{
+    check_access, list_view, mark_written, own_value, path_name, root_local, set_loan,
+};
+import expressions.{expression};
+import model.{Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding};
+import resolve_types.{current_type};
+import type_display.{type_name};
+
+pub fn declaration(
+    compiler: write Compiler,
+    binding: int,
+    mutable: bool,
+    hint: int,
+    initializer: int,
+    token: Token,
+) -> Block ! FrontendError {
+    var type_id = -1;
+    if hint >= 0 {
+        type_id = current_type(write compiler, hint)?;
+    }
+    compiler.expected = type_id;
+    var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
+    var failed = false;
+    match own expression(write compiler, initializer) {
+        .Ok(value = checked_value) => {
+            value = checked_value;
+        },
+        .Err(error = error) => {
+            record(write compiler.diagnostics, own error);
+            failed = true;
+        },
+    }
+    compiler.expected = -1;
+    if type_id < 0 {
+        type_id = value.type_id;
+    }
+    if type_id == 0 || (type_id != value.type_id && value.type_id != never_id()) {
+        let named = copy(spelling(compiler.symbols, binding));
+        let want = type_name(compiler, type_id);
+        let got = type_name(compiler, value.type_id);
+        fail(
+            write compiler,
+            "E_TYPE",
+            token,
+            "invalid initializer for " + named + ": " + want + " from " + got,
+        );
+        failed = true;
+    }
+    if failed {
+        if type_id <= 0 {
+            type_id = never_id();
+        }
+        bind(write compiler, binding, type_id, mutable, Authority.Own, token);
+        return Block(id = -1, returns = false);
+    }
+    let stored = own_value(write compiler, value, token)?;
+    let name_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
+    set_loan(write compiler, name_id, value.path);
+    let id = append(
+        write compiler,
+        own Operation.Bind(name = name_id, value = stored),
+        value.type_id,
+        token,
+    );
+    return Block(id = id, returns = false);
+}
+
+pub fn assignment_value(
+    compiler: write Compiler,
+    target: Expr,
+    token: Token,
+    value: Expr,
+) -> Block ! FrontendError {
+    let index = root_local(compiler, target.path);
+    if index < 0 {
+        diagnostic("E_TYPE", token, "assignment requires a writable binding or field")?;
+    }
+    let local = local_binding(compiler, index);
+    if !local.mutable || rank(local.mode) == 0 || list_view(compiler, target.path) {
+        var message = "cannot grant WRITE to '"
+            + path_name(compiler, target.path) + "'";
+        if !local.mutable { message = message + "; declare it with 'var'"; }
+        diagnostic("E_TYPE", token, message)?;
+    }
+    if list_get(compiler.flow.locals, index).moved
+        && list_get(compiler.places, target.path).parent >= 0 {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "use of moved value: " + spelling(compiler.symbols, local.name),
+        )?;
+    }
+    check_access(compiler, target, Authority.Write, token)?;
+    mark_written(write compiler, target.path);
+    if target.type_id != value.type_id && target.type_id != never_id()
+        && value.type_id != never_id() {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "assignment expects " + type_name(compiler, target.type_id)
+                + ", got " + type_name(compiler, value.type_id),
+        )?;
+    }
+    let stored = own_value(write compiler, value, token)?;
+    var after = list_get(compiler.flow.locals, index);
+    if list_get(compiler.places, target.path).parent < 0 {
+        after.moved = false;
+        list_set(compiler.flow.locals, index, own after);
+    } else if after.moved {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "assignment target was moved during evaluation: " + path_name(compiler, target.path),
+        )?;
+    }
+    let id = append(
+        write compiler,
+        own Operation.Assign(target = target.id, value = stored),
+        0,
+        token,
+    );
+    return Block(id = id, returns = false);
+}
+
+pub fn assignment(
+    compiler: write Compiler,
+    target: Expr,
+    token: Token,
+    initializer: int,
+) -> Block ! FrontendError {
+    compiler.expected = target.type_id;
+    let value = expression(write compiler, initializer)?;
+    compiler.expected = -1;
+    return assignment_value(write compiler, target, token, value)?;
+}

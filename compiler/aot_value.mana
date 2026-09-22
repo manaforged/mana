@@ -1,0 +1,226 @@
+import aot.{
+    Aot,
+    callx,
+    drop_temps,
+    cmp_branch,
+    eplabel,
+    fresh,
+    jump,
+    label,
+    store_imm,
+    store_zero,
+};
+import aot_stmt.{place, value};
+import aot_walk.{enc, field_off, stable, tmp, variant_fields};
+import aot_flow.{run_defers};
+import aot_foreign.{call_foreign, emit_pointer};
+import aot_int.{copy16};
+import intrinsics.{pointer_intrinsic};
+import ir.{edge, CheckedNode};
+import model.{Compiler};
+import source.{Span};
+import symbols.{spelling};
+import syntax.{Range, rank};
+import text.{text_len, text_number};
+import type_model.{pointer_element};
+import types.{display_type, unsigned_type, view_inner, view_type};
+
+
+pub fn emit_construct(
+    compiler: Compiler,
+    a: write Aot,
+    node: CheckedNode,
+    variant: int,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    let type = list_get(compiler.types.values, node.type_id);
+    var nfields = 0;
+    var is_list = false;
+    match type.kind {
+        .List(element = _) => {
+            is_list = true;
+        },
+        .Tuple(members = members) => {
+            nfields = members.count;
+        },
+        _ => {
+            if variant >= 0 {
+                nfields = list_get(
+                    compiler.types.variants,
+                    type.variants.start + variant,
+                ).fields.count;
+            } else {
+                nfields = type.fields.count;
+            }
+        },
+    }
+    let t = tmp(a, base, 0);
+    if is_list {
+        callx(write a, "mana_list", dst, List[int]());
+        var i = 0;
+        while i < args.count {
+            let arg = list_get(compiler.checked.nodes, edge(compiler, args, i));
+            match arg.kind {
+                .Argument(value = v, mode = _, field = _) => {
+                    value(compiler, write a, v, t, base + 1);
+                    var one = List[int]();
+                    list_push(one, own t);
+                    callx(write a, "mana_list_push", dst, one);
+                },
+                _ => {},
+            }
+            i = i + 1;
+        }
+        drop_temps(write a, base);
+        return;
+    }
+    var spec = List[int]();
+    list_push(spec, own enc(variant));
+    list_push(spec, own enc(nfields));
+    callx(write a, "mana_rec", dst, spec);
+    var i = 0;
+    while i < args.count {
+        let arg = list_get(compiler.checked.nodes, edge(compiler, args, i));
+        match arg.kind {
+            .Argument(value = v, mode = _, field = field) => {
+                value(compiler, write a, v, t, base + 1);
+                var ispec = List[int]();
+                list_push(ispec, own enc(field));
+                list_push(ispec, own t);
+                callx(write a, "mana_item", dst, ispec);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    drop_temps(write a, base);
+}
+
+pub fn emit_logic(
+    compiler: Compiler,
+    a: write Aot,
+    op: str,
+    left: int,
+    right: int,
+    dst: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let t1 = tmp(a, base, 1);
+    let lother = fresh(write a);
+    let lend = fresh(write a);
+    value(compiler, write a, left, t0, base + 2);
+    if op == "&&" {
+        cmp_branch(write a, t0, 8, true, 0, lother, 0);
+    } else {
+        cmp_branch(write a, t0, 8, true, 0, lother, 1);
+    }
+    value(compiler, write a, right, t1, base + 2);
+    copy16(write a, t1, dst);
+    jump(write a, lend);
+    label(write a, lother);
+    store_zero(write a, dst);
+    store_imm(write a, dst, 0, false, 1);
+    if op == "&&" {
+        store_imm(write a, dst, 8, true, 0);
+    } else {
+        store_imm(write a, dst, 8, true, 1);
+    }
+    label(write a, lend);
+}
+
+pub fn emit_propagate(
+    compiler: Compiler,
+    a: write Aot,
+    id: int,
+    value_id: int,
+    variant: int,
+    dst: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let t1 = tmp(a, base, 1);
+    let lchk = fresh(write a);
+    let lok = fresh(write a);
+    value(compiler, write a, value_id, t0, base + 3);
+    cmp_branch(write a, t0, 0, false, 6, lchk, 0);
+    jump(write a, "Lfail_" + lchk);
+    label(write a, lchk);
+    cmp_branch(write a, t0, 4, false, 0, lok, 0);
+    label(write a, "Lfail_" + lchk);
+    run_defers(compiler, write a, 0, base + 3);
+    if variant >= 0 {
+        var espec = List[int]();
+        list_push(espec, own t0);
+        list_push(espec, own enc(0));
+        callx(write a, "mana_field", t1, espec);
+        var rspec = List[int]();
+        list_push(rspec, own enc(variant));
+        list_push(rspec, own enc(1));
+        callx(write a, "mana_rec", t0, rspec);
+        var ispec = List[int]();
+        list_push(ispec, own enc(0));
+        list_push(ispec, own t1);
+        callx(write a, "mana_item", t0, ispec);
+        var fspec = List[int]();
+        list_push(fspec, own t0);
+        callx(write a, "mana_fail", -1, fspec);
+    } else {
+        var espec = List[int]();
+        list_push(espec, own t0);
+        list_push(espec, own enc(0));
+        callx(write a, "mana_field", t1, espec);
+        var fspec = List[int]();
+        list_push(fspec, own t1);
+        callx(write a, "mana_fail", -1, fspec);
+    }
+    let ep = eplabel(a);
+    jump(write a, ep);
+    label(write a, lok);
+    if list_get(compiler.checked.nodes, id).type_id == 0 {
+        store_zero(write a, dst);
+        return;
+    }
+    var ospec = List[int]();
+    list_push(ospec, own t0);
+    list_push(ospec, own enc(0));
+    callx(write a, "mana_field", dst, ospec);
+}
+
+pub fn emit_coalesce(
+    compiler: Compiler,
+    a: write Aot,
+    value_id: int,
+    fallback: int,
+    variant: int,
+    field: int,
+    dst: int,
+    base: int,
+) {
+    let t0 = tmp(a, base, 0);
+    let lchk = fresh(write a);
+    let lval = fresh(write a);
+    let lend = fresh(write a);
+    value(compiler, write a, value_id, t0, base + 1);
+    cmp_branch(write a, t0, 0, false, 6, lchk, 0);
+    jump(write a, "Lalt_" + lchk);
+    label(write a, lchk);
+    cmp_branch(write a, t0, 4, false, variant, lval, 0);
+    label(write a, "Lalt_" + lchk);
+    value(compiler, write a, fallback, dst, base + 1);
+    jump(write a, lend);
+    label(write a, lval);
+    let subject_type = list_get(compiler.checked.nodes, value_id).type_id;
+    let vstart = variant_fields(compiler, subject_type, variant);
+    var off = field;
+    if vstart >= 0 {
+        off = field - vstart;
+    }
+    var spec = List[int]();
+    list_push(spec, own t0);
+    list_push(spec, own enc(off));
+    callx(write a, "mana_field", dst, spec);
+    label(write a, lend);
+}

@@ -1,0 +1,315 @@
+# Regions
+
+The region specification for `ref`. It fixes what a view is, where its region comes
+from, what a call site may do while a view is live, and where a view may be
+stored. The rules are checkable from signatures plus the current body only.
+The corpus at the end is the acceptance test: every accepted program must
+check, every rejected program must fail with the named code, before the
+`List` and `str` method tables in [library-draft.md](library-draft.md) lock.
+
+Owners: pillars 1 and 3, surface sections 5, 6, and 8, roadmap M2.
+
+## Terms
+
+- A **view** is a value of a type that contains `ref`. `ref str`,
+  `write ref Task`, `List[ref str]`, and a struct with a `ref` field are all
+  view types. Every other type is **owned**.
+- A **region** is a set of source paths: parameter roots of the enclosing
+  function, or `static`. A view type carries one region.
+- A **loan** is the authority a live view holds on its source paths: READ for
+  `ref`, WRITE for `write ref`. Loans take part in path overlap checking
+  exactly like arguments.
+- A view is **live** from its creation to its last use on every path,
+  computed by flow-based liveness, not text order. A view live at a loop
+  head is live for the whole loop.
+- A READ loan on a path of `interior` type is ordered as a write by the
+  independence proof (Pillar 1).
+
+## Rules
+
+**R1. Sources.** A view's region names only READ, WRITE, or `ref` parameters
+of the enclosing function, or `static`. An OWN parameter, a local, or a
+temporary is never a source. A view derived from a local is live only
+inside that function and cannot be returned.
+
+**R2. Elision.** A signature `-> ref T` or `-> write ref T` with exactly one
+candidate parameter (non-trivial READ, WRITE, or view-typed) derives from
+it. With none, the region is `static`. With more than one, the signature
+names the source: `-> ref(a) str`, `-> ref(a, b) str`. A local's region is
+inferred from its initializer and uses; only a signature spells one. A body
+that returns a view outside the declared region fails with
+`E_REGION_ESCAPE`.
+
+**R3. `write ref`.** Derives only from a WRITE parameter or a `write ref`
+parameter. It holds a WRITE loan; at most one may be live on overlapping
+paths, and no READ loan or READ access may overlap it.
+
+**R4. Call sites.** The result of a call whose return type is a view holds a
+loan on every argument path named by the signature's region, from the call
+until the result's last use. A temporary result holds its loan for the whole
+enclosing expression. A loan that overlaps a WRITE or OWN argument or
+receiver of any call in that expression fails with `E_LOAN_CONFLICT`.
+
+**R5. Storage.** A view may be bound to a local, passed as a READ argument,
+returned within its region, or stored into another view-typed value whose
+region contains its own. Storing a `ref str` into `str` materializes a
+copy, recorded as an allocation, rejected under `@noalloc`; that implicit
+materialization applies to strings only, and every other `ref T` into `T`
+needs `copy(x)` even when `T: Copy`. Any other store of a view into an
+owned slot fails with `E_VIEW_STORE`. A `ref`
+to a trivial type is the value itself and holds no loan.
+
+**R6. View-typed aggregates.** A struct with `ref` fields is a view type. Its
+region is the union of the regions stored into it, checked at construction.
+`List[ref T]` and `Option[ref T]` are view types with the element's region.
+A `write self` method on a view-typed container may not widen its region.
+
+**R7. Identity.** Region is part of the interned type. Two views of one base
+type with different regions are different types for checking and facts.
+Codegen and the specialization cache erase regions; a specialization is
+compiled once per erased type.
+
+**R8. Boundaries.** A closure that captures a view is view-typed with the
+union region. A view-typed value is not shareable and cannot cross a task
+boundary. A view in a struct passed by OWN transfers its loans with it.
+
+**R9. Diagnostics.** Every region error names the view's creation span, the
+source path, the conflicting operation, and the use that extended the loan.
+
+Every `ref` return in [library-draft.md](library-draft.md) derives from
+`self` unless its signature names a source.
+
+## Corpus
+
+The programs below share these declarations:
+
+```mana
+struct User {
+    name: str;
+    score: int;
+}
+
+struct Task {
+    title: str;
+    done: bool = false;
+}
+
+struct Item {
+    name: str;
+}
+
+struct Inventory {
+    items: List[Item];
+}
+```
+
+Programs that use `Iterator` (`first_word`, `labels`) are gated at plan
+unit 8; the rest at unit 7.
+
+## Corpus: accepted
+
+```mana
+fn first_word(text: str) -> ref str {
+    var words = text.split_whitespace();
+    return words.next() ?? "";
+}
+```
+One candidate parameter; `static` for the literal is inside every region.
+
+```mana
+fn longer(a: str, b: str) -> ref(a, b) str {
+    return if a.len() >= b.len() { a } else { b };
+}
+```
+Two candidates; the signature names both.
+
+```mana
+fn render(tasks: List[Task]) -> str {
+    var out = "";
+    for task in tasks {
+        out.append(task.title);
+    }
+    return out;
+}
+```
+`task` is a READ view with region `tasks`; `append` copies into owned
+storage under R5. `out` is a `var str` binding, owned.
+
+```mana
+fn top(users: List[User]) -> List[ref(users) str] {
+    var names: List[ref(users) str] = [];
+    for user in users {
+        if user.score > 10 {
+            names.push(user.name);
+        }
+    }
+    return names;
+}
+```
+`push` on a `List[ref str]` takes a trivial element, so `user.name` passes
+bare (surface section 1). `names` is view-typed with region `users` (R5,
+R6) and is returned within the declared region.
+
+```mana
+fn bump(users: write List[User], name: str) {
+    for user in write users {
+        if user.name == name {
+            user.score += 1;
+        }
+    }
+}
+```
+`write ref` views from a WRITE parameter (R3).
+
+```mana
+fn complete_checked(tasks: write List[Task], index: int) ! TodoError {
+    guard .Some(task) = tasks.at_mut(index) else {
+        return .Err(.OutOfRange(index));
+    }
+    task.done = true;
+    return .Ok;
+}
+```
+The mutable accessor the old rule could not express.
+
+```mana
+fn keep_short(words: write List[str]) {
+    var index = 0;
+    while index < words.len() {
+        if words[index].len() > 5 {
+            words.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+```
+The view `words[index]` ends at the end of the condition; `remove` takes
+WRITE afterwards. No loan overlaps.
+
+```mana
+fn retained(words: List[str]) -> str {
+    let first = words[0];
+    return first;
+}
+```
+A view returned through `-> str` materializes (R5).
+
+```mana
+fn labels(tasks: List[Task]) -> List[str] {
+    return tasks.iter().map(fn(task) task.title).to_list();
+}
+```
+The closure captures nothing; `map` yields `ref str`; `to_list` into
+`List[str]` materializes each element as a recorded allocation.
+
+## Corpus: rejected
+
+```mana
+fn prefix(s: own str) -> ref str {
+    return s.slice(0, 3);
+}
+```
+`E_REGION_SOURCE`: an OWN parameter is not a source; `-> ref str` with no
+candidate is `static`, and `s.slice` is not static.
+
+```mana
+fn tag(n: int) -> ref str {
+    let local = f"{n}";
+    return local.slice(0, 1);
+}
+```
+`E_REGION_ESCAPE`: a local is not a source.
+
+```mana
+fn main() {
+    var words: List[str] = ["alphabet", "beta"];
+    words.push(own words[0].slice(0, 3));
+}
+```
+`E_LOAN_CONFLICT`: the temporary `words[0].slice(0, 3)` holds a READ loan
+on `words` for the whole expression; `push` takes WRITE on `words`. Fix:
+bind `copy(words[0].slice(0, 3))` first.
+
+```mana
+fn fields(a: str, b: str) -> List[ref str] {
+    return f"{a},{b}".split(",").to_list();
+}
+```
+`E_REGION_ESCAPE`: the region of the temporary `f` string is a local.
+
+```mana
+fn main() {
+    var words: List[str] = ["a", "bb"];
+    var view = words[0];
+    for i in 0..2 {
+        print(view);
+        words.push(own "c");
+        view = words[1];
+    }
+}
+```
+`E_LOAN_CONFLICT`: `view` is live at the loop head, so its loan on `words`
+covers the whole loop and overlaps `push`.
+
+```mana
+struct Slice {
+    text: ref str;
+}
+
+fn keep(text: str) -> Slice {
+    return Slice(text = text);
+}
+```
+Accepted only as `-> Slice` with region `text`, which R2 elides. Storing the
+result into a `List[Slice]` field of an owned struct that outlives `text`
+fails with `E_VIEW_STORE` at the store.
+
+```mana
+fn twice(users: write List[User]) {
+    guard .Some(a) = users.at_mut(0) else { return; }
+    guard .Some(b) = users.at_mut(1) else { return; }
+    a.score = 1;
+}
+```
+`E_LOAN_CONFLICT`: two `write ref` results with overlapping region on
+`users[*]` while `a` is still live (R3). Field-sensitive indexing would need
+proven distinct indexes, which the checker does not do.
+
+```mana
+fn spawn_view(text: str) {
+    task.spawn(own fn() { print(text.slice(0, 1)); });
+}
+```
+`E_VIEW_STORE`: the closure is view-typed and not shareable (R8).
+
+```mana
+fn remove_by_name(inventory: write Inventory, name: str) {
+    for item in own inventory.items {
+        ...
+    }
+}
+```
+`E_MOVE_FIELD`: moving a field out of its owner; the rule is surface
+section 1, the code is plan unit 2. Idiom: `position` then `remove(index)`.
+
+## Open questions, decided here
+
+- **Index distinctness.** `tasks[0]` and `tasks[1]` overlap. Two live
+  `write ref` element views need `split_at_mut` later; v1 rejects.
+- **Region on `self` in `impl` for a view type.** A method on `Slice`
+  returning `ref str` elides to `self`'s region.
+- **Generic functions over `T` that may be a view type.** `T` is treated as
+  possibly view-typed; storing a `T` into an owned slot is allowed only when
+  the instantiation proves `T` owned. Facts are per instantiation.
+- **`static`.** Literals and constants. Always inside every region. A
+  function with no candidate parameter returning a literal is legal.
+
+## Acceptance gate
+
+All accepted programs check and run under the C++ backend as cases in
+`tests/accept/`. All rejected programs fail with the named code as cases in
+`tests/reject/`, with diagnostics carrying every span R9 requires. The
+compiler's own source, rewritten to methods and `ref` returns, still
+passes `./mana verify`. Then the `List` and `str` tables in the library
+draft lock. This is plan unit 7 and roadmap M2.

@@ -1,210 +1,398 @@
-import errors.{declare_result};
-import model.{Compiler, Field, Token, diagnostic};
-import text.{text_append, text_byte, text_len, text_slice, text_starts};
-import types.{
-    enum_index,
-    function_index,
-    record_index,
-    type_arguments,
-    type_base,
-    type_parameters,
-    valid_type,
-};
+import diagnostics.{FrontendError};
+import model.{Compiler, Token, diagnostic};
+import resolve_types.{resolve_type};
+import symbols.{find, intern};
+import syntax.{Range, child};
+import type_intern.{intern_type};
+import text.{text_number};
+import type_model.{Field, TypeKind, Variant, argument, arguments};
+import types.{derives_display, enum_type};
 
-fn bind_arguments(parameters: List[str], arguments: List[str]) -> List[Field] {
-    mut bindings = List[Field]();
-    mut index = 0;
-    while index < list_len(parameters) {
+pub fn check_arguments(
+    compiler: Compiler,
+    declaration: int,
+    values: Range,
+    token: Token,
+) ! FrontendError {
+    let expected = list_get(compiler.declarations, declaration).parameters.count;
+    if expected != values.count {
+        if values.count == 0 {
+            diagnostic("E_TYPE", token, "type arguments required")?;
+        }
+        diagnostic("E_TYPE", token, "incorrect type argument count")?;
+    }
+    var index = 0;
+    while index < values.count {
+        if argument(compiler.types, values, index) == 0 {
+            diagnostic("E_TYPE", token, "void is not a type argument")?;
+        }
+        index = index + 1;
+    }
+}
+
+pub fn parameter_bindings(
+    compiler: write Compiler,
+    declaration: int,
+    token: Token,
+) -> Range ! FrontendError {
+    let count = list_get(compiler.declarations, declaration).parameters.count;
+    var values = List[int]();
+    var index = 0;
+    while index < count {
+        let type_id = intern_type(
+            write compiler.types,
+            own TypeKind.Parameter(declaration = declaration, index = index),
+            token,
+        )?;
+        list_push(values, own type_id);
+        index = index + 1;
+    }
+    return arguments(write compiler.types, values);
+}
+
+fn fields(
+    compiler: write Compiler,
+    nodes: Range,
+    declaration: int,
+    arguments: Range,
+) -> Range ! FrontendError {
+    var values = List[Field]();
+    var index = 0;
+    while index < nodes.count {
+        let node = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
+        let token = list_get(compiler.tokens, node.token);
+        match node.kind {
+            .Member(name = name, type_name = syntax, default = fallback) => {
+                let type_id = resolve_type(write compiler, syntax, declaration, arguments)?;
+                if type_id == 0 {
+                    diagnostic("E_TYPE", token, "field cannot contain void")?;
+                }
+                list_push(
+                    values,
+                    own Field(
+                        name = name,
+                        type_id = type_id,
+                        span = token.span,
+                        default = fallback,
+                    ),
+                );
+            },
+            _ => {
+                diagnostic("E_TYPE", token, "invalid field declaration")?;
+            },
+        }
+        index = index + 1;
+    }
+    let range = Range(start = list_len(compiler.types.fields), count = list_len(values));
+    index = 0;
+    while index < list_len(values) {
+        list_push(compiler.types.fields, own list_get(values, index));
+        index = index + 1;
+    }
+    return range;
+}
+
+pub fn named_type(
+    compiler: write Compiler,
+    declaration: int,
+    arguments: Range,
+    token: Token,
+) -> int ! FrontendError {
+    check_arguments(compiler, declaration, arguments, token)?;
+    let source = list_get(compiler.declarations, declaration);
+    let node = list_get(compiler.tree.nodes, source.value);
+    match node.kind {
+        .Function(parameters = _, result = _, error = _, body = _) => {
+            diagnostic("E_TYPE", token, "function is not a type")?;
+        },
+        _ => {},
+    }
+    let id = intern_type(
+        write compiler.types,
+        own TypeKind.Named(declaration = declaration, arguments = arguments),
+        token,
+    )?;
+    var value = list_get(compiler.types.values, id);
+    if value.ready {
+        return id;
+    }
+    value.ready = true;
+    list_set(compiler.types.values, id, own value);
+    match node.kind {
+        .Record(fields = nodes) => {
+            value.fields = fields(write compiler, nodes, declaration, arguments)?;
+        },
+        .Enumeration(variants = nodes) => {
+            var variants = List[Variant]();
+            var index = 0;
+            while index < nodes.count {
+                let variant = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
+                match variant.kind {
+                    .Variant(name = name, fields = members) => {
+                        let range = fields(write compiler, members, declaration, arguments)?;
+                        list_push(variants, own Variant(name = name, fields = range));
+                    },
+                    _ => {
+                        diagnostic("E_TYPE", token, "invalid enum variant")?;
+                    },
+                }
+                index = index + 1;
+            }
+            value.variants = Range(
+                start = list_len(compiler.types.variants),
+                count = list_len(variants),
+            );
+            index = 0;
+            while index < list_len(variants) {
+                list_push(compiler.types.variants, own list_get(variants, index));
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    value.trivial = trivial_fields(compiler, value.fields);
+    var index = 0;
+    while index < value.variants.count {
+        let variant = list_get(compiler.types.variants, value.variants.start + index);
+        value.trivial = value.trivial && trivial_fields(compiler, variant.fields);
+        index = index + 1;
+    }
+    list_set(compiler.types.values, id, own value);
+    if derives_display(compiler, declaration) {
+        index = 0;
+        while index < value.fields.count {
+            let field = list_get(compiler.types.fields, value.fields.start + index);
+            if !displays(compiler, field.type_id) {
+                diagnostic("E_DERIVE", token, "a derived field must be Display")?;
+            }
+            index = index + 1;
+        }
+        index = 0;
+        while index < value.variants.count {
+            let variant = list_get(compiler.types.variants, value.variants.start + index);
+            var field_index = 0;
+            while field_index < variant.fields.count {
+                let field = list_get(compiler.types.fields, variant.fields.start + field_index);
+                if !displays(compiler, field.type_id) {
+                    diagnostic("E_DERIVE", token, "a derived field must be Display")?;
+                }
+                field_index = field_index + 1;
+            }
+            index = index + 1;
+        }
+    }
+    return id;
+}
+
+pub fn result_type(
+    compiler: write Compiler,
+    value: int,
+    error: int,
+    token: Token,
+) -> int ! FrontendError {
+    if error < 0 {
+        return value;
+    }
+    var valid = enum_type(compiler, error);
+    match list_get(compiler.types.values, error).kind {
+        .Parameter(declaration = _, index = _) => {
+            valid = true;
+        },
+        _ => {},
+    }
+    if !valid {
+        diagnostic("E_ERROR", token, "error set must be an enum")?;
+    }
+    if !displays(compiler, error) {
+        diagnostic("E_DERIVE", token, "an error set must derive Display")?;
+    }
+    let id = intern_type(
+        write compiler.types,
+        own TypeKind.Result(value = value, error = error),
+        token,
+    )?;
+    var type_info = list_get(compiler.types.values, id);
+    if type_info.ready {
+        return id;
+    }
+    var ok = Range(start = list_len(compiler.types.fields), count = 0);
+    if value != 0 {
+        ok.count = 1;
+        let name = find(compiler.symbols, "value");
         list_push(
-            bindings,
-            own Field(
-                name = copy(list_get(parameters, index)),
-                type_name = copy(list_get(arguments, index)),
-            ),
+            compiler.types.fields,
+            own Field(name = name, type_id = value, span = token.span, default = -1),
+        );
+    }
+    let err = Range(start = list_len(compiler.types.fields), count = 1);
+    let error_name = find(compiler.symbols, "error");
+    list_push(
+        compiler.types.fields,
+        own Field(name = error_name, type_id = error, span = token.span, default = -1),
+    );
+    type_info.variants = Range(start = list_len(compiler.types.variants), count = 2);
+    let ok_name = find(compiler.symbols, "Ok");
+    let err_name = find(compiler.symbols, "Err");
+    list_push(compiler.types.variants, own Variant(name = ok_name, fields = ok));
+    list_push(compiler.types.variants, own Variant(name = err_name, fields = err));
+    type_info.ready = true;
+    type_info.trivial = trivial_fields(compiler, ok) && trivial_fields(compiler, err);
+    list_set(compiler.types.values, id, own type_info);
+    return id;
+}
+
+fn displays(compiler: Compiler, type_id: int) -> bool {
+    if type_id < 13 {
+        return type_id != 0;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return derives_display(compiler, declaration);
+        },
+        .Union(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if !displays(compiler, argument(compiler.types, members, index)) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        .Parameter(declaration = _, index = _) => {
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn member_name(compiler: Compiler, member: int, token: Token) -> int ! FrontendError {
+    match list_get(compiler.types.values, member).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return list_get(compiler.declarations, declaration).name;
+        },
+        _ => {
+            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
+        },
+    }
+    return -1;
+}
+
+pub fn union_type(
+    compiler: write Compiler,
+    members: List[int],
+    token: Token,
+) -> int ! FrontendError {
+    var values = List[int]();
+    var index = 0;
+    while index < list_len(members) {
+        let member = list_get(members, index);
+        if !enum_type(compiler, member) {
+            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
+        }
+        list_push(values, own member);
+        index = index + 1;
+    }
+    let range = arguments(write compiler.types, values);
+    let id = intern_type(
+        write compiler.types,
+        own TypeKind.Union(members = range),
+        token,
+    )?;
+    var type_info = list_get(compiler.types.values, id);
+    if type_info.ready {
+        return id;
+    }
+    let payload = find(compiler.symbols, "value");
+    type_info.variants = Range(start = list_len(compiler.types.variants), count = list_len(values));
+    index = 0;
+    while index < list_len(values) {
+        let member = list_get(values, index);
+        let name = member_name(compiler, member, token)?;
+        let fields = Range(start = list_len(compiler.types.fields), count = 1);
+        list_push(
+            compiler.types.fields,
+            own Field(name = payload, type_id = member, span = token.span, default = -1),
+        );
+        list_push(compiler.types.variants, own Variant(name = name, fields = fields));
+        index = index + 1;
+    }
+    type_info.ready = true;
+    type_info.trivial = false;
+    list_set(compiler.types.values, id, own type_info);
+    return id;
+}
+
+pub fn intern_tuple(
+    compiler: write Compiler,
+    members: List[int],
+    token: Token,
+) -> int ! FrontendError {
+    if list_len(members) != 2 {
+        diagnostic("E_TYPE", token, "a tuple has two elements")?;
+    }
+    var index = 0;
+    while index < list_len(members) {
+        if list_get(members, index) == 0 {
+            diagnostic("E_TYPE", token, "a tuple cannot contain void")?;
+        }
+        index = index + 1;
+    }
+    let range = arguments(write compiler.types, members);
+    let id = intern_type(write compiler.types, own TypeKind.Tuple(members = range), token)?;
+    var type_info = list_get(compiler.types.values, id);
+    if type_info.ready {
+        return id;
+    }
+    type_info.fields = Range(start = list_len(compiler.types.fields), count = 2);
+    index = 0;
+    while index < 2 {
+        let name = intern(write compiler.symbols, text_number(index));
+        let member = list_get(members, index);
+        list_push(
+            compiler.types.fields,
+            own Field(name = name, type_id = member, span = token.span, default = -1),
         );
         index = index + 1;
     }
-    return bindings;
+    type_info.ready = true;
+    type_info.trivial = trivial_fields(compiler, type_info.fields);
+    list_set(compiler.types.values, id, own type_info);
+    return id;
 }
 
-fn substitute(type_name: str, bindings: List[Field]) -> str {
-    mut index = 0;
-    while index < list_len(bindings) {
-        binding = copy(list_get(bindings, index));
-        if type_name == "$" + binding.name {
-            return copy(binding.type_name);
+fn trivial_fields(compiler: Compiler, fields: Range) -> bool {
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if !list_get(compiler.types.values, field.type_id).trivial {
+            return false;
         }
         index = index + 1;
     }
-    arguments = type_arguments(type_name);
-    if list_len(arguments) == 0 {
-        return copy(type_name);
-    }
-    mut result = type_base(type_name) + "[";
-    index = 0;
-    while index < list_len(arguments) {
-        if index > 0 {
-            text_append(result, ",");
-        }
-        text_append(result, substitute(list_get(arguments, index), bindings));
-        index = index + 1;
-    }
-    return result + "]";
+    return true;
 }
 
-fn specialize_fields(
+pub fn intern_view(
     compiler: write Compiler,
-    fields: write List[Field],
-    bindings: List[Field],
+    inner: int,
+    writable: bool,
+    sources: List[int],
     token: Token,
-) {
-    mut index = 0;
-    while index < list_len(fields) {
-        mut field = copy(list_get(fields, index));
-        field.type_name = substitute(field.type_name, bindings);
-        materialize(compiler, field.type_name, token);
-        list_set(fields, index, own field);
-        index = index + 1;
+) -> int ! FrontendError {
+    let range = arguments(write compiler.types, sources);
+    let id = intern_type(
+        write compiler.types,
+        own TypeKind.View(inner = inner, writable = writable, sources = range),
+        token,
+    )?;
+    var type_info = list_get(compiler.types.values, id);
+    if type_info.ready {
+        return id;
     }
-}
-
-pub fn materialize(compiler: write Compiler, symbol: str, token: Token) {
-    mut depth = 0;
-    mut offset = 0;
-    while offset < text_len(symbol) {
-        byte = text_byte(symbol, offset);
-        if byte == 91 {
-            depth = depth + 1;
-        } else if byte == 93 {
-            depth = depth - 1;
-        }
-        if depth > 64 {
-            diagnostic(token, "generic type nesting exceeds 64 levels");
-        }
-        offset = offset + 1;
-    }
-    base = type_base(symbol);
-    arguments = type_arguments(symbol);
-    parameters = type_parameters(compiler, base);
-    if list_len(arguments) == 0 {
-        if list_len(parameters) > 0 {
-            diagnostic(token, "type arguments required: " + symbol);
-        }
-        return;
-    }
-    if !valid_type(compiler, symbol) && function_index(compiler, base) < 0 {
-        diagnostic(token, "invalid generic type: " + symbol);
-    }
-    mut index = 0;
-    while index < list_len(arguments) {
-        argument = copy(list_get(arguments, index));
-        if !valid_type(compiler, argument) || text_starts(argument, "$")
-            || (argument == "void" && !(base == "Result" && index == 0)) {
-            diagnostic(token, "invalid type argument: " + argument);
-        }
-        materialize(compiler, argument, token);
-        index = index + 1;
-    }
-    if base == "List" {
-        return;
-    }
-    if base == "Result" {
-        declare_result(compiler, list_get(arguments, 0), list_get(arguments, 1), token);
-        return;
-    }
-    if list_len(parameters) != list_len(arguments) {
-        diagnostic(token, "incorrect type argument count: " + symbol);
-    }
-    bindings = bind_arguments(parameters, arguments);
-    record_id = record_index(compiler, base);
-    enum_id = enum_index(compiler, base);
-    function_id = function_index(compiler, base);
-    if record_id >= 0 && record_index(compiler, symbol) < 0 {
-        mut record = copy(list_get(compiler.records, record_id));
-        record.name = copy(symbol);
-        record.scope = -1;
-        record.type_params = List[str]();
-        target = list_len(compiler.records);
-        list_push(compiler.records, own copy(record));
-        specialize_fields(compiler, record.fields, bindings, token);
-        list_set(compiler.records, target, own record);
-    } else if enum_id >= 0 && enum_index(compiler, symbol) < 0 {
-        mut enumeration = copy(list_get(compiler.enums, enum_id));
-        enumeration.name = copy(symbol);
-        enumeration.scope = -1;
-        enumeration.type_params = List[str]();
-        target = list_len(compiler.enums);
-        list_push(compiler.enums, own copy(enumeration));
-        index = 0;
-        while index < list_len(enumeration.variants) {
-            mut variant = copy(list_get(enumeration.variants, index));
-            specialize_fields(compiler, variant.fields, bindings, token);
-            list_set(enumeration.variants, index, own variant);
-            index = index + 1;
-        }
-        list_set(compiler.enums, target, own enumeration);
-    } else if function_id >= 0 && function_index(compiler, symbol) < 0 {
-        mut function = copy(list_get(compiler.functions, function_id));
-        function.name = function.name + text_slice(symbol, text_len(base), text_len(symbol));
-        function.type_params = List[str]();
-        function.bindings = copy(bindings);
-        function.result = substitute(function.result, bindings);
-        function.error = substitute(function.error, bindings);
-        materialize(compiler, function.result, token);
-        if function.error != "" {
-            materialize(compiler, function.error, token);
-        }
-        index = 0;
-        while index < list_len(function.params) {
-            mut parameter = copy(list_get(function.params, index));
-            parameter.type_name = substitute(parameter.type_name, bindings);
-            materialize(compiler, parameter.type_name, token);
-            list_set(function.params, index, own parameter);
-            index = index + 1;
-        }
-        declare_result(compiler, function.result, function.error, token);
-        list_push(compiler.functions, own function);
-    }
-}
-
-pub fn materialize_declarations(compiler: write Compiler) {
-    token = copy(list_get(compiler.tokens, 0));
-    mut index = 0;
-    while index < list_len(compiler.records) {
-        mut record = copy(list_get(compiler.records, index));
-        if list_len(record.type_params) == 0 {
-            specialize_fields(compiler, record.fields, List[Field](), token);
-        }
-        index = index + 1;
-    }
-    index = 0;
-    while index < list_len(compiler.enums) {
-        enumeration = copy(list_get(compiler.enums, index));
-        if list_len(enumeration.type_params) == 0 {
-            mut variant = 0;
-            while variant < list_len(enumeration.variants) {
-                mut fields = copy(list_get(enumeration.variants, variant).fields);
-                specialize_fields(compiler, fields, List[Field](), token);
-                variant = variant + 1;
-            }
-        }
-        index = index + 1;
-    }
-    index = 0;
-    while index < list_len(compiler.functions) {
-        function = copy(list_get(compiler.functions, index));
-        if list_len(function.type_params) == 0 {
-            location = copy(list_get(compiler.tokens, function.start));
-            materialize(compiler, function.result, location);
-            if function.error != "" {
-                materialize(compiler, function.error, location);
-            }
-            mut parameter = 0;
-            while parameter < list_len(function.params) {
-                materialize(compiler, list_get(function.params, parameter).type_name, location);
-                parameter = parameter + 1;
-            }
-        }
-        index = index + 1;
-    }
+    type_info.ready = true;
+    type_info.trivial = true;
+    list_set(compiler.types.values, id, own type_info);
+    return id;
 }

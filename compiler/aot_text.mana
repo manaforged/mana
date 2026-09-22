@@ -1,0 +1,157 @@
+import aot.{Aot, callx, fresh};
+import aot_arm64 as arm64;
+import aot_int.{die, drop_slot};
+import aot_x64 as x64;
+import text.{text_append, text_number};
+
+fn puts(a: write Aot, s: str) {
+    text_append(write a.out, s);
+}
+
+fn arm64_chase(a: write Aot, slot: int) {
+    arm64.addr(write a.out, "x12", slot);
+    let lab = fresh(write a);
+    puts(write a, lab + "q:\nldr w11, [x12]\ncmp w11, #8\nb.ne " + lab
+        + "r\nldr x11, [x12, #40]\ncbz x11, " + lab + "r\nmov x12, x11\nb "
+        + lab + "q\n" + lab + "r:\n");
+}
+
+fn x64_chase(a: write Aot, slot: int) {
+    let lab = fresh(write a);
+    puts(write a, "lea r11, [r15+" + text_number(slot * 48) + "]\n" + lab
+        + "q:\ncmp dword ptr [r11], 8\njne " + lab + "r\nmov r13, [r11+40]\n"
+        + "test r13, r13\njz " + lab + "r\nmov r11, r13\njmp " + lab + "q\n"
+        + lab + "r:\n");
+}
+
+fn arm64_loadi(a: write Aot, reg: str, slot: int) {
+    arm64_chase(write a, slot);
+    puts(write a, "ldr " + reg + ", [x12, #8]\n");
+}
+
+fn x64_loadi(a: write Aot, reg: str, slot: int) {
+    x64_chase(write a, slot);
+    puts(write a, "mov " + reg + ", [r11+8]\n");
+}
+
+fn arm64_text(
+    a: write Aot,
+    name: str,
+    spec: List[int],
+    dst: int,
+) {
+    drop_slot(write a, dst);
+    if name == "text_len" {
+        arm64_chase(write a, list_get(spec, 0));
+        puts(write a, "ldr x9, [x12, #32]\n");
+        arm64.addr(write a.out, "x12", dst);
+        puts(write a, "mov w10, #2\nstr w10, [x12]\nmov w10, #3\n"
+            + "str w10, [x12, #4]\nstr x9, [x12, #8]\n");
+        return;
+    }
+    arm64_loadi(write a, "x10", list_get(spec, 1));
+    arm64_chase(write a, list_get(spec, 0));
+    puts(write a, "ldr x11, [x12, #32]\nldr x12, [x12, #16]\n");
+    let lab = fresh(write a);
+    puts(write a, "cmp x10, x11\nb.lo " + lab + "k\n");
+    die(write a, "text index out of bounds");
+    puts(write a, lab + "k:\nldrb w9, [x12, x10]\n");
+    arm64.addr(write a.out, "x12", dst);
+    puts(write a, "mov w10, #2\nstr w10, [x12]\nmov w10, #3\n"
+        + "str w10, [x12, #4]\nstr x9, [x12, #8]\n");
+}
+
+fn x64_text(
+    a: write Aot,
+    name: str,
+    spec: List[int],
+    dst: int,
+) {
+    drop_slot(write a, dst);
+    if name == "text_len" {
+        x64_chase(write a, list_get(spec, 0));
+        puts(write a, "mov rax, [r11+32]\n");
+        puts(write a, "lea r9, [r15+" + text_number(dst * 48)
+            + "]\nmov dword ptr [r9], 2\nmov dword ptr [r9+4], 3\n"
+            + "mov [r9+8], rax\n");
+        return;
+    }
+    x64_loadi(write a, "rcx", list_get(spec, 1));
+    x64_chase(write a, list_get(spec, 0));
+    puts(write a, "mov rdx, [r11+32]\nmov r11, [r11+16]\n");
+    let lab = fresh(write a);
+    puts(write a, "cmp rcx, rdx\njb " + lab + "k\n");
+    die(write a, "text index out of bounds");
+    puts(write a, lab + "k:\nmovzx eax, byte ptr [r11+rcx]\n");
+    puts(write a, "lea r9, [r15+" + text_number(dst * 48)
+        + "]\nmov dword ptr [r9], 2\nmov dword ptr [r9+4], 3\n"
+        + "mov [r9+8], rax\n");
+}
+
+pub fn emit_text(
+    a: write Aot,
+    name: str,
+    spec: List[int],
+    dst: int,
+) {
+    if a.arch == 0 {
+        arm64_text(write a, name, spec, dst);
+        return;
+    }
+    x64_text(write a, name, spec, dst);
+}
+
+pub fn emit_print(a: write Aot, src: int, spec: List[int], dst: int, fd: int) {
+    let lab = fresh(write a);
+    var name = "mana_print";
+    var stream = "stdout";
+    if fd == 2 {
+        name = "mana_eprint";
+        stream = "stderr";
+    }
+    drop_slot(write a, dst);
+    if a.arch == 0 {
+        let sym = "___" + stream + "p";
+        arm64_chase(write a, src);
+        puts(write a, "ldr w11, [x12]\ncmp w11, #3\nb.ne " + lab + "c\n");
+        puts(write a, "ldr x0, [x12, #16]\nldr x2, [x12, #32]\nmov x1, #1\n"
+            + "adrp x3, " + sym + "@GOTPAGE\nldr x3, [x3, " + sym
+            + "@GOTPAGEOFF]\nldr x3, [x3]\nbl _fwrite\nmov x0, #10\nadrp x1, "
+            + sym + "@GOTPAGE\nldr x1, [x1, " + sym
+            + "@GOTPAGEOFF]\nldr x1, [x1]\nbl _fputc\n");
+        arm64.addr(write a.out, "x9", dst);
+        puts(write a, "str wzr, [x9]\nb " + lab + "e\n" + lab + "c:\n");
+        callx(write a, name, dst, spec);
+        puts(write a, lab + "e:\n");
+        return;
+    }
+    x64_chase(write a, src);
+    puts(write a, "cmp dword ptr [r11], 3\njne " + lab + "c\n");
+    puts(write a, "mov rdi, [r11+16]\nmov rdx, [r11+32]\nmov esi, 1\nmov rcx, "
+        + "[rip+" + stream + "]\ncall fwrite\nmov edi, 10\nmov rsi, [rip+"
+        + stream + "]\ncall fputc\n");
+    puts(write a, "lea r9, [r15+" + text_number(dst * 48)
+        + "]\nmov dword ptr [r9], 0\njmp " + lab + "e\n" + lab + "c:\n");
+    callx(write a, name, dst, spec);
+    puts(write a, lab + "e:\n");
+}
+
+pub fn emit_field(a: write Aot, src: int, off: int, dst: int) {
+    drop_slot(write a, dst);
+    if a.arch == 0 {
+        arm64_chase(write a, src);
+        puts(write a, "ldr x12, [x12, #24]\nadd x12, x12, #"
+            + text_number(off * 48) + "\nldp w9, w10, [x12]\n"
+            + "ldr x11, [x12, #8]\n");
+        arm64.addr(write a.out, "x12", dst);
+        puts(write a, "stp w9, w10, [x12]\nstr x11, [x12, #8]\n");
+        return;
+    }
+    x64_chase(write a, src);
+    puts(write a, "mov r11, [r11+24]\nmov eax, [r11+"
+        + text_number(off * 48) + "]\nmov ecx, [r11+"
+        + text_number(off * 48 + 4) + "]\nmov rdx, [r11+"
+        + text_number(off * 48 + 8) + "]\n");
+    puts(write a, "lea r9, [r15+" + text_number(dst * 48)
+        + "]\nmov [r9], eax\nmov [r9+4], ecx\nmov [r9+8], rdx\n");
+}

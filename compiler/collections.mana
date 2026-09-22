@@ -1,0 +1,204 @@
+import diagnostics.{FrontendError};
+import generics.{intern_view};
+import ir.{Operation, append, checked, edges};
+import model.{Compiler, Expr, Token, bind, diagnostic};
+import resolve_types.{current_type};
+import symbols.{intern};
+import syntax.{Authority, Range};
+import types.{element_type, list_type};
+
+pub fn collection_construct(
+    compiler: write Compiler,
+    receiver: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    if arguments.count != 0 {
+        diagnostic("E_TYPE", token, "collection constructor takes no values")?;
+    }
+    var type_id = -1;
+    if compiler.expected >= 0 {
+        match list_get(compiler.types.values, compiler.expected).kind {
+            .Named(declaration = _, arguments = _) => {
+                type_id = compiler.expected;
+            },
+            _ => {},
+        }
+    }
+    if type_id < 0 {
+        type_id = current_type(write compiler, receiver)?;
+    }
+    let fields = list_get(compiler.types.values, type_id).fields;
+    var items = List[int]();
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if !list_type(compiler, field.type_id) {
+            diagnostic("E_TYPE", token, "collection fields must be lists")?;
+        }
+        let empty = Range(start = 0, count = 0);
+        let member = append(
+            write compiler,
+            own Operation.Construct(variant = -1, arguments = empty),
+            field.type_id,
+            token,
+        );
+        list_push(
+            items,
+            own append(
+                write compiler,
+                own Operation.Argument(
+                    value = member,
+                    mode = Authority.Own,
+                    field = index,
+                ),
+                field.type_id,
+                token,
+            ),
+        );
+        index = index + 1;
+    }
+    let range = edges(write compiler, items);
+    return checked(
+        write compiler,
+        own Operation.Construct(variant = -1, arguments = range),
+        type_id,
+        token,
+    );
+}
+
+pub fn field_named(compiler: Compiler, type_id: int, name: int) -> int {
+    let fields = list_get(compiler.types.values, type_id).fields;
+    var i = 0;
+    while i < fields.count {
+        if list_get(compiler.types.fields, fields.start + i).name == name {
+            return fields.start + i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub struct IterSetup {
+    list_ty: int;
+    list_local: int;
+    vlist_local: int;
+    vlist_ty: int;
+    velement: int;
+}
+
+fn bind_field_view(
+    compiler: write Compiler,
+    owner_local: int,
+    field_id: int,
+    view_ty: int,
+    name: int,
+    prelude: write List[int],
+    token: Token,
+) -> int {
+    let field_node = append(
+        write compiler,
+        own Operation.Field(value = owner_local, name = field_id, owned = false),
+        view_ty,
+        token,
+    );
+    let binding = bind(write compiler, name, view_ty, false, Authority.Read, token);
+    list_push(
+        prelude,
+        own append(
+            write compiler,
+            own Operation.Bind(name = binding, value = field_node),
+            view_ty,
+            token,
+        ),
+    );
+    return append(
+        write compiler,
+        own Operation.Local(name = binding),
+        view_ty,
+        token,
+    );
+}
+
+pub fn collection_prelude(
+    compiler: write Compiler,
+    container: Expr,
+    stored: int,
+    first_field: int,
+    second_field: int,
+    prelude: write List[int],
+    token: Token,
+) -> IterSetup ! FrontendError {
+    var setup = IterSetup(
+        list_ty = -1,
+        list_local = -1,
+        vlist_local = -1,
+        vlist_ty = -1,
+        velement = -1,
+    );
+    let for_name = intern(write compiler.symbols, "_for");
+    let owner_binding = bind(
+        write compiler,
+        for_name,
+        container.type_id,
+        false,
+        Authority.Read,
+        token,
+    );
+    list_push(
+        prelude,
+        own append(
+            write compiler,
+            own Operation.Bind(name = owner_binding, value = stored),
+            container.type_id,
+            token,
+        ),
+    );
+    let owner_local = append(
+        write compiler,
+        own Operation.Local(name = owner_binding),
+        container.type_id,
+        token,
+    );
+    let first_type = list_get(compiler.types.fields, first_field).type_id;
+    setup.list_ty = intern_view(write compiler, first_type, false, List[int](), token)?;
+    let keys_name = intern(write compiler.symbols, "_keys");
+    setup.list_local = bind_field_view(
+        write compiler,
+        owner_local,
+        first_field,
+        setup.list_ty,
+        keys_name,
+        write prelude,
+        token,
+    );
+    if second_field >= 0 {
+        let second_type = list_get(compiler.types.fields, second_field).type_id;
+        setup.vlist_ty = intern_view(
+            write compiler,
+            second_type,
+            false,
+            List[int](),
+            token,
+        )?;
+        let vals_name = intern(write compiler.symbols, "_vals");
+        setup.vlist_local = bind_field_view(
+            write compiler,
+            owner_local,
+            second_field,
+            setup.vlist_ty,
+            vals_name,
+            write prelude,
+            token,
+        );
+        let velem_base = element_type(compiler, second_type);
+        setup.velement = intern_view(
+            write compiler,
+            velem_base,
+            false,
+            List[int](),
+            token,
+        )?;
+    }
+    return setup;
+}

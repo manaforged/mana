@@ -1,0 +1,309 @@
+import diagnostics.{FrontendError};
+import model.{Token, diagnostic};
+import type_model.{Type, TypeKind, Types, argument, argument_hash, never_id, same_arguments};
+import syntax.{Range};
+
+fn key_hash(types: Types, kind: TypeKind) -> int {
+    match kind {
+        .Primitive(code = code) => {
+            return code;
+        },
+        .Never => {
+            return never_id();
+        },
+        .Parameter(declaration = declaration, index = index) => {
+            return (declaration * 31 + index * 7 + 13) % 1024;
+        },
+        .List(element = element) => {
+            return (element * 31 + 17) % 1024;
+        },
+        .Pointer(element = element) => {
+            return (element * 31 + 37) % 1024;
+        },
+        .Named(declaration = declaration, arguments = arguments) => {
+            return argument_hash(types, declaration, arguments);
+        },
+        .Result(value = value, error = error) => {
+            return (value * 31 + error * 7 + 23) % 1024;
+        },
+        .Union(members = members) => {
+            var hash = 19;
+            var index = 0;
+            while index < members.count {
+                hash = (hash * 131 + argument(types, members, index)) % 1024;
+                index = index + 1;
+            }
+            return hash;
+        },
+        .Tuple(members = members) => {
+            var hash = 29;
+            var index = 0;
+            while index < members.count {
+                hash = (hash * 131 + argument(types, members, index)) % 1024;
+                index = index + 1;
+            }
+            return hash;
+        },
+        .View(inner = inner, writable = writable, sources = sources) => {
+            var hash = inner * 31 + 41;
+            if writable {
+                hash = hash + 3;
+            }
+            var index = 0;
+            while index < sources.count {
+                hash = (hash * 131 + argument(types, sources, index)) % 1024;
+                index = index + 1;
+            }
+            return hash % 1024;
+        },
+        .Fn(params = params, result = result, mode = mode, views = views) => {
+            var hash = result * 31 + mode * 7 + 53;
+            if views {
+                hash = hash + 11;
+            }
+            var index = 0;
+            while index < params.count {
+                hash = (hash * 131 + argument(types, params, index)) % 1024;
+                index = index + 1;
+            }
+            return hash % 1024;
+        },
+    }
+}
+
+fn same_kind(types: Types, left: TypeKind, right: TypeKind) -> bool {
+    match left {
+        .Primitive(code = code) => {
+            match right {
+                .Primitive(code = other) => {
+                    return code == other;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Never => {
+            match right {
+                .Never => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Parameter(declaration = declaration, index = index) => {
+            match right {
+                .Parameter(declaration = other, index = position) => {
+                    return declaration == other && index == position;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .List(element = element) => {
+            match right {
+                .List(element = other) => {
+                    return element == other;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Pointer(element = element) => {
+            match right {
+                .Pointer(element = other) => {
+                    return element == other;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Named(declaration = declaration, arguments = arguments) => {
+            match right {
+                .Named(declaration = other, arguments = values) => {
+                    return declaration == other && same_arguments(types, arguments, values);
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Result(value = value, error = error) => {
+            match right {
+                .Result(value = other, error = failure) => {
+                    return value == other && error == failure;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Union(members = members) => {
+            match right {
+                .Union(members = values) => {
+                    return same_arguments(types, members, values);
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Tuple(members = members) => {
+            match right {
+                .Tuple(members = values) => {
+                    return same_arguments(types, members, values);
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .View(inner = inner, writable = writable, sources = sources) => {
+            match right {
+                .View(inner = other, writable = flag, sources = values) => {
+                    return inner == other && writable == flag
+                        && same_arguments(types, sources, values);
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .Fn(params = params, result = result, mode = mode, views = views) => {
+            match right {
+                .Fn(params = other, result = out, mode = rank, views = flag) => {
+                    return result == out && mode == rank && views == flag
+                        && same_arguments(types, params, other);
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+    }
+}
+
+fn kind_depth(types: Types, kind: TypeKind) -> int {
+    match kind {
+        .List(element = element) => {
+            return list_get(types.values, element).depth + 1;
+        },
+        .Pointer(element = element) => {
+            return list_get(types.values, element).depth + 1;
+        },
+        .Named(declaration = _, arguments = values) => {
+            var depth = 0;
+            var index = 0;
+            while index < values.count {
+                let item = list_get(types.values, argument(types, values, index)).depth;
+                if item > depth {
+                    depth = item;
+                }
+                index = index + 1;
+            }
+            return depth + 1;
+        },
+        .Union(members = values) => {
+            var depth = 0;
+            var index = 0;
+            while index < values.count {
+                let item = list_get(types.values, argument(types, values, index)).depth;
+                if item > depth {
+                    depth = item;
+                }
+                index = index + 1;
+            }
+            return depth + 1;
+        },
+        .Tuple(members = values) => {
+            var depth = 0;
+            var index = 0;
+            while index < values.count {
+                let item = list_get(types.values, argument(types, values, index)).depth;
+                if item > depth {
+                    depth = item;
+                }
+                index = index + 1;
+            }
+            return depth + 1;
+        },
+        .View(inner = inner, writable = _, sources = _) => {
+            return list_get(types.values, inner).depth + 1;
+        },
+        .Fn(params = params, result = result, mode = _, views = _) => {
+            var depth = list_get(types.values, result).depth;
+            var index = 0;
+            while index < params.count {
+                let item = list_get(types.values, argument(types, params, index)).depth;
+                if item > depth {
+                    depth = item;
+                }
+                index = index + 1;
+            }
+            return depth + 1;
+        },
+        .Result(value = value, error = error) => {
+            var depth = list_get(types.values, value).depth;
+            if list_get(types.values, error).depth > depth {
+                depth = list_get(types.values, error).depth;
+            }
+            return depth + 1;
+        },
+        _ => {
+            return 0;
+        },
+    }
+}
+
+pub fn intern_type(types: write Types, kind: own TypeKind, token: Token) -> int ! FrontendError {
+    match kind {
+        .Primitive(code = code) => {
+            if code < 0 || (code >= 13 && code != 14) {
+                diagnostic("E_TYPE", token, "invalid primitive type")?;
+            }
+            return code;
+        },
+        _ => {},
+    }
+    let slot = key_hash(types, kind);
+    var current = list_get(types.buckets, slot);
+    while current >= 0 {
+        let value = list_get(types.values, current);
+        if same_kind(types, kind, value.kind) {
+            return current;
+        }
+        current = value.next;
+    }
+    let depth = kind_depth(types, kind);
+    if depth > 64 {
+        diagnostic("E_TYPE", token, "generic type nesting exceeds 64 levels")?;
+    }
+    var trivial = false;
+    match kind {
+        .Pointer(element = _) => {
+            trivial = true;
+        },
+        _ => {},
+    }
+    let id = list_len(types.values);
+    let previous = list_get(types.buckets, slot);
+    list_push(
+        types.values,
+        own Type(
+            kind = kind,
+            fields = Range(start = 0, count = 0),
+            variants = Range(start = 0, count = 0),
+            ready = false,
+            trivial = trivial,
+            depth = depth,
+            next = previous,
+        ),
+    );
+    list_set(types.buckets, slot, own id);
+    return id;
+}

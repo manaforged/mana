@@ -1,106 +1,86 @@
 # Mana
 
-Mana is a native programming language for people and AI agents.
-
-We want the ease of a high-level language, ownership safety, and a standard
-library that covers the things people build every day. Files, HTTP, JSON,
-databases, command-line tools. Common tasks should have an official solution.
-
-For agents, the goal is access to the compiler's understanding of a program:
-find references, inspect ownership, make structured edits, and check what a
-change affects.
-
-It's early. Mana can compile its own compiler and run small programs. Most of
-the language and standard library are still ahead of us. The design is in
-[docs/pillars.md](docs/pillars.md).
-Code conventions are in [docs/style.md](docs/style.md).
+Mana is a native language for the period in which agents write most code.
+It aims for the safety and speed of Rust, the ease and build times of Go
+and Python, and a standard library and toolchain that cover a complete
+application. One rule serves all three: every fact about a declaration is
+local to that declaration, so the compiler can answer an agent's questions
+exactly. The full statement is [docs/vision.md](docs/vision.md); what
+exists today is [docs/status.md](docs/status.md).
 
 ## Requirements
 
-- `clang++` with C++20 support and a C++ standard library.
-- macOS or Linux. Builds have been checked on macOS ARM64 and Linux x86-64.
+- `cc` with C11
+- macOS ARM64 or Linux x86-64
 
-The compiler currently generates C++ and uses `clang++` to produce native
-executables.
-
-## Install
-
-From the repository root, build the first compiler:
+## Build
 
 ```sh
 ./mana bootstrap
+./mana build mana.mana -o .mana/build/mana
 ```
 
-Rebuild it with Mana:
+The first compiler is the generated snapshot in `bootstrap/`. After that,
+Mana builds Mana. Output goes under `.mana/build/`.
 
-```sh
-./mana build
-```
-
-The first compiler comes from the generated C++ snapshot in `bootstrap/`.
-After that, Mana builds Mana. Build output goes under `.mana/build/`.
-
-## Usage
-
-Run the [standard library example](examples/stdlib.mana):
+## Run
 
 ```sh
 ./mana run examples/stdlib.mana
 ```
 
+Locked everyday spelling (from `docs/surface.md`):
+
 ```mana
-import text;
 import process;
 
-fn main() {
-    mut words = List[str]();
-    list_push(words, own "batteries");
-    list_push(words, own "included");
-    print(list_get(words, 0) + " " + list_get(words, 1));
-    print(text_replace("Mana builds Mana", "builds", "compiles"));
-    print(list_len(process_args()));
+fn main() ! TodoError {
+    var tasks: List[Task] = [];
+    add(write tasks, "Buy milk", .High);
+    complete(write tasks, 0)?;
+    print(summary(tasks));
+    return .Ok;
 }
 ```
 
-Check the compiler's source:
+The full program is `tests/diagnostics/cold_read.mana`. Three remaining
+diagnostics are named in `docs/reviews/2026-09-19-u10-diagnostics.md`.
 
-```sh
-./mana check
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` and `std/runtime.c` into `.mana/build/mana` |
+| `./mana build file.mana -o out` | Build a program |
+| `./mana build file.mana --profile -o out` | Build with per-function profiling |
+| `./mana run file.mana [-- args]` | Build and run |
+| `./mana check file.mana [--json]` | Diagnostics; `W_` codes do not fail |
+| `./mana holes file.mana [--json]` | List `todo` holes |
+| `./mana inspect file.mana --json` | Syntax, types, bindings, IR, examples, holes |
+| `./mana emit file.mana -o out` | Write assembly without linking |
+| `./mana check-style` | Width, indent, file length |
+| `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` |
+| `./mana verify` | Style, bootstrap, fixpoint, examples, cases |
+
+## Authority
+
+A parameter is READ unless spelled `write` or `own`. The call spells the
+same word.
+
+```mana
+fn rename(user: write User, name: str) { user.name = name; }
+fn enqueue(user: own User) { queue.push(own user); }
 ```
-
-Inspect signatures, parameter authority, and explicit copy sites as JSON:
-
-```sh
-./mana inspect --json
-```
-
-Function parameters describe what the function can do with a value:
-
-- READ is the default. The function can read the value.
-- `write` lets the function change a value passed from a mutable binding.
-- `own` transfers a non-trivial value to the function. Spell it at the call
-  site too: `enqueue(own user)`. The original binding is then unavailable.
-
-Assignment and return move strings, lists, and structs with non-trivial fields.
-Use `copy(value)` when you need to retain the original. Integers, booleans, and
-structs made only of those types copy implicitly.
-
-`list_get` reads an element. Use `copy(list_get(items, index))` to retain a
-non-trivial element. List insertion and replacement take `own` arguments.
-
-Check source style with `./mana check-style`. After changing the compiler,
-regenerate its bootstrap with `./mana snapshot`; this requires clang-format
-19.1.7. Normal builds do not require the formatter.
 
 ## Limits
 
-The language currently has functions, structs, `int`, `bool`, `str`, and
-`List[T]`. Integers are checked signed 64-bit values. Imports share one namespace.
+`mana build` and `mana run` emit native assembly and link with `as` + `ld`;
+`cc` is used only for the C runtime leaf and the checked-in assembly
+snapshot. `MANA_STATS=1` prints
+allocation and copy-on-write counters at exit; `--profile` adds a
+per-function calls/self-time/total-time/alloc/cow table. No workspace
+process, no persistent ids, no `mana diff`.
 
-Borrowed returns (`-> ref T`) are rejected. A non-trivial `list_get` result
-requires a named list. Full lifetime analysis, allocation effects, and agent
-editing tools still need to be built. Compiler checks run from scratch.
+## License
 
-The bundled library currently covers text, typed lists, files, paths, and
-processes. HTTP, JSON, SQL, and async support are not implemented yet.
-Expect the language and library APIs to change.
+MIT

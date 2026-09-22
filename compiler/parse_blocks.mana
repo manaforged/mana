@@ -1,0 +1,288 @@
+import diagnostics.{FrontendError};
+import model.{token_text, Compiler, eat, look, need, peek, take, valid_name};
+import parse_patterns.{pattern_value};
+import parse_types.{parse_type};
+import parser.{match_body, node, parse_expression, symbol};
+import syntax.{Authority, Range, Syntax, children};
+
+pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    need(write compiler, "{")?;
+    var statements = List[int]();
+    while !eat(write compiler, "}") {
+        let statement = parse_statement(write compiler)?;
+        list_push(statements, own statement);
+    }
+    let range = children(write compiler.tree, statements);
+    return node(write compiler, own Syntax.Block(statements = range), token);
+}
+
+fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
+    var conditions = List[int]();
+    var blocks = List[int]();
+    var tokens = List[int]();
+    var no = -1;
+    var tok = token;
+    var done = false;
+    while !done {
+        let condition = parse_expression(write compiler, 0)?;
+        let yes = parse_block(write compiler)?;
+        list_push(conditions, own condition);
+        list_push(blocks, own yes);
+        list_push(tokens, own tok);
+        if eat(write compiler, "else") {
+            if eat(write compiler, "if") {
+                tok = compiler.position - 1;
+            } else {
+                no = parse_block(write compiler)?;
+                done = true;
+            }
+        } else {
+            done = true;
+        }
+    }
+    var index = list_len(conditions) - 1;
+    while index >= 0 {
+        no = node(
+            write compiler,
+            own Syntax.If(
+                condition = list_get(conditions, index),
+                yes = list_get(blocks, index),
+                no = no,
+            ),
+            list_get(tokens, index),
+        );
+        index = index - 1;
+    }
+    return no;
+}
+
+fn if_let(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let pattern = pattern_value(write compiler, token)?;
+    need(write compiler, "=")?;
+    let value = parse_expression(write compiler, 0)?;
+    let yes = parse_block(write compiler)?;
+    var no = -1;
+    if eat(write compiler, "else") {
+        if eat(write compiler, "if") {
+            let nested = compiler.position - 1;
+            no = conditional(write compiler, nested)?;
+        } else {
+            no = parse_block(write compiler)?;
+        }
+    }
+    return node(
+        write compiler,
+        own Syntax.IfLet(pattern = pattern, value = value, yes = yes, no = no),
+        token,
+    );
+}
+
+fn guard_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let pattern = pattern_value(write compiler, token)?;
+    need(write compiler, "=")?;
+    let value = parse_expression(write compiler, 0)?;
+    need(write compiler, "else")?;
+    let fallback = parse_block(write compiler)?;
+    return node(
+        write compiler,
+        own Syntax.Guard(pattern = pattern, value = value, fallback = fallback),
+        token,
+    );
+}
+
+fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
+    var bindings = List[int]();
+    if eat(write compiler, "(") {
+        var done = false;
+        while !done {
+            let item = compiler.position;
+            let name_id = symbol(write compiler)?;
+            list_push(bindings, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+            done = eat(write compiler, ")");
+            if !done {
+                need(write compiler, ",")?;
+            }
+        }
+    } else {
+        let item = compiler.position;
+        let name_id = symbol(write compiler)?;
+        list_push(bindings, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+    }
+    need(write compiler, "in")?;
+    var mode = Authority.Read;
+    if eat(write compiler, "own") {
+        mode = Authority.Own;
+    } else if eat(write compiler, "write") {
+        mode = Authority.Write;
+    }
+    let value = parse_expression(write compiler, 0)?;
+    let body = parse_block(write compiler)?;
+    let range = children(write compiler.tree, bindings);
+    return node(
+        write compiler,
+        own Syntax.For(bindings = range, mode = mode, value = value, body = body),
+        token,
+    );
+}
+
+fn compound(compiler: Compiler) -> int {
+    let text = token_text(compiler.symbols, peek(compiler));
+    if text == "+=" || text == "-=" || text == "*=" || text == "/=" {
+        return peek(compiler).symbol;
+    }
+    return -1;
+}
+
+fn tuple_binding(compiler: Compiler) -> bool {
+    if token_text(compiler.symbols, look(compiler, 0)) != "(" {
+        return false;
+    }
+    if !valid_name(token_text(compiler.symbols, look(compiler, 1))) {
+        return false;
+    }
+    if token_text(compiler.symbols, look(compiler, 2)) != "," {
+        return false;
+    }
+    if !valid_name(token_text(compiler.symbols, look(compiler, 3))) {
+        return false;
+    }
+    if token_text(compiler.symbols, look(compiler, 4)) != ")" {
+        return false;
+    }
+    return token_text(compiler.symbols, look(compiler, 5)) == "=";
+}
+
+fn tuple_assignment(compiler: write Compiler, token: int) -> int ! FrontendError {
+    need(write compiler, "(")?;
+    var names = List[int]();
+    var index = 0;
+    while index < 2 {
+        let item = compiler.position;
+        let name_id = symbol(write compiler)?;
+        list_push(names, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+        index = index + 1;
+        if index < 2 {
+            need(write compiler, ",")?;
+        }
+    }
+    need(write compiler, ")")?;
+    need(write compiler, "=")?;
+    let value = parse_expression(write compiler, 0)?;
+    need(write compiler, ";")?;
+    let range = children(write compiler.tree, names);
+    return node(write compiler, own Syntax.TupleBinding(names = range, value = value), token);
+}
+
+fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    if eat(write compiler, "return") {
+        var value = -1;
+        if token_text(compiler.symbols, peek(compiler)) != ";" {
+            value = parse_expression(write compiler, 0)?;
+        }
+        need(write compiler, ";")?;
+        return node(write compiler, own Syntax.Return(value = value), token);
+    }
+    if eat(write compiler, "if") {
+        if eat(write compiler, "let") {
+            return if_let(write compiler, token)?;
+        }
+        return conditional(write compiler, token)?;
+    }
+    if eat(write compiler, "while") {
+        let condition = parse_expression(write compiler, 0)?;
+        let body = parse_block(write compiler)?;
+        return node(write compiler, own Syntax.While(condition = condition, body = body), token);
+    }
+    if eat(write compiler, "for") {
+        return for_statement(write compiler, token)?;
+    }
+    if eat(write compiler, "match") {
+        return match_body(write compiler, token)?;
+    }
+    if eat(write compiler, "guard") {
+        return guard_statement(write compiler, token)?;
+    }
+    if eat(write compiler, "defer") {
+        let body = parse_block(write compiler)?;
+        return node(write compiler, own Syntax.Defer(body = body), token);
+    }
+    if eat(write compiler, "unsafe") {
+        let body = parse_block(write compiler)?;
+        return node(write compiler, own Syntax.Unsafe(body = body), token);
+    }
+    if eat(write compiler, "break") {
+        need(write compiler, ";")?;
+        return node(write compiler, own Syntax.Break, token);
+    }
+    if eat(write compiler, "continue") {
+        need(write compiler, ";")?;
+        return node(write compiler, own Syntax.Continue, token);
+    }
+    if eat(write compiler, "let") || eat(write compiler, "var") {
+        var m = token_text(compiler.symbols, list_get(compiler.tokens, token)) == "var";
+        var kw = true;
+        if eat(write compiler, "mut") {
+            m = true;
+            kw = false;
+        }
+        let n = symbol(write compiler)?;
+        var h = -1;
+        if eat(write compiler, ":") {
+            h = parse_type(write compiler)?;
+        }
+        need(write compiler, "=")?;
+        let v = parse_expression(write compiler, 0)?;
+        need(write compiler, ";")?;
+        return node(
+            write compiler,
+            own Syntax.Binding(name = n, mutable = m, hint = h, value = v, kw = kw),
+            token,
+        );
+    }
+    if tuple_binding(compiler) {
+        return tuple_assignment(write compiler, token)?;
+    }
+    let mutable = eat(write compiler, "mut");
+    if mutable || token_text(compiler.symbols, look(compiler, 1)) == ":" {
+        let name_id = symbol(write compiler)?;
+        var hint = -1;
+        if eat(write compiler, ":") {
+            hint = parse_type(write compiler)?;
+        }
+        need(write compiler, "=")?;
+        let value = parse_expression(write compiler, 0)?;
+        need(write compiler, ";")?;
+        return node(
+            write compiler,
+            own Syntax.Binding(
+                name = name_id,
+                mutable = mutable,
+                hint = hint,
+                value = value,
+                kw = false,
+            ),
+            token,
+        );
+    }
+    let target = parse_expression(write compiler, 0)?;
+    if eat(write compiler, "=") {
+        let value = parse_expression(write compiler, 0)?;
+        need(write compiler, ";")?;
+        return node(write compiler, own Syntax.Assign(target = target, value = value), token);
+    }
+    let operator = compound(compiler);
+    if operator >= 0 {
+        take(write compiler)?;
+        let value = parse_expression(write compiler, 0)?;
+        need(write compiler, ";")?;
+        return node(
+            write compiler,
+            own Syntax.CompoundAssign(target = target, operator = operator, value = value),
+            token,
+        );
+    }
+    need(write compiler, ";")?;
+    return node(write compiler, own Syntax.Evaluate(value = target), token);
+}

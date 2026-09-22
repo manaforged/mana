@@ -1,8 +1,11 @@
 # Mana design pillars
 
-Mana is one language for people and AI agents. It reads like Python,
-compiles like Go, and is as safe as Rust. The same source scales from a
-script to a kernel and always becomes native machine code.
+What Mana is for, and the thesis every rule here serves, is
+[vision.md](vision.md). This page holds the rules of the target design. It
+does not claim that every pillar is implemented.
+
+Implementation status is [status.md](status.md). The compiler's
+representation is [compiler-model.md](compiler-model.md).
 
 This page is the authority for language design. When a decision here
 disagrees with older notes, this page wins. When code disagrees with this
@@ -14,12 +17,15 @@ Everything below the line is negotiable. These are not.
 
 1. Authority is READ, WRITE, or OWN. It never upgrades implicitly.
 2. Source is canonical. `.mana/` is a cache. Open transactions live in
-   an overlay outside `.mana/` as ordinary source.
-3. One canonical formatter. Save reformats. Formatted source is the
-   only stored form.
+   an overlay outside `.mana/` as ordinary source. The entity id map is
+   the one exception: it is state, not cache, and lives in `.mana/ids`.
+3. One canonical formatter, per declaration. Save reformats. Formatted
+   source is the only stored form. Owner: roadmap M9.
 4. Every semantic fact the compiler knows is queryable and diffable.
-5. A signature is derived from types, never from a body. A fact about a
-   declaration depends only on its body and the signatures it names.
+5. A signature is derived from types, never from a body. A local fact
+   about a declaration depends only on its body and the facts it
+   consulted: named signatures, discharged obligations, enumerated
+   variants. Index facts are derived from local facts by the workspace.
 6. Storage is chosen by the compiler where semantics permit. Every
    allocation and copy is a recorded fact.
 7. Assignment moves. Copying a non-trivial value is explicit.
@@ -34,68 +40,75 @@ Everything below the line is negotiable. These are not.
 13. Common software has an official path.
 14. Feedback after an edit feels instant, measured only once the native
     backend exists.
+15. An agent owns a transaction, never a checkout. No worktrees, branches,
+    or clones per agent.
 
 ## Pillar 1: Authority
 
-The programmer states what a function may do with a value. The compiler
-decides how the value is stored and passed.
+The programmer states what a function may do with a value (`user: User`
+READ, `user: write User` WRITE, `user: own User` OWN). The compiler
+decides how the value is stored and passed. READ observes. WRITE
+observes and mutates. OWN observes, mutates, retains, transfers, and
+destroys. OWN reduces to WRITE reduces to READ. Nothing goes the other
+way.
 
-```mana
-fn inspect(user: User) { ... }         READ
-fn rename(user: write User) { ... }    WRITE
-fn enqueue(user: own User) { ... }     OWN
-```
-
-READ observes. WRITE observes and mutates. OWN observes, mutates,
-retains, transfers, and destroys. OWN reduces to WRITE reduces to READ.
-Nothing goes the other way.
-
-Bindings own what they create. `mut` on a binding means it may grant
-WRITE. A read-only binding still owns its value and may grant OWN.
+Bindings own what they create. `var` on a binding means it may be
+assigned and may grant WRITE. A `write` or `own` parameter is a `var`
+binding. A read-only binding still owns its value and may grant OWN.
 
 Authority is field sensitive. `READ user.name` and `WRITE user.active`
 coexist. `READ user.profile.name` and `WRITE user.profile` conflict. Two
-paths conflict when one is a prefix of the other. A view ends at its
-last use, not at the closing brace.
+paths conflict when one is a prefix of the other. A view's extent is a
+flow fact: it ends at its last use on every path, computed by liveness,
+not by text order. Flow-based liveness is the first unit of M2; it must
+land before the library corpus exists.
 
-OWN is whole value. `own user.name` is rejected.
+OWN is whole value. `own user.name` is rejected. Moving a field out of
+its owner is rejected; `copy` it or replace it.
 
 ### Call-site spelling
 
-A call that transfers OWN names it. WRITE and READ calls stay bare.
-
-```mana
-enqueue(own user);
-rename(user);
-inspect(user);
-```
-
-OWN changes what the caller may do on the next line, so the reader must
-see it without a query. WRITE does not. The `mut` on the binding already
-says the value can change.
+A call names every argument authority above READ: `enqueue(own user)`,
+`rename(write user)`, `inspect(user)`. Receivers stay bare for WRITE
+(`users.push(own user)`) and name OWN (`own users.take()`). Every OWN
+and WRITE argument is spelled, temporaries included, so the rule is
+unconditional and greppable. This is Swift's `&` model with one more
+level; it is a readability decision, not an invariant.
 
 ### Interior mutability
 
-`Atomic[T]`, `Mutex[T]`, `Channel[T]`, and handles such as a socket or
-a pool change internal state through READ. This is not a fourth
-authority. It is a library type built on `unsafe` with a contract: every
-observable change is synchronized, and a READ holder never sees a torn
-state.
+`Atomic[T]`, `Mutex[T]`, `Channel[T]`, and handles change internal state
+through READ. This is a library type built on `unsafe` with a contract:
+every observable change is synchronized and a READ holder never sees a
+torn state. `interior` is a per-type property in the authority fact of
+every path of that type; the independence proof orders a READ on an
+interior path as a write.
 
 ## Pillar 2: Values move, copies are explicit
 
 `user = other` moves. Using `other` afterward is `use of moved value`.
 Passing a value to an OWN parameter moves. Returning a local moves.
 
-A trivial type copies silently: integers, floats, `bool`, and structs
-made only of trivial fields. Everything else copies only through
-`copy(value)`. The copy is a recorded allocation fact.
+A trivial type copies silently: integers, floats, `bool`, `char`, views,
+and structs made only of trivial fields. Every trivial type implements
+`Copy` implicitly. Everything else copies only through `copy(value)`,
+which requires a `Copy` impl; a resource handle has none. The copy is a
+recorded allocation fact.
 
 Mana does not alias by default. Two bindings never observe one value
 unless the type says so: `Shared[T]` for reference counting, `Weak[T]`
 for a non-owning handle. Both are library types.
 
 A `List` assignment transfers the value without an O(n) copy.
+
+A `var` binding of `str` is owned storage from the binding onward. A
+literal bound there is materialized once, as a recorded allocation. This
+is what makes `var out = ""; out.append(x);` legal.
+
+Every type that owns a resource implements `Drop`. `defer` runs a block
+at scope exit. On `return`, `?`, or `.Err` propagation, temporaries in
+flight and locals are dropped in reverse order of creation; the drop set
+at each divergence point is part of the checked IR.
 
 ## Pillar 3: Views are invisible inside, visible at boundaries
 
@@ -104,29 +117,32 @@ as static, owned, inline, or a view of another value. The programmer
 does not write which. The same holds for a view of any value.
 
 A view becomes visible in the type the moment it can outlive the
-expression that made it:
-
-- A function that returns a view writes `-> ref T`.
-- A struct field that holds a view writes `ref T`.
-- A closure or task that captures a view is rejected unless the capture
-  ends before the source changes.
+expression that made it: a function that returns a view writes
+`-> ref T`; a struct field that holds a view writes `ref T`; a closure or
+task that captures a view is rejected unless the capture ends before
+the source changes.
 
 A view stored into an owned slot, such as a `List[str]` element or an
 owned field, is copied. The copy is a recorded allocation fact and
-`@noalloc` rejects it. This keeps strings Python-easy without hiding
-the cost.
+`@noalloc` rejects it. The obligation follows from types alone: a READ
+`str` parameter is a view, normatively, so `alloc` never depends on a
+storage choice.
 
 Storing a view into a `ref` field of a value that outlives its source
 is an error at the store, not at a later use.
 
 ### Regions come from types
 
-The region of a `ref` is never inferred from a body. Default rule: a
-returned `ref` may derive from any READ or `ref` parameter. All `ref`
-fields of one struct share one region. This is conservative and means a
-body edit never changes a signature. The escape hatch narrows a region
-explicitly and is not ordinary syntax. If the corpus in `examples/`
-shows this rule rejects common programs, the fix is a redesign here.
+`ref T` is a type constructor with a region operand. Regions are part of
+the interned type for checking and facts and erased for codegen. A
+`ref`-typed slot, including a generic argument such as `List[ref str]`,
+is not owned storage. The region of a `ref` is never inferred from a
+body: it comes from the signature by elision or by name, never from an
+OWN parameter or a local. `write ref T` is a view with WRITE authority;
+it is how `List.at_mut` and `Map.at_mut` are written. A temporary of view
+type carries the access path of its source. The rules and their corpus
+are [regions.md](regions.md); the corpus is the acceptance gate for the
+library method tables.
 
 ## Pillar 4: Abstraction
 
@@ -138,22 +154,32 @@ Traits declare behavior: `Reader`, `Writer`, `Iterator`, `Hash`, `Eq`,
 no inheritance.
 
 Generics dispatch statically. Each instantiation is compiled once per
-workspace and cached by content hash in the global store. This is how
-Mana keeps generics without Rust's rebuild cost.
+workspace and cached by content hash in the global store.
 
 A trait object dispatches dynamically. It hides its callee, so it
-declares its effect summary on the trait.
+declares its effect summary on the trait. An `impl` body whose effects
+exceed the trait summary is rejected at the `impl`.
 
 A closure is a struct with a capture list the compiler infers. Each
-capture is READ, WRITE, or OWN by the same rules as a parameter.
+capture is READ, WRITE, or OWN by the same rules as a parameter. The
+function type records the highest capture authority and an effect row:
+`fn(T) -> U`, `write fn(T) -> U`, `own fn(T) -> U`. An `own fn` is
+callable once. The row is inferred for a closure literal in the calling
+body, which is local to that declaration.
 
 Effect summaries are polymorphic over function-typed parameters. The
-effects of `map(list, f)` are the effects of `map` plus the effects of
-`f`.
+effects of `map(list, f)` are the effects of `map` plus the row of `f`.
+
+An instantiation's facts depend on the transitive closure of its type
+arguments' declarations. The cache key includes that closure. `@noalloc`
+is part of a signature, is a requirement on callees, and is answered
+per instantiation for generic code.
 
 `shareable` is a property derived per type from its fields and declared
-on `unsafe` library types. A value crosses a task boundary only if it is
-shareable.
+on `unsafe` library types. A type with a `ref` field is not shareable.
+A value crosses a task boundary only if it is shareable.
+
+Compiler host and order of work: [compiler-model.md](compiler-model.md).
 
 ## Pillar 5: Every fact is local to a declaration
 
@@ -168,21 +194,20 @@ callees
 tests that reach it
 ```
 
-Each fact is computed from the declaration body and the signatures of
-its direct callees. A recursive cycle is one unit. Nothing is a
-whole-program pass. A feature that breaks this rule needs a boundary
+Local facts (types, authority, effects, allocations, direct static
+callees) are computed from the declaration body and the facts it
+consulted. A recursive cycle is one unit. Index facts (references,
+callers, dynamic callees, tests that reach it) are reverse indexes the
+workspace maintains from local facts, with a stated staleness and
+over-approximation. A feature that breaks locality needs a boundary
 annotation where it breaks it: an effect summary on a trait, a summary
-on an `extern` line, a declared error set on a `pub` function.
+on an `extern` line, a declared error set on every fallible function, a
+`Never` return type on a function that does not return.
 
 Targets, measured only after the native backend replaces the C++
-emitter:
-
-```text
-diagnostics after a small edit    under 100 ms
-incremental build                 under 500 ms
-no-op build                       instant
-agent transaction revalidation    proportional to the affected set
-```
+emitter: diagnostics after a small edit under 100 ms, incremental build
+under 500 ms, no-op build instant, transaction revalidation proportional
+to the affected set.
 
 ## Pillar 6: Native, deterministic, and low when needed
 
@@ -194,151 +219,115 @@ Every resource is destroyed at a point the programmer can name.
 The C ABI, `@repr`, sized integers, raw pointers, and `unsafe` are in
 the first specification wave because the standard library wraps proven
 TLS, SQLite, regex, and compression through them. Atomics, SIMD, inline
-assembly, and bare-metal targets follow. Start high. Scale down when
-needed. Nobody starts down.
+assembly, and bare-metal targets follow.
 
 `Arena[T]`, `Shared[T]`, and `Weak[T]` are library types. A tracing
-collector may exist later as an explicit memory domain, never as the
-default.
+collector may exist later as an explicit memory domain, never default.
 
 ## Pillar 7: The compiler is the semantic authority for agents
 
-There is no agent syntax in programs. The compiler answers queries and
-applies edits.
+Full text: [agents.md](agents.md). There is no agent syntax in programs.
+Four language rules make the query, edit, and transaction surface sound
+here and unsound elsewhere: no macros, plugins, build scripts, or
+conditional compilation; no whole-function inference; declared error and
+effect sets at every boundary; regions from types. From them: `mana context` returns exactly
+the read set an edit needs; `mana diff` proves the interface
+and replay of pure declarations gives behavior evidence without
+agent-written tests; `todo` holes are tracked facts; every diagnostic
+carries its fix as a semantic edit; renames leave an alias so stale
+agents land; `example` declarations are the documentation and are run;
+budgets such as `@noalloc` are signature facts.
 
-```text
-queries   symbol, references, callers, callees, effects, allocations,
-          authority, affected_tests, public_api_diff, unsafe_regions
-edits     rename, move, replace_body, add_field, remove_field,
-          change_type, add_method, delete
-```
+## Pillar 8: Many agents, one tree, no worktrees
 
-Raw text edits remain available. A human saving a file is a raw text
-edit. Save reformats. The workspace derives which entities changed and
-revalidates open transactions against them.
-
-A semantic entity is identified by kind, name, and enclosing scope.
-Line numbers, formatting, and order are never identity. Only an
-explicit `rename` or `move` carries identity across a change. A raw
-text rename is a delete plus a create. Open readers get `STALE_READ`.
-
-`mana diff` reports every tracked fact per entity. `--json` is the
-agent form. A change that alters no tracked fact and no test result is
-reported as such. That report is the agent's proof that an edit was
-behavior preserving as far as the compiler can see.
-
-The syntax tree preserves comments, attributes, and declaration order.
-Nothing else, because the formatter is canonical.
-
-## Pillar 8: Many agents, one source tree
-
-One workspace process per checkout owns file writes and transaction
-state. Local and remote agents talk to it. A separate clone is a
-separate workspace, reconciled by Git, not by Mana.
-
-Files are storage boundaries. The shard is the declaration. A
-transaction is a base revision, a read set, a write set, and semantic
-operations. No relevant intersection commits both. A changed read set
-revalidates. Only proven independence merges.
-
-Two transactions that write the same declaration always conflict. The
-loser gets `WRITE_CONFLICT` with the base, the winner's, and its own
-intended body, as source and as semantic diff, and resubmits on the new
-base. Statement-level merge waits for a corpus of real conflicts.
-
-A workspace grants each agent a write scope and forbids classes of
-change, enforced at commit:
-
-```text
-Agent A    WRITE auth.*
-Agent B    WRITE database.*
-Reviewer   READ *
-forbid     unsafe, public API change, dependency change, network effect
-limit      20 declarations per transaction
-```
-
-The same effect summaries gate `mana add`. A package's public effects
-are visible before it is added, and a policy may refuse it.
+Full text: [agents.md](agents.md). An agent owns a transaction, never a
+checkout. No per-agent worktrees, branches, or clones. One workspace
+process per checkout owns writes, revisions, caches, and transaction
+state; open edits are overlays Git never sees. A transaction is a base
+revision, a read set (every fact consulted while checking), a write set
+over declaration and uniqueness-key shards, semantic operations, and a
+goal sentence.
+Commit is a proof of independence; the workspace rebases signature-only
+losers itself. Agents never run Git; a Git commit publishes a batch of
+revisions. Scopes are leases with a visible queue. `mana swarm` shows
+every open transaction, hole, blocked test, and conflict. One build graph
+and one test selection serve the whole swarm.
 
 ## Pillar 9: Batteries included
 
-Common problems have an official solution. Official means installed,
-documented, and compatibility tested.
+Common problems have an official solution: installed, documented, and
+compatibility tested.
 
-Tiers:
+Tiers: `core` (no OS, stable), `alloc`, and `sys`, versioned with the
+compiler; `packages` as one distribution, each with its own version and
+a removal policy. The inventory is on the roadmap.
 
-```text
-core        no OS, versioned with the compiler, stable
-alloc       str, List, Map, Set, Buffer, versioned with the compiler
-sys         files, sockets, threads, process, clocks, versioned with
-            the compiler
-packages    http, tls, json, sql, sqlite, cli, log, regex, compress,
-            crypto, websocket, one distribution, each with its own
-            version and a removal policy
-```
-
-Standard library v1 is blocking IO plus threads. Async arrives later as
-a second API surface, not a rewrite. Wrapping a proven TLS or crypto
+There is one IO surface. `fs.read` has one signature. Inside a task
+scope the runtime decides whether a call parks the task or blocks a
+thread; outside one it blocks. There is no second module tree and no
+colored functions. This is Go's model; the scheduler is a runtime
+component, not an install. Wrapping a proven TLS or crypto
 implementation is allowed. Rewriting one is not a goal.
+
+## Pillar 10: Familiar by default
+
+Mana is written mostly by agents that learned to program from Rust,
+Python, TypeScript, Go, Swift, and Kotlin. Where those languages agree
+on a form, Mana uses that form. A departure needs a written reason next
+to it. The test is a cold read: an agent with no Mana training, given
+[surface.md](surface.md) alone, writes a small program. Each guess the
+consensus would have answered is a defect on that page; each guess
+against the consensus is a departure to justify or remove.
+
+Spelling departures on record, each with its reason:
+
+- `own` and `write` at the call site: readability, the next line's
+  authority is visible without a query.
+- `;` after fields and variants, `[T]` for type arguments, `@derive`,
+  leading-dot variants, `write` as a parameter keyword: grammar
+  simplicity; each was read correctly in cold reads.
+- `! E` in a signature as sugar for `Result[T, E]`: Zig precedent;
+  cold reads used it correctly.
+
+Semantic choices with no consensus to depart from, each worked through
+on the surface page: move by default with explicit `copy`, enum error
+sets, deterministic destruction, inference limited to signatures.
+
+Consensus forms adopted: `let` as the binding introducer, `if` and
+`match` as expressions, method
+syntax, list literals, `f"..."` interpolation, `for` over `Iterator`,
+inferred type arguments, compound assignment, closures with a bare
+expression body, field defaults, 2-tuples, explicit `return` from a
+function, no implicit widening.
 
 ## Surface syntax
 
-Locked. Braces. Mandatory semicolons. No significant whitespace.
-Explicit `return`. `fn`, `struct`, `enum`, `trait`, `impl`, `mut`,
-`write`, `own`, `ref`, `pub`, `unsafe`. No wildcard imports. No
-`mod.rs`. Each file is a module. Imports do not share one namespace.
+Call-site shape, method syntax, inference, literals, indexing, loops, and
+library names are locked in [surface.md](surface.md). That page is the
+authority for how everyday code is spelled; this section keeps the grammar
+invariants.
 
-Struct construction uses named fields. Positional construction is
-rejected for structs with more than one field.
+Locked at the invariant level; every spelling is on the surface page.
+Braces, mandatory semicolons, no significant whitespace, explicit
+`return` from a function, `if` and `match` as expressions. Keywords:
+`fn`, `struct`, `enum`, `trait`, `impl`, `let`, `var`, `write`, `own`, `ref`,
+`pub`, `unsafe`, `defer`. No wildcard imports. Each file is a module.
+Imports do not share one namespace. Method form is canonical in stored
+source.
 
-Errors are values with declared sets: `fn load(path: str) -> Config !
-IOError` and `?` to propagate. A `pub` function declares its error set.
-`panic` is for broken invariants only. No exceptions.
+Errors are values with declared sets on every fallible function, public
+or private; `?` propagates; `panic` is for broken invariants only. No
+exceptions, no `throw`, no `catch`.
 
-Async is structured. A task belongs to a scope. Detached work is
-explicit and takes OWN of what it keeps.
-
-## Decisions on record
-
-### Compiler host: Mana, bootstrapped from a snapshot
-
-The compiler is written in Mana and rebuilds itself. The bootstrap is a
-checked-in generated C++ snapshot of the compiler, regenerated when the
-compiler changes. The Python frontend is deleted, because two frontends
-are two models of the language.
-
-The older handoff recommended Rust with Cranelift and no self-hosting.
-The compiler is the largest realistic program in the authority corpus.
-Every day it compiles itself is a day the model survived a real
-program. The cost is that the query engine waits for generics and
-containers. The order below follows from that.
-
-The C++ emitter is a backend, not the semantic model. It is replaced by
-a native backend before any speed target is quoted.
-
-### Order of work
-
-Each layer is a prerequisite for the next.
-
-1. Bootstrap from the snapshot. Delete Python.
-2. Value model: moves, explicit copy, sized integers, enums, match,
-   error sets. Specification is `docs/value-model.md`.
-3. Abstraction: traits, generics with instantiation cache, closures,
-   iterators, shareable.
-4. Views: the `ref` rule with type-derived regions.
-5. Modules and visibility.
-6. C ABI and `unsafe`.
-7. Standard library v1, blocking: files, text, JSON, HTTP, SQLite.
-8. Query-based frontend, syntax tree, native backend. Then measure.
-9. Agent protocol, transactions, workspace process.
+Async is structured. A task belongs to a scope. Detached work, when it
+is introduced, is explicit and takes OWN of what it keeps.
 
 ## Not yet
 
 Earned with evidence, not scheduled: unrestricted macros, compiler
-plugins, build scripts, tracing GC, partial OWN, an async runtime,
-detached futures, statement-level merge, a distributed swarm server,
-effect syntax in ordinary source, type-level programming, ABI
-stability.
+plugins, build scripts, tracing GC, partial OWN, detached futures,
+statement-level merge, a distributed swarm server, effect syntax in
+ordinary source, type-level programming, ABI stability.
 
 ## The test of a design question
 
@@ -351,3 +340,20 @@ stability.
    an escape hatch. Do not change the common syntax.
 5. Does it break locality of facts or derive a signature from a body?
    That is a real cost. Pay it only with a boundary annotation.
+6. Does it depart from what Rust, Python, TypeScript, Go, Swift, and
+   Kotlin agree on? Name the invariant that requires it, or take the
+   consensus form.
+
+## Vocabulary
+
+One word per concept across every page. **view**: a value of a type that
+contains `ref`; never "borrow". **loan**: the authority a live view holds
+on its source. **authority**: READ, WRITE, or OWN; never "mode" or
+"grant". **declaration**: the source unit; **entity** only when a field,
+variant, or method is included; **entity id** for the persisted identity.
+**read set**: every fact consulted while checking. **trivial**: copies
+implicitly; **`Copy`**: the trait `copy(value)` requires. **milestone**
+for M0 to M14 on the roadmap; **unit** for U0 to U10 in the plan.
+**conformance cases** live in `tests/`; the **region corpus** is on the
+regions page. **roadmap** is `implementation-map.md`; **plan** is
+`implementation-plan.md`.

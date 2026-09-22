@@ -1,8 +1,167 @@
 import io.{IOError};
+import sys.{
+    cstr,
+    errno_text,
+    execvp,
+    exit as sys_exit,
+    exit_now,
+    fork,
+    free,
+    getenv,
+    malloc,
+    prof_flush,
+    strlen,
+    waitpid,
+    sys_write,
+};
+import text.{text_len};
 
 pub extern fn process_args() -> List[str];
-pub extern fn process_run(arguments: List[str]) -> int ! IOError;
-pub extern fn process_exit(code: int);
-pub extern fn process_error(message: str);
-pub extern fn process_sysroot() -> str;
 pub extern fn process_platform() -> str;
+
+fn failure(operation: str, path: str) -> IOError {
+    unsafe {
+        let code = sys_errno();
+        return .Failure(
+            operation = operation,
+            path = path,
+            code = code,
+            message = errno_text(code),
+        );
+    }
+}
+
+pub fn process_run(arguments: List[str]) -> int ! IOError {
+    unsafe {
+        let n = list_len(arguments);
+        if n == 0 || n > 62 {
+            return .Err(.InvalidInput(message = "spawn: bad argument count"));
+        }
+        let first = list_get(arguments, 0);
+        if text_len(first) == 0 {
+            return .Err(.InvalidInput(message = "spawn: empty program name"));
+        }
+        let block = malloc(usize((n + 1) * 8));
+        if block == usize(0) {
+            sys_exit(1);
+        }
+        let argv: Ptr[Ptr[u8]] = ptr_cast(block);
+        var i = 0;
+        while i < n {
+            ptr_write(ptr_add(argv, i), cstr(list_get(arguments, i)));
+            i = i + 1;
+        }
+        let nullp: Ptr[u8] = ptr_cast(0);
+        ptr_write(ptr_add(argv, n), nullp);
+        let pid = fork();
+        if pid < 0 {
+            i = 0;
+            while i < n {
+                free(ptr_read(ptr_add(argv, i)));
+                i = i + 1;
+            }
+            let av: Ptr[u8] = ptr_cast(argv);
+            free(av);
+            return .Err(failure("spawn", first));
+        }
+        if pid == 0 {
+            let av: Ptr[u8] = ptr_cast(argv);
+            execvp(ptr_read(ptr_add(argv, 0)), av);
+            exit_now(127);
+        }
+        i = 0;
+        while i < n {
+            free(ptr_read(ptr_add(argv, i)));
+            i = i + 1;
+        }
+        let av: Ptr[u8] = ptr_cast(argv);
+        free(av);
+        let block2 = malloc(usize(8));
+        if block2 == usize(0) {
+            sys_exit(1);
+        }
+        let raw: Ptr[u8] = ptr_cast(block2);
+        var waited = waitpid(pid, raw, 0);
+        while waited < 0 && sys_errno() == 4 {
+            waited = waitpid(pid, raw, 0);
+        }
+        if waited < 0 {
+            free(raw);
+            return .Err(failure("wait", first));
+        }
+        let sp: Ptr[u32] = ptr_cast(raw);
+        let status = i64(ptr_read(sp));
+        free(raw);
+        if status % 128 == 0 {
+            return (status / 256) % 256;
+        }
+        if status % 128 != 0 {
+            return 128 + status % 128;
+        }
+        return .Err(.Failure(
+            operation = "wait",
+            path = first,
+            code = 5,
+            message = "wait failed",
+        ));
+    }
+}
+
+pub fn process_exit(code: int) -> Never {
+    if code < 0 || code > 255 {
+        panic("exit status out of range");
+    }
+    unsafe {
+        prof_flush();
+        sys_exit(code);
+    }
+    panic("process_exit returned");
+}
+
+pub fn process_error(message: str) {
+    unsafe {
+        let nl = "\n";
+        sys_write(2, str_bytes(message), text_len(message));
+        sys_write(2, str_bytes(nl), 1);
+    }
+}
+
+pub fn process_sysroot() -> str {
+    unsafe {
+        let c = cstr("MANA_HOME");
+        let home = getenv(c);
+        free(c);
+        if home == usize(0) {
+            return ".";
+        }
+        let p: Ptr[u8] = ptr_cast(home);
+        if strlen(p) == 0 {
+            return ".";
+        }
+        return str_from_bytes(p, strlen(p));
+    }
+}
+
+pub fn args() -> List[str] {
+    return process_args();
+}
+
+pub fn run(arguments: List[str]) -> int ! IOError {
+    return process_run(arguments)?;
+}
+
+pub fn exit(code: int) -> Never {
+    return process_exit(code);
+}
+
+pub fn error(message: str) {
+    process_error(message);
+}
+
+pub fn sysroot() -> str {
+    return process_sysroot();
+}
+
+pub fn platform() -> str {
+    return process_platform();
+}

@@ -1,0 +1,170 @@
+import diagnostics.{FrontendError};
+import model.{Compiler, Token, TraitImpl, diagnostic};
+import names.{resolve_symbol};
+import symbols.{spelling};
+import syntax.{Range, child};
+import type_model.{argument};
+import types.{numeric_type};
+
+pub fn builtin_trait(compiler: Compiler, trait_name: int, type_id: int) -> bool {
+    let name = spelling(compiler.symbols, trait_name);
+    if name == "Copy" {
+        return trivial_copy(compiler, type_id);
+    }
+    if name == "Eq" || name == "Ord" || name == "Hash" || name == "Display" {
+        return type_id == 1 || type_id == 2 || type_id == 14 || numeric_type(type_id);
+    }
+    return false;
+}
+
+fn trivial_copy(compiler: Compiler, type_id: int) -> bool {
+    if type_id == 2 {
+        return true;
+    }
+    return type_id == 1 || type_id == 14 || numeric_type(type_id);
+}
+
+pub fn has_impl(compiler: Compiler, trait_name: int, owner: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.impls) {
+        let item = list_get(compiler.impls, index);
+        if item.trait_name == trait_name && item.owner == owner {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn check_bounds(
+    compiler: Compiler,
+    declaration: int,
+    bindings: Range,
+    token: Token,
+) ! FrontendError {
+    let bounds = list_get(compiler.declarations, declaration).bounds;
+    var index = 0;
+    while index < bounds.count {
+        let node = list_get(compiler.tree.nodes, child(compiler.tree, bounds, index));
+        match node.kind {
+            .Bound(name = name, traits = traits) => {
+                let slot = parameter_index(compiler, declaration, name);
+                if slot >= 0 && slot < bindings.count {
+                    let type_id = argument(compiler.types, bindings, slot);
+                    check_trait_list(compiler, type_id, traits, token)?;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
+fn parameter_index(compiler: Compiler, declaration: int, name: int) -> int {
+    let parameters = list_get(compiler.declarations, declaration).parameters;
+    var index = 0;
+    while index < parameters.count {
+        if child(compiler.tree, parameters, index) == name {
+            return index;
+        }
+        let symbol = child(compiler.tree, parameters, index);
+        if symbol == name {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn check_trait_list(
+    compiler: Compiler,
+    type_id: int,
+    traits: Range,
+    token: Token,
+) ! FrontendError {
+    var index = 0;
+    while index < traits.count {
+        let node = list_get(compiler.tree.nodes, child(compiler.tree, traits, index));
+        match node.kind {
+            .Name(symbol = name) => {
+                if !satisfies(compiler, name, type_id) {
+                    diagnostic(
+                        "E_BOUND",
+                        token,
+                        "type does not implement " + spelling(compiler.symbols, name),
+                    )?;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
+pub fn satisfies(compiler: Compiler, trait_name: int, type_id: int) -> bool {
+    if builtin_trait(compiler, trait_name, type_id) {
+        return true;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return has_impl(compiler, trait_name, declaration);
+        },
+        .List(element = _) => {
+            return has_impl(compiler, trait_name, -1);
+        },
+        _ => {},
+    }
+    return has_impl(compiler, trait_name, type_id);
+}
+
+pub fn record_impl(
+    compiler: write Compiler,
+    trait_node: int,
+    owner: int,
+    scope: int,
+    token: Token,
+) ! FrontendError {
+    if trait_node < 0 {
+        return;
+    }
+    var named = trait_node;
+    match list_get(compiler.tree.nodes, trait_node).kind {
+        .Apply(value = value, arguments = _) => {
+            named = value;
+        },
+        _ => {},
+    }
+    var trait_name = -1;
+    match list_get(compiler.tree.nodes, named).kind {
+        .Name(symbol = name) => {
+            trait_name = name;
+        },
+        _ => {},
+    }
+    if trait_name < 0 {
+        diagnostic("E_TYPE", token, "trait impl needs a trait name")?;
+    }
+    let target = resolve_symbol(compiler, scope, named)?;
+    let kind = list_get(compiler.tree.nodes, list_get(compiler.declarations, target).value).kind;
+    match kind {
+        .TraitBody(methods = _) => {},
+        _ => {
+            diagnostic("E_TYPE", token, "impl requires a trait")?;
+        },
+    }
+    let trait_scope = list_get(compiler.declarations, target).scope;
+    var type_scope = scope;
+    if owner >= 0 {
+        type_scope = list_get(compiler.declarations, owner).scope;
+    }
+    if scope != trait_scope && scope != type_scope {
+        diagnostic("E_IMPL", token, "impl must live with the trait or the type")?;
+    }
+    if has_impl(compiler, trait_name, owner) {
+        diagnostic("E_IMPL_OVERLAP", token, "duplicate impl for this type")?;
+    }
+    list_push(
+        compiler.impls,
+        own TraitImpl(trait_name = trait_name, owner = owner, scope = scope),
+    );
+}

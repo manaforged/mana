@@ -1,24 +1,64 @@
-import model.{Compiler, Enumeration, Function, ascii_digit, ascii_letter};
-import text.{
-    text_append,
-    text_byte,
-    text_char,
-    text_ends,
-    text_find,
-    text_len,
-    text_number,
-    text_slice,
-    text_starts,
-};
+import diagnostics.{FrontendError};
+import model.{Compiler, Token};
+import syntax.{child};
+import symbols.{spelling};
+import type_intern.{intern_type};
+import type_model.{TypeKind, argument, never_id};
 
-pub fn record_index(compiler: Compiler, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(compiler.records) {
-        key = qualified(
-            list_get(compiler.records, index).scope,
-            list_get(compiler.records, index).name,
-        );
-        if key == wanted {
+pub fn primitive_name(type_id: int) -> str {
+    if type_id == 0 {
+        return "void";
+    }
+    if type_id == 1 {
+        return "bool";
+    }
+    if type_id == 2 {
+        return "str";
+    }
+    if type_id == 3 {
+        return "int";
+    }
+    if type_id == 4 {
+        return "i8";
+    }
+    if type_id == 5 {
+        return "i16";
+    }
+    if type_id == 6 {
+        return "i32";
+    }
+    if type_id == 7 {
+        return "u8";
+    }
+    if type_id == 8 {
+        return "u16";
+    }
+    if type_id == 9 {
+        return "u32";
+    }
+    if type_id == 10 {
+        return "u64";
+    }
+    if type_id == 11 {
+        return "f32";
+    }
+    if type_id == 12 {
+        return "f64";
+    }
+    if type_id == 14 {
+        return "char";
+    }
+    if type_id == 15 {
+        return "usize";
+    }
+    return "";
+}
+
+pub fn primitive_id(name: str) -> int {
+    if name == "i64" { return 3; }
+    var index = 0;
+    while index < 16 {
+        if primitive_name(index) == name {
             return index;
         }
         index = index + 1;
@@ -26,199 +66,334 @@ pub fn record_index(compiler: Compiler, wanted: str) -> int {
     return -1;
 }
 
-pub fn function_index(compiler: Compiler, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(compiler.functions) {
-        if function_name(list_get(compiler.functions, index)) == wanted {
-            return index;
+pub fn integer_type(type_id: int) -> bool {
+    return type_id >= 3 && type_id <= 10 || type_id == 15;
+}
+
+pub fn numeric_type(type_id: int) -> bool {
+    return type_id >= 3 && type_id <= 12 || type_id == 15;
+}
+
+pub fn unsigned_type(type_id: int) -> bool {
+    return type_id >= 7 && type_id <= 10 || type_id == 15;
+}
+
+pub fn list_of(compiler: write Compiler, element: int, token: Token) -> int ! FrontendError {
+    return intern_type(write compiler.types, own TypeKind.List(element = element), token)?;
+}
+
+pub fn display_type(compiler: Compiler, type_id: int) -> bool {
+    if type_id < 13 {
+        return false;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return derives_display(compiler, declaration);
+        },
+        _ => {},
+    }
+    return false;
+}
+
+pub fn derives_display(compiler: Compiler, declaration: int) -> bool {
+    let attributes = list_get(compiler.declarations, declaration).attributes;
+    var index = 0;
+    while index < attributes.count {
+        let attribute = list_get(compiler.tree.nodes, child(compiler.tree, attributes, index));
+        match attribute.kind {
+            .Attribute(name = name, arguments = _) => {
+                if spelling(compiler.symbols, name) == "derive" {
+                    return true;
+                }
+            },
+            _ => {},
         }
         index = index + 1;
     }
-    return -1;
+    return false;
 }
 
-pub fn enum_index(compiler: Compiler, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(compiler.enums) {
-        key = qualified(
-            list_get(compiler.enums, index).scope,
-            list_get(compiler.enums, index).name,
-        );
-        if key == wanted {
-            return index;
-        }
-        index = index + 1;
+pub fn record_type(compiler: Compiler, type_id: int) -> bool {
+    let kind = list_get(compiler.types.values, type_id).kind;
+    match kind {
+        .Tuple(members = _) => {
+            return true;
+        },
+        .Named(declaration = declaration, arguments = _) => {
+            let node = list_get(compiler.declarations, declaration).value;
+            match list_get(compiler.tree.nodes, node).kind {
+                .Record(fields = _) => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        _ => {
+            return false;
+        },
     }
-    return -1;
 }
 
-pub fn variant_index(enumeration: Enumeration, wanted: str) -> int {
-    mut index = 0;
-    while index < list_len(enumeration.variants) {
-        if list_get(enumeration.variants, index).name == wanted {
-            return index;
-        }
-        index = index + 1;
+pub fn enum_type(compiler: Compiler, type_id: int) -> bool {
+    let kind = list_get(compiler.types.values, type_id).kind;
+    match kind {
+        .Result(value = _, error = _) => {
+            return true;
+        },
+        .Union(members = _) => {
+            return true;
+        },
+        .Named(declaration = declaration, arguments = _) => {
+            let node = list_get(compiler.declarations, declaration).value;
+            match list_get(compiler.tree.nodes, node).kind {
+                .Enumeration(variants = _) => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        _ => {
+            return false;
+        },
     }
-    return -1;
 }
 
-pub fn list_type(type_name: str) -> bool {
-    return text_starts(type_name, "List[") && text_ends(type_name, "]");
+pub fn view_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .View(inner = _, writable = _, sources = _) => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
 }
 
-pub fn element_type(type_name: str) -> str {
-    return text_slice(type_name, 5, text_len(type_name) - 1);
+pub fn write_view_payload(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = _, arguments = arguments) => {
+            if arguments.count != 1 {
+                return false;
+            }
+            let inner = argument(compiler.types, arguments, 0);
+            match list_get(compiler.types.values, inner).kind {
+                .View(inner = _, writable = writable, sources = _) => {
+                    return writable;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        _ => {
+            return false;
+        },
+    }
 }
 
-pub fn type_base(type_name: str) -> str {
-    opening = text_find(type_name, "[", 0);
-    if opening < 0 {
-        return copy(type_name);
+pub fn fn_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Fn(params = _, result = _, mode = _, views = _) => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
     }
-    return text_slice(type_name, 0, opening);
 }
 
-pub fn type_arguments(type_name: str) -> List[str] {
-    opening = text_find(type_name, "[", 0);
-    mut parts = List[str]();
-    if opening < 0 {
-        return parts;
-    }
-    mut start = opening + 1;
-    mut index = start;
-    mut depth = 0;
-    while index < text_len(type_name) - 1 {
-        byte = text_byte(type_name, index);
-        if byte == 91 {
-            depth = depth + 1;
-        } else if byte == 93 {
-            depth = depth - 1;
-        } else if byte == 44 && depth == 0 {
-            list_push(parts, own text_slice(type_name, start, index));
-            start = index + 1;
-        }
-        index = index + 1;
-    }
-    list_push(parts, own text_slice(type_name, start, index));
-    return parts;
-}
-
-pub fn type_parameters(compiler: Compiler, symbol: str) -> List[str] {
-    record = record_index(compiler, symbol);
-    if record >= 0 {
-        return copy(list_get(compiler.records, record).type_params);
-    }
-    enumeration = enum_index(compiler, symbol);
-    if enumeration >= 0 {
-        return copy(list_get(compiler.enums, enumeration).type_params);
-    }
-    function = function_index(compiler, symbol);
-    if function >= 0 {
-        return copy(list_get(compiler.functions, function).type_params);
-    }
-    return List[str]();
-}
-
-pub fn valid_type(compiler: Compiler, type_name: str) -> bool {
-    if numeric_type(type_name) || type_name == "bool" || type_name == "str"
-        || type_name == "void" || text_starts(type_name, "$") {
+pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
+    if view_type(compiler, type_id) {
         return true;
     }
-    base = type_base(type_name);
-    arguments = type_arguments(type_name);
-    mut count = list_len(type_parameters(compiler, base));
-    if base == "List" {
-        count = 1;
-    } else if base == "Result" {
-        count = 2;
-    } else if record_index(compiler, base) < 0 && enum_index(compiler, base) < 0 {
-        return false;
-    }
-    if list_len(arguments) != count {
-        return false;
-    }
-    mut index = 0;
-    while index < list_len(arguments) {
-        argument = copy(list_get(arguments, index));
-        if !valid_type(compiler, argument)
-            || (argument == "void" && !(base == "Result" && index == 0)) {
+    match list_get(compiler.types.values, type_id).kind {
+        .Fn(params = _, result = _, mode = _, views = views) => {
+            return views;
+        },
+        .List(element = element) => {
+            return holds_view(compiler, element);
+        },
+        .Named(declaration = _, arguments = _) => {
+            let fields = list_get(compiler.types.values, type_id).fields;
+            var index = 0;
+            while index < fields.count {
+                let field = list_get(compiler.types.fields, fields.start + index);
+                if holds_view(compiler, field.type_id) {
+                    return true;
+                }
+                index = index + 1;
+            }
             return false;
+        },
+        .Tuple(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if holds_view(compiler, argument(compiler.types, members, index)) {
+                    return true;
+                }
+                index = index + 1;
+            }
+            return false;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+pub fn types_match(compiler: Compiler, left: int, right: int) -> bool {
+    if left == right {
+        return true;
+    }
+    if view_type(compiler, left) && view_inner(compiler, left) == right {
+        return true;
+    }
+    if view_type(compiler, right) && view_inner(compiler, right) == left {
+        return true;
+    }
+    if view_type(compiler, left) && view_type(compiler, right) {
+        return view_inner(compiler, left) == view_inner(compiler, right)
+            && view_writable(compiler, left) == view_writable(compiler, right);
+    }
+    if list_type(compiler, left) && list_type(compiler, right) {
+        return types_match(
+            compiler,
+            element_type(compiler, left),
+            element_type(compiler, right),
+        );
+    }
+    return false;
+}
+
+pub fn view_inner(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .View(inner = inner, writable = _, sources = _) => {
+            return inner;
+        },
+        _ => {
+            return type_id;
+        },
+    }
+}
+
+pub fn view_writable(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .View(inner = _, writable = writable, sources = _) => {
+            return writable;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+pub fn named_name(compiler: Compiler, type_id: int) -> str {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return spelling(compiler.symbols, list_get(compiler.declarations, declaration).name);
+        },
+        _ => {
+            return "";
+        },
+    }
+}
+
+pub fn list_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .List(element = _) => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+pub fn element_type(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .List(element = element) => {
+            return element;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn concrete(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Parameter(declaration = _, index = _) => {
+            return false;
+        },
+        .List(element = element) => {
+            return concrete(compiler, element);
+        },
+        .View(inner = inner, writable = _, sources = _) => {
+            return concrete(compiler, inner);
+        },
+        .Result(value = value, error = error) => {
+            return concrete(compiler, value) && concrete(compiler, error);
+        },
+        .Named(declaration = _, arguments = arguments) => {
+            var index = 0;
+            while index < arguments.count {
+                if !concrete(compiler, argument(compiler.types, arguments, index)) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        .Tuple(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if !concrete(compiler, argument(compiler.types, members, index)) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        .Union(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if !concrete(compiler, argument(compiler.types, members, index)) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        _ => {
+            return true;
+        },
+    }
+}
+
+pub fn variant_index(compiler: Compiler, type_id: int, name: int) -> int {
+    let variants = list_get(compiler.types.values, type_id).variants;
+    var index = 0;
+    while index < variants.count {
+        if list_get(compiler.types.variants, variants.start + index).name == name {
+            return index;
         }
         index = index + 1;
     }
-    return true;
+    return -1;
 }
 
-pub fn native_type(type_name: str) -> str {
-    if type_name == "int" || type_name == "i64" {
-        return "int64_t";
-    }
-    if integer_type(type_name) {
-        prefix = text_slice(type_name, 0, 1);
-        width = text_slice(type_name, 1, text_len(type_name));
-        if prefix == "u" {
-            return "uint" + width + "_t";
-        }
-        return "int" + width + "_t";
-    }
-    if type_name == "f32" {
-        return "float";
-    }
-    if type_name == "f64" {
-        return "double";
-    }
-    if type_name == "str" {
-        return "std::string";
-    }
-    if type_name == "bool" || type_name == "void" {
-        return copy(type_name);
-    }
-    if list_type(type_name) {
-        return "std::vector<" + native_type(element_type(type_name)) + ">";
-    }
-    return "mana_type_" + native_name(type_name);
-}
-
-pub fn integer_type(type_name: str) -> bool {
-    return type_name == "int" || type_name == "i8" || type_name == "i16"
-        || type_name == "i32" || type_name == "i64" || type_name == "u8"
-        || type_name == "u16" || type_name == "u32" || type_name == "u64";
-}
-
-pub fn numeric_type(type_name: str) -> bool {
-    return integer_type(type_name) || type_name == "f32" || type_name == "f64";
-}
-
-pub fn native_name(value: str) -> str {
-    mut encoded = "";
-    mut index = 0;
-    while index < text_len(value) {
-        byte = text_byte(value, index);
-        if (ascii_letter(byte) && byte != 95) || ascii_digit(byte) {
-            text_append(encoded, text_char(byte));
-        } else {
-            text_append(encoded, "_" + text_number(byte) + "_");
+pub fn field_index(compiler: Compiler, type_id: int, name: int) -> int {
+    let fields = list_get(compiler.types.values, type_id).fields;
+    var index = 0;
+    while index < fields.count {
+        if list_get(compiler.types.fields, fields.start + index).name == name {
+            return fields.start + index;
         }
         index = index + 1;
     }
-    return encoded;
-}
-
-pub fn qualified(scope: int, symbol: str) -> str {
-    if scope < 0 {
-        return copy(symbol);
-    }
-    return "m" + text_number(scope) + "." + symbol;
-}
-
-pub fn function_name(function: Function) -> str {
-    return qualified(function.scope, function.name);
-}
-
-pub fn native_function(function: Function) -> str {
-    if function.external {
-        return "mana_fn_" + function.name;
-    }
-    return "mana_fn_" + native_name(function_name(function));
+    return -1;
 }
