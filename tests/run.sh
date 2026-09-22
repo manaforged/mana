@@ -34,10 +34,13 @@ for mana_expected in "$mana_root"/tests/reject/*.err; do
         mana_result=$?
         test "$mana_result" -eq 1
     fi
-    grep -F -f "$mana_expected" "$mana_output/$mana_name.log" > /dev/null || {
-        cat "$mana_output/$mana_name.log" >&2
-        exit 1
-    }
+    while IFS= read -r mana_line || test -n "$mana_line"; do
+        test -n "$mana_line" || continue
+        grep -F -- "$mana_line" "$mana_output/$mana_name.log" > /dev/null || {
+            cat "$mana_output/$mana_name.log" >&2
+            exit 1
+        }
+    done < "$mana_expected"
     echo "pass: $mana_name"
     mana_count=$((mana_count + 1))
 done
@@ -56,10 +59,13 @@ for mana_expected in "$mana_root"/tests/runtime/*.err; do
         mana_result=$?
         test "$mana_result" -eq 1
     fi
-    grep -F -f "$mana_expected" "$mana_output/$mana_name.log" > /dev/null || {
-        cat "$mana_output/$mana_name.log" >&2
-        exit 1
-    }
+    while IFS= read -r mana_line || test -n "$mana_line"; do
+        test -n "$mana_line" || continue
+        grep -F -- "$mana_line" "$mana_output/$mana_name.log" > /dev/null || {
+            cat "$mana_output/$mana_name.log" >&2
+            exit 1
+        }
+    done < "$mana_expected"
     echo "pass: $mana_name"
     mana_count=$((mana_count + 1))
 done

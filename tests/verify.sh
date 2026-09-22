@@ -12,12 +12,23 @@ mana_arch=$(uname -m)
 ./mana emit mana.mana -o "$mana_output/stage4"
 cmp "bootstrap/mana-$mana_os-$mana_arch.s" "$mana_output/stage4.s"
 echo "compiler fixpoint and snapshot match"
-./mana build examples/hello.mana -o "$mana_output/hello"
-"$mana_output/hello"
 ./mana build mana.mana -o "$mana_output/stage2"
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
 cmp "$mana_output/stage2.s" "$mana_output/stage3.s"
 echo "native stage fixpoint match"
-"$mana_output/stage2" run examples/stdlib.mana
+for mana_example in examples/*.mana; do
+    mana_name=$(basename "$mana_example" .mana)
+    "$mana_output/stage2" build "$mana_example" -o "$mana_output/$mana_name"
+    if test -f "examples/$mana_name.out"; then
+        if test -f "examples/data/$mana_name.txt"; then
+            "$mana_output/$mana_name" "examples/data/$mana_name.txt" \
+                > "$mana_output/$mana_name.example.out"
+        else
+            "$mana_output/$mana_name" > "$mana_output/$mana_name.example.out"
+        fi
+        cmp "examples/$mana_name.out" "$mana_output/$mana_name.example.out"
+    fi
+    echo "pass: examples/$mana_name"
+done
 sh tests/run.sh "$mana_output/stage2"
 echo "verification passed"
