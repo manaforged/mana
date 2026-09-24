@@ -3,41 +3,28 @@ import diagnostics.{Diagnostic, record, render};
 import source.{Source, Span};
 import symbols.{intern, symbols};
 import syntax.{Declaration, tree};
-import aot_native.{native};
-import aot_link.{link_native};
+import build.{build_native, emit_native};
 import checker.{check};
 import inspection.{holes_report, inspect};
-import fs.{fs_exists, fs_mkdir, fs_write, path_absolute, path_join, path_parent, path_stem};
+import layouts.{layout_json, type_layouts};
+import format.{format_command};
+import test_command.{test_command};
+import fs.{fs_exists, path_absolute, path_join, path_stem};
 import io.{IOError, io_message};
 import model.{
-    Binding,
-    Compiler,
-    Constant,
-    CopyFact,
-    FunctionState,
-    Loan,
-    Local,
-    Method,
-    Module,
-    TraitImpl,
-    Place,
-    Token,
+    Binding, Compiler, Constant, CopyFact, FunctionState, Loan, Local, Method, Module, NameUse,
+    TraitImpl, Place, Token,
 };
 import name_index.{name_index};
 import type_model.{types};
 import modules.{load_source};
-import process.{
-    process_args,
-    process_error,
-    process_exit,
-    process_run,
-    process_sysroot,
-};
+import process.{process_args, process_error, process_exit, process_run, process_sysroot};
 import text.{text_len, text_starts};
 
 enum Command {
     Check;
     Inspect;
+    Layout;
     Holes;
     Emit;
     Build;
@@ -50,6 +37,9 @@ fn parse_command(command: str, arguments: own List[str]) -> Command ! IOError {
     }
     if command == "inspect" {
         return Command.Inspect;
+    }
+    if command == "layout" {
+        return Command.Layout;
     }
     if command == "holes" {
         return Command.Holes;
@@ -72,7 +62,6 @@ fn dispatch(
     root: str,
     output: str,
     json: bool,
-    profile: bool,
     target: int,
 ) ! IOError {
     match own action {
@@ -86,18 +75,21 @@ fn dispatch(
         Command.Inspect => {
             print(inspect(compiler));
         },
+        Command.Layout => {
+            print(layout_json(compiler, type_layouts(compiler)));
+        },
         Command.Holes => {
             print(holes_report(compiler));
         },
         Command.Emit => {
-            print(emit_native(compiler, output, false, target)?);
+            print(emit_native(compiler, output, target)?);
         },
         Command.Build => {
-            build_native(compiler, root, output, profile)?;
+            build_native(compiler, root, output)?;
             print(output);
         },
         Command.Run(arguments = arguments) => {
-            build_native(compiler, root, output, profile)?;
+            build_native(compiler, root, output)?;
             var invocation = List[str]();
             list_push(invocation, own copy(output));
             var index = 0;
@@ -113,9 +105,13 @@ fn dispatch(
 fn usage() {
     print("mana bootstrap");
     print("mana snapshot|check-style|verify");
-    print("mana build [source.mana] [-o executable] [--profile] [--sysroot path]");
+    print("mana build [source.mana] [-o executable] [--sysroot path]");
     print("mana run [source.mana] [-- program arguments]");
-    print("mana check|inspect|holes|emit [source.mana] [--json] [--target macos|linux]");
+    print("mana check|inspect|layout|holes|emit [source.mana] [--json] [--target macos|linux]\n"
+        + "mana fmt [--check] file.mana...\n"
+        + "mana test [--bless] [--spec] [--repeat] [--self] [--compare a b]\n"
+        + "          [--expect-fail] [--prove file:from-to]... [--jobs n]\n"
+        + "          [--with compiler] [filter...]");
 }
 
 pub fn main() {
@@ -128,9 +124,7 @@ pub fn main() {
                     usage();
                     process_exit(2);
                 },
-                _ => {
-                    process_exit(1);
-                },
+                _ => { process_exit(1); },
             }
         },
     }
@@ -149,10 +143,11 @@ fn execute() ! IOError {
         print("mana 0.1.0");
         return;
     }
+    if command == "fmt" { format_command(arguments)?; return; }
+    if command == "test" { test_command(arguments)?; return; }
     var source = "mana.mana";
     var output = "";
     var root = process_sysroot();
-    var profile = false;
     var target = -1;
     var json = false;
     var source_set = false;
@@ -194,8 +189,6 @@ fn execute() ! IOError {
                 } else {
                     root = copy(list_get(arguments, index));
                 }
-            } else if argument == "--profile" {
-                profile = true;
             } else if text_starts(argument, "-") {
                 return .Err(IOError.InvalidInput(message = "unknown option: " + argument));
             } else {
@@ -284,25 +277,6 @@ fn execute() ! IOError {
             },
         }
     }
-    let rt_prelude = path_join(path_join(root, "std"), "rt.mana");
-    if fs_exists(rt_prelude)? {
-        match own load_source(
-            rt_prelude,
-            root,
-            write modules,
-            write tokens,
-            write sources,
-            write spellings,
-        ) {
-            .Ok(value = _) => {},
-            .Err(error = error) => {
-                var diagnostics = List[Diagnostic]();
-                record(write diagnostics, own error);
-                render(diagnostics, sources, json);
-                process_exit(1);
-            },
-        }
-    }
     let end = text_len(list_get(sources, 0).text);
     list_push(
         tokens,
@@ -325,8 +299,10 @@ fn execute() ! IOError {
             error = -1,
             unsafe = 0,
             depth = 0,
+            frame = 0,
             locals = List[Local](),
             loans = List[Loan](),
+            uses = List[NameUse](),
         ),
         layout = List[int](),
         names = name_index(),
@@ -345,6 +321,8 @@ fn execute() ! IOError {
         methods = List[Method](),
         impls = List[TraitImpl](),
         implicit = implicit_scope,
+        drop_fns = List[int](),
+        drop_holds = List[int](),
     );
     check(write compiler);
     if list_len(compiler.diagnostics) > 0 {
@@ -371,27 +349,5 @@ fn execute() ! IOError {
     if target >= 0 && command != "emit" {
         return .Err(IOError.InvalidInput(message = "--target requires emit"));
     }
-    dispatch(own action, compiler, root, output, json, profile, target)?;
-}
-
-fn emit_native(
-    compiler: Compiler,
-    output: str,
-    profile: bool,
-    target: int,
-) -> str ! IOError {
-    fs_mkdir(path_parent(output))?;
-    let file = output + ".s";
-    fs_write(file, native(compiler, profile, target))?;
-    return file;
-}
-
-fn build_native(
-    compiler: Compiler,
-    root: str,
-    output: str,
-    profile: bool,
-) ! IOError {
-    emit_native(compiler, output, profile, -1)?;
-    link_native(root, output)?;
+    dispatch(own action, compiler, root, output, json, target)?;
 }

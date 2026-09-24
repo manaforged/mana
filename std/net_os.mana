@@ -1,0 +1,242 @@
+import process.{process_platform};
+import sys.{calloc, exit, free, strlen};
+
+pub extern "socket" fn socket(domain: int, kind: int, protocol: int) -> int;
+pub extern "connect" fn connect(fd: int, address: Ptr[u8], length: int) -> int;
+pub extern "bind" fn bind(fd: int, address: Ptr[u8], length: int) -> int;
+pub extern "listen" fn listen(fd: int, backlog: int) -> int;
+pub extern "accept" fn accept(fd: int, address: Ptr[u8], length: Ptr[u8]) -> int;
+pub extern "send" fn send(fd: int, buf: Ptr[u8], n: int, flags: int) -> int;
+pub extern "poll" fn poll(fds: Ptr[u8], count: int, timeout: int) -> int;
+pub extern "getaddrinfo" fn getaddrinfo(
+    host: Ptr[u8],
+    service: Ptr[u8],
+    hints: Ptr[u8],
+    result: Ptr[u8],
+) -> int;
+pub extern "freeaddrinfo" fn freeaddrinfo(list: Ptr[u8]);
+pub extern "gai_strerror" fn gai_strerror(code: int) -> usize;
+pub extern "getsockopt" fn getsockopt(
+    fd: int,
+    level: int,
+    name: int,
+    value: Ptr[u8],
+    length: Ptr[u8],
+) -> int;
+pub extern "setsockopt" fn setsockopt(
+    fd: int,
+    level: int,
+    name: int,
+    value: Ptr[u8],
+    length: int,
+) -> int;
+pub extern "getsockname" fn getsockname(fd: int, address: Ptr[u8], length: Ptr[u8]) -> int;
+pub extern "inet_ntop" fn inet_ntop(
+    family: int,
+    source: Ptr[u8],
+    out: Ptr[u8],
+    size: int,
+) -> usize;
+extern "fcntl" fn fcntl_registers(fd: int, command: int, value: int) -> int;
+extern "fcntl" fn fcntl_stacked(
+    fd: int,
+    command: int,
+    x2: int,
+    x3: int,
+    x4: int,
+    x5: int,
+    x6: int,
+    x7: int,
+    value: int,
+) -> int;
+
+pub struct Os {
+    darwin: bool;
+    inet6: int;
+    nonblock: int;
+    sol_socket: int;
+    so_error: int;
+    so_reuseaddr: int;
+    so_nosigpipe: int;
+    send_flags: int;
+    addr_offset: int;
+    refused: int;
+    timed_out: int;
+    reset: int;
+    not_connected: int;
+    in_progress: int;
+    again: int;
+    aborted: int;
+    gai_system: int;
+}
+
+pub struct Endpoint {
+    family: int;
+    kind: int;
+    protocol: int;
+    address: str;
+}
+
+pub fn os() -> Os {
+    if process_platform() == "macos" {
+        return Os(
+            darwin = true,
+            inet6 = 30,
+            nonblock = 4,
+            sol_socket = 65535,
+            so_error = 4103,
+            so_reuseaddr = 4,
+            so_nosigpipe = 4130,
+            send_flags = 0,
+            addr_offset = 32,
+            refused = 61,
+            timed_out = 60,
+            reset = 54,
+            not_connected = 57,
+            in_progress = 36,
+            again = 35,
+            aborted = 53,
+            gai_system = 11,
+        );
+    }
+    return Os(
+        darwin = false,
+        inet6 = 10,
+        nonblock = 2048,
+        sol_socket = 1,
+        so_error = 4,
+        so_reuseaddr = 2,
+        so_nosigpipe = 0,
+        send_flags = 16384,
+        addr_offset = 24,
+        refused = 111,
+        timed_out = 110,
+        reset = 104,
+        not_connected = 107,
+        in_progress = 115,
+        again = 11,
+        aborted = 103,
+        gai_system = -11,
+    );
+}
+
+pub fn prepare(fd: int) -> bool {
+    let system = os();
+    if set_nonblocking(fd) != 0 {
+        return false;
+    }
+    if system.darwin {
+        return set_flag(fd, system.sol_socket, system.so_nosigpipe) == 0;
+    }
+    return true;
+}
+
+pub fn c_int(value: int) -> int {
+    return ((value & 4294967295) ^ 2147483648) - 2147483648;
+}
+
+pub fn zeroed(size: int) -> Ptr[u8] {
+    unsafe {
+        let block = calloc(usize(1), usize(size));
+        if block == usize(0) {
+            exit(1);
+        }
+        let p: Ptr[u8] = ptr_cast(block);
+        return p;
+    }
+}
+
+pub fn set_nonblocking(fd: int) -> int {
+    let flags = os().nonblock;
+    unsafe {
+        if os().darwin {
+            return c_int(fcntl_stacked(fd, 4, 0, 0, 0, 0, 0, 0, flags));
+        }
+        return c_int(fcntl_registers(fd, 4, flags));
+    }
+}
+
+pub fn set_flag(fd: int, level: int, name: int) -> int {
+    unsafe {
+        let one = zeroed(4);
+        let p: Ptr[i32] = ptr_cast(one);
+        ptr_write(p, i32(1));
+        let result = c_int(setsockopt(fd, level, name, one, 4));
+        free(one);
+        return result;
+    }
+}
+
+pub fn socket_error(fd: int) -> int {
+    unsafe {
+        let value = zeroed(4);
+        let length = zeroed(4);
+        let size: Ptr[u32] = ptr_cast(length);
+        ptr_write(size, u32(4));
+        let system = os();
+        var code = -1;
+        if c_int(getsockopt(fd, system.sol_socket, system.so_error, value, length)) == 0 {
+            let p: Ptr[i32] = ptr_cast(value);
+            code = int(ptr_read(p));
+        }
+        free(value);
+        free(length);
+        return code;
+    }
+}
+
+pub fn local_port(fd: int) -> int {
+    unsafe {
+        let address = zeroed(128);
+        let length = zeroed(4);
+        let size: Ptr[u32] = ptr_cast(length);
+        ptr_write(size, u32(128));
+        var port = -1;
+        if c_int(getsockname(fd, address, length)) == 0 {
+            port = int(ptr_read(ptr_add(address, 2))) * 256
+                + int(ptr_read(ptr_add(address, 3)));
+        }
+        free(address);
+        free(length);
+        return port;
+    }
+}
+
+pub fn endpoints(head: usize) -> List[Endpoint] {
+    let offset = os().addr_offset / 8;
+    var out = List[Endpoint]();
+    unsafe {
+        var node = head;
+        while node != usize(0) {
+            let fields: Ptr[i32] = ptr_cast(node);
+            let words: Ptr[usize] = ptr_cast(node);
+            let address: Ptr[u8] = ptr_cast(ptr_read(ptr_add(words, offset)));
+            let length = int(ptr_read(ptr_add(fields, 4)));
+            list_push(out, own Endpoint(
+                family = int(ptr_read(ptr_add(fields, 1))),
+                kind = int(ptr_read(ptr_add(fields, 2))),
+                protocol = int(ptr_read(ptr_add(fields, 3))),
+                address = str_from_bytes(address, length),
+            ));
+            node = ptr_read(ptr_add(words, 5));
+        }
+    }
+    return out;
+}
+
+pub fn endpoint_text(endpoint: Endpoint) -> str {
+    var offset = 4;
+    if endpoint.family == os().inet6 {
+        offset = 8;
+    }
+    unsafe {
+        let out = zeroed(64);
+        let source = ptr_add(str_bytes(endpoint.address), offset);
+        var text = "";
+        if inet_ntop(endpoint.family, source, out, 64) != usize(0) {
+            text = str_from_bytes(out, strlen(out));
+        }
+        free(out);
+        return text;
+    }
+}

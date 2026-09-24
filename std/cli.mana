@@ -1,0 +1,263 @@
+import map.{Set};
+import process;
+import text.{text_find};
+
+pub struct CliOption {
+    name: str;
+    short: str = "";
+    takes_value: bool = false;
+    default: str = "";
+    help: str = "";
+}
+
+pub struct Cli {
+    program: str;
+    options: List[CliOption] = [];
+    positional: str = "";
+    summary: str = "";
+}
+
+pub struct CliArgs {
+    seen: Set[str];
+    values: Map[str, str];
+    rest: List[str];
+}
+
+impl CliArgs {
+    pub fn flag(self, name: str) -> bool {
+        return self.seen.contains(name);
+    }
+
+    pub fn positionals(self) -> List[str] {
+        return copy(self.rest);
+    }
+
+    pub fn value(self, name: str) -> str {
+        match self.values.at(name) {
+            .Some(value = found) => {
+                return copy(found);
+            },
+            .None => {
+                return "";
+            },
+        }
+    }
+}
+
+fn find_long(spec: Cli, name: str) -> int {
+    var i = 0;
+    while i < spec.options.len() {
+        if spec.options[i].name == name {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn find_short(spec: Cli, letter: str) -> int {
+    var i = 0;
+    while i < spec.options.len() {
+        if spec.options[i].short == letter {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn option_line(option: CliOption) -> str {
+    var line = "  ";
+    if option.short != "" {
+        line += "-" + option.short + ", ";
+    } else {
+        line += "    ";
+    }
+    line += "--" + option.name;
+    if option.takes_value {
+        line += " VALUE";
+    }
+    if option.help != "" {
+        while line.len() < 28 {
+            line += " ";
+        }
+        line += option.help;
+    }
+    return line;
+}
+
+pub fn help_text(spec: Cli) -> str {
+    var out = "usage: " + spec.program + " [options]";
+    if spec.positional != "" {
+        out += " " + spec.positional;
+    }
+    if spec.summary != "" {
+        out += "\n\n" + spec.summary;
+    }
+    out += "\n\noptions:";
+    var i = 0;
+    while i < spec.options.len() {
+        out += "\n" + option_line(spec.options[i]);
+        i += 1;
+    }
+    out += "\n" + option_line(CliOption(
+        name = "help",
+        short = "h",
+        help = "show this help",
+    ));
+    return out;
+}
+
+fn fail(spec: Cli, message: str) -> Never {
+    process.error(spec.program + ": " + message);
+    process.error("try '" + spec.program + " --help' for more information");
+    process.exit(2);
+}
+
+fn show_help(spec: Cli) -> Never {
+    print(help_text(spec));
+    process.exit(0);
+}
+
+fn take_value(
+    spec: Cli,
+    arguments: List[str],
+    index: int,
+    name: str,
+    attached: str,
+    has_attached: bool,
+) -> (str, int) {
+    if has_attached {
+        return (copy(attached), index);
+    }
+    if index + 1 >= arguments.len() {
+        fail(spec, "option --" + name + " requires a value");
+    }
+    return (copy(arguments[index + 1]), index + 1);
+}
+
+fn long_option(
+    spec: Cli,
+    seen: write Set[str],
+    values: write Map[str, str],
+    arguments: List[str],
+    index: int,
+    arg: str,
+) -> int {
+    let eq = text_find(arg, "=", 0);
+    var name = copy(arg).slice(2, arg.len());
+    var attached = "";
+    var has_attached = false;
+    if eq >= 0 {
+        name = copy(arg).slice(2, eq);
+        attached = copy(arg).slice(eq + 1, arg.len());
+        has_attached = true;
+    }
+    if name == "help" {
+        show_help(spec);
+    }
+    let at = find_long(spec, name);
+    if at < 0 {
+        fail(spec, "unknown option --" + name);
+    }
+    if spec.options[at].takes_value {
+        let pair = take_value(spec, arguments, index, name, attached, has_attached);
+        values.insert(own copy(name), own copy(pair.0));
+        seen.insert(own copy(name));
+        return pair.1;
+    }
+    if has_attached {
+        fail(spec, "option --" + name + " takes no value");
+    }
+    seen.insert(own name);
+    return index;
+}
+
+fn short_option(
+    spec: Cli,
+    seen: write Set[str],
+    values: write Map[str, str],
+    arguments: List[str],
+    index: int,
+    arg: str,
+) -> int {
+    let letter = copy(arg).slice(1, 2);
+    if letter == "h" && arg.len() == 2 {
+        show_help(spec);
+    }
+    let at = find_short(spec, letter);
+    if at < 0 {
+        fail(spec, "unknown option " + arg);
+    }
+    let name = copy(spec.options[at].name);
+    if !spec.options[at].takes_value {
+        if arg.len() > 2 {
+            fail(spec, "unknown option " + arg);
+        }
+        seen.insert(own name);
+        return index;
+    }
+    var attached = "";
+    var has_attached = false;
+    if arg.len() > 2 {
+        if arg.byte(2) != 61 {
+            fail(spec, "unknown option " + arg);
+        }
+        attached = copy(arg).slice(3, arg.len());
+        has_attached = true;
+    }
+    let pair = take_value(spec, arguments, index, name, attached, has_attached);
+    values.insert(own copy(name), own copy(pair.0));
+    seen.insert(own name);
+    return pair.1;
+}
+
+pub fn parse_args(spec: Cli, arguments: List[str]) -> CliArgs {
+    var seen: Set[str] = Set();
+    var values: Map[str, str] = Map();
+    var positionals: List[str] = [];
+    var only_positionals = false;
+    var i = 0;
+    while i < arguments.len() {
+        let arg = copy(arguments[i]);
+        var consumed = i;
+        if !only_positionals && arg.len() > 1 && arg.byte(0) == 45 {
+            if arg == "--" {
+                only_positionals = true;
+            } else if arg.byte(1) == 45 {
+                consumed = long_option(spec, write seen, write values, arguments, i, arg);
+            } else {
+                consumed = short_option(spec, write seen, write values, arguments, i, arg);
+            }
+        } else {
+            if spec.positional == "" {
+                fail(spec, "unexpected argument " + arg);
+            }
+            positionals.push(own arg);
+        }
+        i = consumed + 1;
+    }
+    i = 0;
+    while i < spec.options.len() {
+        if spec.options[i].takes_value && spec.options[i].default != ""
+            && !seen.contains(spec.options[i].name) {
+            values.insert(
+                own copy(spec.options[i].name),
+                own copy(spec.options[i].default),
+            );
+        }
+        i += 1;
+    }
+    return CliArgs(seen = seen, values = values, rest = positionals);
+}
+
+pub fn parse(spec: Cli) -> CliArgs {
+    let all = process.args();
+    var rest: List[str] = [];
+    var i = 1;
+    while i < all.len() {
+        rest.push(own copy(all[i]));
+        i += 1;
+    }
+    return parse_args(spec, rest);
+}

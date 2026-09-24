@@ -1,6 +1,9 @@
 import io.{IOError};
 import sys.{
+    alarm,
+    creat,
     cstr,
+    dup2,
     errno_text,
     execvp,
     exit as sys_exit,
@@ -9,7 +12,6 @@ import sys.{
     free,
     getenv,
     malloc,
-    prof_flush,
     strlen,
     waitpid,
     sys_write,
@@ -32,6 +34,24 @@ fn failure(operation: str, path: str) -> IOError {
 }
 
 pub fn process_run(arguments: List[str]) -> int ! IOError {
+    return spawn(arguments, "", "", 0)?;
+}
+
+pub fn process_capture(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+    return spawn(arguments, out, err, seconds)?;
+}
+
+fn redirect(path: Ptr[u8], fd: int) {
+    unsafe {
+        let target = creat(path, 420);
+        if target < 0 {
+            exit_now(126);
+        }
+        dup2(target, fd);
+    }
+}
+
+fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
     unsafe {
         let n = list_len(arguments);
         if n == 0 || n > 62 {
@@ -53,8 +73,12 @@ pub fn process_run(arguments: List[str]) -> int ! IOError {
         }
         let nullp: Ptr[u8] = ptr_cast(0);
         ptr_write(ptr_add(argv, n), nullp);
+        let out_path = cstr(out);
+        let err_path = cstr(err);
         let pid = fork();
         if pid < 0 {
+            free(out_path);
+            free(err_path);
             i = 0;
             while i < n {
                 free(ptr_read(ptr_add(argv, i)));
@@ -65,10 +89,21 @@ pub fn process_run(arguments: List[str]) -> int ! IOError {
             return .Err(failure("spawn", first));
         }
         if pid == 0 {
+            if text_len(out) > 0 {
+                redirect(out_path, 1);
+            }
+            if text_len(err) > 0 {
+                redirect(err_path, 2);
+            }
+            if seconds > 0 {
+                alarm(seconds);
+            }
             let av: Ptr[u8] = ptr_cast(argv);
             execvp(ptr_read(ptr_add(argv, 0)), av);
             exit_now(127);
         }
+        free(out_path);
+        free(err_path);
         i = 0;
         while i < n {
             free(ptr_read(ptr_add(argv, i)));
@@ -112,7 +147,6 @@ pub fn process_exit(code: int) -> Never {
         panic("exit status out of range");
     }
     unsafe {
-        prof_flush();
         sys_exit(code);
     }
     panic("process_exit returned");

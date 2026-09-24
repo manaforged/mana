@@ -30,7 +30,8 @@ Statements, struct fields, enum variants, and module declarations end
 with `;`. A statement that ends in a block (`if`, `for`, `while`,
 `match`, `guard`, `defer`) needs no `;`. Blocks use braces. A line
 comment starts with `//`. Comments are notes, not documentation;
-`example` declarations are the documentation. Source is UTF-8.
+`example` declarations are the documentation. Source is UTF-8. Names
+that start with `mana_` are reserved for the runtime.
 
 ## 3. Bindings and assignment
 
@@ -49,7 +50,11 @@ trivial and copy on assignment.
   `f32`, `f64`. Literals take the expected type, else `int`; out of
   range is a compile error. Division truncates toward zero; division by
   zero and overflow fail at runtime in every build. Widening is
-  explicit: `i64(x)`.
+  explicit: `i64(x)`. Converting a float to an integer truncates toward
+  zero and fails at runtime when the value is NaN or out of range.
+- Printing or displaying a float writes the shortest decimal that reads
+  back as the same value of its own type, in `%g` form: `1234567`, `0.1`,
+  `0.30000000000000004`, `1e+30`, `inf`, `nan`.
 - `bool`, `char` (a Unicode scalar), `str` (UTF-8, byte-indexed),
   `Never` (the type of `process.exit`, `panic`, and expression `return`;
   unifies with every type).
@@ -58,6 +63,9 @@ trivial and copy on assignment.
 - Generics: `List[T]`, `Map[K, V]`, `Set[T]`, `Option[T]`,
   `Result[T, E]`, `Buffer[T]`. Type arguments are inferred from argument
   types and the expected type only; explicit `[T]` always wins.
+- `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
+  existing key replaces its value and keeps its position; removing a key
+  closes the gap.
 - `ref T` and `write ref T` are view types; see section 8.
 
 ## 5. Functions and authority
@@ -112,7 +120,7 @@ the rest of the block. `if let` matches one variant.
 
 `fn f() -> T ! E` returns `Result[T, E]`; `fn f() ! E` returns
 `Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum
-with one variant per member. `return .Err(e)` fails; `return .Ok(v)` or
+with one variant per member; a union lists each member once. `return .Err(e)` fails; `return .Ok(v)` or
 `.Ok` succeeds; `?` propagates, wrapping on subset. `?` on `Option[T]`
 in an `Option` function returns `.None`. `a ?? b` is `unwrap_or`. There
 is no `unwrap`, no `throw`, no exceptions. An enum in an error set must
@@ -148,11 +156,25 @@ index is data.
 ## 9. Equality, derives, destruction
 
 `==` needs `Eq`; `<` needs `Ord`. `@derive(Eq, Ord, Hash, Display, Copy)`
-generates impls from fields in order. A user derive is a pure Mana
+generates impls from fields in order. A derived `Display` renders a
+struct as `Name(field = value, ...)` and a variant as its name, followed
+by `(field = value, ...)` when it has fields; `str` fields are quoted
+and other fields use their own display. A user derive is a pure Mana
 declaration that receives the field list as data and returns
 declarations; it runs inside the compiler with no IO. A type owning a
 resource implements `Drop`; locals and temporaries drop in reverse
-creation order on every exit.
+creation order on every exit. A value inside a list, an enum payload, or
+a field drops when its owner drops, and a list drops its elements in
+index order. Assignment drops the old value before it stores the new
+one. A closure owns its captures and drops them with itself; it cannot
+move out a captured value whose type owns a `Drop` value.
+
+A `Thread` joins when it drops, so no thread outlives the scope that
+holds it. A `Channel` handle is not copied; `share()` returns another
+handle to the same queue. `close()` ends sending: `recv()` returns
+`.None` once a closed channel is empty, and a send on a closed channel
+stops the program. When the last handle drops, the channel closes and
+drops the values still queued.
 
 ## 10. Modules and targets
 
@@ -182,7 +204,19 @@ that expected type. `const NAME: int = 10;` at module scope.
 ## 12. Implicit scope
 
 Without an import: `List`, `Map`, `Set`, `Buffer`, `Option`, `Result`,
-`str`, `char`, `Never`, `print`, `eprint`, `copy`, `panic`.
+`str`, `char`, `Never`, `print`, `eprint`, `copy`, `panic`. A
+declaration in a module with one of these names shadows the implicit
+name in that module.
+
+## 13. Traits and impls
+
+A `trait` declares method signatures. `impl Trait for Type` defines
+every method of the trait with exactly the declared signature, and a
+type has at most one impl of a trait. A trait is identified by the
+module that declares it: two traits with the same name in different
+modules are different traits, and implementing one does not satisfy a
+bound on the other. A bound `[T: Trait]` accepts only types that
+implement that trait.
 
 ## v1 limits
 

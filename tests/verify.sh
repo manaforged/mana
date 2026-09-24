@@ -30,5 +30,6 @@ for mana_example in examples/*.mana; do
     fi
     echo "pass: examples/$mana_name"
 done
-sh tests/run.sh "$mana_output/stage2"
+"$mana_output/stage2" test --repeat
+"$mana_output/stage2" test --self
 echo "verification passed"

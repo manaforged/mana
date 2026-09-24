@@ -371,7 +371,8 @@ A closure is an anonymous `fn`. The body is a bare expression or a block with
 `return`. Parameter types may be omitted when the expected function type fixes
 them. Captures are inferred; the function type records the highest capture
 authority and an effect row: `fn(int) -> int`, `write fn(int) -> int`,
-`own fn() -> ()`. An `own fn` is callable once (`E_CALL_ONCE`). The effects
+`own fn() -> ()`. An `own fn` is callable once (`E_CALL_ONCE`) and moves every
+binding it captures into the closure, so the closure holds no loan. The effects
 of a call through a function-typed parameter are the callee's plus the
 row of the argument (Pillar 4). A trait object declares its effect summary
 on the trait.
@@ -404,6 +405,8 @@ short circuit. Compound assignment `+=`, `-=`, `*=`, `/=` on WRITE places.
 callees. `@renamed(from = "old")` is written only by a `rename` transaction
 and a call through it is `W_RENAMED`.
 Implicit numeric widening is rejected; use `i64(x)`.
+A shift result is masked to the width of its type, and a shift count at or above
+that width traps.
 
 ## Dependencies
 

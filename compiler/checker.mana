@@ -2,6 +2,8 @@ import declarations.{constant_index, constant_value, declaration_token, declarat
 import diagnostics.{Diagnostic, FrontendError, record};
 import ir.{CheckedFunction};
 import layouts.{layout_order};
+import drops.{holds_drop};
+import methods.{fall_off_drops, resolve_drops};
 import model.{Compiler, Loan, Local, Token, bind, diagnostic, local_binding, warn};
 import parse_declarations.{parse_declarations};
 import statements.{block};
@@ -30,9 +32,11 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     compiler.flow.result = function.result;
     compiler.flow.error = function.error;
     compiler.flow.function = index;
+    compiler.flow.frame = 0;
     compiler.flow.locals = List[Local]();
     compiler.flow.loans = List[Loan]();
     let parameters = Range(start = list_len(compiler.bindings), count = function.params.count);
+    let first_diagnostic = list_len(compiler.diagnostics);
     parameter_index = 0;
     while parameter_index < function.params.count {
         let parameter = list_get(
@@ -50,7 +54,15 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
         );
         parameter_index = parameter_index + 1;
     }
-    let body = block(write compiler, function.body)?;
+    let checked_body = block(write compiler, function.body)?;
+    let body = fall_off_drops(write compiler, checked_body, token)?;
+    if function.result == never_id() && !body.returns {
+        diagnostic(
+            "E_RETURN",
+            token,
+            "a Never function must not reach its end in " + function_name(compiler, index),
+        )?;
+    }
     if function.result != 0 && function.result != never_id() && !body.returns {
         diagnostic(
             "E_RETURN",
@@ -67,7 +79,9 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
             parameters = parameters,
         ),
     );
-    unused_var(write compiler, function.params.count);
+    if !error_since(compiler, first_diagnostic) {
+        unused_var(write compiler, function.params.count);
+    }
 }
 
 fn unused_var(compiler: write Compiler, parameters: int) {
@@ -103,7 +117,7 @@ fn unsupported_name(compiler: Compiler, kind: Syntax) -> str {
         .Index(value = _, index = _) => {
             return "";
         },
-        .Method(name = _, value = _) => {
+        .Method(name = _, value = _, exported = _) => {
             return "";
         },
         .TupleValue(elements = _) => {
@@ -264,7 +278,11 @@ fn unsupported(compiler: write Compiler) {
 }
 
 fn has_error(compiler: Compiler) -> bool {
-    var index = 0;
+    return error_since(compiler, 0);
+}
+
+fn error_since(compiler: Compiler, start: int) -> bool {
+    var index = start;
     while index < list_len(compiler.diagnostics) {
         if text_starts(list_get(compiler.diagnostics, index).code, "E_") {
             return true;
@@ -288,7 +306,17 @@ pub fn check(compiler: write Compiler) {
         return;
     }
     var index = 0;
-    while index < list_len(compiler.types.functions) {
+    let token = list_get(compiler.tokens, 0);
+    while true {
+        match own resolve_drops(write compiler, token) {
+            .Ok => {},
+            .Err(error = error) => {
+                record(write compiler.diagnostics, own error);
+            },
+        }
+        if index >= list_len(compiler.types.functions) {
+            break;
+        }
         match own function_body(write compiler, index) {
             .Ok => {},
             .Err(error = error) => {
@@ -299,6 +327,11 @@ pub fn check(compiler: write Compiler) {
     }
     if has_error(compiler) {
         return;
+    }
+    var type_id = 0;
+    while type_id < list_len(compiler.types.values) {
+        holds_drop(write compiler, type_id);
+        type_id = type_id + 1;
     }
     match own layout_order(compiler) {
         .Ok(value = order) => {

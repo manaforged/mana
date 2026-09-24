@@ -1,0 +1,166 @@
+import diagnostics.{FrontendError};
+import generics.{trivial_fields};
+import model.{Compiler};
+import names.{implicit_name};
+import symbols.{intern};
+import traits.{impl_fits, impl_method};
+import syntax.{Range};
+import type_model.{Type};
+
+fn drops_named(compiler: Compiler, trait_id: int, declaration: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.impls) {
+        let item = list_get(compiler.impls, index);
+        if item.trait_declaration == trait_id {
+            match list_get(compiler.types.values, item.type_id).kind {
+                .Named(declaration = owner, arguments = _) => {
+                    if owner == declaration {
+                        return true;
+                    }
+                },
+                _ => {},
+            }
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn seal_drops(compiler: write Compiler) {
+    let trait_id = drop_trait(write compiler);
+    if trait_id < 0 {
+        return;
+    }
+    var index = 0;
+    while index < list_len(compiler.types.values) {
+        var info = list_get(compiler.types.values, index);
+        if info.trivial {
+            match info.kind {
+                .Named(declaration = declaration, arguments = _) => {
+                    if drops_named(compiler, trait_id, declaration) {
+                        info.trivial = false;
+                        list_set(compiler.types.values, index, own info);
+                    }
+                },
+                _ => {},
+            }
+        }
+        index = index + 1;
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        index = 0;
+        while index < list_len(compiler.types.values) {
+            var info = list_get(compiler.types.values, index);
+            if info.trivial && !still_trivial(compiler, info) {
+                info.trivial = false;
+                list_set(compiler.types.values, index, own info);
+                changed = true;
+            }
+            index = index + 1;
+        }
+    }
+}
+
+fn still_trivial(compiler: Compiler, info: Type) -> bool {
+    var trivial = trivial_fields(compiler, info.fields);
+    var index = 0;
+    while trivial && index < info.variants.count {
+        let variant = list_get(compiler.types.variants, info.variants.start + index);
+        trivial = trivial && trivial_fields(compiler, variant.fields);
+        index = index + 1;
+    }
+    return trivial;
+}
+
+pub fn drop_trait(compiler: write Compiler) -> int {
+    let name = intern(write compiler.symbols, "Drop");
+    return implicit_name(compiler, name);
+}
+
+pub fn trait_method(
+    compiler: write Compiler,
+    trait_declaration: int,
+    type_id: int,
+    name: int,
+) -> int ! FrontendError {
+    var index = 0;
+    while index < list_len(compiler.impls) {
+        let item = list_get(compiler.impls, index);
+        if item.trait_declaration == trait_declaration {
+            let fits = impl_fits(compiler, item, type_id)?;
+            if fits {
+                let node = list_get(compiler.declarations, item.declaration).value;
+                match list_get(compiler.tree.nodes, node).kind {
+                    .Impl(target = _, trait_name = _, methods = methods) => {
+                        return impl_method(compiler, methods, name);
+                    },
+                    _ => {},
+                }
+            }
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+pub fn drops_type(compiler: write Compiler, type_id: int) -> bool {
+    let trait_id = drop_trait(write compiler);
+    if trait_id < 0 {
+        return false;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return drops_named(compiler, trait_id, declaration);
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn holds_fields(compiler: write Compiler, fields: Range) -> bool {
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if holds_drop(write compiler, field.type_id) {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn holds_drop(compiler: write Compiler, type_id: int) -> bool {
+    while list_len(compiler.drop_holds) <= type_id {
+        list_push(compiler.drop_holds, own 0);
+    }
+    let state = list_get(compiler.drop_holds, type_id);
+    if state != 0 {
+        return state == 3;
+    }
+    list_set(compiler.drop_holds, type_id, own 1);
+    let info = list_get(compiler.types.values, type_id);
+    var found = !info.trivial && drops_type(write compiler, type_id);
+    match info.kind {
+        .List(element = element) => {
+            found = found || holds_drop(write compiler, element);
+        },
+        _ => {},
+    }
+    found = found || holds_fields(write compiler, info.fields);
+    var index = 0;
+    while !found && index < info.variants.count {
+        let variant = list_get(compiler.types.variants, info.variants.start + index);
+        found = holds_fields(write compiler, variant.fields);
+        index = index + 1;
+    }
+    var next = 2;
+    if found {
+        next = 3;
+    } else if !info.ready {
+        next = 0;
+    }
+    list_set(compiler.drop_holds, type_id, own next);
+    return found;
+}

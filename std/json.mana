@@ -1,0 +1,181 @@
+import json_parse.{parse_document};
+import option.{Option};
+import text.{text_quote};
+
+@derive(Display)
+pub enum JsonError {
+    Syntax(line: int, column: int, message: str);
+    Depth(line: int, column: int, limit: int);
+    Size(limit: int, size: int);
+}
+
+pub enum Json {
+    Null;
+    Bool(value: bool);
+    Number(value: str);
+    String(value: str);
+    Array(items: List[Json]);
+    Object(fields: Map[str, Json]);
+}
+
+pub struct JsonLimits {
+    depth: int = 128;
+    bytes: int = 67108864;
+}
+
+pub fn parse(text: str) -> Json ! JsonError {
+    return parse_document(text, JsonLimits())?;
+}
+
+pub fn parse_limited(text: str, limits: JsonLimits) -> Json ! JsonError {
+    return parse_document(text, limits)?;
+}
+
+pub fn encode(value: Json) -> str {
+    var out = "";
+    encode_into(write out, value);
+    return out;
+}
+
+fn encode_into(out: write str, value: Json) {
+    match value {
+        .Null => {
+            out.append("null");
+        },
+        .Bool(value = flag) => {
+            if flag {
+                out.append("true");
+            } else {
+                out.append("false");
+            }
+        },
+        .Number(value = digits) => {
+            out.append(digits);
+        },
+        .String(value = content) => {
+            out.append(text_quote(content));
+        },
+        .Array(items = items) => {
+            out.append("[");
+            var i = 0;
+            while i < items.len() {
+                if i > 0 {
+                    out.append(",");
+                }
+                encode_into(write out, items[i]);
+                i += 1;
+            }
+            out.append("]");
+        },
+        .Object(fields = fields) => {
+            out.append("{");
+            var first = true;
+            for (key, item) in fields {
+                if !first {
+                    out.append(",");
+                }
+                out.append(text_quote(key));
+                out.append(":");
+                encode_into(write out, item);
+                first = false;
+            }
+            out.append("}");
+        },
+    }
+}
+
+fn int_in_range(digits: str) -> bool {
+    var start = 0;
+    var limit = "9223372036854775807";
+    if digits.byte(0) == 45 {
+        start = 1;
+        limit = "9223372036854775808";
+    }
+    let count = digits.len() - start;
+    if count == 0 || count > 19 {
+        return false;
+    }
+    var i = start;
+    while i < digits.len() {
+        let byte = digits.byte(i);
+        if byte < 48 || byte > 57 {
+            return false;
+        }
+        i += 1;
+    }
+    if count < 19 {
+        return true;
+    }
+    i = 0;
+    while i < 19 {
+        let byte = digits.byte(start + i);
+        if byte != limit.byte(i) {
+            return byte < limit.byte(i);
+        }
+        i += 1;
+    }
+    return true;
+}
+
+impl Json {
+    pub fn get(self, key: str) -> Option[ref Json] {
+        match self {
+            .Object(fields = fields) => {
+                return fields.at(key);
+            },
+            _ => {
+                return .None;
+            },
+        }
+    }
+
+    pub fn at(self, index: int) -> Option[ref Json] {
+        match self {
+            .Array(items = items) => {
+                if index < 0 || index >= items.len() {
+                    return .None;
+                }
+                return .Some(items[index]);
+            },
+            _ => {
+                return .None;
+            },
+        }
+    }
+
+    pub fn as_bool(self) -> Option[bool] {
+        match self {
+            .Bool(value = flag) => {
+                return .Some(flag);
+            },
+            _ => {
+                return .None;
+            },
+        }
+    }
+
+    pub fn as_int(self) -> Option[int] {
+        match self {
+            .Number(value = digits) => {
+                if int_in_range(digits) {
+                    return .Some(digits.to_int());
+                }
+                return .None;
+            },
+            _ => {
+                return .None;
+            },
+        }
+    }
+
+    pub fn as_str(self) -> Option[str] {
+        match self {
+            .String(value = content) => {
+                return .Some(copy(content));
+            },
+            _ => {
+                return .None;
+            },
+        }
+    }
+}

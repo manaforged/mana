@@ -5,17 +5,19 @@ import text.{text_len, text_slice};
 import type_model.{never_id};
 import syntax.{Authority, child, rank};
 import authority.{align_return, check_access, list_view, mark_written, merge_moves, merge_written};
-import authority.{own_value, path_name, return_store, root_local, set_loan};
+import authority.{end_loans, own_value, path_name, return_store, root_local, set_loan};
 import errors.{fallible, member_variant};
 import expressions.{expression, local_value};
-import matching.{guard_statement, if_let_statement, match_statement};
+import matching.{match_statement};
+import patterns.{guard_statement, if_let_statement};
 import model.{Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding, local_index};
 import model.{node_token};
-import bindings.{assignment, assignment_value, declaration};
+import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
 import resolve_types.{current_type};
 import loops.{extra_statement};
-import methods.{with_drops};
+import for_loop.{loop_moves};
+import methods.{exit_drops};
 import method_calls.{index_assign};
 import calls.{shorthand_value};
 import conditions.{conditional};
@@ -35,6 +37,10 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
         _ => {
             list_push(statements, own id);
         },
+    }
+    if compiler.flow.function >= 0
+        && id == list_get(compiler.types.functions, compiler.flow.function).body {
+        collect_uses(write compiler, id);
     }
     let base = list_len(compiler.flow.locals);
     var checked_statements = List[int]();
@@ -62,6 +68,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
                         list_push(checked_statements, own checked.id);
                     }
                     returns = checked.returns;
+                    end_loans(write compiler, list_len(saved_loans));
                 },
                 .Err(error = error) => {
                     record(write compiler.diagnostics, own error);
@@ -91,6 +98,14 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
     let result = append(write compiler, own Operation.Block(statements = range), 0, token);
     return Block(id = result, returns = returns);
 }
+
+fn returned_local(compiler: Compiler, value: Expr) -> int {
+    if value.path < 0 || list_get(compiler.places, value.path).parent >= 0 {
+        return -1;
+    }
+    return root_local(compiler, value.path);
+}
+
 fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     let token = node_token(compiler, id);
@@ -132,21 +147,23 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     )?;
                 }
                 stored = own_value(write compiler, error_value, token)?;
-                let failed_op = append(
+                let drops = exit_drops(write compiler, token, -1)?;
+                let result = append(
                     write compiler,
-                    own Operation.Failure(value = stored, variant = variant),
+                    own Operation.Failure(value = stored, variant = variant, drops = drops),
                     0,
                     token,
                 );
-                let result = with_drops(write compiler, token, failed_op);
                 return Block(id = result, returns = true);
             }
+            var skip = -1;
             if inner >= 0 {
                 compiler.expected = compiler.flow.result;
                 let value = expression(write compiler, inner)?;
                 compiler.expected = -1;
                 type_id = align_return(compiler, value, compiler.flow.result, token)?;
                 stored = return_store(write compiler, value, token)?;
+                skip = returned_local(compiler, value);
             }
             if type_id == never_id() {
                 let result = append(
@@ -165,8 +182,13 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                         + ", got " + type_name(compiler, type_id),
                 )?;
             }
-            let returned = append(write compiler, own Operation.Return(value = stored), 0, token);
-            let result = with_drops(write compiler, token, returned);
+            let drops = exit_drops(write compiler, token, skip)?;
+            let result = append(
+                write compiler,
+                own Operation.Return(value = stored, drops = drops),
+                0,
+                token,
+            );
             return Block(id = result, returns = true);
         },
         .Unsafe(body = body) => {
@@ -195,17 +217,7 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             }
             let after_condition = copy(compiler.flow.locals);
             let body = block(write compiler, body_id)?;
-            var index = 0;
-            while index < list_len(before) {
-                if list_get(compiler.flow.locals, index).moved && !list_get(before, index).moved {
-                    diagnostic(
-                        "E_TYPE",
-                        token,
-                        "OWN transfer of an outer binding inside a loop is unsupported",
-                    )?;
-                }
-                index = index + 1;
-            }
+            loop_moves(compiler, before, token)?;
             merge_moves(write compiler, before);
             merge_moves(write compiler, after_condition);
             let result = append(
@@ -300,7 +312,7 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                 0,
                 token,
             );
-            return Block(id = result, returns = false);
+            return Block(id = result, returns = target.type_id == never_id());
         },
         _ => {
             return extra_statement(write compiler, id, token)?;

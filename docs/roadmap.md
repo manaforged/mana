@@ -4,18 +4,11 @@ The attack sequence against [implementation-map.md](implementation-map.md).
 The map keeps milestone definitions and gates; this page keeps the order and
 the reason for it. Campaigns are strictly ordered: each unlocks the next.
 
-Position: M1 to M4 and M11a are landed. The compiler is self-hosted on a
-boxed backend with `std/runtime.c` (about 1,450 lines of C) and a foreign
-`as`/`ld`/crt tail in every build. The gap to "fully self-compiled" is
-Campaign 1. The gap to "modern and fast" is Campaigns 2 to 4. The product
-itself — the agent platform — is Campaign 5, and it is forced to come last
-because every piece of it sits on the work before it.
-
-## Campaign 0: Unbreak
-
-Not a milestone. The `authority` record-field corruption from the text/print
-port blocks every unit. Fix it, `./mana verify` green on macOS ARM64 and
-Linux x86-64, commit the unit.
+Position, 2026-09-24: M1 to M4 and M11a are landed. The compiler is
+self-hosted on the typed native backend (`compiler/tgen*.mana`) with a C
+runtime leaf (`std/tgen_rt.c`, `std/tgen_thread.c`) and a foreign
+`as`/`ld`/crt tail in every build. Campaign 0 is done. Campaign 2 unit 2.1
+is done: `check mana.mana` fell from 67 s to about 0.15 s.
 
 ## Campaign 1: Zero foreign toolchain
 
@@ -24,24 +17,24 @@ with no `cc`, `as`, or `ld` on `PATH`.
 
 | Unit | Work | Why here |
 | --- | --- | --- |
-| 1.1 | `Val` ABI in `std/core`: layout-stable record, sized ints, `V_REF` parent link | Every runtime port needs the layout contract first |
-| 1.2 | Port `runtime.c` to Mana: `vcopy`/`vassign`/`vmove`/`frame_drop`/`cow_*`, list ops, `bin_*`, `pl_*`, `str_*`, display | The text-port pattern repeated; removes the C leaf |
-| 1.3 | Bitwise operators `& | ^ << >>` | Object files, hashes, and `str.hash` all need them |
-| 1.4 | Own `_start`/entry: drop crt1/crti/crtn on Linux; ad-hoc code sign and libSystem load commands on macOS | `aot_entry` is already a wrapper |
-| 1.5 | Mach-O and ELF object writer plus own linker | The literal "100% self-compiled" moment; retires `aot_link` |
+| 1.1 | Port `std/tgen_rt.c` and `std/tgen_thread.c` to Mana over `unsafe` and `Ptr[T]` | Removes the C leaf |
+| 1.2 | Own `_start`/entry: drop crt1/crti/crtn on Linux; ad-hoc code sign and libSystem load commands on macOS | The entry wrapper already exists |
+| 1.3 | Mach-O and ELF object writer plus own linker | The literal "100% self-compiled" moment; retires `compiler/link.mana` |
+
+Bitwise operators (former unit 1.3) landed on `stable/B`.
 
 ## Campaign 2: Speed
 
 M11b plus the performance protocol. Gate: D3 — `check` at 500k lines per
-second per core, debug build at 100k. Today about 3k lines per second.
+second per core, debug build at 100k.
 
 | Unit | Work | Expected effect |
 | --- | --- | --- |
-| 2.1 | Typed lowering: scalars in registers, structs at `layouts.mana` size, `List[T]` at element size, flag-branch overflow | About 50x on the compiler itself; the single largest lever |
-| 2.2 | Compiler on regions/arenas | Kills the per-check freelist churn (about 5.5M allocations) |
+| 2.1 | Typed lowering | Done 2026-09-23 |
+| 2.2 | Ownership from dataflow instead of reference counts; compiler on regions/arenas | Removes refcount traffic and per-check allocation churn |
 | 2.3 | Parallel emit, per module | Near-linear on cores |
 | 2.4 | Incremental engine, the M10 subset: entity ids, read sets, emit only changed entities | Warm builds in milliseconds; this is what beats Go, not cold throughput |
-| 2.5 | Direct object emission from 1.5 removes `as`/`ld` latency | Wins the small-build regime |
+| 2.5 | Direct object emission from 1.3 removes `as`/`ld` latency | Wins the small-build regime |
 
 ## Campaign 3: Batteries
 
@@ -54,7 +47,8 @@ M6 to M8. Gate: the application corpus uses only official modules.
    sockets, DNS, time. The async prototype decision comes first.
 3. M8 packages in dependency order: json, cli, log, regex, compress,
    crypto adapters, tls, http, sql/sqlite, websocket. Native dependencies
-   stay behind the M5 boundary.
+   stay behind the M5 boundary. First versions of json, cli, log, regex,
+   compress, tls, sqlite, net, and thread are in `std/`.
 
 ## Campaign 4: One toolchain
 
@@ -74,9 +68,9 @@ rest is the price of admission.
 
 ## Ordering proof
 
-Each campaign consumes the previous one's output: agent platform needs
-incremental compilation, incremental needs typed lowering, typed lowering
-needs the `Val` ABI in Mana, the `Val` ABI needs `runtime.c` ported, and
-none of it compiles until Campaign 0 lands. Risk concentrates in Campaign
-2; the incremental engine is the hedge if D3 cold throughput stays out of
+Each campaign consumes the previous one's output: the agent platform needs
+incremental compilation, and incremental compilation needs stable entity
+ids from the typed compiler. Campaign 1 removes the foreign toolchain so
+Campaign 2.5 can emit objects directly. Risk concentrates in Campaign 2;
+the incremental engine is the hedge if D3 cold throughput stays out of
 reach, since warm builds beat Go without it.

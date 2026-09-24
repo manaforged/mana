@@ -1,0 +1,339 @@
+import diagnostics.{line_at};
+import fs.{fs_mkdir, fs_read, fs_write};
+import io.{IOError, io_message};
+import lexer.{lex_source};
+import model.{Token};
+import process.{process_capture, process_run};
+import source.{Source, source_lines};
+import symbols.{spelling, symbols};
+import sys.{cstr, free, getenv, getpid, setenv};
+import test_case.{Case};
+import test_run.{run_all, runner};
+import text.{text_find, text_int, text_len, text_number, text_slice, text_starts};
+import time.{now};
+import thread;
+import thread.{Channel, Thread};
+
+struct Mutant {
+    path: str;
+    offset: int;
+    line: int;
+    before: str;
+    after: str;
+}
+
+struct Verdict {
+    index: int;
+    kind: int;
+    line: str;
+}
+
+fn swap(op: str) -> str {
+    let pairs = [
+        "==", "!=", "!=", "==", "<", "<=", "<=", "<", ">", ">=", ">=", ">", "+", "-", "-", "+",
+        "&&", "||", "||", "&&", "true", "false", "false", "true", "0", "1", "1", "0",
+    ];
+    var i = 0;
+    while i < pairs.len() {
+        if pairs[i] == op {
+            return copy(pairs[i + 1]);
+        }
+        i += 2;
+    }
+    return "";
+}
+
+fn mutants(path: str, text: str, from: int, to: int, found: write List[Mutant]) {
+    let sources = [Source(path = "", text = copy(text), lines = source_lines(text))];
+    var names = symbols();
+    var trivia = List[Token]();
+    match own lex_source(text, 0, write names, write trivia) {
+        .Ok(value = tokens) => {
+            for token in tokens {
+                let before = spelling(names, token.symbol);
+                let after = swap(before);
+                let line = line_at(sources, token.span);
+                if after != "" && line >= from && line <= to {
+                    found.push(own Mutant(
+                        path = copy(path),
+                        offset = token.span.start,
+                        line = line,
+                        before = copy(before),
+                        after = after,
+                    ));
+                }
+            }
+        },
+        .Err(error = _) => {},
+    }
+}
+
+pub fn set_env(key: str, path: str) {
+    unsafe {
+        let name = cstr(key);
+        let value = cstr(path);
+        setenv(name, value, 1);
+        free(name);
+        free(value);
+    }
+}
+
+fn process_id() -> int {
+    unsafe {
+        return int(getpid());
+    }
+}
+
+fn nested() -> bool {
+    unsafe {
+        let name = cstr("MANA_TEST_DEPTH");
+        let found = getenv(name);
+        free(name);
+        return found != usize(0);
+    }
+}
+
+struct Plan {
+    root: str;
+    compiler: str;
+    cases: List[Case];
+    limit: int;
+}
+
+fn prepare(root: str, scratch: str) ! IOError {
+    process_run(["rm", "-rf", scratch])?;
+    fs_mkdir(scratch + "/.mana/build")?;
+    fs_mkdir(scratch + "/.mana/test")?;
+    for part in ["/compiler", "/std", "/tests", "/docs", "/mana.mana"] {
+        process_run(["cp", "-R", root + part, scratch])?;
+    }
+    process_run(["cp", root + "/.mana/build/tgen_rt.o", scratch + "/.mana/build/"])?;
+}
+
+fn build(plan: Plan, scratch: str) -> int ! IOError {
+    let words = [
+        "env", "MANA_HOME=" + scratch, copy(plan.compiler), "build", scratch + "/mana.mana", "-o",
+        scratch + "/mana",
+    ];
+    return process_capture(words, scratch + "/build.out", scratch + "/build.err", plan.limit)?;
+}
+
+fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> str {
+    let tool = runner(scratch + "/mana", scratch, scratch + "/.mana/test");
+    var start = 0;
+    while cases && start < plan.cases.len() {
+        var chunk: List[Case] = [];
+        var index = start;
+        while index < plan.cases.len() && index < start + batch {
+            chunk.push(own copy(plan.cases[index]));
+            index += 1;
+        }
+        for outcome in run_all(chunk, tool, plan.root, batch) {
+            if !outcome.ok {
+                return outcome.name + ": " + outcome.detail;
+            }
+        }
+        start = index;
+    }
+    if !engine || nested() {
+        return "";
+    }
+    let log = scratch + "/.mana/test/self";
+    let words = ["env", "MANA_HOME=" + scratch, scratch + "/mana", "test", "--self", "--jobs", "2"];
+    match own process_capture(words, log + ".out", log + ".err", plan.limit) {
+        .Ok(value = status) => {
+            if status == 142 {
+                return "the engine self-check timing out";
+            }
+            if status != 0 {
+                return "the engine self-check";
+            }
+        },
+        .Err(error = _) => {
+            return "the engine self-check";
+        },
+    }
+    return "";
+}
+
+fn control(plan: Plan, scratch: str, jobs: int, engine: bool) -> str {
+    match own prepare(plan.root, scratch) {
+        .Ok => {},
+        .Err(error = error) => {
+            return io_message(error);
+        },
+    }
+    match own build(plan, scratch) {
+        .Ok(value = status) => {
+            if status != 0 {
+                return "the unmutated compiler does not build";
+            }
+        },
+        .Err(error = error) => {
+            return io_message(error);
+        },
+    }
+    return killer(plan, scratch, true, engine, jobs);
+}
+
+fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOError {
+    let original = fs_read(plan.root + "/" + mutant.path)?;
+    let changed = text_slice(original, 0, mutant.offset) + mutant.after
+        + text_slice(original, mutant.offset + text_len(mutant.before), text_len(original));
+    fs_write(scratch + "/" + mutant.path, changed)?;
+    let status = build(plan, scratch)?;
+    let site = mutant.path + ":" + text_number(mutant.line) + ": " + mutant.before + " -> "
+        + mutant.after;
+    var by = "";
+    if status == 0 {
+        let engine = text_starts(mutant.path, "compiler/test_");
+        by = killer(plan, scratch, !engine, engine, 4);
+    }
+    fs_write(scratch + "/" + mutant.path, original)?;
+    if status != 0 {
+        return Verdict(index = index, kind = 1, line = "did not compile: " + site);
+    }
+    if by == "" {
+        return Verdict(index = index, kind = 2, line = "survivor: " + site);
+    }
+    return Verdict(index = index, kind = 0, line = "killed: " + site + " by " + by);
+}
+
+fn verdict(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict {
+    match own judge(plan, scratch, mutant, index) {
+        .Ok(value = result) => {
+            return result;
+        },
+        .Err(error = error) => {
+            let line = "mutation run failed: " + io_message(error);
+            return Verdict(index = index, kind = 3, line = line);
+        },
+    }
+}
+
+fn next_verdict(results: Channel[Verdict]) -> Verdict {
+    match own results.recv() {
+        .Some(value = item) => {
+            return item;
+        },
+        .None => {
+            panic("results channel closed early");
+        },
+    }
+}
+
+fn targets_of(root: str, targets: List[str]) -> List[Mutant] ! IOError {
+    var found: List[Mutant] = [];
+    for target in targets {
+        let colon = text_find(target, ":", 0);
+        let dash = text_find(target, "-", colon);
+        let path = text_slice(target, 0, colon);
+        let from = text_int(text_slice(target, colon + 1, dash));
+        let to = text_int(text_slice(target, dash + 1, text_len(target)));
+        mutants(path, fs_read(root + "/" + path)?, from, to, write found);
+    }
+    return found;
+}
+
+pub fn prove(
+    root: str,
+    compiler: str,
+    targets: List[str],
+    cases: List[Case],
+    jobs: int,
+) -> int ! IOError {
+    let all = targets_of(root, targets)?;
+    let stem = root + "/.mana/test/mutant-" + text_number(process_id());
+    var plan = Plan(root = copy(root), compiler = copy(compiler), cases = copy(cases), limit = 600);
+    let started = now().millis;
+    var engine = false;
+    for mutant in all {
+        engine = engine || text_starts(mutant.path, "compiler/test_");
+    }
+    let failing = control(plan, stem + "-control", jobs, engine);
+    if failing != "" {
+        process_run(["rm", "-rf", stem + "-control"])?;
+        print("control run fails before any mutation: " + failing);
+        return 1;
+    }
+    plan.limit = 30 + (now().millis - started) * 10 / 1000;
+    let results = thread.channel[Verdict]();
+    let next = thread.atomic(0);
+    var workers: List[Thread] = [];
+    var worker = 0;
+    while worker < jobs && worker < all.len() {
+        let mine = copy(plan);
+        let base = copy(stem);
+        let share = copy(all);
+        let sink = results.share();
+        let counter = copy(next);
+        let slot = worker;
+        let task = own fn() {
+            let scratch = base + "-" + text_number(slot);
+            var ready = "";
+            match own prepare(mine.root, scratch) {
+                .Ok => {},
+                .Err(error = error) => {
+                    ready = "mutation run failed: " + io_message(error);
+                },
+            }
+            var index = counter.add(1) - 1;
+            while index < share.len() {
+                var result = Verdict(index = index, kind = 3, line = copy(ready));
+                if ready == "" {
+                    result = verdict(mine, scratch, share[index], index);
+                }
+                sink.send(own result);
+                index = counter.add(1) - 1;
+            }
+        };
+        workers.push(own thread.spawn(own task));
+        worker += 1;
+    }
+    var slots: List[Verdict] = [];
+    while slots.len() < all.len() {
+        let empty = Verdict(index = slots.len(), kind = -1, line = "");
+        slots.push(own empty);
+    }
+    var failure = "";
+    var received = 0;
+    while received < all.len() {
+        let result = next_verdict(results);
+        if slots[result.index].kind != -1 {
+            failure = "mutation run failed: mutant " + text_number(result.index) + " judged twice";
+        }
+        slots[result.index] = copy(result);
+        received += 1;
+    }
+    for handle in own workers {
+        thread.join(own handle);
+    }
+    process_run(["sh", "-c", "rm -rf \"$0\"-*", stem])?;
+    for result in slots {
+        if result.kind == -1 {
+            failure = "mutation run failed: a mutant was never judged";
+        } else if result.kind == 3 {
+            failure = copy(result.line);
+        }
+    }
+    if failure != "" {
+        print(failure);
+        return 1;
+    }
+    var killed = 0;
+    var stillborn = 0;
+    var survivors = 0;
+    for result in slots {
+        print(result.line);
+        if result.kind == 0 {
+            killed += 1;
+        } else if result.kind == 1 {
+            stillborn += 1;
+        } else {
+            survivors += 1;
+        }
+    }
+    print(text_number(all.len()) + " mutants: " + text_number(killed) + " killed, "
+        + text_number(stillborn) + " did not compile, " + text_number(survivors) + " survived");
+    return survivors;
+}

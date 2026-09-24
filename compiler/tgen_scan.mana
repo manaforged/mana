@@ -1,0 +1,270 @@
+import ir.{edge};
+import model.{Compiler};
+import symbols.{spelling};
+import syntax.{Range, rank};
+import tgen.{Tgen, bslot, mark, markn, reach, scalar_ty, value_ty};
+import tgen_expr.{is_place};
+import types.{element_type};
+
+fn scan_range(compiler: Compiler, g: write Tgen, range: Range, base: int) {
+    var i = 0;
+    while i < range.count {
+        tscan(compiler, write g, edge(compiler, range, i), base);
+        i = i + 1;
+    }
+}
+
+fn scan_defers(compiler: Compiler, g: write Tgen, from: int, base: int) {
+    let defs = copy(g.defers);
+    let saved_l = copy(g.loops);
+    g.defers = List[int]();
+    g.loops = List[int]();
+    var i = list_len(defs) - 1;
+    while i >= from {
+        tscan(compiler, write g, list_get(defs, i), base);
+        i = i - 1;
+    }
+    g.defers = defs;
+    g.loops = saved_l;
+}
+
+fn scan_patterns(compiler: Compiler, g: write Tgen, range: Range) {
+    var i = 0;
+    while i < range.count {
+        let node = list_get(compiler.checked.nodes, edge(compiler, range, i));
+        match node.kind {
+            .Pattern(name = name, field = _, mode = _) => {
+                bslot(compiler, write g, name);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+}
+
+fn ty_of(compiler: Compiler, id: int) -> int {
+    if id < 0 {
+        return 0;
+    }
+    return value_ty(compiler, list_get(compiler.checked.nodes, id).type_id);
+}
+
+fn arg_mark(compiler: Compiler, g: write Tgen, index: int, id: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Argument(value = v, mode = mode, field = _) => {
+            let vty = ty_of(compiler, v);
+            if rank(mode) == 1 && is_place(compiler, v) {
+                markn(write g, index, 8, 8);
+                return;
+            }
+            mark(write g, index, vty);
+        },
+        _ => {
+            mark(write g, index, node.type_id);
+        },
+    }
+}
+
+fn arg_marks(compiler: Compiler, g: write Tgen, args: Range, base: int) {
+    var i = 0;
+    while i < args.count {
+        arg_mark(compiler, write g, base + i, edge(compiler, args, i));
+        i = i + 1;
+    }
+}
+
+pub fn tscan(compiler: Compiler, g: write Tgen, id: int, base: int) {
+    if id < 0 {
+        return;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Local(name = name) => {
+            bslot(compiler, write g, name);
+        },
+        .Field(value = v, name = _, owned = _) => {
+            tscan(compiler, write g, v, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Argument(value = v, mode = _, field = _) => {
+            tscan(compiler, write g, v, base);
+        },
+        .Move(value = v) => {
+            tscan(compiler, write g, v, base);
+        },
+        .Copy(value = v) => {
+            tscan(compiler, write g, v, base);
+        },
+        .Call(function = fid, arguments = args) => {
+            reach(write g, fid);
+            scan_range(compiler, write g, args, base + args.count);
+            arg_marks(compiler, write g, args, base);
+        },
+        .Intrinsic(name = name, arguments = args) => {
+            scan_range(compiler, write g, args, base + args.count + 1);
+            arg_marks(compiler, write g, args, base);
+            mark(write g, base + args.count, node.type_id);
+            markn(write g, base + args.count, 24, 8);
+            if spelling(compiler.symbols, name) == "list_map" {
+                markn(write g, base + 3, 8, 8);
+                mark(write g, base + 4, element_type(compiler, value_ty(compiler, node.type_id)));
+            }
+        },
+        .Invoke(value = v, arguments = args) => {
+            tscan(compiler, write g, v, base + args.count + 1);
+            scan_range(compiler, write g, args, base + args.count + 1);
+            arg_marks(compiler, write g, args, base);
+            mark(write g, base + args.count, ty_of(compiler, v));
+        },
+        .Construct(variant = _, arguments = args) => {
+            scan_range(compiler, write g, args, base + args.count);
+            var i = 0;
+            while i < args.count {
+                mark(write g, base + i, ty_of(
+                    compiler,
+                    edge(compiler, args, i),
+                ));
+                i = i + 1;
+            }
+        },
+        .Unary(operator = _, value = v) => {
+            tscan(compiler, write g, v, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Cast(value = v) => {
+            tscan(compiler, write g, v, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Binary(operator = _, left = l, right = r) => {
+            tscan(compiler, write g, l, base + 2);
+            tscan(compiler, write g, r, base + 2);
+            mark(write g, base, ty_of(compiler, l));
+            mark(write g, base + 1, ty_of(compiler, r));
+        },
+        .Propagate(value = v, variant = _, drops = drops) => {
+            tscan(compiler, write g, v, base + 3);
+            tscan(compiler, write g, drops, base + 3);
+            scan_defers(compiler, write g, 0, base + 3);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Coalesce(value = v, fallback = fb, variant = _, field = _) => {
+            tscan(compiler, write g, v, base + 1);
+            tscan(compiler, write g, fb, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Conditional(condition = c, yes = y, no = n) => {
+            tscan(compiler, write g, c, base + 1);
+            tscan(compiler, write g, y, base + 1);
+            tscan(compiler, write g, n, base + 1);
+            mark(write g, base, ty_of(compiler, c));
+        },
+        .Block(statements = range) => {
+            let mark_at = list_len(g.defers);
+            var i = 0;
+            while i < range.count {
+                tscan(compiler, write g, edge(compiler, range, i), base);
+                i = i + 1;
+            }
+            i = list_len(g.defers) - 1;
+            while i >= mark_at {
+                let deferred = list_get(g.defers, i);
+                tscan(compiler, write g, deferred, base);
+                list_pop(g.defers);
+                i = i - 1;
+            }
+        },
+        .Bind(name = name, value = v) => {
+            bslot(compiler, write g, name);
+            tscan(compiler, write g, v, base);
+        },
+        .Assign(target = t, value = v) => {
+            tscan(compiler, write g, t, base + 2);
+            tscan(compiler, write g, v, base + 2);
+            mark(write g, base, ty_of(compiler, v));
+            markn(write g, base + 1, 8, 8);
+        },
+        .Return(value = v, drops = drops) => {
+            tscan(compiler, write g, v, base + 1);
+            tscan(compiler, write g, drops, base + 1);
+            scan_defers(compiler, write g, 0, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Failure(value = v, variant = _, drops = drops) => {
+            tscan(compiler, write g, v, base + 1);
+            tscan(compiler, write g, drops, base + 1);
+            scan_defers(compiler, write g, 0, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .If(condition = c, yes = y, no = n) => {
+            tscan(compiler, write g, c, base + 1);
+            tscan(compiler, write g, y, base + 1);
+            tscan(compiler, write g, n, base + 1);
+            mark(write g, base, ty_of(compiler, c));
+        },
+        .Guard(value = v, variant = _, bindings = binds, fallback = fb) => {
+            tscan(compiler, write g, v, base + 1);
+            tscan(compiler, write g, fb, base + 1);
+            scan_patterns(compiler, write g, binds);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .While(condition = c, body = body) => {
+            list_push(g.loops, own list_len(g.defers));
+            tscan(compiler, write g, c, base + 1);
+            tscan(compiler, write g, body, base + 1);
+            list_pop(g.loops);
+            mark(write g, base, ty_of(compiler, c));
+        },
+        .Break => {
+            var from = 0;
+            if list_len(g.loops) > 0 {
+                from = list_get(g.loops, list_len(g.loops) - 1);
+            }
+            scan_defers(compiler, write g, from, base);
+        },
+        .Continue => {
+            var from = 0;
+            if list_len(g.loops) > 0 {
+                from = list_get(g.loops, list_len(g.loops) - 1);
+            }
+            scan_defers(compiler, write g, from, base);
+        },
+        .Match(value = v, mode = _, arms = arms) => {
+            tscan(compiler, write g, v, base + 1);
+            var i = 0;
+            while i < arms.count {
+                let arm = list_get(
+                    compiler.checked.nodes,
+                    edge(compiler, arms, i),
+                );
+                match arm.kind {
+                    .Arm(variant = _, bindings = binds, body = body,
+                        valued = _) => {
+                        scan_patterns(compiler, write g, binds);
+                        tscan(compiler, write g, body, base + 1);
+                    },
+                    _ => {},
+                }
+                i = i + 1;
+            }
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Evaluate(value = v) => {
+            tscan(compiler, write g, v, base + 1);
+            mark(write g, base, ty_of(compiler, v));
+        },
+        .Defer(body = body) => {
+            list_push(g.defers, own body);
+            tscan(compiler, write g, body, base);
+        },
+        .Closure(body = _, captures = caps, params = _) => {
+            scan_range(compiler, write g, caps, base);
+            var i = 0;
+            while i < caps.count {
+                mark(write g, base, ty_of(compiler, edge(compiler, caps, i)));
+                i = i + 1;
+            }
+        },
+        _ => {},
+    }
+}

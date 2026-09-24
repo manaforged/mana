@@ -1,0 +1,269 @@
+import tgen_lit.{li as arm_li, li_text};
+import text.{text_append, text_byte, text_find, text_len, text_number, text_slice};
+
+fn puts(out: write str, s: str) {
+    text_append(write out, s);
+}
+
+fn tail(reg: str) -> str {
+    return text_slice(reg, 1, text_len(reg));
+}
+
+fn ftail(reg: str) -> str {
+    if reg == "x9" {
+        return "16";
+    }
+    if reg == "x10" {
+        return "17";
+    }
+    return tail(reg);
+}
+
+fn load_op(reg: str, ty: int) -> str {
+    let t = tail(reg);
+    if ty == 11 {
+        return "ldr s" + ftail(reg);
+    }
+    if ty == 12 {
+        return "ldr d" + ftail(reg);
+    }
+    if ty == 4 {
+        return "ldrsb x" + t;
+    }
+    if ty == 5 {
+        return "ldrsh x" + t;
+    }
+    if ty == 6 {
+        return "ldrsw x" + t;
+    }
+    if ty == 1 || ty == 7 {
+        return "ldrb w" + t;
+    }
+    if ty == 8 {
+        return "ldrh w" + t;
+    }
+    if ty == 9 || ty == 14 {
+        return "ldr w" + t;
+    }
+    return "ldr x" + t;
+}
+
+fn store_op(reg: str, ty: int) -> str {
+    let t = tail(reg);
+    if ty == 11 {
+        return "str s" + ftail(reg);
+    }
+    if ty == 12 {
+        return "str d" + ftail(reg);
+    }
+    if ty == 1 || ty == 4 || ty == 7 {
+        return "strb w" + t;
+    }
+    if ty == 5 || ty == 8 {
+        return "strh w" + t;
+    }
+    if ty == 6 || ty == 9 || ty == 14 {
+        return "str w" + t;
+    }
+    return "str x" + t;
+}
+
+pub fn lit(out: write str, reg: str, text: str) {
+    li_text(write out, reg, text);
+}
+
+pub fn addr(out: write str, reg: str, off: int) {
+    if off < 4096 && off >= 0 {
+        puts(write out, "add " + reg + ", x20, #" + text_number(off) + "\n");
+        return;
+    }
+    arm_li(write out, reg, off);
+    puts(write out, "add " + reg + ", x20, " + reg + "\n");
+}
+
+pub fn fload(out: write str, reg: str, off: int, ty: int) {
+    puts(write out, load_op(reg, ty) + ", [x20, #" + text_number(off) + "]\n");
+}
+
+pub fn fstore(out: write str, off: int, reg: str, ty: int) {
+    puts(write out, store_op(reg, ty) + ", [x20, #" + text_number(off) + "]\n");
+}
+
+pub fn pload(out: write str, dst: str, base: str, off: int, ty: int) {
+    puts(write out, load_op(dst, ty) + ", [" + base + ", #"
+        + text_number(off) + "]\n");
+}
+
+pub fn pstore(out: write str, base: str, off: int, reg: str, ty: int) {
+    puts(write out, store_op(reg, ty) + ", [" + base + ", #"
+        + text_number(off) + "]\n");
+}
+
+pub fn frame_copy(out: write str, dst: int, src: int, size: int) {
+    var i = 0;
+    while i + 8 <= size {
+        puts(write out, "ldr x9, [x20, #" + text_number(src + i) + "]\n"
+            + "str x9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 8;
+    }
+    while i + 4 <= size {
+        puts(write out, "ldr w9, [x20, #" + text_number(src + i) + "]\n"
+            + "str w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 4;
+    }
+    while i + 2 <= size {
+        puts(write out, "ldrh w9, [x20, #" + text_number(src + i) + "]\n"
+            + "strh w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 2;
+    }
+    while i < size {
+        puts(write out, "ldrb w9, [x20, #" + text_number(src + i) + "]\n"
+            + "strb w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 1;
+    }
+}
+
+pub fn ptr_copy_in(out: write str, dst: int, size: int) {
+    var i = 0;
+    while i + 8 <= size {
+        puts(write out, "ldr x9, [x10, #" + text_number(i) + "]\n"
+            + "str x9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 8;
+    }
+    while i + 4 <= size {
+        puts(write out, "ldr w9, [x10, #" + text_number(i) + "]\n"
+            + "str w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 4;
+    }
+    while i + 2 <= size {
+        puts(write out, "ldrh w9, [x10, #" + text_number(i) + "]\n"
+            + "strh w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 2;
+    }
+    while i < size {
+        puts(write out, "ldrb w9, [x10, #" + text_number(i) + "]\n"
+            + "strb w9, [x20, #" + text_number(dst + i) + "]\n");
+        i = i + 1;
+    }
+}
+
+pub fn prologue(out: write str, name: str, frame: int) {
+    puts(write out, ".p2align 2\n_" + name + ":\n"
+        + "stp x29, x30, [sp, #-16]!\nmov x29, sp\n"
+        + "stp x20, x21, [sp, #-16]!\n");
+    if frame > 0 {
+        if frame < 4096 {
+            puts(write out, "sub sp, sp, #" + text_number(frame) + "\n");
+        } else {
+            arm_li(write out, "x9", frame);
+            puts(write out, "sub sp, sp, x9\n");
+        }
+    }
+    puts(write out, "mov x20, sp\nmov x21, x8\n");
+}
+
+pub fn teardown(out: write str, frame: int) {
+    if frame > 0 {
+        if frame < 4096 {
+            puts(write out, "add sp, sp, #" + text_number(frame) + "\n");
+        } else {
+            arm_li(write out, "x9", frame);
+            puts(write out, "add sp, sp, x9\n");
+        }
+    }
+    puts(write out, "ldp x20, x21, [sp], #16\nldp x29, x30, [sp], #16\nret\n");
+}
+
+pub fn arg_in(out: write str, i: int, off: int, ty: int) {
+    puts(write out, load_op("x" + text_number(i), ty) + ", [x20, #"
+        + text_number(off) + "]\n");
+}
+
+pub fn arg_out(out: write str, i: int, off: int, ty: int) {
+    puts(write out, store_op("x" + text_number(i), ty) + ", [x20, #"
+        + text_number(off) + "]\n");
+}
+
+pub fn farg_in(out: write str, i: int, off: int, ty: int) {
+    puts(write out, load_op("d" + text_number(i), ty) + ", [x20, #"
+        + text_number(off) + "]\n");
+}
+
+pub fn farg_out(out: write str, i: int, off: int, ty: int) {
+    puts(write out, store_op("d" + text_number(i), ty) + ", [x20, #"
+        + text_number(off) + "]\n");
+}
+
+pub fn store_where(out: write str, lab: str, pos: int) {
+    text_append(write out, "adrp x0, _tgen_where@TLVPPAGE\n"
+        + "ldr x0, [x0, _tgen_where@TLVPPAGEOFF]\nldr x16, [x0]\nblr x16\n");
+    if text_len(lab) > 0 {
+        text_append(write out, "adrp x16, ");
+        text_append(write out, lab);
+        text_append(write out, "@PAGE\nadd x16, x16, ");
+        text_append(write out, lab);
+        text_append(write out, "@PAGEOFF\nstr x16, [x0]\n");
+    }
+    text_append(write out, "mov x16, #");
+    text_append(write out, text_number(pos % 65536));
+    text_append(write out, "\nmovk x16, #");
+    text_append(write out, text_number((pos / 65536) % 65536));
+    text_append(write out, ", lsl #16\nstr x16, [x0, #8]\n");
+}
+
+pub fn li(out: write str, reg: str, v: int) {
+    arm_li(write out, reg, v);
+}
+
+pub fn frame_to_x10(out: write str, src: int, size: int) {
+    var i = 0;
+    while i + 8 <= size {
+        puts(write out, "ldr x9, [x20, #" + text_number(src + i) + "]\n"
+            + "str x9, [x10, #" + text_number(i) + "]\n");
+        i = i + 8;
+    }
+    while i < size {
+        puts(write out, "ldrb w9, [x20, #" + text_number(src + i) + "]\n"
+            + "strb w9, [x10, #" + text_number(i) + "]\n");
+        i = i + 1;
+    }
+}
+
+pub fn legalize(body: str) -> str {
+    var result = "";
+    var start = 0;
+    let n = text_len(body);
+    while start < n {
+        var end = text_find(body, "\n", start);
+        if end < 0 {
+            end = n;
+        } else {
+            end = end + 1;
+        }
+        let line = text_slice(body, start, end);
+        text_append(write result, legal_line(line));
+        start = end;
+    }
+    return result;
+}
+
+fn legal_line(line: str) -> str {
+    let at = text_find(line, "x20, #", 0);
+    if at < 0 || text_find(line, "x16", 0) >= 0 {
+        return line;
+    }
+    var stop = at + 6;
+    var off = 0;
+    while stop < text_len(line) && text_byte(line, stop) >= 48 && text_byte(line, stop) <= 57 {
+        off = off * 10 + text_byte(line, stop) - 48;
+        stop = stop + 1;
+    }
+    if off < 4096 {
+        return line;
+    }
+    var fixed = "";
+    arm_li(write fixed, "x16", off);
+    text_append(write fixed, text_slice(line, 0, at) + "x20, x16"
+        + text_slice(line, stop, text_len(line)));
+    return fixed;
+}

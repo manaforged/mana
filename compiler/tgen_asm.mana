@@ -1,0 +1,171 @@
+import text.{text_number};
+import tgen.{Tgen, tputs};
+import tgen_a64 as a64;
+import tgen_isa.{xr};
+import tgen_x64 as x64;
+
+pub fn prologue(g: write Tgen, name: str, frame: int) {
+    if g.arch == 0 {
+        a64.prologue(write g.out, name, frame);
+        return;
+    }
+    x64.prologue(write g.out, name, frame);
+}
+
+pub fn teardown(g: write Tgen, frame: int) {
+    if g.arch == 0 {
+        a64.teardown(write g.out, frame);
+        return;
+    }
+    tputs(write g, "lea rsp, [rbp-16]\npop r14\npop r15\npop rbp\nret\n");
+}
+
+pub fn fn_label(g: write Tgen, name: str) {
+    if g.arch == 0 {
+        tputs(write g, ".p2align 2\n_" + name + ":\n");
+        return;
+    }
+    tputs(write g, ".p2align 4\n" + name + ":\n");
+}
+
+pub fn tail(g: write Tgen, sym: str) {
+    if g.arch == 0 {
+        tputs(write g, "b _" + sym + "\n");
+        return;
+    }
+    tputs(write g, "jmp " + sym + "\n");
+}
+
+pub fn helper_enter(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, "stp x29, x30, [sp, #-32]!\nmov x29, sp\nstr x19, [sp, #16]\nmov x19, x0\n");
+        return;
+    }
+    tputs(write g, "push rbx\nmov rbx, rdi\n");
+}
+
+pub fn helper_leave(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, "ldr x19, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
+        return;
+    }
+    tputs(write g, "pop rbx\nret\n");
+}
+
+pub fn text_section(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__text,regular,pure_instructions\n");
+        return;
+    }
+    tputs(write g, ".text\n");
+}
+
+pub fn const_section(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__const\n");
+        return;
+    }
+    tputs(write g, ".section .rodata\n");
+}
+
+pub fn entry_stub(g: write Tgen, entry: int, fallible: bool, size: int, eoff: int, show: str) {
+    let target = "tgen_f" + text_number(entry);
+    let buf = text_number(size);
+    let all = text_number(size + 32);
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__text,regular,pure_instructions\n.globl _tgen_entry\n"
+            + ".p2align 2\n_tgen_entry:\n");
+        if !fallible {
+            tputs(write g, "b _" + target + "\n");
+            return;
+        }
+        tputs(write g, "stp x29, x30, [sp, #-16]!\nmov x29, sp\nsub sp, sp, #" + all
+            + "\nmov x8, sp\nbl _" + target + "\nldr w9, [sp]\ncbz w9, 1f\nadd x0, sp, #" + buf
+            + "\nstr xzr, [x0]\nstr xzr, [x0, #8]\nstr xzr, [x0, #16]\n");
+        if show != "" {
+            tputs(write g, "add x1, sp, #" + text_number(eoff) + "\nbl _" + show + "\n");
+        }
+        tputs(write g, "add x0, sp, #" + buf + "\nbl _tgen_main_error\n1:\nadd sp, sp, #" + all
+            + "\nldp x29, x30, [sp], #16\nret\n");
+        return;
+    }
+    tputs(write g, ".intel_syntax noprefix\n.section .note.GNU-stack,\"\",@progbits\n.text\n"
+        + ".globl _start\n_start:\nmov rdi, [rsp]\n"
+        + "lea rsi, [rsp+8]\nand rsp, -16\ncall tgen_start\n.globl tgen_entry\ntgen_entry:\n");
+    if !fallible {
+        tputs(write g, "jmp " + target + "\n");
+        return;
+    }
+    tputs(write g, "push rbp\nmov rbp, rsp\nsub rsp, " + all + "\nmov rdi, rsp\ncall " + target
+        + "\nmov eax, dword ptr [rsp]\ntest eax, eax\njz 1f\nlea rdi, [rsp+" + buf
+        + "]\nmov qword ptr [rdi], 0\nmov qword ptr [rdi+8], 0\nmov qword ptr [rdi+16], 0\n");
+    if show != "" {
+        tputs(write g, "lea rsi, [rsp+" + text_number(eoff) + "]\ncall " + show + "\n");
+    }
+    tputs(write g, "lea rdi, [rsp+" + buf + "]\ncall tgen_main_error\n1:\nleave\nret\n");
+}
+
+pub fn stack_reserve(g: write Tgen, bytes: int) {
+    if g.arch == 0 {
+        tputs(write g, "sub sp, sp, #" + text_number(bytes) + "\n");
+        return;
+    }
+    tputs(write g, "sub rsp, " + text_number(bytes) + "\n");
+}
+
+pub fn stack_release(g: write Tgen, bytes: int) {
+    if g.arch == 0 {
+        tputs(write g, "add sp, sp, #" + text_number(bytes) + "\n");
+        return;
+    }
+    tputs(write g, "add rsp, " + text_number(bytes) + "\n");
+}
+
+pub fn stack_put(g: write Tgen, reg: str, k: int) {
+    if g.arch == 0 {
+        tputs(write g, "str " + reg + ", [sp, #" + text_number(k * 8) + "]\n");
+        return;
+    }
+    tputs(write g, "mov [rsp+" + text_number(k * 8) + "], " + xr(reg) + "\n");
+}
+
+pub fn stack_arg(g: write Tgen, reg: str, k: int) {
+    if g.arch == 0 {
+        tputs(write g, "ldr " + reg + ", [x29, #" + text_number(16 + k * 8) + "]\n");
+        return;
+    }
+    tputs(write g, "mov " + xr(reg) + ", [rbp+" + text_number(16 + k * 8) + "]\n");
+}
+
+pub fn show_enter(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, "stp x29, x30, [sp, #-32]!\nmov x29, sp\nstp x19, x22, [sp, #16]\n"
+            + "mov x19, x1\nmov x22, x0\n");
+        return;
+    }
+    tputs(write g, "push rbx\npush r12\nsub rsp, 8\nmov rbx, rsi\nmov r12, rdi\n");
+}
+
+pub fn show_leave(g: write Tgen) {
+    if g.arch == 0 {
+        tputs(write g, "ldp x19, x22, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
+        return;
+    }
+    tputs(write g, "add rsp, 8\npop r12\npop rbx\nret\n");
+}
+
+pub fn call_reg(g: write Tgen, reg: str) {
+    if g.arch == 0 {
+        tputs(write g, "blr " + reg + "\n");
+        return;
+    }
+    tputs(write g, "call " + xr(reg) + "\n");
+}
+
+pub fn branch_ge(g: write Tgen, left: str, right: str, target: str) {
+    if g.arch == 0 {
+        tputs(write g, "cmp " + left + ", " + right + "\nb.ge " + target + "\n");
+        return;
+    }
+    tputs(write g, "cmp " + xr(left) + ", " + xr(right) + "\njge " + target + "\n");
+}

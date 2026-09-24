@@ -1,11 +1,16 @@
-import authority.{borrow, own_value, place, require_write};
+import authority.{
+    borrow, merge_moves, own_value, place, require_write, root_local, trivial_type,
+};
+import captures.{capture_names};
 import diagnostics.{FrontendError};
+import drops.{holds_drop};
 import expressions.{expression};
 import ir.{Operation, append, checked, edges};
 import type_intern.{intern_type};
-import model.{Compiler, Expr, Token, bind, diagnostic, local_index};
+import model.{Compiler, Expr, Local, Token, bind, contains, diagnostic, local_index};
 import resolve_types.{resolve_type};
 import statements.{block};
+import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
 import type_model.{TypeKind, argument, arguments};
 import types.{fn_type, holds_view, types_match};
@@ -39,16 +44,9 @@ pub fn function_type(
             var params = List[int]();
             var index = 0;
             while index < parameters.count {
-                let item = list_get(compiler.tree.nodes, child(compiler.tree, parameters, index));
-                match item.kind {
-                    .Parameter(name = _, type_name = type_name, mode = _) => {
-                        let type_id = resolve_type(write compiler, type_name, owner, bindings)?;
-                        list_push(params, own type_id);
-                    },
-                    _ => {
-                        diagnostic("E_TYPE", token, "invalid function parameter")?;
-                    },
-                }
+                let item = child(compiler.tree, parameters, index);
+                let type_id = resolve_type(write compiler, item, owner, bindings)?;
+                list_push(params, own type_id);
                 index = index + 1;
             }
             let output = resolve_type(write compiler, result, owner, bindings)?;
@@ -62,9 +60,7 @@ pub fn function_type(
 }
 
 fn expected_param(compiler: Compiler, index: int) -> int {
-    if compiler.expected < 0 {
-        return -1;
-    }
+    if compiler.expected < 0 { return -1; }
     match list_get(compiler.types.values, compiler.expected).kind {
         .Fn(params = params, result = _, mode = _, views = _) => {
             if index < params.count {
@@ -77,9 +73,7 @@ fn expected_param(compiler: Compiler, index: int) -> int {
 }
 
 fn expected_result(compiler: Compiler) -> int {
-    if compiler.expected < 0 {
-        return 0;
-    }
+    if compiler.expected < 0 { return 0; }
     match list_get(compiler.types.values, compiler.expected).kind {
         .Fn(params = _, result = result, mode = _, views = _) => {
             return result;
@@ -89,62 +83,34 @@ fn expected_result(compiler: Compiler) -> int {
     return 0;
 }
 
-fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
-    if id < 0 {
-        return;
-    }
-    let node = list_get(compiler.tree.nodes, id);
-    match node.kind {
-        .Name(symbol = name) => {
-            if local_index(compiler, name) >= 0 {
-                list_push(names, own name);
-            }
-        },
-        .Argument(name = _, value = value, mode = _) => {
-            capture_names(compiler, value, write names);
-        },
-        .Field(value = value, name = _) => {
-            capture_names(compiler, value, write names);
-        },
-        .Call(value = value, arguments = arguments) => {
-            capture_names(compiler, value, write names);
-            walk_range(compiler, arguments, write names);
-        },
-        .Binary(operator = _, left = left, right = right) => {
-            capture_names(compiler, left, write names);
-            capture_names(compiler, right, write names);
-        },
-        .Unary(operator = _, value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .Assign(target = target, value = value) => {
-            capture_names(compiler, target, write names);
-            capture_names(compiler, value, write names);
-        },
-        .Evaluate(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .Block(statements = statements) => {
-            walk_range(compiler, statements, write names);
-        },
-        .Return(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .If(condition = condition, yes = yes, no = no) => {
-            capture_names(compiler, condition, write names);
-            capture_names(compiler, yes, write names);
-            capture_names(compiler, no, write names);
+pub fn fn_mode(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .Fn(params = _, result = _, mode = mode, views = _) => {
+            return mode;
         },
         _ => {},
     }
+    return -1;
 }
 
-fn walk_range(compiler: Compiler, range: Range, names: write List[int]) {
+fn clear_written(compiler: write Compiler) {
     var index = 0;
-    while index < range.count {
-        capture_names(compiler, child(compiler.tree, range, index), write names);
+    while index < list_len(compiler.flow.locals) {
+        var local = list_get(compiler.flow.locals, index);
+        local.written = false;
+        list_set(compiler.flow.locals, index, own local);
         index = index + 1;
     }
+}
+
+fn capture_rank(before: Local, after: Local) -> int {
+    if after.moved && !before.moved {
+        return 2;
+    }
+    if after.written {
+        return 1;
+    }
+    return 0;
 }
 
 pub fn closure_value(
@@ -185,7 +151,10 @@ pub fn closure_value(
                 index = index + 1;
             }
             let saved = copy(compiler.flow.locals);
+            let saved_frame = compiler.flow.frame;
+            compiler.flow.frame = list_len(saved);
             let saved_result = compiler.flow.result;
+            clear_written(write compiler);
             var param_bindings = List[int]();
             index = 0;
             while index < list_len(param_names) {
@@ -202,19 +171,12 @@ pub fn closure_value(
             }
             var names = List[int]();
             capture_names(compiler, body, write names);
-            var views = false;
-            var capture_mode = rank(mode);
+            var slots = List[int]();
             index = 0;
             while index < list_len(names) {
                 let slot = local_index(compiler, list_get(names, index));
-                if slot >= 0 && slot < list_len(saved) {
-                    let binding = list_get(compiler.bindings, list_get(saved, slot).binding);
-                    if holds_view(compiler, binding.type_id) || rank(binding.mode) != 2 {
-                        views = true;
-                    }
-                    if rank(mode) > capture_mode {
-                        capture_mode = rank(mode);
-                    }
+                if slot >= 0 && slot < list_len(saved) && !contains(slots, slot) {
+                    list_push(slots, own slot);
                 }
                 index = index + 1;
             }
@@ -249,7 +211,7 @@ pub fn closure_value(
                     }
                     body_id = append(
                         write compiler,
-                        own Operation.Return(value = stored),
+                        own Operation.Return(value = stored, drops = -1),
                         output,
                         token,
                     );
@@ -257,65 +219,65 @@ pub fn closure_value(
             }
             compiler.expected = -1;
             compiler.flow.result = saved_result;
+            var used = copy(compiler.flow.locals);
+            while list_len(used) > list_len(saved) {
+                list_pop(used);
+            }
             compiler.flow.locals = saved;
-            let type_id = intern_fn(
-                write compiler,
-                params,
-                output,
-                capture_mode,
-                views,
-                token,
-            )?;
+            compiler.flow.frame = saved_frame;
+            var views = false;
+            var capture_mode = rank(mode);
             var capture_nodes = List[int]();
             index = 0;
-            while index < list_len(names) {
-                let slot = local_index(compiler, list_get(names, index));
-                var seen = false;
-                var prior = 0;
-                while prior < index {
-                    if list_get(names, prior) == list_get(names, index) {
-                        seen = true;
-                    }
-                    prior = prior + 1;
+            while index < list_len(slots) {
+                let slot = list_get(slots, index);
+                let binding = list_get(compiler.flow.locals, slot).binding;
+                let outer = list_get(compiler.bindings, binding);
+                if holds_view(compiler, outer.type_id) || rank(outer.mode) != 2 {
+                    views = true;
                 }
-                if slot >= 0 && !seen {
-                    let binding = list_get(compiler.flow.locals, slot).binding;
-                    let cap_type = list_get(compiler.bindings, binding).type_id;
-                    let local = append(
-                        write compiler,
-                        own Operation.Local(name = binding),
-                        cap_type,
+                let local_op = Operation.Local(name = binding);
+                let local = append(write compiler, own local_op, outer.type_id, token);
+                let path = place(write compiler, binding, -1, -2);
+                let cap = Expr(id = local, type_id = outer.type_id, path = path, borrowed = true);
+                var used_rank = capture_rank(
+                    list_get(compiler.flow.locals, slot),
+                    list_get(used, slot),
+                );
+                if list_get(used, slot).moved && !list_get(compiler.flow.locals, slot).moved
+                    && holds_drop(write compiler, outer.type_id) {
+                    diagnostic(
+                        "E_MOVE",
                         token,
-                    );
-                    let cap_path = place(write compiler, binding, -1, -2);
-                    let cap = Expr(
-                        id = local,
-                        type_id = cap_type,
-                        path = cap_path,
-                        borrowed = true,
-                    );
-                    if capture_mode >= 1 {
-                        require_write(write compiler, cap, token)?;
-                        borrow(write compiler, cap, Authority.Write, token)?;
-                    } else {
-                        borrow(write compiler, cap, Authority.Read, token)?;
-                    }
-                    list_push(capture_nodes, own local);
+                        "a closure cannot move a captured Drop value: "
+                            + spelling(compiler.symbols, outer.name),
+                    )?;
                 }
+                if rank(mode) == 2 {
+                    used_rank = 2;
+                    if !trivial_type(compiler, outer.type_id) {
+                        var taken = list_get(used, slot);
+                        taken.moved = true;
+                        list_set(used, slot, own taken);
+                    }
+                }
+                if used_rank == 1 {
+                    require_write(write compiler, cap, token)?;
+                    borrow(write compiler, cap, Authority.Write, token)?;
+                } else if used_rank == 0 {
+                    borrow(write compiler, cap, Authority.Read, token)?;
+                }
+                if used_rank < 2 { views = true; }
+                if used_rank > capture_mode { capture_mode = used_rank; }
+                list_push(capture_nodes, own local);
                 index = index + 1;
             }
-            let cap_range = edges(write compiler, capture_nodes);
+            merge_moves(write compiler, used);
+            let type_id = intern_fn(write compiler, params, output, capture_mode, views, token)?;
+            let captures = edges(write compiler, capture_nodes);
             let param_range = edges(write compiler, param_bindings);
-            return checked(
-                write compiler,
-                own Operation.Closure(
-                    body = body_id,
-                    captures = cap_range,
-                    params = param_range,
-                ),
-                type_id,
-                token,
-            );
+            let kind = Operation.Closure(body = body_id, captures = captures, params = param_range);
+            return checked(write compiler, own kind, type_id, token);
         },
         _ => {
             diagnostic("E_TYPE", token, "expected a closure")?;
@@ -335,17 +297,14 @@ pub fn invoke_fn(
     }
     match list_get(compiler.types.values, callee.type_id).kind {
         .Fn(params = params, result = result, mode = mode, views = _) => {
-            if mode == 2 {
-                if callee.path >= 0 {
-                    let root = list_get(compiler.places, callee.path).root;
-                    let local = list_get(compiler.flow.locals, root);
-                    if local.moved {
-                        diagnostic("E_CALL_ONCE", token, "own fn is callable once")?;
-                    }
-                    var after = local;
-                    after.moved = true;
-                    list_set(compiler.flow.locals, root, own after);
+            let root = root_local(compiler, callee.path);
+            if mode == 2 && root >= 0 {
+                var local = list_get(compiler.flow.locals, root);
+                if local.moved {
+                    diagnostic("E_CALL_ONCE", token, "own fn is callable once")?;
                 }
+                local.moved = true;
+                list_set(compiler.flow.locals, root, own local);
             }
             if arguments.count != params.count {
                 diagnostic("E_CALL", token, "incorrect argument count")?;
@@ -384,12 +343,8 @@ pub fn invoke_fn(
                 index = index + 1;
             }
             let range = edges(write compiler, checked_arguments);
-            return checked(
-                write compiler,
-                own Operation.Invoke(value = callee.id, arguments = range),
-                result,
-                token,
-            );
+            let kind = Operation.Invoke(value = callee.id, arguments = range);
+            return checked(write compiler, own kind, result, token);
         },
         _ => {},
     }

@@ -5,6 +5,7 @@ import symbols.{find, intern};
 import syntax.{Range, child};
 import type_intern.{intern_type};
 import text.{text_number};
+import drops.{drops_type};
 import type_model.{Field, TypeKind, Variant, argument, arguments};
 import types.{derives_display, enum_type};
 
@@ -62,7 +63,7 @@ fn fields(
         let node = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
         let token = list_get(compiler.tokens, node.token);
         match node.kind {
-            .Member(name = name, type_name = syntax, default = fallback) => {
+            .Member(name = name, type_name = syntax, default = fallback, exported = exported) => {
                 let type_id = resolve_type(write compiler, syntax, declaration, arguments)?;
                 if type_id == 0 {
                     diagnostic("E_TYPE", token, "field cannot contain void")?;
@@ -74,6 +75,7 @@ fn fields(
                         type_id = type_id,
                         span = token.span,
                         default = fallback,
+                        exported = exported,
                     ),
                 );
             },
@@ -157,6 +159,9 @@ pub fn named_type(
         value.trivial = value.trivial && trivial_fields(compiler, variant.fields);
         index = index + 1;
     }
+    if value.trivial && drops_type(write compiler, id) {
+        value.trivial = false;
+    }
     list_set(compiler.types.values, id, own value);
     if derives_display(compiler, declaration) {
         index = 0;
@@ -221,14 +226,26 @@ pub fn result_type(
         let name = find(compiler.symbols, "value");
         list_push(
             compiler.types.fields,
-            own Field(name = name, type_id = value, span = token.span, default = -1),
+            own Field(
+                name = name,
+                type_id = value,
+                span = token.span,
+                default = -1,
+                exported = true,
+            ),
         );
     }
     let err = Range(start = list_len(compiler.types.fields), count = 1);
     let error_name = find(compiler.symbols, "error");
     list_push(
         compiler.types.fields,
-        own Field(name = error_name, type_id = error, span = token.span, default = -1),
+        own Field(
+            name = error_name,
+            type_id = error,
+            span = token.span,
+            default = -1,
+            exported = true,
+        ),
     );
     type_info.variants = Range(start = list_len(compiler.types.variants), count = 2);
     let ok_name = find(compiler.symbols, "Ok");
@@ -267,63 +284,6 @@ fn displays(compiler: Compiler, type_id: int) -> bool {
     return false;
 }
 
-fn member_name(compiler: Compiler, member: int, token: Token) -> int ! FrontendError {
-    match list_get(compiler.types.values, member).kind {
-        .Named(declaration = declaration, arguments = _) => {
-            return list_get(compiler.declarations, declaration).name;
-        },
-        _ => {
-            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
-        },
-    }
-    return -1;
-}
-
-pub fn union_type(
-    compiler: write Compiler,
-    members: List[int],
-    token: Token,
-) -> int ! FrontendError {
-    var values = List[int]();
-    var index = 0;
-    while index < list_len(members) {
-        let member = list_get(members, index);
-        if !enum_type(compiler, member) {
-            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
-        }
-        list_push(values, own member);
-        index = index + 1;
-    }
-    let range = arguments(write compiler.types, values);
-    let id = intern_type(
-        write compiler.types,
-        own TypeKind.Union(members = range),
-        token,
-    )?;
-    var type_info = list_get(compiler.types.values, id);
-    if type_info.ready {
-        return id;
-    }
-    let payload = find(compiler.symbols, "value");
-    type_info.variants = Range(start = list_len(compiler.types.variants), count = list_len(values));
-    index = 0;
-    while index < list_len(values) {
-        let member = list_get(values, index);
-        let name = member_name(compiler, member, token)?;
-        let fields = Range(start = list_len(compiler.types.fields), count = 1);
-        list_push(
-            compiler.types.fields,
-            own Field(name = payload, type_id = member, span = token.span, default = -1),
-        );
-        list_push(compiler.types.variants, own Variant(name = name, fields = fields));
-        index = index + 1;
-    }
-    type_info.ready = true;
-    type_info.trivial = false;
-    list_set(compiler.types.values, id, own type_info);
-    return id;
-}
-
 pub fn intern_tuple(
     compiler: write Compiler,
     members: List[int],
@@ -352,7 +312,13 @@ pub fn intern_tuple(
         let member = list_get(members, index);
         list_push(
             compiler.types.fields,
-            own Field(name = name, type_id = member, span = token.span, default = -1),
+            own Field(
+                name = name,
+                type_id = member,
+                span = token.span,
+                default = -1,
+                exported = true,
+            ),
         );
         index = index + 1;
     }
@@ -362,7 +328,7 @@ pub fn intern_tuple(
     return id;
 }
 
-fn trivial_fields(compiler: Compiler, fields: Range) -> bool {
+pub fn trivial_fields(compiler: Compiler, fields: Range) -> bool {
     var index = 0;
     while index < fields.count {
         let field = list_get(compiler.types.fields, fields.start + index);

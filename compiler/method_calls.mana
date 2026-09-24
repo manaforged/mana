@@ -2,10 +2,10 @@ import calls.{call};
 import construct.{enum_value};
 import ir.{Operation, append, checked, edges};
 import functions.{specialize};
-import names.{imported_name, module_alias};
+import names.{imported_name, module_alias, std_decl};
 import diagnostics.{FrontendError};
 import expressions.{expression};
-import list_access.{list_at_mut};
+import list_access.{list_at, list_at_mut};
 import split_text.{map_list, str_split};
 import methods.{find_method, receiver_method, type_owner};
 import model.{Compiler, Expr, Token, diagnostic, local_index};
@@ -15,7 +15,7 @@ import symbols.{intern, spelling};
 import syntax.{Authority, Range, Syntax, child, children};
 import type_display.{type_name};
 import type_model.{never_id};
-import types.{enum_type, list_type, named_name};
+import types.{enum_type, holds_view, list_type, named_name, view_inner, view_type};
 
 fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
     return node(
@@ -69,7 +69,7 @@ fn list_method(
     } else if name == "set" {
         intrinsic = "list_set";
         mode = Authority.Write;
-    } else if name == "get" || name == "at" {
+    } else if name == "get" {
         intrinsic = "list_get";
     } else if name == "remove" {
         intrinsic = "list_remove";
@@ -84,11 +84,10 @@ fn list_method(
 }
 
 fn resolve_text(compiler: Compiler, symbol: int, token: Token) -> int ! FrontendError {
+    let declaration = std_decl(compiler, "text.mana", spelling(compiler.symbols, symbol));
     var index = 0;
     while index < list_len(compiler.types.functions) {
-        let function = list_get(compiler.types.functions, index);
-        let declaration = list_get(compiler.declarations, function.declaration);
-        if declaration.name == symbol {
+        if list_get(compiler.types.functions, index).declaration == declaration {
             return index;
         }
         index = index + 1;
@@ -171,11 +170,18 @@ pub fn method_invoke(
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
-    let owner = type_owner(compiler, value.type_id);
+    var receiver_type = value.type_id;
+    if view_type(compiler, receiver_type) {
+        receiver_type = view_inner(compiler, receiver_type);
+    }
+    let owner = type_owner(compiler, receiver_type);
     let text = spelling(compiler.symbols, name);
     let generic_id = find_method(compiler, owner, name);
     if generic_id < 0 {
         if owner == -1 {
+            if text == "at" {
+                return list_at(write compiler, receiver, arguments, token, token_id)?;
+            }
             if text == "at_mut" {
                 return list_at_mut(write compiler, receiver, arguments, token, token_id)?;
             }
@@ -198,7 +204,14 @@ pub fn method_invoke(
             "unknown method " + text + " on " + type_name(compiler, value.type_id),
         )?;
     }
-    let function_id = receiver_method(write compiler, generic_id, value.type_id, token)?;
+    let method_declaration = list_get(
+        compiler.declarations,
+        list_get(compiler.types.functions, generic_id).declaration,
+    );
+    if !method_declaration.exported && method_declaration.scope != compiler.flow.scope {
+        diagnostic("E_NAME", token, "private method: " + text)?;
+    }
+    let function_id = receiver_method(write compiler, generic_id, receiver_type, token)?;
     let function = list_get(compiler.types.functions, function_id);
     var mode = Authority.Read;
     if function.params.count > 0 {
@@ -206,7 +219,8 @@ pub fn method_invoke(
     }
     let nodes = with_receiver(write compiler, receiver, mode, arguments, token_id);
     var result = call(write compiler, function_id, -1, token, nodes)?;
-    if named_name(compiler, value.type_id) != "SplitWords" && result.path < 0 {
+    if named_name(compiler, value.type_id) != "SplitWords" && result.path < 0
+        && holds_view(compiler, result.type_id) {
         result.path = value.path;
     }
     return result;
@@ -223,7 +237,7 @@ pub fn index_value(
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
-    if named_name(compiler, value.type_id) == "Map" {
+    if type_owner(compiler, value.type_id) == std_decl(compiler, "map.mana", "Map") {
         return map_index(write compiler, receiver, index, value, token, token_id)?;
     }
     if !list_type(compiler, value.type_id) {

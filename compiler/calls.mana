@@ -1,19 +1,24 @@
 import authority.{
     borrow, check_access, check_noalloc, end_loans, own_value, paths_overlap, place,
-    require_write, trivial_type,
+    region_names, require_write, trivial_type,
 };
+import closures.{fn_mode};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import generics.{result_type};
 import intrinsics.{intrinsic_mode, intrinsic_result};
 import ir.{Operation, append, checked, edges};
-import methods.{find_method, type_owner};
-import model.{Compiler, CopyFact, Expr, Token, contains, diagnostic, diagnostic_related};
-import symbols.{intern, spelling};
+import model.{
+    Compiler, CopyFact, Expr, Loan, Token, contains, diagnostic, diagnostic_related,
+};
+import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
+import drops.{drop_trait};
+import traits.{satisfies};
 import type_display.{type_name};
+import type_intern.{borrowed_fn};
 import type_model.{never_id};
-import types.{holds_view, types_match, variant_index, view_inner, view_type};
+import types.{holds_view, types_match, variant_index, view_inner, view_type, view_writable};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
     if arguments.count == 0 { return -1; }
@@ -213,28 +218,35 @@ pub fn call(
             if view_type(compiler, arg_type) && view_inner(compiler, arg_type) == want {
                 same = true;
             }
+            if rank(parameter.mode) < 2 && borrowed_fn(compiler.types, arg_type, want) {
+                same = true;
+            }
             if !same {
-                diagnostic(
-                    "E_CALL",
-                    token,
-                    "argument '"
-                        + spelling(compiler.symbols, parameter.name) + "' expects "
-                        + type_name(compiler, want),
-                )?;
+                let message = "argument '"
+                    + spelling(compiler.symbols, parameter.name) + "' expects "
+                    + type_name(compiler, want);
+                let wanted_mode = fn_mode(compiler, want);
+                if wanted_mode >= 0 && fn_mode(compiler, arg_type) > wanted_mode {
+                    let got = type_name(compiler, arg_type);
+                    diagnostic("E_AUTHORITY", token, message + ", got " + got)?;
+                }
+                diagnostic("E_CALL", token, message)?;
             }
             index = index + 1;
         }
     }
+    if function_id >= 0 {
+    }
     end_loans(write compiler, base);
+    result_loans(write compiler, function_id, arguments, token);
     let range = edges(write compiler, checked_arguments);
     var kind = Operation.Call(function = function_id, arguments = range);
     if function_id < 0 {
         kind = Operation.Intrinsic(name = intrinsic, arguments = range);
     }
     if symbol == "copy" {
-        let drop_name = intern(write compiler.symbols, "drop");
-        let owner = type_owner(compiler, result_id);
-        if find_method(compiler, owner, drop_name) >= 0 {
+        let trait_id = drop_trait(write compiler);
+        if trait_id >= 0 && satisfies(compiler, trait_id, result_id)? {
             diagnostic("E_TYPE", token, "copy requires Copy; a Drop type cannot be copied")?;
         }
         kind = Operation.Copy(value = list_get(arguments, 0).id);
@@ -265,4 +277,30 @@ pub fn call(
         result.borrowed = true;
     }
     return result;
+}
+
+fn result_loans(compiler: write Compiler, function_id: int, arguments: List[Expr], token: Token) {
+    if function_id < 0 {
+        return;
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    if !view_type(compiler, function.result) {
+        return;
+    }
+    var mode = Authority.Read;
+    if view_writable(compiler, function.result) {
+        mode = Authority.Write;
+    }
+    var index = 0;
+    while index < function.params.count && index < list_len(arguments) {
+        let name = list_get(compiler.types.parameters, function.params.start + index).name;
+        let path = list_get(arguments, index).path;
+        if path >= 0 && region_names(compiler, function.result, name) {
+            list_push(
+                compiler.flow.loans,
+                own Loan(path = path, mode = mode, span = token.span, holder = -1),
+            );
+        }
+        index = index + 1;
+    }
 }

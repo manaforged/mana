@@ -14,11 +14,8 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | `std/*.mana` | Bundled library modules |
 | `bootstrap/mana-<os>-<arch>.s` | Generated assembly snapshot per target; never edited by hand; exempt from style limits |
 | `examples/*.mana` | Runnable programs `verify` executes |
-| `tests/accept/` | Programs with expected stdout in `.out` |
-| `tests/reject/` | Programs that must fail `check`; `.err` holds substrings the diagnostic must contain |
-| `tests/runtime/` | Programs that must fail at run time with exit 1; `.err` as above |
-| `tests/diagnostics/` | Programs with the exact `check --json` output in `.json` |
-| `tests/run.sh`, `tests/verify.sh` | Case runner and the full verification chain |
+| `tests/<kind>/<name>.mana`, `.expect` | Test cases; `.expect` pins exit status, stdout, and stderr exactly |
+| `tests/verify.sh` | The full verification chain |
 | `.mana/` | Build output and caches; disposable except `.mana/ids` once it exists |
 | `docs/` | Design pages; reading order in `README.md` |
 
@@ -37,10 +34,10 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Authority, loans, moves | `authority.mana`; binding, place, and flow records in `model.mana` |
 | Errors and error sets | `errors.mana` |
 | Numbers and operators | `numbers.mana`, `operators.mana` |
-| Checked representation | `ir.mana`; native output in `aot*.mana` |
+| Checked representation | `ir.mana`; native output in `tgen*.mana`, linking in `link.mana` |
 | Diagnostics and inspection | `diagnostics.mana`, `inspection.mana`, `inspect_*.mana` |
-| Runtime and OS bridge | `std/runtime.c`, `std/*.mana` |
-| Repeatable proof | `tests/run.sh`, `tests/verify.sh` |
+| Runtime and OS bridge | `std/tgen_rt.c`, `std/tgen_thread.c`, `std/*.mana` |
+| Repeatable proof | `mana test` (`compiler/test_*.mana`), `tests/verify.sh` |
 
 New behavior extends the owner. Do not add a second parser, checker, type
 table, or emitter for a tool; the CLI, editor, and agents consume the same
@@ -55,14 +52,21 @@ it verbatim.
 | --- | --- |
 | `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` with `cc` into `.mana/build/mana` |
 | `./mana build mana.mana -o .mana/build/mana` | Rebuild the compiler with Mana into the path `snapshot` reads |
-| `./mana build file.mana -o out` | Build a program; `--profile` instruments functions |
+| `./mana build file.mana -o out` | Build a program |
 | `./mana run file.mana [-- args]` | Build and run |
 | `./mana check file.mana [--json]` | Diagnostics only; exit 1 on any error |
 | `./mana inspect file.mana --json` | Syntax, types, bindings, IR, spans |
 | `./mana emit file.mana -o out` | Write the assembly without linking it |
 | `./mana check-style` | Width, indentation, whitespace, and file length over authored files |
 | `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` from `.mana/build/mana` |
-| `sh tests/run.sh` | Run the conformance cases against `.mana/build/mana` |
+| `./mana test [filter...]` | Run the test cases; `--bless` rewrites failing `.expect` files |
+| `./mana test --repeat` | Run twice in different orders; a case whose output changes fails as flaky |
+| `./mana test --self` | Run `tests/engine/`: known-bad cases the runner must catch for the stated reason |
+| `./mana test --spec` | Print the spec sections each case proves and the sections with no case |
+| `./mana test --compare a b` | Compare two `.mana/test/digests.txt` files, one per target; any difference fails |
+| `./mana test --prove file:from-to` | Swap operators and literals on those lines; each mutant that builds must fail a case |
+| `./mana test --expect-fail --with base` | Every selected case must fail with the base compiler |
+| `sh tests/gate.sh <base>` | Land gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit |
 | `./mana verify` | The gate: style, bootstrap, three stages, snapshot comparison, examples, cases |
 
 `snapshot` reads whatever binary is at `.mana/build/mana`. Build the new
@@ -71,8 +75,14 @@ compiler to that exact path before running it, or the snapshot is stale.
 `verify` runs `check-style`, then `bootstrap`, then emits the compiler and
 compares it with `bootstrap/mana-<os>-<arch>.s`, builds stage 2 with the
 bootstrap and stage 3 with stage 2 and compares their emitted assembly,
-runs both examples, and runs `tests/run.sh` with stage 2. A pass prints
+runs both examples, and runs `stage2 test`. A pass prints
 `verification passed`.
+
+The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS) and
+x86-64 (Linux) assembly with typed layouts: scalars in frame slots, records
+and enums inline, strings, lists, and closure environments as refcounted
+heap buffers. `tgen_isa.mana` and `tgen_asm.mana` hold the per-target
+instructions.
 
 ## New syntax lands in two steps
 
@@ -99,7 +109,7 @@ warnings and do not fail `check`.
 | `E_MATCH` | Non-exhaustive or malformed match | `matching.mana` |
 | `E_NUMBER` | Literal range or conversion | `numbers.mana` |
 | `E_ERROR`, `E_RETURN`, `E_ENTRY` | Error set, return path, missing `main` | `errors.mana`, `functions.mana` |
-| `E_LAYOUT`, `E_IO` | Backend layout; file read failure | `aot_value.mana`, `driver.mana` |
+| `E_LAYOUT`, `E_IO` | Recursive inline layout; file read failure | `layouts.mana`, `driver.mana` |
 | `E_UNSUPPORTED` | Parsed form the checker does not implement yet (U1) | `checker.mana` |
 | `E_MOVE_FIELD` | Move out of a field (U2) | `authority.mana` |
 | `E_ERROR_SET`, `E_DERIVE` | Missing error set; missing `Display` derive (U3) | `errors.mana` |
@@ -113,9 +123,32 @@ warnings and do not fail `check`.
 
 ## Adding a case
 
-Put the program in the directory for its kind and add the companion file:
-`.out` with exact stdout for `accept`, `.err` with one required substring
-per line for `reject` and `runtime`, `.json` with the exact `check --json`
-output for `diagnostics`. `tests/run.sh` discovers cases by the companion
-file. The programs in `surface.md` section 0 and `regions.md` are cases
+Put the program in `tests/<kind>/<name>.mana` and write `<name>.expect`:
+
+```text
+case: run
+spec: surface.md#section
+status: 0
+--- stdout
+exact expected output
+--- stderr
+```
+
+`case` is `run` (build and execute), `fail` (build, execute, nonzero exit),
+`reject` (`check` fails), `diag` (`check --json`), or `holes`. Every section
+is compared byte for byte after the checkout path is removed; a missing
+section must be empty. A section ending without a newline is written
+`--- stdout -n`. Modules a case imports are named `*_support.mana`; any other
+`.mana` file without an `.expect` fails the run. Write the expectation from
+the spec. `--bless` copies actual output into failing `.expect` files for
+review, never as proof. `spec:` names the heading anchor in `spec.md`,
+`surface.md`, or `regions.md` the case proves; `internal` is allowed only
+for `compiler/` and `tests/engine/` cases. `limit:` sets the run time limit
+in seconds (default 10). `tests/engine/` cases also carry `engine:`, the
+failure reason the runner must report. The programs in `surface.md` section 0 and `regions.md` are cases
 verbatim once their unit lands.
+
+A commit that changes an `.expect` file together with `compiler/` or `std/`
+carries a `Bless: <reason>` line. A mutant that no case can kill because it
+behaves the same as the original carries a `Survivor: <file>:<line>` line in
+the commit that lands it; `tests/gate.sh` rejects any other survivor.

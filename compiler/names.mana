@@ -1,8 +1,9 @@
 import diagnostics.{FrontendError};
+import fs.{path_join};
 import model.{Compiler, Module, Token, diagnostic};
 import name_index.{find};
 import option.{Option};
-import symbols.{spelling};
+import symbols.{find as symbol_find, spelling};
 
 pub fn module_index(modules: List[Module], file: str) -> Option[int] {
     var index = 0;
@@ -38,6 +39,25 @@ pub fn module_alias(compiler: Compiler, scope: int, name: int) -> int {
     return imported.target;
 }
 
+pub fn implicit_name(compiler: Compiler, name: int) -> int {
+    if compiler.implicit < 0 {
+        return -1;
+    }
+    let id = find(compiler.names, compiler.implicit, name);
+    if id >= 0 {
+        return id;
+    }
+    let index = import_index(compiler, compiler.implicit, name);
+    if index < 0 {
+        return -1;
+    }
+    let imported = list_get(list_get(compiler.modules, compiler.implicit).imports, index);
+    if imported.symbol < 0 {
+        return -1;
+    }
+    return find(compiler.names, imported.target, imported.symbol);
+}
+
 pub fn resolve_name(
     compiler: Compiler,
     scope: int,
@@ -51,7 +71,7 @@ pub fn resolve_name(
     let index = import_index(compiler, scope, name);
     if index < 0 {
         if compiler.implicit >= 0 && compiler.implicit != scope {
-            let id = find(compiler.names, compiler.implicit, name);
+            let id = implicit_name(compiler, name);
             if id >= 0 {
                 if !list_get(compiler.declarations, id).exported {
                     diagnostic(
@@ -91,6 +111,21 @@ pub fn imported_name(
         diagnostic("E_NAME", token, "private declaration: " + spelling(compiler.symbols, name))?;
     }
     return id;
+}
+
+pub fn std_decl(compiler: Compiler, file: str, name: str) -> int {
+    let path = path_join(path_join(compiler.sysroot, "std"), file);
+    var scope = -1;
+    match own module_index(compiler.modules, path) {
+        .Some(value = found) => {
+            scope = found;
+        },
+        .None => {},
+    }
+    if scope < 0 {
+        return -1;
+    }
+    return find(compiler.names, scope, symbol_find(compiler.symbols, name));
 }
 
 pub fn resolve_symbol(compiler: Compiler, scope: int, id: int) -> int ! FrontendError {

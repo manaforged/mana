@@ -1,5 +1,5 @@
 import diagnostics.{FrontendError};
-import model.{token_text, Compiler, eat, look, need, peek, take};
+import model.{token_text, Compiler, diagnostic, eat, look, need, peek, take};
 import parser.{node, symbol};
 import syntax.{Authority, Range, Syntax, children, rank};
 
@@ -98,14 +98,33 @@ pub fn closure_parameters(compiler: write Compiler) -> Range ! FrontendError {
 
 fn function_type(compiler: write Compiler, token: int, mode: Authority) -> int ! FrontendError {
     need(write compiler, "(")?;
-    let parameters = closure_parameters(write compiler)?;
+    var parameters = List[int]();
+    var done = eat(write compiler, ")");
+    while !done {
+        let item = compiler.position;
+        let parameter = parse_type(write compiler)?;
+        if eat(write compiler, ":") {
+            diagnostic(
+                "E_PARSE",
+                list_get(compiler.tokens, item),
+                "a function type takes parameter types; write fn(int) -> int",
+            )?;
+        }
+        list_push(parameters, own parameter);
+        done = eat(write compiler, ")");
+        if !done {
+            need(write compiler, ",")?;
+            done = eat(write compiler, ")");
+        }
+    }
+    let range = children(write compiler.tree, parameters);
     var result = -1;
     if eat(write compiler, "->") {
         result = parse_type(write compiler)?;
     }
     return node(
         write compiler,
-        own Syntax.FunctionType(parameters = parameters, result = result, authority = mode),
+        own Syntax.FunctionType(parameters = range, result = result, authority = mode),
         token,
     );
 }
@@ -153,7 +172,7 @@ fn union(compiler: write Compiler, value: int, token: int) -> int ! FrontendErro
     list_push(members, own value);
     var done = false;
     while !done {
-        let member = parse_type(write compiler)?;
+        let member = single_type(write compiler)?;
         list_push(members, own member);
         done = !eat(write compiler, "|");
     }
@@ -162,6 +181,12 @@ fn union(compiler: write Compiler, value: int, token: int) -> int ! FrontendErro
 }
 
 pub fn parse_type(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    let value = single_type(write compiler)?;
+    return union(write compiler, value, token)?;
+}
+
+fn single_type(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     var mode = Authority.Read;
     let text = token_text(compiler.symbols, peek(compiler));
@@ -189,7 +214,7 @@ pub fn parse_type(compiler: write Compiler) -> int ! FrontendError {
         value = node(write compiler, own Syntax.Name(symbol = name_id), token);
     }
     value = qualified(write compiler, value, token)?;
-    return union(write compiler, value, token)?;
+    return value;
 }
 
 fn attached(compiler: Compiler, word: str) -> bool {

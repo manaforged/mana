@@ -1,0 +1,317 @@
+import ir.{CheckedFunction};
+import layouts.{field_offset, size_of, typed_layouts};
+import model.{Compiler};
+import process.{process_platform};
+import text.{text_append, text_number};
+import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tputs, tunimpl};
+import tgen_a64 as a64;
+import tgen_asm as asm;
+import tgen_isa as isa;
+import tgen_expr.{slot_address, slot_off};
+import tgen_ops.{float_type};
+import tgen_own.{drop_at, emit_helpers, holds, owning, zero_bytes};
+import tgen_clos.{closure_fn};
+import tgen_scan.{tscan};
+import tgen_show.{show_symbol, showable};
+import tgen_stmt.{stmt};
+
+pub fn reset(g: write Tgen) {
+    g.byref = List[int]();
+    g.defers = List[int]();
+    g.loops = List[int]();
+    g.breaks = List[str]();
+    g.continues = List[str]();
+    g.slots = List[int]();
+    g.smode = List[int]();
+    g.sty = List[int]();
+    g.loff = List[int]();
+    g.pool = List[int]();
+    g.palign = List[int]();
+    g.poff = List[int]();
+    g.wheresrc = -1;
+    g.wlline = -1;
+}
+
+pub fn spill(compiler: Compiler, g: write Tgen, start: int) {
+    var ints = start;
+    var floats = 0;
+    var k = 0;
+    var j = 0;
+    while j < g.pcount {
+        let name = g.pstart + j;
+        let slot = bslot(compiler, write g, name);
+        let off = slot_off(g, slot);
+        let ty = repr_ty(compiler, list_get(compiler.bindings, name).type_id);
+        let fl = !slot_address(g, slot) && float_type(ty);
+        if fl && floats >= 8 || !fl && ints >= isa.int_args(g) {
+            stack_param(compiler, write g, slot, off, ty, k);
+            k = k + 1;
+            if fl {
+                floats = floats + 1;
+            } else {
+                ints = ints + 1;
+            }
+            j = j + 1;
+            continue;
+        }
+        if slot_address(g, slot) {
+            isa.arg_out(write g, ints, off, 3);
+            ints = ints + 1;
+        } else if !scalar_ty(compiler, ty) {
+            isa.mov(write g, "x10", "x" + text_number(ints));
+            let size = size_of(g.lay, ty);
+            isa.copy_in(write g, off, size);
+            ints = ints + 1;
+        } else if float_type(ty) {
+            isa.farg_out(write g, floats, off, ty);
+            floats = floats + 1;
+        } else {
+            isa.arg_out(write g, ints, off, ty);
+            ints = ints + 1;
+        }
+        j = j + 1;
+    }
+}
+
+fn stack_param(compiler: Compiler, g: write Tgen, slot: int, off: int, ty: int, k: int) {
+    if slot_address(g, slot) {
+        asm.stack_arg(write g, "x9", k);
+        isa.store(write g, off, "x9", 3);
+    } else if !scalar_ty(compiler, ty) {
+        asm.stack_arg(write g, "x10", k);
+        let size = size_of(g.lay, ty);
+        isa.copy_in(write g, off, size);
+    } else if ty == 11 {
+        asm.stack_arg(write g, "x9", k);
+        isa.store(write g, off, "x9", 9);
+    } else if ty == 12 {
+        asm.stack_arg(write g, "x9", k);
+        isa.store(write g, off, "x9", 3);
+    } else {
+        asm.stack_arg(write g, "x9", k);
+        isa.store(write g, off, "x9", ty);
+    }
+}
+
+fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
+    let f = list_get(compiler.types.functions, fid);
+    reset(write g);
+    g.fnname = "tgen_f" + text_number(fid);
+    g.pstart = cf.parameters.start;
+    g.pcount = cf.parameters.count;
+    var j = 0;
+    while j < g.pcount {
+        let name = g.pstart + j;
+        bslot(compiler, write g, name);
+        j = j + 1;
+    }
+    tscan(compiler, write g, cf.body, 0);
+    while list_len(g.poff) < list_len(g.pool) {
+        list_push(g.poff, own 0);
+    }
+    let laid = lay_frame(compiler, write g);
+    let frame = laid + 16;
+    g.frame = frame;
+    g.ret_off = laid;
+    g.ok_ty = f.result;
+    g.out_ty = f.result;
+    if f.error >= 0 {
+        g.out_ty = f.output;
+    }
+    g.sret = g.out_ty != 0 && !scalar_ty(compiler, g.out_ty);
+    let name = copy(g.fnname);
+    var saved = "";
+    if frame >= 4096 && g.arch == 0 {
+        saved = take(write g.out);
+    }
+    asm.prologue(write g, name, frame);
+    clear_owned(compiler, write g);
+    var start = 0;
+    if g.sret && g.arch == 1 {
+        start = 1;
+    }
+    spill(compiler, write g, start);
+    if f.error >= 0 {
+        isa.zero_tag_out(write g);
+    }
+    stmt(compiler, write g, cf.body, 0);
+    tputs(write g, "L" + name + "_ep:\n");
+    release_owned(compiler, write g);
+    if !g.sret && f.result != 0 {
+        let at = g.ret_off;
+        let rt = repr_ty(compiler, f.result);
+        isa.result_from(write g, at, rt);
+    }
+    asm.teardown(write g, frame);
+    if frame >= 4096 && g.arch == 0 {
+        let body = take(write g.out);
+        g.out = take(write saved);
+        text_append(write g.out, a64.legalize(body));
+    }
+}
+
+fn take(text: write str) -> str {
+    let taken = text;
+    text = "";
+    return taken;
+}
+
+fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
+    let f = list_get(compiler.types.functions, entry);
+    let size = (size_of(g.lay, f.output) + 15) / 16 * 16;
+    var eoff = 0;
+    var show = "";
+    if f.error >= 0 {
+        let info = list_get(compiler.types.values, f.output);
+        let efield = list_get(compiler.types.variants, info.variants.start + 1).fields.start;
+        eoff = field_offset(g.lay, efield);
+        if showable(compiler, f.error) {
+            show = show_symbol(write g, repr_ty(compiler, f.error));
+        }
+    }
+    asm.entry_stub(write g, entry, f.error >= 0, size, eoff, show);
+}
+
+fn owned_local(compiler: Compiler, g: Tgen, slot: int) -> bool {
+    return list_get(g.smode, slot) == 0 && owning(compiler, list_get(g.sty, slot));
+}
+
+pub fn clear_owned(compiler: Compiler, g: write Tgen) {
+    var i = 0;
+    while i < list_len(g.slots) {
+        let name = list_get(g.slots, i);
+        let is_param = name >= g.pstart && name < g.pstart + g.pcount;
+        if !is_param && owned_local(compiler, g, i) {
+            let off = list_get(g.loff, i);
+            let size = size_of(g.lay, list_get(g.sty, i));
+            zero_bytes(write g, off, size);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn release_owned(compiler: Compiler, g: write Tgen) {
+    var i = 0;
+    while i < list_len(g.slots) {
+        if owned_local(compiler, g, i) && !holds(compiler, list_get(g.sty, i)) {
+            let off = list_get(g.loff, i);
+            let ty = list_get(g.sty, i);
+            drop_at(compiler, write g, off, ty);
+        }
+        i = i + 1;
+    }
+}
+
+fn pools(g: write Tgen) {
+    asm.const_section(write g);
+    var i = 0;
+    while i < list_len(g.texts) {
+        let line = list_get(g.labs, i) + ": .asciz \"" + list_get(g.texts, i) + "\"\n";
+        tputs(write g, line);
+        i = i + 1;
+    }
+    tputs(write g, ".balign 8\n");
+    i = 0;
+    while i < list_len(g.doubles) {
+        let line = list_get(g.dlabs, i) + ": .double " + list_get(g.doubles, i) + "\n";
+        tputs(write g, line);
+        i = i + 1;
+    }
+    tputs(write g, ".balign 4\n");
+    i = 0;
+    while i < list_len(g.floats) {
+        let line = list_get(g.flabs, i) + ": .float " + list_get(g.floats, i) + "\n";
+        tputs(write g, line);
+        i = i + 1;
+    }
+}
+
+fn lookup(compiler: Compiler) -> List[int] {
+    var lut = List[int]();
+    var ci = 0;
+    while ci < list_len(compiler.checked.functions) {
+        let cf = list_get(compiler.checked.functions, ci);
+        while list_len(lut) <= cf.function {
+            list_push(lut, -1);
+        }
+        list_set(lut, cf.function, ci);
+        ci = ci + 1;
+    }
+    return lut;
+}
+
+pub fn typed(compiler: Compiler, target: int) -> str {
+    var arch = 1;
+    if target >= 0 {
+        arch = target;
+    } else if process_platform() == "macos" {
+        arch = 0;
+    }
+    var g = Tgen(
+        out = "",
+        arch = arch,
+        labels = 0,
+        lay = typed_layouts(compiler),
+        reach = List[int](),
+        queue = List[int](),
+        texts = List[str](),
+        labs = List[str](),
+        doubles = List[str](),
+        dlabs = List[str](),
+        floats = List[str](),
+        flabs = List[str](),
+        fnname = "",
+        defers = List[int](),
+        loops = List[int](),
+        breaks = List[str](),
+        continues = List[str](),
+        slots = List[int](),
+        smode = List[int](),
+        sty = List[int](),
+        loff = List[int](),
+        pstart = 0,
+        pcount = 0,
+        pool = List[int](),
+        palign = List[int](),
+        poff = List[int](),
+        wheresrc = -1,
+        wlline = -1,
+        sret = false,
+        out_ty = 0,
+        frame = 0,
+        drops = List[int](),
+        shares = List[int](),
+        ret_off = 0,
+        ok_ty = 0,
+        shows = List[int](),
+        byref = List[int](),
+        helped = [0, 0, 0],
+    );
+    let lut = lookup(compiler);
+    let entry = compiler.entry;
+    entry_stub(compiler, write g, entry);
+    while list_len(g.reach) <= entry {
+        list_push(g.reach, own 0);
+    }
+    list_set(g.reach, entry, own 1);
+    list_push(g.queue, own entry);
+    var qi = 0;
+    while qi < list_len(g.queue) {
+        let fid = list_get(g.queue, qi);
+        if fid < 0 {
+            closure_fn(compiler, write g, -1 - fid);
+        } else {
+            let f = list_get(compiler.types.functions, fid);
+            if !f.external && fid < list_len(lut) && list_get(lut, fid) >= 0 {
+                let cf = list_get(compiler.checked.functions, list_get(lut, fid));
+                function(compiler, write g, fid, cf);
+            }
+        }
+        qi = qi + 1;
+        if qi == list_len(g.queue) {
+            emit_helpers(compiler, write g);
+        }
+    }
+    pools(write g);
+    return copy(g.out);
+}

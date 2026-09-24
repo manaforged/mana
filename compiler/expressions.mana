@@ -13,7 +13,7 @@ import method_calls.{call_field, index_value};
 import matching.{match_value};
 import ir.{Operation, append, checked, edges};
 import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
-import names.{module_alias, resolve_symbol};
+import names.{module_alias, resolve_symbol, std_decl};
 import numbers.{number_cast, number_literal};
 import operators.{binary, unary};
 import resolve_types.{current_type, type_arguments, type_binding};
@@ -22,7 +22,7 @@ import syntax.{Authority, Range, child, rank};
 import text.{text_len, text_number};
 import type_display.{type_name};
 import type_model.{never_id};
-import closures.{closure_value, invoke_fn};
+import closures.{closure_value, fn_mode, invoke_fn};
 import generics.{intern_view};
 import types.{
     element_type, enum_type, field_index, fn_type, holds_view, list_of, list_type, numeric_type,
@@ -41,11 +41,11 @@ fn invocation(
         },
         .Name(symbol = name) => {
             let text = spelling(compiler.symbols, name);
-            if local_index(compiler, name) >= 0 {
-                let callee = local_value(write compiler, name, token, false)?;
-                if fn_type(compiler, callee.type_id) {
-                    return invoke_fn(write compiler, callee, arguments, token)?;
-                }
+            let index = local_index(compiler, name);
+            if index >= 0 && fn_type(compiler, local_binding(compiler, index).type_id) {
+                let once = fn_mode(compiler, local_binding(compiler, index).type_id) == 2;
+                let callee = local_value(write compiler, name, token, once)?;
+                return invoke_fn(write compiler, callee, arguments, token)?;
             }
             if intrinsic_name(text) {
                 return call(write compiler, -1, name, token, arguments)?;
@@ -110,12 +110,9 @@ fn invocation(
         _ => {},
     }
     var list_constructor = false;
-    var collection = false;
     match list_get(compiler.tree.nodes, base).kind {
         .Name(symbol = name) => {
-            let spelled = spelling(compiler.symbols, name);
-            list_constructor = spelled == "List";
-            collection = spelled == "Map" || spelled == "Set";
+            list_constructor = spelling(compiler.symbols, name) == "List";
         },
         _ => {},
     }
@@ -131,10 +128,11 @@ fn invocation(
             token,
         );
     }
-    if collection {
+    let target = resolve_symbol(compiler, compiler.flow.scope, base)?;
+    if target == std_decl(compiler, "map.mana", "Map")
+        || target == std_decl(compiler, "map.mana", "Set") {
         return collection_construct(write compiler, receiver, arguments, token)?;
     }
-    let target = resolve_symbol(compiler, compiler.flow.scope, base)?;
     let declaration = list_get(compiler.declarations, target);
     let kind = list_get(compiler.tree.nodes, declaration.value).kind;
     match kind {
@@ -261,7 +259,7 @@ pub fn local_value(
     }
     let local = list_get(compiler.flow.locals, index);
     let binding = local_binding(compiler, index);
-    if local.moved && !assignment && !fn_type(compiler, binding.type_id) {
+    if local.moved && !assignment {
         diagnostic("E_TYPE", token, "use of moved value: " + spelling(compiler.symbols, name))?;
     }
     var result = checked(
@@ -288,8 +286,9 @@ pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
             }
             return local_value(write compiler, symbol, token, false)?;
         },
-        .Number(symbol = _) => {
-            return number_literal(write compiler, token, false)?;
+        .Number(symbol = symbol) => {
+            let raw = spelling(compiler.symbols, symbol);
+            return number_literal(write compiler, raw, token, false)?;
         },
         .String(symbol = symbol) => {
             let value = string_value(spelling(compiler.symbols, symbol));

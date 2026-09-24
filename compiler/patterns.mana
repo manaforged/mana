@@ -1,0 +1,151 @@
+import authority.{borrow};
+import conditions.{join_branches};
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import ir.{Operation, append, edges};
+import matching.{match_bindings};
+import model.{Block, Compiler, Expr, Token, diagnostic};
+import statements.{block};
+import syntax.{Authority, Range};
+import type_display.{type_name};
+import type_model.{never_id};
+import types.{enum_type, variant_index, write_view_payload};
+
+fn pattern_parts(
+    compiler: write Compiler,
+    value: Expr,
+    token: Token,
+    pattern_id: int,
+    mode: Authority,
+) -> Range ! FrontendError {
+    let node = list_get(compiler.tree.nodes, pattern_id);
+    var variant = -1;
+    var fields = Range(start = 0, count = 0);
+    match node.kind {
+        .PatternValue(type_name = _, variant = name, fields = values) => {
+            variant = name;
+            fields = values;
+        },
+        _ => {
+            diagnostic("E_MATCH", token, "invalid pattern")?;
+        },
+    }
+    let variants = list_get(compiler.types.values, value.type_id).variants;
+    let variant_id = variant_index(compiler, value.type_id, variant);
+    if variant_id < 0 {
+        diagnostic("E_MATCH", token, "unknown variant")?;
+    }
+    return match_bindings(
+        write compiler,
+        variants.start + variant_id,
+        mode,
+        token,
+        fields,
+        value.path,
+    )?;
+}
+
+pub fn guard_statement(
+    compiler: write Compiler,
+    pattern_id: int,
+    value_id: int,
+    fallback_id: int,
+    token: Token,
+) -> Block ! FrontendError {
+    let value = expression(write compiler, value_id)?;
+    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
+        diagnostic("E_MATCH", token, "guard requires an enum value")?;
+    }
+    let initializer = value.id;
+    var mode = Authority.Read;
+    if write_view_payload(compiler, value.type_id) {
+        mode = Authority.Write;
+    }
+    borrow(write compiler, value, mode, token)?;
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, mode)?;
+    let before = copy(compiler.flow.locals);
+    let fallback = block(write compiler, fallback_id)?;
+    if !fallback.returns {
+        diagnostic("E_TYPE", token, "guard else must diverge")?;
+    }
+    join_branches(write compiler, own before, false, fallback.returns);
+    let variants = list_get(compiler.types.values, value.type_id).variants;
+    var variant_id = -1;
+    match list_get(compiler.tree.nodes, pattern_id).kind {
+        .PatternValue(type_name = _, variant = name, fields = _) => {
+            variant_id = variant_index(compiler, value.type_id, name);
+        },
+        _ => {},
+    }
+    let id = append(
+        write compiler,
+        own Operation.Guard(
+            value = initializer,
+            variant = variant_id,
+            bindings = bindings,
+            fallback = fallback.id,
+        ),
+        0,
+        token,
+    );
+    return Block(id = id, returns = false);
+}
+
+pub fn if_let_statement(
+    compiler: write Compiler, pattern_id: int, value_id: int, yes_id: int, no_id: int, token: Token,
+) -> Block ! FrontendError {
+    let value = expression(write compiler, value_id)?;
+    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
+        diagnostic("E_MATCH", token, "if let requires an enum value")?;
+    }
+    let initializer = value.id;
+    borrow(write compiler, value, Authority.Read, token)?;
+    let before = copy(compiler.flow.locals);
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, Authority.Read)?;
+    let yes = block(write compiler, yes_id)?;
+    while list_len(compiler.flow.locals) > list_len(before) {
+        list_pop(compiler.flow.locals);
+    }
+    let yes_locals = copy(compiler.flow.locals);
+    compiler.flow.locals = before;
+    var no = Block(id = -1, returns = false);
+    if no_id >= 0 {
+        no = block(write compiler, no_id)?;
+    }
+    join_branches(write compiler, own yes_locals, yes.returns, no.returns);
+    var variant_id = -1;
+    match list_get(compiler.tree.nodes, pattern_id).kind {
+        .PatternValue(type_name = _, variant = name, fields = _) => {
+            variant_id = variant_index(compiler, value.type_id, name);
+        },
+        _ => {},
+    }
+    var checked_arms = List[int]();
+    let arm = append(
+        write compiler,
+        own Operation.Arm(variant = variant_id, bindings = bindings, body = yes.id, valued = false),
+        0,
+        token,
+    );
+    list_push(checked_arms, own arm);
+    let wildcard = append(
+        write compiler,
+        own Operation.Arm(
+            variant = -1,
+            bindings = Range(start = 0, count = 0),
+            body = no.id,
+            valued = false,
+        ),
+        0,
+        token,
+    );
+    list_push(checked_arms, own wildcard);
+    let range = edges(write compiler, checked_arms);
+    let id = append(
+        write compiler,
+        own Operation.Match(value = initializer, mode = Authority.Read, arms = range),
+        0,
+        token,
+    );
+    return Block(id = id, returns = yes.returns && no.returns);
+}

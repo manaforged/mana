@@ -1,40 +1,46 @@
-import authority.{require_write};
+import authority.{check_access, require_write};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import generics.{intern_view, named_type};
 import ir.{Operation, append, checked, edges};
 import model.{Compiler, Expr, Token, diagnostic};
-import symbols.{intern, spelling};
+import names.{std_decl};
+import symbols.{intern};
 import syntax.{Authority, Range, child};
 import type_model.{arguments};
-import types.{element_type, list_type, variant_index};
+import types.{element_type, list_type, variant_index, view_inner, view_type};
 
 fn option_decl(compiler: Compiler) -> int {
-    var index = 0;
-    while index < list_len(compiler.declarations) {
-        let name = spelling(compiler.symbols, list_get(compiler.declarations, index).name);
-        if name == "Option" {
-            return index;
-        }
-        index = index + 1;
-    }
-    return -1;
+    return std_decl(compiler, "option.mana", "Option");
 }
 
-pub fn list_at_mut(
+fn list_option_at(
     compiler: write Compiler,
     receiver: int,
     arguments: Range,
+    writable: bool,
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
+    var name = "at";
+    if writable {
+        name = "at_mut";
+    }
     if arguments.count != 1 {
-        diagnostic("E_CALL", token, "at_mut expects an index")?;
+        diagnostic("E_CALL", token, name + " expects an index")?;
     }
     let list_value = expression(write compiler, receiver)?;
-    require_write(write compiler, list_value, token)?;
-    if !list_type(compiler, list_value.type_id) {
-        diagnostic("E_CALL", token, "at_mut requires a list")?;
+    var container = list_value.type_id;
+    if view_type(compiler, container) {
+        container = view_inner(compiler, container);
+    }
+    if !list_type(compiler, container) {
+        diagnostic("E_CALL", token, name + " requires a list")?;
+    }
+    if writable {
+        require_write(write compiler, list_value, token)?;
+    } else {
+        check_access(compiler, list_value, Authority.Read, token)?;
     }
     let argument = list_get(compiler.tree.nodes, child(compiler.tree, arguments, 0));
     var index_id = -1;
@@ -43,20 +49,20 @@ pub fn list_at_mut(
             index_id = value;
         },
         _ => {
-            diagnostic("E_CALL", token, "at_mut expects an index")?;
+            diagnostic("E_CALL", token, name + " expects an index")?;
         },
     }
     let index = expression(write compiler, index_id)?;
     if index.type_id != 3 {
-        diagnostic("E_CALL", token, "at_mut index must be int")?;
+        diagnostic("E_CALL", token, name + " index must be int")?;
     }
     let owner = option_decl(compiler);
     if owner < 0 {
-        diagnostic("E_CALL", token, "at_mut requires Option")?;
+        diagnostic("E_CALL", token, name + " requires Option")?;
     }
-    let element = element_type(compiler, list_value.type_id);
+    let element = element_type(compiler, container);
     let sources = List[int]();
-    let view = intern_view(write compiler, element, true, sources, token)?;
+    let view = intern_view(write compiler, element, writable, sources, token)?;
     var inners = List[int]();
     list_push(inners, own view);
     let type_args = arguments(write compiler.types, inners);
@@ -105,9 +111,13 @@ pub fn list_at_mut(
         1,
         token,
     );
+    var get_mode = Authority.Read;
+    if writable {
+        get_mode = Authority.Write;
+    }
     let get_list = append(
         write compiler,
-        own Operation.Argument(value = list_value.id, mode = Authority.Write, field = 0),
+        own Operation.Argument(value = list_value.id, mode = get_mode, field = 0),
         list_value.type_id,
         token,
     );
@@ -156,4 +166,24 @@ pub fn list_at_mut(
     );
     result.path = list_value.path;
     return result;
+}
+
+pub fn list_at(
+    compiler: write Compiler,
+    receiver: int,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    return list_option_at(write compiler, receiver, arguments, false, token, token_id)?;
+}
+
+pub fn list_at_mut(
+    compiler: write Compiler,
+    receiver: int,
+    arguments: Range,
+    token: Token,
+    token_id: int,
+) -> Expr ! FrontendError {
+    return list_option_at(write compiler, receiver, arguments, true, token, token_id)?;
 }

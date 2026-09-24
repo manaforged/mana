@@ -3,16 +3,17 @@
 What the compiler does today, what it does not, and the evidence. This page
 is a statement about the current tree, not about the design. When this page
 and a design page disagree, the design page describes the target and this
-page describes the gap. Baseline: commit `c3e0fbb`, 2026-09-21. Units 1 to
-10 of `docs/implementation-plan.md` and the M11 AOT backend have landed.
+page describes the gap. Baseline: 2026-09-24. Units 1 to 10 of
+`docs/implementation-plan.md` have landed, and the typed native backend
+replaced the boxed `Val` backend.
 
 ## What exists
 
 | Area | Implemented | Main limitation |
 | --- | --- | --- |
-| Compiler host | Compiler written in Mana; generated assembly bootstrap per target | Requires `cc` for `std/runtime.c` |
+| Compiler host | Compiler written in Mana; generated assembly bootstrap per target; `check mana.mana` 0.2 s | Requires `cc` for `std/tgen_rt.c` |
 | Source model | Interned spellings, file IDs, byte spans | Comments are discarded by the lexer |
-| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes | No formatter |
+| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators; `mana fmt` | — |
 | Semantics | Checked IR; type, declaration, field, and binding IDs | IDs last one compilation |
 | Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()` | No arrays, slices, pointers |
 | Aggregates | Structs, payload enums, tuples, field defaults, exhaustive `match`, `impl` blocks | — |
@@ -25,13 +26,12 @@ page describes the gap. Baseline: commit `c3e0fbb`, 2026-09-21. Units 1 to
 | Modules | One file per module, selected imports, aliases, privacy, implicit `std/map.mana` scope | No package manifest |
 | Diagnostics | Codes and spans; `related`, `fix`, and severity (`W_` warns) in human and JSON output | Recovery incomplete |
 | Inspection | Syntax, IR, types, bindings, signatures, copies; `mana holes` | No query protocol |
-| Backend | AOT native assembly via `as` + `ld` (arm64, x86-64) | Runtime leaf is C (`std/runtime.c`) |
-| Profiling | `MANA_STATS` alloc/COW counters, `--profile` per-function table, `profile_stats()` | stderr report only, no query integration |
-| Verification | Bootstrap fixpoint, examples, 102 tracked cases | No fuzzing |
+| Backend | Typed native assembly via `as` + `ld` (arm64, x86-64); layout-sized frames | Heap values use atomic reference counts; runtime leaf is C (`std/tgen_rt.c`, `std/tgen_thread.c`) |
+| Verification | Bootstrap fixpoint, examples, 190 cases under `mana test` with exact expectations, mutation proof, and a land gate | No fuzzing |
 
-The bundled library is eleven modules with unprefixed functions: `text`,
-`fs`, `process`, `io`, `option`, `path`, `time`, `sys`, `map`, and
-`profile`, over the C leaf in `std/runtime.c`. `Map[K, V]` and `Set[T]` are
+The bundled library has unprefixed functions in `text`, `fs`, `process`,
+`io`, `option`, `path`, `time`, `sys`, `map`, `cli`, `json`, `net`,
+`sqlite`, `thread`, and `tls`, over the C leaf in `std/tgen_rt.c`. `Map[K, V]` and `Set[T]` are
 written in Mana in `std/map.mana` (bucket-chained lists, insertion order,
 `Hash` and `Eq` traits) and are in scope without an import. Lists remain
 compiler intrinsics behind method syntax (`len`, `push`, `at`, `[i]`).
@@ -44,14 +44,14 @@ compiler intrinsics behind method syntax (`len`, `push`, `at`, `[i]`).
   and never calls `iter()`; `for (k, v) in m` binds read-only views.
 - `Option[write ref T]` write-through is unsupported for scalar values;
   `at_mut` works for record values.
-- No bitwise operators; `str.hash` emulates byte xor with `xor8` in
-  `std/map.mana`.
+- `str.hash` in `std/map.mana` still emulates byte xor with `xor8`
+  instead of `^`.
 - A WRITE parameter for a struct grants access to the whole struct. Disjoint
   fields can be passed separately.
 - Non-trivial list elements are views and need `copy` to retain. The
   materialization rule in `regions.md` R5 is not fully implemented.
-- Branches join move state. Loops reject moves of outer bindings. View
-  extent is lexical.
+- Branches join move state. Loops reject moves of outer bindings. A view
+  loan ends at the holder's last use.
 - Parser recovery reaches declaration boundaries. Header, import, and
   lexical failures can still stop early.
 - Copy facts contain `may_allocate` and do not enumerate every allocation.
@@ -74,18 +74,20 @@ Current codes: `E_LEX`, `E_PARSE`, `E_UNSUPPORTED`, `E_NAME`, `E_MODULE`,
 
 ## Evidence
 
-`./mana verify` passed on macOS ARM64 and Linux x86-64 on 2026-09-21 at
-`c3e0fbb`. It rebuilt the compiler stages, matched the emitted assembly
-snapshot and the stage fixpoint, ran the examples, and passed 102 cases:
+`./mana verify` passed on Linux x86-64 (the Linux test host) on 2026-09-24 at
+`28c0312` on `stable/B`: 190 cases, compiler fixpoint and snapshot match,
+native stage fixpoint match, all engine self-checks caught. On macOS ARM64
+(the macOS test host) the same tree passed all 190 cases and both fixpoints; the
+`mode prove` engine self-check exceeded its 60 s limit at load average 24
+on 10 cores.
 
 | Kind | Files | Location |
 | --- | ---: | --- |
-| Accepted programs with output | 42 | `tests/accept/` |
-| Rejected programs | 41 | `tests/reject/` |
-| Runtime failures | 10 | `tests/runtime/` |
-| Exact structured diagnostics | 10 | `tests/diagnostics/` |
-| Interner and index unit | 1 | `compiler/type_intern_test.mana` |
+| Accepted programs with output | 95 | `tests/accept/` |
+| Rejected programs | 66 | `tests/reject/` |
+| Runtime failures | 22 | `tests/runtime/` |
+| Exact structured diagnostics and holes | 12 | `tests/diagnostics/`, `tests/holes/` |
+| Engine self-checks | 10 | `tests/engine/` |
 
-The cold-read program `tests/accept/cold_read.mana` is in the corpus. These
-results are a baseline, not a soundness proof, API coverage, or a speed
-result.
+File counts include support files that are not cases. These results are a
+baseline, not a soundness proof, API coverage, or a speed result.

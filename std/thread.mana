@@ -1,0 +1,153 @@
+import drop.{Drop};
+import option.{Option};
+import sys.{calloc};
+
+pub struct Thread {
+    handle: int;
+}
+
+pub struct Channel[T] {
+    handle: int;
+}
+
+pub struct AtomicInt {
+    cell: int;
+}
+
+extern fn thread_spawn(task: own own fn()) -> int;
+extern fn channel_send(channel: int, packet: own own fn());
+extern fn channel_recv(channel: int, fill: write write fn()) -> int;
+extern "mana_thread_join" fn thread_join(thread: int) -> int;
+extern "mana_channel_new" fn channel_new() -> int;
+extern "mana_channel_share" fn channel_share(channel: int) -> int;
+extern "mana_channel_release" fn channel_release(channel: int) -> int;
+extern "mana_channel_close" fn channel_close(channel: int) -> int;
+extern "mana_channel_free" fn channel_free(channel: int) -> int;
+extern "mana_atomic" fn atomic_op(op: int, cell: int, a: int, b: int) -> int;
+
+fn hold[T](value: T) {
+}
+
+fn receive[T](channel: int, slot: own List[T]) -> List[T] {
+    let received = channel_recv(channel, write write fn() {
+        hold(slot);
+    });
+    if received == 0 {
+        return List[T]();
+    }
+    return slot;
+}
+
+pub fn spawn(task: own own fn()) -> Thread {
+    return Thread(handle = thread_spawn(own task));
+}
+
+pub fn join(worker: own Thread) {
+    var done = worker;
+    unsafe {
+        thread_join(done.handle);
+    }
+    done.handle = 0;
+}
+
+impl Drop for Thread {
+    fn drop(write self) {
+        if self.handle != 0 {
+            unsafe {
+                thread_join(self.handle);
+            }
+            self.handle = 0;
+        }
+    }
+}
+
+pub fn channel[T]() -> Channel[T] {
+    unsafe {
+        return Channel[T](handle = channel_new());
+    }
+}
+
+impl[T] Channel[T] {
+    pub fn send(self, value: own T) {
+        channel_send(self.handle, own own fn() {
+            hold(value);
+        });
+    }
+
+    pub fn recv(self) -> Option[T] {
+        var slot = receive(self.handle, own List[T]());
+        if slot.len() == 0 {
+            return .None;
+        }
+        return .Some(value = list_remove(write slot, 0));
+    }
+
+    pub fn share(self) -> Channel[T] {
+        unsafe {
+            return Channel[T](handle = channel_share(self.handle));
+        }
+    }
+
+    pub fn close(self) {
+        unsafe {
+            channel_close(self.handle);
+        }
+    }
+}
+
+impl[T] Drop for Channel[T] {
+    fn drop(write self) {
+        if self.handle == 0 {
+            return;
+        }
+        unsafe {
+            if channel_release(self.handle) == 0 {
+                channel_close(self.handle);
+                var rest = receive(self.handle, own List[T]());
+                while rest.len() > 0 {
+                    rest = receive(self.handle, own List[T]());
+                }
+                channel_free(self.handle);
+            }
+        }
+        self.handle = 0;
+    }
+}
+
+pub fn atomic(value: int) -> AtomicInt {
+    unsafe {
+        let cell = calloc(usize(1), usize(8));
+        if cell == usize(0) {
+            panic("out of memory");
+        }
+        let result = AtomicInt(cell = i64(cell));
+        atomic_op(1, result.cell, value, 0);
+        return result;
+    }
+}
+
+impl AtomicInt {
+    pub fn load(self) -> int {
+        unsafe {
+            return atomic_op(0, self.cell, 0, 0);
+        }
+    }
+
+    pub fn store(self, value: int) {
+        unsafe {
+            atomic_op(1, self.cell, value, 0);
+        }
+    }
+
+    pub fn add(self, delta: int) -> int {
+        unsafe {
+            return atomic_op(2, self.cell, delta, 0);
+        }
+    }
+
+    pub fn compare_exchange(self, expected: int, desired: int) -> bool {
+        unsafe {
+            return atomic_op(3, self.cell, expected, desired) != 0;
+        }
+    }
+}

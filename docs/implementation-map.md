@@ -1,5 +1,10 @@
 # Mana roadmap
 
+2026-09-23: the typed backend (`compiler/tgen*.mana`, `std/tgen_rt.c`) replaced
+the boxed `Val` backend (`compiler/aot*.mana`, `std/runtime.c`). Mentions of the
+boxed backend on this page are history. `docs/status.md` and
+`docs/repo-map.md` describe the current tree.
+
 Milestones M1 to M14, their gates, the batteries inventory, the acceptance
 map for the invariants, the application corpus, and the performance
 protocol. Design authority is [pillars.md](pillars.md), spelling is

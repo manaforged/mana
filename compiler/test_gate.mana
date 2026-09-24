@@ -1,0 +1,201 @@
+import diagnostics.{line_at};
+import fs.{fs_read, fs_write};
+import io.{IOError};
+import process.{process_capture};
+import source.{Source, Span, source_lines};
+import test_case.{Case};
+import test_mutate.{set_env};
+import test_run.{Outcome, read_or_empty};
+import text.{text_find, text_len, text_number, text_slice, text_sort};
+
+pub fn reversed(cases: List[Case]) -> List[Case] {
+    var out: List[Case] = [];
+    var i = cases.len() - 1;
+    while i >= 0 {
+        out.push(own copy(cases[i]));
+        i -= 1;
+    }
+    return out;
+}
+
+fn digest_of(outcomes: List[Outcome], name: str) -> str {
+    for outcome in outcomes {
+        if outcome.name == name {
+            return copy(outcome.digest);
+        }
+    }
+    return "";
+}
+
+pub fn mark_flaky(outcomes: write List[Outcome], second: List[Outcome]) {
+    var i = 0;
+    while i < outcomes.len() {
+        let again = digest_of(second, outcomes[i].name);
+        if outcomes[i].digest != "" && again != outcomes[i].digest {
+            var first = "passed";
+            if !outcomes[i].ok {
+                first = copy(outcomes[i].detail);
+            }
+            outcomes[i].ok = false;
+            outcomes[i].detail = "flaky: output differs between runs; first run: " + first;
+        }
+        i += 1;
+    }
+}
+
+pub fn self_check(outcomes: List[Outcome]) -> int {
+    var missed = 0;
+    for outcome in outcomes {
+        if outcome.engine == "" {
+            print("self: " + outcome.name + ": missing engine: header");
+            missed += 1;
+        } else if outcome.ok {
+            print("self: " + outcome.name + ": not caught (" + outcome.engine + ")");
+            missed += 1;
+        } else if text_find(outcome.detail, outcome.engine, 0) < 0 {
+            print("self: " + outcome.name + ": caught for the wrong reason: " + outcome.detail);
+            missed += 1;
+        } else {
+            print("self: " + outcome.name + ": caught");
+        }
+    }
+    return missed;
+}
+
+pub fn digest_lines(outcomes: List[Outcome]) -> str {
+    var names: List[str] = [];
+    for outcome in outcomes {
+        names.push(own outcome.name + " " + outcome.digest + "\n");
+    }
+    text_sort(write names);
+    var text = "";
+    for line in names {
+        text += line;
+    }
+    return text;
+}
+
+fn lines(text: str) -> List[str] {
+    var out: List[str] = [];
+    var start = 0;
+    while start < text_len(text) {
+        var end = text_find(text, "\n", start);
+        if end < 0 {
+            end = text_len(text);
+        }
+        out.push(own text_slice(text, start, end));
+        start = end + 1;
+    }
+    return out;
+}
+
+pub fn compare_digests(left: str, right: str) -> int ! IOError {
+    let a = lines(fs_read(left)?);
+    let b = lines(fs_read(right)?);
+    var differences = 0;
+    for line in a {
+        var found = false;
+        for other in b {
+            if other == line {
+                found = true;
+            }
+        }
+        if !found {
+            print("divergence: " + line);
+            differences += 1;
+        }
+    }
+    if a.len() != b.len() {
+        print("divergence: " + text_number(a.len()) + " cases vs " + text_number(b.len()));
+        differences += 1;
+    }
+    return differences;
+}
+
+fn mode(compiler: str, root: str, words: List[str], status: int, needle: str) -> bool {
+    var invocation = List[str]();
+    invocation.push(own copy(compiler));
+    invocation.push(own "test");
+    for word in words {
+        invocation.push(own copy(word));
+    }
+    let log = root + "/.mana/test/mode";
+    match own process_capture(invocation, log + ".out", log + ".err", 60) {
+        .Ok(value = code) => {
+            let text = read_or_empty(log + ".out") + read_or_empty(log + ".err");
+            return code == status && text_find(text, needle, 0) >= 0;
+        },
+        .Err(error = _) => {
+            return false;
+        },
+    }
+}
+
+fn mode_check(label: str, caught: bool) -> int {
+    if caught {
+        print("self: mode " + label + ": caught");
+        return 0;
+    }
+    print("self: mode " + label + ": missed");
+    return 1;
+}
+
+fn target(root: str, path: str, code: str) -> str ! IOError {
+    let text = fs_read(root + "/" + path)?;
+    let at = text_find(text, code, 0);
+    if at < 0 {
+        return path + ":0-0";
+    }
+    let sources = [Source(path = "", text = copy(text), lines = source_lines(text))];
+    let line = text_number(line_at(sources, Span(source = 0, start = at, end = at)));
+    return path + ":" + line + "-" + line;
+}
+
+pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
+    let same = root + "/.mana/test/mode-a.txt";
+    let other = root + "/.mana/test/mode-b.txt";
+    fs_write(same, "accept/x 00000001\n")?;
+    fs_write(other, "accept/x 00000002\n")?;
+    set_env("MANA_TEST_DEPTH", "1");
+    set_env("MANA_TEST_COMPILER", compiler);
+    var missed = 1 - mode_check("control that must miss", false);
+    missed += mode_check("wrong status refused", !mode(compiler, root, ["float_width"], 1, ""));
+    missed += mode_check("wrong text refused", !mode(compiler, root, ["float_width"], 0, "@"));
+    missed += mode_check("spawn failure refused", !mode("", root, ["float_width"], 0, ""));
+    missed += mode_check("plain", mode(compiler, root, ["float_width"], 0,
+        "1 test cases passed"));
+    missed += mode_check("missing value", mode(compiler, root, ["--prove"], 2,
+        "--prove needs file:from-to"));
+    let ops = target(root, "compiler/tgen_ops.mana", "return ty == 11 || ty == 12;")?;
+    let find = target(root, "std/text.mana", "if m == 0 {")?;
+    let scalar = target(root, "std/utf8.mana", "return text_char(192 + code / 64)")?;
+    let engine = "compiler/test_mutate.mana";
+    let log = target(root, engine, "let log = scratch + \"/.mana/test/self\";")?;
+    let colon = target(root, engine, "text_find(target, \":\", 0)")?;
+    let slot = target(root, engine, "let scratch = base + \"-\" + text_number(slot);")?;
+    missed += mode_check("prove", mode(compiler, root, [
+        "--jobs", "2", "--prove", copy(ops), "--prove", find, "--prove", scalar, "--prove", log,
+        "--prove", colon, "--prove", slot, "float", "json_unicode",
+    ], 1, "12 mutants: 8 killed, 3 did not compile, 1 survived"));
+    missed += mode_check("prove one case", mode(compiler, root, [
+        "--jobs", "2", "--prove", copy(ops), "float_to_int",
+    ], 0, "3 mutants: 3 killed, 0 did not compile, 0 survived"));
+    let broken = root + "/tests/engine/broken_build.sh";
+    missed += mode_check("prove control", mode(compiler, root, [
+        "--with", broken, "--jobs", "2", "--prove", copy(ops), "float",
+    ], 1, "control run fails"));
+    missed += mode_check("expect-fail pass", mode(compiler, root, [
+        "--expect-fail", "float_width",
+    ], 1, "passes at base: accept/float_width"));
+    missed += mode_check("expect-fail fail", mode(compiler, root, [
+        "--with", "/bin/false", "--expect-fail", "float_width",
+    ], 0, "1 cases fail at base"));
+    missed += mode_check("prove baseline", mode(compiler, root, [
+        "--with", "/bin/false", "--prove", "compiler/test_gate.mana:1-1", "float_width",
+    ], 1, "baseline fails"));
+    let agree = ["--compare", copy(same), copy(same)];
+    missed += mode_check("compare same", mode(compiler, root, agree, 0, "targets agree"));
+    let differ = ["--compare", copy(same), copy(other)];
+    missed += mode_check("compare other", mode(compiler, root, differ, 1, "divergence"));
+    return missed;
+}

@@ -1,14 +1,21 @@
-import ir.{Operation, append};
+import drops.{holds_drop};
+import ir.{Operation, append, edges};
+import methods.{release_local};
 import diagnostics.{FrontendError, record};
 import symbols.{spelling};
 import type_model.{never_id};
-import syntax.{Authority, rank};
+import syntax.{Authority, Range, child, rank};
+import source.{Span};
 import authority.{
-    check_access, list_view, mark_written, own_value, path_name, root_local, set_loan,
+    check_access, hold_path, list_view, mark_written, own_value, path_name, root_local, set_loan,
 };
 import expressions.{expression};
-import model.{Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding};
+import model.{
+    Block, Compiler, Expr, NameUse, Token, bind, binding_local, contains, diagnostic, fail,
+    local_binding,
+};
 import resolve_types.{current_type};
+import types.{holds_view};
 import type_display.{type_name};
 
 pub fn declaration(
@@ -24,6 +31,7 @@ pub fn declaration(
         type_id = current_type(write compiler, hint)?;
     }
     compiler.expected = type_id;
+    let base = list_len(compiler.flow.loans);
     var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
     var failed = false;
     match own expression(write compiler, initializer) {
@@ -60,6 +68,7 @@ pub fn declaration(
     }
     let stored = own_value(write compiler, value, token)?;
     let name_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
+    hold_loans(write compiler, name_id, base);
     set_loan(write compiler, name_id, value.path);
     let id = append(
         write compiler,
@@ -108,7 +117,11 @@ pub fn assignment_value(
     }
     let stored = own_value(write compiler, value, token)?;
     var after = list_get(compiler.flow.locals, index);
+    var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
+        if !after.moved && rank(local.mode) == 2 && holds_drop(write compiler, target.type_id) {
+            released = release_local(write compiler, after.binding, token);
+        }
         after.moved = false;
         list_set(compiler.flow.locals, index, own after);
     } else if after.moved {
@@ -124,7 +137,12 @@ pub fn assignment_value(
         0,
         token,
     );
-    return Block(id = id, returns = false);
+    if released < 0 {
+        return Block(id = id, returns = false);
+    }
+    let parts = edges(write compiler, [released, id]);
+    let block = append(write compiler, own Operation.Block(statements = parts), 0, token);
+    return Block(id = block, returns = false);
 }
 
 pub fn assignment(
@@ -134,7 +152,182 @@ pub fn assignment(
     initializer: int,
 ) -> Block ! FrontendError {
     compiler.expected = target.type_id;
+    let base = list_len(compiler.flow.loans);
     let value = expression(write compiler, initializer)?;
     compiler.expected = -1;
-    return assignment_value(write compiler, target, token, value)?;
+    let assigned = assignment_value(write compiler, target, token, value)?;
+    if list_get(compiler.places, target.path).parent < 0 {
+        let index = root_local(compiler, target.path);
+        var local = list_get(compiler.flow.locals, index);
+        local.loans_from = token.span.start;
+        list_set(compiler.flow.locals, index, own local);
+        hold_loans(write compiler, local.binding, base);
+        hold_path(write compiler, local.binding, value.path, token.span);
+    }
+    return assigned;
+}
+
+fn hold_loans(compiler: write Compiler, binding: int, base: int) {
+    if !holds_view(compiler, list_get(compiler.bindings, binding).type_id) {
+        return;
+    }
+    var index = base;
+    while index < list_len(compiler.flow.loans) {
+        var loan = list_get(compiler.flow.loans, index);
+        if loan.holder < 0 {
+            loan.holder = binding;
+            list_set(compiler.flow.loans, index, own loan);
+        }
+        index = index + 1;
+    }
+}
+
+fn within(outer: Span, inner: Span) -> bool {
+    return inner.start >= outer.start && inner.end <= outer.end;
+}
+
+fn gather_names(compiler: Compiler, range: Range, declared: write List[int]) {
+    var index = 0;
+    while index < range.count {
+        list_push(declared, own child(compiler.tree, range, index));
+        index = index + 1;
+    }
+}
+
+pub fn collect_uses(compiler: write Compiler, body: int) {
+    let body_span = list_get(compiler.tree.nodes, body).span;
+    compiler.flow.uses = List[NameUse]();
+    var deferred = List[Span]();
+    var declared = List[int]();
+    var index = 0;
+    while index < list_len(compiler.tree.nodes) {
+        let node = list_get(compiler.tree.nodes, index);
+        if within(body_span, node.span) {
+            match node.kind {
+                .While(condition = _, body = _) => {
+                    list_push(
+                        compiler.flow.uses,
+                        own NameUse(name = -1, at = node.span.start, end = node.span.end),
+                    );
+                },
+                .For(bindings = names, mode = _, value = _, body = inner) => {
+                    let inner_span = list_get(compiler.tree.nodes, inner).span;
+                    list_push(
+                        compiler.flow.uses,
+                        own NameUse(name = -1, at = inner_span.start, end = inner_span.end),
+                    );
+                    gather_names(compiler, names, write declared);
+                },
+                .Closure(parameters = _, result = _, authority = _, body = inner) => {
+                    list_push(
+                        deferred,
+                        own list_get(compiler.tree.nodes, inner).span,
+                    );
+                },
+                .Defer(body = inner) => {
+                    list_push(
+                        deferred,
+                        own list_get(compiler.tree.nodes, inner).span,
+                    );
+                },
+                .Assign(target = target, value = _) => {
+                    match list_get(compiler.tree.nodes, target).kind {
+                        .Name(symbol = _) => {
+                            list_push(declared, own target);
+                        },
+                        _ => {},
+                    }
+                },
+                .TupleBinding(names = names, value = _) => {
+                    gather_names(compiler, names, write declared);
+                },
+                _ => {},
+            }
+        }
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(compiler.tree.nodes) {
+        let node = list_get(compiler.tree.nodes, index);
+        match node.kind {
+            .Name(symbol = symbol) => {
+                if within(body_span, node.span) && !contains[int](declared, index) {
+                    var at = node.span.start;
+                    var mark = 0;
+                    while mark < list_len(deferred) {
+                        if within(list_get(deferred, mark), node.span) {
+                            at = body_span.end;
+                        }
+                        mark = mark + 1;
+                    }
+                    list_push(
+                        compiler.flow.uses,
+                        own NameUse(name = symbol, at = at, end = -1),
+                    );
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
+fn shared_loop(compiler: Compiler, used: int, bound: int, at: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.flow.uses) {
+        let loop = list_get(compiler.flow.uses, index);
+        if loop.name < 0 && loop.at <= used && used < loop.end
+            && loop.at <= at && at < loop.end && bound < loop.at {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.flow.uses) {
+        let use = list_get(compiler.flow.uses, index);
+        if use.name == name
+            && (use.at > at || shared_loop(compiler, use.at, bound, at)) {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn live_holder(
+    compiler: Compiler,
+    holder: int,
+    since: int,
+    at: int,
+    left: int,
+) -> bool {
+    let index = binding_local(compiler, holder);
+    if index < 0 {
+        return false;
+    }
+    if since < list_get(compiler.flow.locals, index).loans_from {
+        return false;
+    }
+    let binding = local_binding(compiler, index);
+    if used_later(compiler, binding.name, binding.token.span.start, at) {
+        return true;
+    }
+    if left <= 0 {
+        return true;
+    }
+    var scan = 0;
+    while scan < list_len(compiler.flow.loans) {
+        let loan = list_get(compiler.flow.loans, scan);
+        if loan.holder >= 0 && loan.path >= 0
+            && list_get(compiler.places, loan.path).root == holder
+            && live_holder(compiler, loan.holder, loan.span.start, at, left - 1) {
+            return true;
+        }
+        scan = scan + 1;
+    }
+    return false;
 }
