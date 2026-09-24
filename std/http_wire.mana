@@ -1,0 +1,151 @@
+import builder.{builder};
+import option.{Option};
+
+pub struct Head {
+    first: str;
+    headers: Map[str, str];
+}
+
+pub fn head_end(data: str) -> int {
+    let found = data.find("\r\n\r\n") ?? -1;
+    if found < 0 {
+        return -1;
+    }
+    return found + 4;
+}
+
+pub fn parse_head(text: str) -> Option[Head] {
+    let lines = text.split("\r\n").to_list();
+    if lines.len() == 0 || lines[0] == "" {
+        return .None;
+    }
+    var headers: Map[str, str] = Map();
+    var index = 1;
+    while index < lines.len() {
+        let line = lines[index];
+        if line != "" {
+            guard .Some(colon) = line.find(":") else {
+                return .None;
+            }
+            let name = line.slice(0, colon).trim().lower();
+            let value = line.slice(colon + 1, line.len()).trim();
+            let previous = headers.at(name) ?? "";
+            if previous == "" {
+                headers.insert(own name, own value);
+            } else {
+                headers.insert(own name, own previous + ", " + value);
+            }
+        }
+        index += 1;
+    }
+    return .Some(Head(first = copy(lines[0]), headers = headers));
+}
+
+pub fn content_length(headers: Map[str, str]) -> int {
+    match headers.at("content-length") {
+        .Some(value = text) => {
+            let parsed = text.to_int() ?? -2;
+            if parsed < 0 {
+                return -2;
+            }
+            return parsed;
+        },
+        .None => {
+            return -1;
+        },
+    }
+}
+
+pub fn chunked(headers: Map[str, str]) -> bool {
+    return (headers.at("transfer-encoding") ?? "").lower().contains("chunked");
+}
+
+fn hex_digit(byte: int) -> int {
+    if byte >= 48 && byte <= 57 {
+        return byte - 48;
+    }
+    if byte >= 97 && byte <= 102 {
+        return byte - 87;
+    }
+    if byte >= 65 && byte <= 70 {
+        return byte - 55;
+    }
+    return -1;
+}
+
+pub fn decode_chunked(body: str) -> Option[str] {
+    var out = builder();
+    var at = 0;
+    while at < body.len() {
+        let line_end = body.find_from("\r\n", at) ?? -1;
+        if line_end < 0 {
+            return .None;
+        }
+        var size = 0;
+        var index = at;
+        while index < line_end && hex_digit(body.byte(index)) >= 0 {
+            size = size * 16 + hex_digit(body.byte(index));
+            index += 1;
+        }
+        if index == at {
+            return .None;
+        }
+        if size == 0 {
+            return .Some(out.finish());
+        }
+        let start = line_end + 2;
+        if start + size > body.len() {
+            return .None;
+        }
+        out.push(body.slice(start, start + size));
+        at = start + size + 2;
+    }
+    return .None;
+}
+
+fn reasons() -> List[(int, str)] {
+    return [
+        (200, "OK"),
+        (201, "Created"),
+        (204, "No Content"),
+        (301, "Moved Permanently"),
+        (302, "Found"),
+        (304, "Not Modified"),
+        (400, "Bad Request"),
+        (401, "Unauthorized"),
+        (403, "Forbidden"),
+        (404, "Not Found"),
+        (405, "Method Not Allowed"),
+        (413, "Content Too Large"),
+        (431, "Request Header Fields Too Large"),
+        (500, "Internal Server Error"),
+        (501, "Not Implemented"),
+        (503, "Service Unavailable"),
+    ];
+}
+
+pub fn reason(status: int) -> str {
+    for (code, text) in reasons() {
+        if code == status {
+            return copy(text);
+        }
+    }
+    return "Status";
+}
+
+pub fn write_message(first: str, headers: Map[str, str], body: str) -> str {
+    var out = builder();
+    out.push(first);
+    out.push("\r\n");
+    for (name, value) in headers {
+        if name != "content-length" && name != "connection" {
+            out.push(name);
+            out.push(": ");
+            out.push(value);
+            out.push("\r\n");
+        }
+    }
+    out.push(f"content-length: {body.len()}\r\nconnection: close\r\n\r\n");
+    out.push(body);
+    return out.finish();
+}

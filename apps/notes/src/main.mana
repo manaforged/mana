@@ -1,0 +1,95 @@
+import cli;
+import cli.{Cli, CliOption};
+import process;
+import regex;
+import render;
+import server;
+import sqlite;
+import sqlite.{SqliteError};
+import store;
+
+@derive(Display)
+enum NotesError {
+    Usage(message: str);
+    Store(message: str);
+}
+
+fn spec() -> Cli {
+    return Cli(
+        program = "notes",
+        options = [
+            CliOption(name = "db", takes_value = true, default = "notes.db", help = "database"),
+            CliOption(name = "tag", short = "t", takes_value = true, help = "tag filter"),
+            CliOption(name = "json", help = "print JSON"),
+            CliOption(name = "port", takes_value = true, default = "8080", help = "serve port"),
+            CliOption(name = "limit", takes_value = true, default = "0", help = "stop after N"),
+        ],
+        positional = "COMMAND [ARGS]",
+        summary = "Keep short notes in SQLite.",
+    );
+}
+
+fn store_error(error: SqliteError) -> NotesError {
+    return .Store(message = sqlite.message(error));
+}
+
+fn argument(words: List[str], index: int, name: str) -> str ! NotesError {
+    if index >= words.len() {
+        return .Err(.Usage(message = f"missing {name}"));
+    }
+    return copy(words[index]);
+}
+
+fn run() ! NotesError {
+    let parsed = cli.parse(spec());
+    let words = parsed.positionals();
+    let command = argument(words, 0, "command")?;
+    if command == "serve" {
+        let port = parsed.value("port").to_int() ?? 8080;
+        let limit = parsed.value("limit").to_int() ?? 0;
+        server.serve(parsed.value("db"), port, limit)
+            .map_err(fn(e) NotesError.Usage(message = f"{e}"))?;
+        return .Ok;
+    }
+    let db = store.open(parsed.value("db")).map_err(store_error)?;
+    if command == "add" {
+        let text = argument(words, 1, "text")?;
+        let id = store.add(db, text, parsed.value("tag")).map_err(store_error)?;
+        print(f"added {id}");
+    } else if command == "done" {
+        let id = argument(words, 1, "id")?.to_int() ?? 0;
+        if !store.complete(db, id).map_err(store_error)? {
+            return .Err(.Usage(message = f"no note {id}"));
+        }
+    } else if command == "list" {
+        let notes = store.list(db, parsed.value("tag")).map_err(store_error)?;
+        if parsed.flag("json") {
+            print(render.to_json(notes));
+        } else {
+            for note in notes {
+                print(render.line(note));
+            }
+        }
+    } else if command == "search" {
+        let pattern = argument(words, 1, "pattern")?;
+        let compiled = regex.compile(pattern).map_err(fn(e) NotesError.Usage(message = f"{e}"))?;
+        for note in store.list(db, "").map_err(store_error)? {
+            if compiled.is_match(note.text) {
+                print(render.line(note));
+            }
+        }
+    } else {
+        return .Err(.Usage(message = f"unknown command {command}"));
+    }
+    return .Ok;
+}
+
+fn main() {
+    match run() {
+        .Ok => {},
+        .Err(error = error) => {
+            eprint(f"notes: {error}");
+            process.exit(1);
+        },
+    }
+}

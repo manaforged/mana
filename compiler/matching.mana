@@ -1,4 +1,6 @@
-import authority.{borrow, end_loans, merge_moves, own_value, require_write, set_loan};
+import authority.{
+    borrow, end_loans, merge_moves, own_value, require_write, set_loan, trivial_type,
+};
 import diagnostics.{FrontendError};
 import conditions.{branch_value};
 import expressions.{expression};
@@ -6,7 +8,7 @@ import ir.{Operation, append, edges};
 import model.{Block, Compiler, Expr, Token, bind, contains, diagnostic, local_index, node_token};
 import resolve_types.{current_type};
 import statements.{block};
-import symbols.{spelling};
+import symbols.{find, spelling};
 import syntax.{Authority, Range, child, rank};
 import type_display.{type_name};
 import type_model.{never_id};
@@ -18,8 +20,30 @@ pub struct MatchResult {
     type_id: int;
 }
 
+fn elided(compiler: Compiler, owner: int, variant_id: int, name: int) -> bool {
+    match list_get(compiler.types.values, owner).kind {
+        .Result(value = value, error = _) => {
+            let first = list_get(compiler.types.values, owner).variants.start;
+            return value == 0 && variant_id == first && name == find(compiler.symbols, "value");
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+fn elided_all(compiler: Compiler, owner: int, variant_id: int, fields: List[int]) -> bool {
+    for name in fields {
+        if !elided(compiler, owner, variant_id, name) {
+            return false;
+        }
+    }
+    return true;
+}
+
 pub fn match_bindings(
     compiler: write Compiler,
+    owner: int,
     variant_id: int,
     mode: Authority,
     token: Token,
@@ -47,6 +71,14 @@ pub fn match_bindings(
                     && list_get(compiler.types.fields, variant.fields.start + index).name
                         != wanted {
                     index = index + 1;
+                }
+                if index == variant.fields.count && elided(compiler, owner, variant_id, wanted) {
+                    if spelling(compiler.symbols, name_id) != "_" {
+                        let location = list_get(compiler.tokens, pattern.token + 2);
+                        bind(write compiler, name_id, 0, false, mode, location);
+                    }
+                    pattern_index = pattern_index + 1;
+                    continue;
                 }
                 if index == variant.fields.count {
                     diagnostic("E_MATCH", token, "unknown pattern field")?;
@@ -82,22 +114,32 @@ pub fn match_bindings(
         }
         pattern_index = pattern_index + 1;
     }
-    if list_len(fields) != variant.fields.count {
+    if list_len(fields) != variant.fields.count
+        && !elided_all(compiler, owner, variant_id, fields) {
         diagnostic("E_MATCH", token, "pattern requires every field of "
             + spelling(compiler.symbols, variant.name))?;
     }
     return edges(write compiler, bindings);
 }
 
+pub fn temporary(compiler: Compiler, value: Expr) -> bool {
+    return value.path < 0 && !value.borrowed && !view_type(compiler, value.type_id)
+        && !trivial_type(compiler, value.type_id);
+}
+
 fn matching(
     compiler: write Compiler,
     token: Token,
     value_id: int,
-    mode: Authority,
+    requested: Authority,
     arms: Range,
     valued: bool,
 ) -> MatchResult ! FrontendError {
     var value = expression(write compiler, value_id)?;
+    var mode = requested;
+    if rank(mode) == 0 && temporary(compiler, value) {
+        mode = Authority.Own;
+    }
     if value.type_id == never_id() {
         return MatchResult(id = value.id, returns = false, type_id = never_id());
     }
@@ -171,6 +213,7 @@ fn matching(
             list_push(covered, own variant_id);
             bindings = match_bindings(
                 write compiler,
+                value.type_id,
                 variants.start + variant_id,
                 mode,
                 arm_token,

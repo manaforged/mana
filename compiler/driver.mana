@@ -9,7 +9,9 @@ import inspection.{holes_report, inspect};
 import layouts.{layout_json, type_layouts};
 import format.{format_command};
 import test_command.{test_command};
-import fs.{fs_exists, path_absolute, path_join, path_stem};
+import fs.{exists as fs_exists};
+import path.{absolute as path_absolute, join as path_join};
+import project.{init_project, resolve_target};
 import io.{IOError, io_message};
 import model.{
     Binding, Compiler, Constant, CopyFact, FunctionState, Loan, Local, Method, Module, NameUse,
@@ -18,7 +20,13 @@ import model.{
 import name_index.{name_index};
 import type_model.{types};
 import modules.{load_source};
-import process.{process_args, process_error, process_exit, process_run, process_sysroot};
+import process.{
+    args as process_args,
+    error as process_error,
+    exit as process_exit,
+    run as process_run,
+    sysroot as process_sysroot,
+};
 import text.{text_len, text_starts};
 
 enum Command {
@@ -105,6 +113,7 @@ fn dispatch(
 fn usage() {
     print("mana bootstrap");
     print("mana snapshot|check-style|verify");
+    print("mana init NAME");
     print("mana build [source.mana] [-o executable] [--sysroot path]");
     print("mana run [source.mana] [-- program arguments]");
     print("mana check|inspect|layout|holes|emit [source.mana] [--json] [--target macos|linux]\n"
@@ -144,6 +153,7 @@ fn execute() ! IOError {
         return;
     }
     if command == "fmt" { format_command(arguments)?; return; }
+    if command == "init" { init_project(arguments)?; return; }
     if command == "test" { test_command(arguments)?; return; }
     var source = "mana.mana";
     var output = "";
@@ -202,10 +212,9 @@ fn execute() ! IOError {
         }
     }
     root = path_absolute(root)?;
-    if output == "" {
-        output = path_join(".mana/build", path_stem(source));
-    }
-    output = path_absolute(output)?;
+    let resolved = resolve_target(source, source_set, output)?;
+    source = copy(resolved.source);
+    output = path_absolute(resolved.output)?;
     if output == path_absolute(source)? || output + ".s" == path_absolute(source)? {
         return .Err(IOError.InvalidInput(message = "output would overwrite the input source"));
     }
@@ -223,6 +232,7 @@ fn execute() ! IOError {
     match own load_source(
         source,
         root,
+        resolved.search,
         write modules,
         write tokens,
         write sources,
@@ -242,6 +252,7 @@ fn execute() ! IOError {
         match own load_source(
             prelude,
             root,
+            "",
             write modules,
             write tokens,
             write sources,

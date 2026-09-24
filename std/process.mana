@@ -1,10 +1,10 @@
-import io.{IOError};
+import io.{IOError, os_failure};
+import option.{Option};
 import sys.{
     alarm,
     creat,
     cstr,
     dup2,
-    errno_text,
     execvp,
     exit as sys_exit,
     exit_now,
@@ -18,26 +18,14 @@ import sys.{
 };
 import text.{text_len};
 
-pub extern fn process_args() -> List[str];
-pub extern fn process_platform() -> str;
+extern fn process_args() -> List[str];
+extern fn process_platform() -> str;
 
-fn failure(operation: str, path: str) -> IOError {
-    unsafe {
-        let code = sys_errno();
-        return .Failure(
-            operation = operation,
-            path = path,
-            code = code,
-            message = errno_text(code),
-        );
-    }
-}
-
-pub fn process_run(arguments: List[str]) -> int ! IOError {
+pub fn run(arguments: List[str]) -> int ! IOError {
     return spawn(arguments, "", "", 0)?;
 }
 
-pub fn process_capture(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+pub fn capture(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
     return spawn(arguments, out, err, seconds)?;
 }
 
@@ -86,7 +74,7 @@ fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOErro
             }
             let av: Ptr[u8] = ptr_cast(argv);
             free(av);
-            return .Err(failure("spawn", first));
+            return .Err(os_failure("spawn", first));
         }
         if pid == 0 {
             if text_len(out) > 0 {
@@ -122,7 +110,7 @@ fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOErro
         }
         if waited < 0 {
             free(raw);
-            return .Err(failure("wait", first));
+            return .Err(os_failure("wait", first));
         }
         let sp: Ptr[u32] = ptr_cast(raw);
         let status = i64(ptr_read(sp));
@@ -142,17 +130,17 @@ fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOErro
     }
 }
 
-pub fn process_exit(code: int) -> Never {
+pub fn exit(code: int) -> Never {
     if code < 0 || code > 255 {
         panic("exit status out of range");
     }
     unsafe {
         sys_exit(code);
     }
-    panic("process_exit returned");
+    panic("exit returned");
 }
 
-pub fn process_error(message: str) {
+pub fn error(message: str) {
     unsafe {
         let nl = "\n";
         sys_write(2, str_bytes(message), text_len(message));
@@ -160,40 +148,29 @@ pub fn process_error(message: str) {
     }
 }
 
-pub fn process_sysroot() -> str {
+pub fn env(name: str) -> Option[str] {
     unsafe {
-        let c = cstr("MANA_HOME");
-        let home = getenv(c);
+        let c = cstr(name);
+        let found = getenv(c);
         free(c);
-        if home == usize(0) {
-            return ".";
+        if found == usize(0) {
+            return .None;
         }
-        let p: Ptr[u8] = ptr_cast(home);
-        if strlen(p) == 0 {
-            return ".";
-        }
-        return str_from_bytes(p, strlen(p));
+        let p: Ptr[u8] = ptr_cast(found);
+        return .Some(str_from_bytes(p, strlen(p)));
     }
+}
+
+pub fn sysroot() -> str {
+    let home = env("MANA_HOME") ?? "";
+    if home == "" {
+        return ".";
+    }
+    return home;
 }
 
 pub fn args() -> List[str] {
     return process_args();
-}
-
-pub fn run(arguments: List[str]) -> int ! IOError {
-    return process_run(arguments)?;
-}
-
-pub fn exit(code: int) -> Never {
-    return process_exit(code);
-}
-
-pub fn error(message: str) {
-    process_error(message);
-}
-
-pub fn sysroot() -> str {
-    return process_sysroot();
 }
 
 pub fn platform() -> str {

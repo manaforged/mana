@@ -1,0 +1,316 @@
+import builder.{builder};
+import io.{IOError};
+import http_wire.{chunked, content_length, decode_chunked, head_end, parse_head, reason};
+import http_wire.{write_message};
+import net;
+import net.{Conn, Listener, NetError};
+import option.{Option};
+import thread;
+import tls;
+import tls.{Tls};
+import url;
+
+@derive(Display)
+pub enum HttpError {
+    Address(message: str);
+    Network(message: str);
+    Protocol(message: str);
+}
+
+@derive(Display)
+enum Reject {
+    Status(code: int);
+}
+
+pub struct Request {
+    method: str;
+    path: str;
+    query: str;
+    headers: Map[str, str];
+    body: str;
+}
+
+pub struct Response {
+    status: int;
+    headers: Map[str, str];
+    body: str;
+}
+
+pub struct Options {
+    workers: int = 8;
+    limit: int = 0;
+    timeout_ms: int = 30000;
+    max_body: int = 16777216;
+}
+
+pub struct Server {
+    listener: Listener;
+}
+
+const MAX_HEAD: int = 65536;
+const MAX_RESPONSE: int = 67108864;
+
+fn network(error: NetError) -> HttpError {
+    return .Network(message = f"{error}");
+}
+
+fn secure(error: IOError) -> HttpError {
+    return .Network(message = f"{error}");
+}
+
+fn one(name: str, value: str) -> Map[str, str] {
+    var headers: Map[str, str] = Map();
+    headers.insert(own copy(name), own copy(value));
+    return headers;
+}
+
+pub fn response(status: int, content_type: str, body: str) -> Response {
+    return Response(status = status, headers = one("content-type", content_type), body = body);
+}
+
+pub fn text(status: int, body: str) -> Response {
+    return response(status, "text/plain; charset=utf-8", body);
+}
+
+pub fn json(status: int, body: str) -> Response {
+    return response(status, "application/json", body);
+}
+
+fn lookup(headers: Map[str, str], name: str) -> Option[str] {
+    match headers.at(name.lower()) {
+        .Some(value = found) => {
+            return .Some(copy(found));
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+impl Request {
+    pub fn header(self, name: str) -> Option[str] {
+        return lookup(self.headers, name);
+    }
+
+    pub fn param(self, name: str) -> Option[str] {
+        return url.query_value(self.query, name);
+    }
+}
+
+impl Response {
+    pub fn header(self, name: str) -> Option[str] {
+        return lookup(self.headers, name);
+    }
+}
+
+fn read_plain(conn: write Conn) -> str ! HttpError {
+    var out = builder();
+    var chunk = net.read(write conn, 65536).map_err(network)?;
+    while chunk != "" {
+        out.push(chunk);
+        if out.len() > MAX_RESPONSE {
+            return .Err(.Protocol(message = "response too large"));
+        }
+        chunk = net.read(write conn, 65536).map_err(network)?;
+    }
+    return out.finish();
+}
+
+fn read_secure(session: Tls) -> str ! HttpError {
+    var out = builder();
+    var chunk = tls.read(session, 65536).map_err(secure)?;
+    while chunk != "" {
+        out.push(chunk);
+        if out.len() > MAX_RESPONSE {
+            return .Err(.Protocol(message = "response too large"));
+        }
+        chunk = tls.read(session, 65536).map_err(secure)?;
+    }
+    return out.finish();
+}
+
+fn parse_response(raw: str) -> Response ! HttpError {
+    let end = head_end(raw);
+    if end < 0 {
+        return .Err(.Protocol(message = "incomplete response head"));
+    }
+    guard .Some(head) = parse_head(raw.slice(0, end - 4)) else {
+        return .Err(.Protocol(message = "invalid response head"));
+    }
+    let words = head.first.split_whitespace().to_list();
+    if words.len() < 2 || !words[0].starts_with("HTTP/") {
+        return .Err(.Protocol(message = "invalid status line"));
+    }
+    guard .Some(status) = words[1].to_int() else {
+        return .Err(.Protocol(message = "invalid status code"));
+    }
+    var body = raw.slice(end, raw.len());
+    if chunked(head.headers) {
+        guard .Some(decoded) = decode_chunked(body) else {
+            return .Err(.Protocol(message = "invalid chunked body"));
+        }
+        body = decoded;
+    } else {
+        let length = content_length(head.headers);
+        if length >= 0 && length < body.len() {
+            body = body.slice(0, length);
+        }
+    }
+    return Response(status = status, headers = copy(head.headers), body = body);
+}
+
+pub fn send(method: str, address: str, headers: Map[str, str], body: str) -> Response ! HttpError {
+    let target = url.parse(address).map_err(fn(e) HttpError.Address(message = f"{e}"))?;
+    if target.scheme != "http" && target.scheme != "https" {
+        return .Err(.Address(message = "unsupported scheme: " + target.scheme));
+    }
+    var conn = net.connect(target.host, target.port, 30000).map_err(network)?;
+    net.set_read_deadline(write conn, 30000);
+    net.set_write_deadline(write conn, 30000);
+    var fields = copy(headers);
+    fields.insert(own "host", own copy(target.host));
+    if !fields.contains("user-agent") {
+        fields.insert(own "user-agent", own "mana");
+    }
+    let message = write_message(f"{method} {target.target()} HTTP/1.1", fields, body);
+    var raw = "";
+    if target.scheme == "https" {
+        let session = tls.client(conn.fd, target.host).map_err(secure)?;
+        tls.write_all(session, message).map_err(secure)?;
+        raw = read_secure(session)?;
+    } else {
+        net.write_all(write conn, message).map_err(network)?;
+        raw = read_plain(write conn)?;
+    }
+    return parse_response(raw)?;
+}
+
+pub fn get(address: str) -> Response ! HttpError {
+    let headers: Map[str, str] = Map();
+    return send("GET", address, headers, "")?;
+}
+
+pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError {
+    return send("POST", address, one("content-type", content_type), body)?;
+}
+
+fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
+    var data = "";
+    var end = -1;
+    while end < 0 {
+        let chunk = net.read(write conn, 65536).map_err(fn(e) Reject.Status(code = 400))?;
+        if chunk == "" {
+            return .Err(.Status(code = 400));
+        }
+        data += chunk;
+        end = head_end(data);
+        if end < 0 && data.len() > MAX_HEAD {
+            return .Err(.Status(code = 431));
+        }
+    }
+    guard .Some(head) = parse_head(data.slice(0, end - 4)) else {
+        return .Err(.Status(code = 400));
+    }
+    let words = head.first.split_whitespace().to_list();
+    if words.len() != 3 {
+        return .Err(.Status(code = 400));
+    }
+    if chunked(head.headers) {
+        return .Err(.Status(code = 501));
+    }
+    let length = content_length(head.headers);
+    if length < -1 {
+        return .Err(.Status(code = 400));
+    }
+    if length > max_body {
+        return .Err(.Status(code = 413));
+    }
+    var body = data.slice(end, data.len());
+    while length >= 0 && body.len() < length {
+        let chunk = net.read(write conn, 65536).map_err(fn(e) Reject.Status(code = 400))?;
+        if chunk == "" {
+            return .Err(.Status(code = 400));
+        }
+        body += chunk;
+    }
+    if length >= 0 {
+        body = body.slice(0, length);
+    }
+    var path = copy(words[1]);
+    var query = "";
+    if let .Some(mark) = path.find("?") {
+        query = path.slice(mark + 1, path.len());
+        path = path.slice(0, mark);
+    }
+    return Request(
+        method = copy(words[0]),
+        path = url.decode(path),
+        query = query,
+        headers = copy(head.headers),
+        body = body,
+    );
+}
+
+fn handle(conn: own Conn, handler: fn(Request) -> Response, settings: Options) {
+    var stream = conn;
+    net.set_read_deadline(write stream, settings.timeout_ms);
+    net.set_write_deadline(write stream, settings.timeout_ms);
+    let reply = match read_request(write stream, settings.max_body) {
+        .Ok(value = request) => handler(request),
+        .Err(error = rejected) => match rejected {
+            .Status(code = code) => text(code, reason(code)),
+        },
+    };
+    let first = f"HTTP/1.1 {reply.status} {reason(reply.status)}";
+    match net.write_all(write stream, write_message(first, reply.headers, reply.body)) {
+        .Ok => {},
+        .Err(error = _) => {},
+    }
+}
+
+pub fn bind(host: str, port: int) -> Server ! HttpError {
+    let listener = net.listen(host, port).map_err(network)?;
+    return Server(listener = listener);
+}
+
+impl Server {
+    pub fn port(self) -> int {
+        return self.listener.port;
+    }
+
+    pub fn serve(self, handler: fn(Request) -> Response, settings: Options) ! HttpError {
+        let jobs = thread.channel[Conn]();
+        var workers: List[thread.Thread] = [];
+        var index = 0;
+        while index < settings.workers {
+            let queue = jobs.share();
+            let work = copy(handler);
+            let local = copy(settings);
+            workers.push(own thread.spawn(own own fn() {
+                var running = true;
+                while running {
+                    match own queue.recv() {
+                        .Some(value = conn) => {
+                            handle(own conn, work, local);
+                        },
+                        .None => {
+                            running = false;
+                        },
+                    }
+                }
+            }));
+            index += 1;
+        }
+        var served = 0;
+        while settings.limit == 0 || served < settings.limit {
+            let conn = net.accept(self.listener).map_err(network)?;
+            jobs.send(own conn);
+            served += 1;
+        }
+        jobs.close();
+        for worker in own workers {
+            thread.join(own worker);
+        }
+        return .Ok;
+    }
+}

@@ -1,4 +1,7 @@
+import process.{platform};
 import sys.{free, gettimeofday, malloc, usleep};
+
+extern "clock_gettime" fn clock_gettime(clock: int, spec: Ptr[u8]) -> int;
 
 pub struct Duration {
     millis: int;
@@ -8,29 +11,63 @@ pub struct Instant {
     millis: int;
 }
 
-pub fn now() -> Instant {
+pub fn millis(count: int) -> Duration {
+    return Duration(millis = count);
+}
+
+pub fn seconds(count: int) -> Duration {
+    return Duration(millis = count * 1000);
+}
+
+fn read_pair(clock: int) -> (int, int) {
     unsafe {
         let block = malloc(usize(16));
         if block == usize(0) {
-            return Instant(millis = 0);
+            return (0, 0);
         }
-        let tv: Ptr[u8] = ptr_cast(block);
-        let nullp: Ptr[u8] = ptr_cast(0);
-        gettimeofday(tv, nullp);
-        let t: Ptr[i64] = ptr_cast(tv);
-        let sec = ptr_read(t);
-        let usec = ptr_read(ptr_add(t, 1));
-        free(tv);
-        return Instant(millis = sec * 1000 + usec / 1000);
+        let spec: Ptr[u8] = ptr_cast(block);
+        if clock < 0 {
+            let nullp: Ptr[u8] = ptr_cast(0);
+            gettimeofday(spec, nullp);
+        } else {
+            clock_gettime(clock, spec);
+        }
+        let words: Ptr[i64] = ptr_cast(spec);
+        let whole = ptr_read(words);
+        let part = ptr_read(ptr_add(words, 1));
+        free(spec);
+        return (whole, part);
     }
 }
 
+pub fn now() -> Instant {
+    var clock = 1;
+    if platform() == "macos" {
+        clock = 6;
+    }
+    let pair = read_pair(clock);
+    return Instant(millis = pair.0 * 1000 + pair.1 / 1000000);
+}
+
+pub fn since(start: Instant) -> Duration {
+    return Duration(millis = now().millis - start.millis);
+}
+
+pub fn unix_millis() -> int {
+    let pair = read_pair(-1);
+    return pair.0 * 1000 + pair.1 / 1000;
+}
+
+pub fn unix_seconds() -> int {
+    return unix_millis() / 1000;
+}
+
 pub fn sleep(duration: Duration) {
-    var millis = duration.millis;
-    if millis < 0 {
-        millis = 0;
+    var count = duration.millis;
+    if count < 0 {
+        count = 0;
     }
     unsafe {
-        usleep(millis * 1000);
+        usleep(count * 1000);
     }
 }

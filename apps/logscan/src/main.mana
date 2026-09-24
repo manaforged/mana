@@ -1,0 +1,64 @@
+import count;
+import fs;
+import path;
+import process;
+import regex;
+import thread;
+import time;
+
+fn main() {
+    let arguments = process.args();
+    if arguments.len() < 3 {
+        eprint("usage: logscan DIR PATTERN");
+        process.exit(2);
+    }
+    let dir = arguments[1];
+    let pattern = match regex.compile(arguments[2]) {
+        .Ok(value = compiled) => compiled,
+        .Err(error = error) => {
+            eprint(f"logscan: bad pattern: {error}");
+            process.exit(2);
+        },
+    };
+    let started = time.now();
+    let names = match fs.list(dir) {
+        .Ok(value = found) => found,
+        .Err(error = error) => {
+            eprint(f"logscan: {error}");
+            process.exit(1);
+        },
+    };
+    let results = thread.channel[Map[str, int]]();
+    var workers: List[thread.Thread] = [];
+    for name in names {
+        let file = path.join(dir, name);
+        let sender = results.share();
+        let local = copy(pattern);
+        workers.push(own thread.spawn(own own fn() {
+            match fs.read(file) {
+                .Ok(value = text) => {
+                    sender.send(own count.count_lines(local, text));
+                },
+                .Err(error = _) => {
+                    sender.send(own Map[str, int]());
+                },
+            }
+        }));
+    }
+    var total: Map[str, int] = Map();
+    var remaining = names.len();
+    while remaining > 0 {
+        if let .Some(part) = results.recv() {
+            count.merge(write total, part);
+        }
+        remaining -= 1;
+    }
+    for worker in own workers {
+        thread.join(own worker);
+    }
+    for (key, value) in count.ranked(total) {
+        print(f"{value} {key}");
+    }
+    let elapsed = time.now().millis - started.millis;
+    eprint(f"scanned {names.len()} files in {elapsed} ms");
+}

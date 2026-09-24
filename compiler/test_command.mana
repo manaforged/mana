@@ -1,6 +1,9 @@
-import fs.{fs_exists, fs_list, fs_mkdir, fs_read, fs_write, path_absolute};
+import fs;
+import fs.{exists as fs_exists, list as fs_list, mkdir as fs_mkdir, read as fs_read};
+import path.{absolute as path_absolute};
 import io.{IOError};
-import process.{process_capture, process_exit, process_sysroot};
+import project.{find_project};
+import process.{capture as process_capture, exit as process_exit, sysroot as process_sysroot};
 import test_case.{Case, digest};
 import test_run.{Outcome, run_all, runner};
 import test_mutate.{prove};
@@ -201,7 +204,7 @@ fn check_specs(outcomes: write List[Outcome], anchors: List[str]) -> List[str] {
     return specs;
 }
 
-fn gather(root: str, chosen: Options) -> List[Case] {
+fn gather(root: str, chosen: Options, project: bool) -> List[Case] {
     var cases: List[Case] = [];
     if chosen.self_check {
         discover(root + "/tests/engine", "engine/", chosen.filters, write cases);
@@ -210,7 +213,9 @@ fn gather(root: str, chosen: Options) -> List[Case] {
     for kind in kinds() {
         discover(root + "/tests/" + kind, kind + "/", chosen.filters, write cases);
     }
-    discover(root + "/compiler", "compiler/", chosen.filters, write cases);
+    if !project {
+        discover(root + "/compiler", "compiler/", chosen.filters, write cases);
+    }
     return cases;
 }
 
@@ -228,9 +233,17 @@ pub fn test_command(arguments: List[str]) ! IOError {
         print("targets agree");
         return .Ok;
     }
-    let root = path_absolute(process_sysroot())?;
+    var root = path_absolute(process_sysroot())?;
+    var project = false;
+    match own find_project(".")? {
+        .Some(value = found) => {
+            root = copy(found.root);
+            project = true;
+        },
+        .None => {},
+    }
     fs_mkdir(root + "/.mana/test")?;
-    let cases = gather(root, chosen);
+    let cases = gather(root, chosen, project);
     if cases.len() == 0 {
         return .Err(IOError.InvalidInput(message = "no test cases matched"));
     }
@@ -245,7 +258,10 @@ pub fn test_command(arguments: List[str]) ! IOError {
         mark_flaky(write outcomes, second);
     }
     let anchors = spec_anchors(root);
-    let specs = check_specs(write outcomes, anchors);
+    var specs: List[str] = [];
+    if !project {
+        specs = check_specs(write outcomes, anchors);
+    }
     if chosen.self_check {
         let missed = self_check(outcomes) + mode_checks(chosen.compiler, root)?;
         if missed != 0 {
@@ -289,7 +305,7 @@ pub fn test_command(arguments: List[str]) ! IOError {
         } else {
             print("fail: " + outcome.name + ": " + outcome.detail);
             if chosen.bless && outcome.actual != "" {
-                fs_write(outcome.path, outcome.actual)?;
+                fs.write(outcome.path, outcome.actual)?;
                 print("blessed: " + outcome.name);
             }
         }
@@ -306,8 +322,8 @@ pub fn test_command(arguments: List[str]) ! IOError {
     if chosen.spec {
         spec_report(anchors, specs);
     }
-    fs_write(root + "/.mana/test/digests.txt", digest_lines(outcomes))?;
-    fs_write(root + "/.mana/test/receipt.json", receipt(outcomes, chosen.compiler, root, passed)?)?;
+    fs.write(root + "/.mana/test/digests.txt", digest_lines(outcomes))?;
+    fs.write(root + "/.mana/test/receipt.json", receipt(outcomes, chosen.compiler, root, passed)?)?;
     let failed = outcomes.len() - passed + missing;
     if failed > 0 {
         print(text_number(failed) + " of " + text_number(outcomes.len() + missing)

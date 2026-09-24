@@ -1,9 +1,9 @@
-import authority.{borrow};
+import authority.{borrow, own_value};
 import conditions.{join_branches};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import ir.{Operation, append, edges};
-import matching.{match_bindings};
+import matching.{match_bindings, temporary};
 import model.{Block, Compiler, Expr, Token, diagnostic};
 import statements.{block};
 import syntax.{Authority, Range};
@@ -37,6 +37,7 @@ fn pattern_parts(
     }
     return match_bindings(
         write compiler,
+        value.type_id,
         variants.start + variant_id,
         mode,
         token,
@@ -56,12 +57,17 @@ pub fn guard_statement(
     if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
         diagnostic("E_MATCH", token, "guard requires an enum value")?;
     }
-    let initializer = value.id;
+    var initializer = value.id;
     var mode = Authority.Read;
     if write_view_payload(compiler, value.type_id) {
         mode = Authority.Write;
     }
-    borrow(write compiler, value, mode, token)?;
+    if temporary(compiler, value) {
+        mode = Authority.Own;
+        initializer = own_value(write compiler, value, token)?;
+    } else {
+        borrow(write compiler, value, mode, token)?;
+    }
     let bindings = pattern_parts(write compiler, value, token, pattern_id, mode)?;
     let before = copy(compiler.flow.locals);
     let fallback = block(write compiler, fallback_id)?;
@@ -98,10 +104,16 @@ pub fn if_let_statement(
     if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
         diagnostic("E_MATCH", token, "if let requires an enum value")?;
     }
-    let initializer = value.id;
-    borrow(write compiler, value, Authority.Read, token)?;
+    var initializer = value.id;
+    var mode = Authority.Read;
+    if temporary(compiler, value) {
+        mode = Authority.Own;
+        initializer = own_value(write compiler, value, token)?;
+    } else {
+        borrow(write compiler, value, mode, token)?;
+    }
     let before = copy(compiler.flow.locals);
-    let bindings = pattern_parts(write compiler, value, token, pattern_id, Authority.Read)?;
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, mode)?;
     let yes = block(write compiler, yes_id)?;
     while list_len(compiler.flow.locals) > list_len(before) {
         list_pop(compiler.flow.locals);

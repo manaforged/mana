@@ -30,6 +30,11 @@ for mana_example in examples/*.mana; do
     fi
     echo "pass: examples/$mana_name"
 done
+for mana_app in apps/*/mana.toml; do
+    mana_app_dir=$(dirname "$mana_app")
+    (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)
+    echo "pass: $mana_app_dir"
+done
 "$mana_output/stage2" test --repeat
 "$mana_output/stage2" test --self
 echo "verification passed"

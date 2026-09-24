@@ -7,7 +7,8 @@ import type_model.{never_id};
 import syntax.{Authority, Range, child, rank};
 import source.{Span};
 import authority.{
-    check_access, hold_path, list_view, mark_written, own_value, path_name, root_local, set_loan,
+    check_access, end_loans, hold_path, list_view, mark_written, own_value, path_name, root_local,
+    set_loan,
 };
 import expressions.{expression};
 import model.{
@@ -44,10 +45,16 @@ pub fn declaration(
         },
     }
     compiler.expected = -1;
+    let owned_text = view_type(compiler, value.type_id) && view_inner(compiler, value.type_id) == 2;
+    if type_id < 0 && mutable && owned_text {
+        type_id = 2;
+    }
     if type_id < 0 {
         type_id = value.type_id;
     }
-    if type_id == 0 || (type_id != value.type_id && value.type_id != never_id()) {
+    let materializes = type_id == 2 && owned_text;
+    if type_id == 0
+        || (type_id != value.type_id && value.type_id != never_id() && !materializes) {
         let named = copy(spelling(compiler.symbols, binding));
         let want = type_name(compiler, type_id);
         let got = type_name(compiler, value.type_id);
@@ -67,9 +74,14 @@ pub fn declaration(
         return Block(id = -1, returns = false);
     }
     let stored = own_value(write compiler, value, token)?;
+    if materializes {
+        end_loans(write compiler, base);
+    }
     let name_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
     hold_loans(write compiler, name_id, base);
-    set_loan(write compiler, name_id, value.path);
+    if !materializes {
+        set_loan(write compiler, name_id, value.path);
+    }
     let id = append(
         write compiler,
         own Operation.Bind(name = name_id, value = stored),
@@ -157,6 +169,10 @@ pub fn assignment(
     let base = list_len(compiler.flow.loans);
     let value = expression(write compiler, initializer)?;
     compiler.expected = -1;
+    if target.type_id == 2 && view_type(compiler, value.type_id)
+        && view_inner(compiler, value.type_id) == 2 {
+        end_loans(write compiler, base);
+    }
     let assigned = assignment_value(write compiler, target, token, value)?;
     if list_get(compiler.places, target.path).parent < 0 {
         let index = root_local(compiler, target.path);
