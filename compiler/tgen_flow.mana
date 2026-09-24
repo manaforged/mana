@@ -2,7 +2,7 @@ import ir.{edge};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{find};
-import syntax.{Range};
+import syntax.{Range, rank};
 import text.{text_number};
 import tgen.{
     Tgen, bslot, tdiestr, teplabel, tfresh, tjump, tlabel, toff, tputs, tunimpl, value_ty, view_ptr,
@@ -46,9 +46,70 @@ fn add_x10(g: write Tgen, off: int) {
     }
 }
 
+fn moved_field(compiler: Compiler, binds: Range, field: int) -> bool {
+    var i = 0;
+    while i < binds.count {
+        match list_get(compiler.checked.nodes, edge(compiler, binds, i)).kind {
+            .Pattern(name = _, field = bound, mode = mode) => {
+                if bound == field && rank(mode) == 2 {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn release_arm(
+    compiler: Compiler,
+    g: write Tgen,
+    v: int,
+    at: int,
+    placed: bool,
+    variant: int,
+    binds: Range,
+) {
+    if placed {
+        return;
+    }
+    let ty = value_ty(compiler, ty_of(compiler, v));
+    if variant < 0 {
+        drop_at(compiler, write g, at, ty);
+        return;
+    }
+    let fields = list_get(
+        compiler.types.variants,
+        list_get(compiler.types.values, ty).variants.start + variant,
+    ).fields;
+    var moving = false;
+    var i = 0;
+    while i < fields.count {
+        if moved_field(compiler, binds, fields.start + i) {
+            moving = true;
+        }
+        i = i + 1;
+    }
+    if !moving {
+        drop_at(compiler, write g, at, ty);
+        return;
+    }
+    i = 0;
+    while i < fields.count {
+        let field = fields.start + i;
+        if !moved_field(compiler, binds, field) {
+            let field_ty = list_get(compiler.types.fields, field).type_id;
+            let offset = at + field_offset(g.lay, field);
+            drop_at(compiler, write g, offset, field_ty);
+        }
+        i = i + 1;
+    }
+}
+
 fn bind_one(compiler: Compiler, g: write Tgen, pid: int, v: int, at: int, placed: bool) {
     match list_get(compiler.checked.nodes, pid).kind {
-        .Pattern(name = name, field = field, mode = _) => {
+        .Pattern(name = name, field = field, mode = mode) => {
             let slot = bslot(compiler, write g, name);
             let off = slot_off(g, slot);
             let fo = field_offset(g.lay, field);
@@ -67,7 +128,12 @@ fn bind_one(compiler: Compiler, g: write Tgen, pid: int, v: int, at: int, placed
             }
             subject_addr(compiler, write g, v, at, placed);
             add_x10(write g, fo);
-            copy_in(compiler, write g, off, ty);
+            if !placed && rank(mode) == 2 {
+                let size = size_of(g.lay, ty);
+                isa.copy_in(write g, off, size);
+            } else {
+                copy_in(compiler, write g, off, ty);
+            }
         },
         _ => {},
     }
@@ -112,10 +178,10 @@ pub fn emit_match(compiler: Compiler, g: write Tgen, v: int, arms: Range, dst: i
     i = 0;
     while i < arms.count {
         match list_get(compiler.checked.nodes, edge(compiler, arms, i)).kind {
-            .Arm(variant = _, bindings = binds, body = body, valued = valued) => {
+            .Arm(variant = variant, bindings = binds, body = body, valued = valued) => {
                 tlabel(write g, list_get(labels, i));
                 bind_all(compiler, write g, binds, v, at, placed);
-                release(compiler, write g, v, at, placed);
+                release_arm(compiler, write g, v, at, placed, variant, binds);
                 if valued && dst < 0 {
                     tunimpl(write g, "valued match arm in a statement");
                 } else if valued {
@@ -150,7 +216,7 @@ pub fn emit_guard(
     stmt(compiler, write g, fallback, base + 1);
     tlabel(write g, bind);
     bind_all(compiler, write g, binds, v, at, placed);
-    release(compiler, write g, v, at, placed);
+    release_arm(compiler, write g, v, at, placed, variant, binds);
 }
 
 pub fn emit_coalesce(

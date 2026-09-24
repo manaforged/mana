@@ -1,6 +1,7 @@
 import authority.{borrow, end_loans, own_value, require_write};
 import diagnostics.{FrontendError};
 import expressions.{expression};
+import for_pairs.{pair_bindings};
 import generics.{intern_view};
 import ir.{Operation, append, edges};
 import methods.{find_method, type_owner};
@@ -190,10 +191,10 @@ fn iter_for(
         token,
     );
     let break_id = emit(write compiler, own Operation.Break, 0, token);
-    let break_block = edges(write compiler, list_of_one(break_id));
+    let break_block = edges(write compiler, [break_id]);
     let fallback = emit(
         write compiler, own Operation.Block(statements = break_block), 0, token);
-    let patterns = edges(write compiler, list_of_one(pattern));
+    let patterns = edges(write compiler, [pattern]);
     let guard = emit(
         write compiler,
         own Operation.Guard(
@@ -306,7 +307,7 @@ pub fn for_loop(
         container.type_id,
         token,
     );
-    let len_range = edges(write compiler, list_of_one(len_arg));
+    let len_range = edges(write compiler, [len_arg]);
     let length = emit(
         write compiler,
         own Operation.Intrinsic(name = len_name, arguments = len_range),
@@ -331,16 +332,27 @@ pub fn for_loop(
         3,
         token,
     );
-    let get_range = edges(write compiler, list_of_two(get_list, get_idx));
+    let get_range = edges(write compiler, [get_list, get_idx]);
     let item = emit(
         write compiler,
         own Operation.Intrinsic(name = get_name, arguments = get_range),
         element,
         token,
     );
-    let item_binding = bind(write compiler, name, element, rank(mode) != 0, mode, token);
-    let bind_item = emit(
-        write compiler, own Operation.Bind(name = item_binding, value = item), element, token);
+    var item_name = name;
+    if second >= 0 {
+        item_name = intern(write compiler.symbols, "_pair");
+    }
+    let item_binding = bind(write compiler, item_name, element, rank(mode) != 0, mode, token);
+    var inner_nodes = List[int]();
+    list_push(inner_nodes, own emit(
+        write compiler, own Operation.Bind(name = item_binding, value = item), element, token));
+    if second >= 0 {
+        let names = [name, second];
+        let pairs = pair_bindings(write compiler, item_binding, element, names, token)?;
+        list_push(inner_nodes, own list_get(pairs, 0));
+        list_push(inner_nodes, own list_get(pairs, 1));
+    }
     let body = block(write compiler, body_id)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
@@ -356,8 +368,6 @@ pub fn for_loop(
     );
     let step = emit(
         write compiler, own Operation.Assign(target = index_local, value = next), 0, token);
-    var inner_nodes = List[int]();
-    list_push(inner_nodes, own bind_item);
     list_push(inner_nodes, own body.id);
     list_push(inner_nodes, own step);
     let inner = edges(write compiler, inner_nodes);
@@ -368,25 +378,4 @@ pub fn for_loop(
     let outer = edges(write compiler, prelude);
     let id = emit(write compiler, own Operation.Block(statements = outer), 0, token);
     return Block(id = id, returns = false);
-}
-
-pub fn list_of_one(value: int) -> List[int] {
-    var values = List[int]();
-    list_push(values, own value);
-    return values;
-}
-
-pub fn list_of_two(left: int, right: int) -> List[int] {
-    var values = List[int]();
-    list_push(values, own left);
-    list_push(values, own right);
-    return values;
-}
-
-pub fn list_of_three(a: int, b: int, c: int) -> List[int] {
-    var values = List[int]();
-    list_push(values, own a);
-    list_push(values, own b);
-    list_push(values, own c);
-    return values;
 }

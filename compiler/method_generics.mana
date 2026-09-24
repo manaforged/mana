@@ -1,0 +1,125 @@
+import closures.{intern_fn};
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import functions.{specialize};
+import infer.{finish_call, unify};
+import model.{Compiler, Expr, Token, diagnostic};
+import symbols.{spelling};
+import syntax.{Range, child};
+import traits.{check_bounds};
+import type_model.{argument, arguments};
+import types.{concrete, list_of};
+
+fn expected_for(
+    compiler: write Compiler,
+    pattern: int,
+    slots: List[int],
+    token: Token,
+) -> int ! FrontendError {
+    match list_get(compiler.types.values, pattern).kind {
+        .Parameter(declaration = _, index = index) => {
+            if index >= 0 && index < list_len(slots) {
+                return list_get(slots, index);
+            }
+            return -1;
+        },
+        .List(element = element) => {
+            let inner = expected_for(write compiler, element, slots, token)?;
+            if inner < 0 {
+                return -1;
+            }
+            return list_of(write compiler, inner, token)?;
+        },
+        .Fn(params = params, result = result, mode = mode, views = views) => {
+            var values = List[int]();
+            var index = 0;
+            while index < params.count {
+                let item = argument(compiler.types, params, index);
+                let known = expected_for(write compiler, item, slots, token)?;
+                if known < 0 {
+                    return -1;
+                }
+                list_push(values, own known);
+                index = index + 1;
+            }
+            var output = expected_for(write compiler, result, slots, token)?;
+            if output < 0 {
+                output = 0;
+            }
+            return intern_fn(write compiler, values, output, mode, views, token)?;
+        },
+        _ => {},
+    }
+    if concrete(compiler, pattern) {
+        return pattern;
+    }
+    return -1;
+}
+
+fn argument_value(
+    compiler: Compiler,
+    nodes: Range,
+    index: int,
+    token: Token,
+) -> int ! FrontendError {
+    match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
+        .Argument(name = _, value = value, mode = _) => {
+            return value;
+        },
+        _ => {
+            diagnostic("E_CALL", token, "invalid method argument")?;
+        },
+    }
+    return -1;
+}
+
+pub fn generic_method(
+    compiler: write Compiler,
+    generic_id: int,
+    receiver: Expr,
+    receiver_type: int,
+    nodes: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let wanted = compiler.expected;
+    let function = list_get(compiler.types.functions, generic_id);
+    let declaration = function.declaration;
+    let count = list_get(compiler.declarations, declaration).parameters.count;
+    var slots = List[int]();
+    while list_len(slots) < count {
+        list_push(slots, own -1);
+    }
+    let self_pattern = list_get(compiler.types.parameters, function.params.start).type_id;
+    unify(write compiler, self_pattern, receiver_type, write slots, token)?;
+    var args = List[Expr]();
+    list_push(args, own receiver);
+    var index = 1;
+    while index < nodes.count && index < function.params.count {
+        let pattern = list_get(compiler.types.parameters, function.params.start + index).type_id;
+        let value_id = argument_value(compiler, nodes, index, token)?;
+        compiler.expected = expected_for(write compiler, pattern, slots, token)?;
+        let value = expression(write compiler, value_id)?;
+        compiler.expected = -1;
+        unify(write compiler, pattern, value.type_id, write slots, token)?;
+        list_push(args, own value);
+        index = index + 1;
+    }
+    if wanted >= 0 {
+        unify(write compiler, function.result, wanted, write slots, token)?;
+    }
+    var values = List[int]();
+    index = 0;
+    while index < count {
+        if list_get(slots, index) < 0 {
+            let params = list_get(compiler.declarations, declaration).parameters;
+            let name = child(compiler.tree, params, index);
+            diagnostic("E_INFER", token, "cannot infer " + spelling(compiler.symbols, name))?;
+        }
+        list_push(values, own list_get(slots, index));
+        index = index + 1;
+    }
+    let bindings = arguments(write compiler.types, values);
+    let function_id = specialize(write compiler, declaration, bindings, token, receiver_type)?;
+    check_bounds(compiler, declaration, bindings, token)?;
+    return finish_call(write compiler, function_id, args, nodes, token)?;
+}

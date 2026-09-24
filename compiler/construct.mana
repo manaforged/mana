@@ -6,7 +6,7 @@ import model.{Compiler, Expr, Token, contains, diagnostic};
 import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
 import type_display.{type_name};
-import type_model.{never_id};
+import type_model.{argument, never_id};
 import types.{holds_view, types_match, variant_index};
 
 pub fn enum_value(
@@ -18,11 +18,64 @@ pub fn enum_value(
 ) -> Expr ! FrontendError {
     let index = variant_index(compiler, type_id, name);
     if index < 0 {
+        let member = union_member(compiler, type_id, name);
+        if member >= 0 {
+            return member_value(write compiler, type_id, member, name, arguments, token)?;
+        }
         diagnostic("E_TYPE", token, "unknown variant: " + spelling(compiler.symbols, name))?;
     }
     let variants = list_get(compiler.types.values, type_id).variants;
     let fields = list_get(compiler.types.variants, variants.start + index).fields;
     return construct(write compiler, type_id, fields, index, token, arguments)?;
+}
+
+fn union_member(compiler: Compiler, type_id: int, name: int) -> int {
+    var found = -1;
+    match list_get(compiler.types.values, type_id).kind {
+        .Union(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if variant_index(compiler, argument(compiler.types, members, index), name) >= 0 {
+                    if found >= 0 {
+                        return -1;
+                    }
+                    found = index;
+                }
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return found;
+}
+
+fn member_value(
+    compiler: write Compiler,
+    type_id: int,
+    member: int,
+    name: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let member_type = match list_get(compiler.types.values, type_id).kind {
+        .Union(members = members) => argument(compiler.types, members, member),
+        _ => -1,
+    };
+    let inner = enum_value(write compiler, member_type, name, arguments, token)?;
+    let stored = own_value(write compiler, inner, token)?;
+    let item = append(
+        write compiler,
+        own Operation.Argument(value = stored, mode = Authority.Own, field = 0),
+        member_type,
+        token,
+    );
+    let range = edges(write compiler, [item]);
+    return checked(
+        write compiler,
+        own Operation.Construct(variant = member, arguments = range),
+        type_id,
+        token,
+    );
 }
 
 pub fn construct(
@@ -70,7 +123,10 @@ pub fn construct(
             diagnostic("E_CALL", token, "unknown constructor field")?;
         }
         let field = list_get(compiler.types.fields, fields.start + field_index);
+        let saved = compiler.expected;
+        compiler.expected = field.type_id;
         let value = expression(write compiler, value_id)?;
+        compiler.expected = saved;
         if value.type_id != never_id()
             && !types_match(compiler, value.type_id, field.type_id) {
             if holds_view(compiler, value.type_id) && !holds_view(compiler, field.type_id) {

@@ -3,13 +3,11 @@ import model.{Compiler};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Range};
-import tgen.{
-    Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty, view_ptr,
-};
-import tgen_clos.{map_list};
+import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
 import tgen_isa as isa;
 import tgen_show.{show_symbol, showable};
 import tgen_call.{arg_mode, arg_node, release_value, ty_of};
+import tgen_list.{element_size, list_op};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue, value};
 import tgen_ops.{float_type, unsigned_int};
 import tgen_own.{drop_at, fn_pointer};
@@ -44,98 +42,6 @@ pub fn text_intrinsic(
         isa.result_to(write g, dst, 3);
     }
     operand_done(compiler, write g, text, at);
-}
-
-fn element_size(compiler: Compiler, g: Tgen, list: int) -> int {
-    return size_of(g.lay, element_type(compiler, value_ty(compiler, ty_of(compiler, list))));
-}
-
-fn list_op(
-    compiler: Compiler,
-    g: write Tgen,
-    name: str,
-    args: Range,
-    ty: int,
-    dst: int,
-    base: int,
-    span: Span,
-) {
-    let list = arg_node(compiler, args, 0);
-    let element = element_type(compiler, value_ty(compiler, ty_of(compiler, list)));
-    let size = element_size(compiler, g, list);
-    let lt = toff(g, base);
-    let inner = base + args.count + 1;
-    if arg_mode(compiler, list) == 0 {
-        operand(compiler, write g, list, lt, inner);
-    }
-    if name == "list_len" {
-        operand_addr(compiler, write g, list, lt, "x10");
-        isa.pload(write g, "x9", "x10", 8, 3);
-        tfst(write g, dst, 3);
-    } else if name == "list_get" {
-        let it = toff(g, base + 1);
-        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
-        emit_where(compiler, write g, span);
-        if view_ptr(compiler, ty) {
-            place_addr(compiler, write g, list, "x0");
-            isa.li(write g, "x1", size);
-            fn_pointer(compiler, write g, "x2", element, false);
-            tcall(write g, "tgen_list_unique");
-        }
-        operand_addr(compiler, write g, list, lt, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.li(write g, "x2", size);
-        tcall(write g, "tgen_list_at");
-        if view_ptr(compiler, ty) {
-            isa.result_to(write g, dst, 3);
-        } else {
-            isa.result_mov(write g, "x10");
-            copy_in(compiler, write g, dst, element);
-        }
-    } else if name == "list_push" {
-        let it = toff(g, base + 1);
-        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
-        place_addr(compiler, write g, list, "x0");
-        isa.addr(write g, "x1", it);
-        isa.li(write g, "x2", size);
-        fn_pointer(compiler, write g, "x3", element, false);
-        tcall(write g, "tgen_list_push");
-    } else if name == "list_pop" {
-        emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.li(write g, "x1", size);
-        fn_pointer(compiler, write g, "x2", element, true);
-        fn_pointer(compiler, write g, "x3", element, false);
-        tcall(write g, "tgen_list_pop");
-    } else if name == "list_set" {
-        let it = toff(g, base + 1);
-        let vt = toff(g, base + 2);
-        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
-        rvalue(compiler, write g, arg_node(compiler, args, 2), vt, inner);
-        emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.addr(write g, "x2", vt);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, true);
-        fn_pointer(compiler, write g, "x5", element, false);
-        tcall(write g, "tgen_list_set");
-    } else if name == "list_remove" {
-        let it = toff(g, base + 1);
-        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
-        emit_where(compiler, write g, span);
-        isa.addr(write g, "x0", dst);
-        place_addr(compiler, write g, list, "x1");
-        isa.load(write g, "x2", it, 3);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, false);
-        tcall(write g, "tgen_list_remove");
-    } else {
-        tunimpl(write g, "intrinsic " + name);
-    }
-    if arg_mode(compiler, list) == 0 {
-        operand_done(compiler, write g, list, lt);
-    }
 }
 
 fn put_scalar(g: write Tgen, off: int, ty: int, err: int) {
@@ -349,8 +255,6 @@ pub fn intrinsic(
         emit_where(compiler, write g, span);
         operand_addr(compiler, write g, arg, at, "x0");
         tcall(write g, "tgen_panic");
-    } else if text == "list_map" {
-        map_list(compiler, write g, args, ty, dst, base);
     } else if text == "text_len" || text == "text_byte" {
         text_intrinsic(compiler, write g, text, args, dst, base, base + args.count + 1, span);
     } else if ptr_op(compiler, write g, text, args, ty, dst, base) {

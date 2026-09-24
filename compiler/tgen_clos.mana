@@ -3,19 +3,15 @@ import layouts.{size_of};
 import model.{Compiler};
 import syntax.{Range};
 import text.{text_number};
-import tgen.{
-    Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, tfresh, tjump, tlabel, toff, tputs, value_ty,
-};
+import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, toff, tputs};
 import tgen_asm as asm;
 import tgen_call.{load_args, release_args, stacked, stage, store_result};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, slot_off, value};
 import tgen_fn.{clear_owned, release_owned, reset, spill};
 import tgen_isa as isa;
-import tgen_ops.{float_type};
-import tgen_own.{drop_at, drop_symbol, fn_pointer, holds, owning};
+import tgen_own.{drop_at, drop_symbol, holds, owning};
 import tgen_scan.{tscan};
 import tgen_stmt.{stmt};
-import types.{element_type};
 
 fn fn_mode(compiler: Compiler, ty: int) -> int {
     match list_get(compiler.types.values, ty).kind {
@@ -306,74 +302,3 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
         cdrop(compiler, write g, id, caps, mode);
     }
 }
-
-pub fn map_list(compiler: Compiler, g: write Tgen, args: Range, ty: int, dst: int, base: int) {
-    let list = edge(compiler, args, 0);
-    let f = edge(compiler, args, 1);
-    let lt = toff(g, base);
-    let ft = toff(g, base + 1);
-    let idx = toff(g, base + 3);
-    let rt = toff(g, base + 4);
-    let inner = base + 3;
-    let ety = repr_ty(compiler, element_type(compiler, value_ty(compiler, list_get(
-        compiler.checked.nodes,
-        list,
-    ).type_id)));
-    let uty = repr_ty(compiler, element_type(compiler, ty));
-    let esize = size_of(g.lay, ety);
-    let usize = size_of(g.lay, uty);
-    let sret = !scalar_ty(compiler, uty);
-    var env = 0;
-    if sret && g.arch == 1 {
-        env = 1;
-    }
-    let top = tfresh(write g);
-    let done = tfresh(write g);
-    operand(compiler, write g, list, lt, inner);
-    operand(compiler, write g, f, ft, inner);
-    isa.zero(write g, dst, 24);
-    isa.zero(write g, idx, 8);
-    tlabel(write g, top);
-    isa.load(write g, "x9", idx, 3);
-    operand_addr(compiler, write g, list, lt, "x10");
-    isa.pload(write g, "x10", "x10", 8, 3);
-    asm.branch_ge(write g, "x9", "x10", done);
-    operand_addr(compiler, write g, list, lt, "x0");
-    isa.load(write g, "x1", idx, 3);
-    isa.li(write g, "x2", esize);
-    tcall(write g, "tgen_list_at");
-    isa.result_mov(write g, "x10");
-    let arg = "x" + text_number(env + 1);
-    if float_type(ety) {
-        isa.pload(write g, "x0", "x10", 0, ety);
-    } else if scalar_ty(compiler, ety) {
-        isa.pload(write g, arg, "x10", 0, ety);
-    } else {
-        isa.mov(write g, arg, "x10");
-    }
-    operand_addr(compiler, write g, f, ft, "x9");
-    isa.pload(write g, "x" + text_number(env), "x9", 8, 3);
-    isa.pload(write g, "x11", "x9", 0, 3);
-    if sret && g.arch == 0 {
-        isa.addr(write g, "x8", rt);
-    } else if sret {
-        isa.addr(write g, "x0", rt);
-    }
-    asm.call_reg(write g, "x11");
-    if !sret {
-        isa.result_to(write g, rt, uty);
-    }
-    isa.addr(write g, "x0", dst);
-    isa.addr(write g, "x1", rt);
-    isa.li(write g, "x2", usize);
-    fn_pointer(compiler, write g, "x3", uty, false);
-    tcall(write g, "tgen_list_push");
-    isa.load(write g, "x9", idx, 3);
-    isa.add_imm(write g, "x9", 1);
-    isa.store(write g, idx, "x9", 3);
-    tjump(write g, top);
-    tlabel(write g, done);
-    operand_done(compiler, write g, list, lt);
-    operand_done(compiler, write g, f, ft);
-}
-

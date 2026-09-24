@@ -328,6 +328,16 @@ int64_t tgen_text_float_valid(const Buf *s, int64_t bits) {
     return !(errno == ERANGE && v == 0);
 }
 
+double tgen_text_float(const Buf *s) {
+    char b[128];
+    if (s->len == 0 || s->len >= (int64_t)sizeof b) {
+        return 0;
+    }
+    memcpy(b, tgen_str_bytes(s), (size_t)s->len);
+    b[s->len] = 0;
+    return strtod(b, 0);
+}
+
 void tgen_panic(const Buf *message) {
     fflush(stdout);
     fprintf(stderr, "%.*s", (int)message->len, tgen_str_bytes(message));

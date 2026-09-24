@@ -11,7 +11,7 @@ import type_model.{TypeKind, argument, arguments};
 import types.{element_type, list_type, types_match, view_inner};
 import traits.{check_bounds};
 
-fn unify(
+pub fn unify(
     compiler: write Compiler,
     pattern: int,
     got: int,
@@ -47,6 +47,32 @@ fn unify(
             let got_inner = view_inner(compiler, got);
             unify(write compiler, inner, got_inner, write slots, token)?;
             return;
+        },
+        .Result(value = value, error = error) => {
+            match list_get(compiler.types.values, got).kind {
+                .Result(value = got_value, error = got_error) => {
+                    unify(write compiler, value, got_value, write slots, token)?;
+                    unify(write compiler, error, got_error, write slots, token)?;
+                    return;
+                },
+                _ => {},
+            }
+        },
+        .Fn(params = left, result = result, mode = _, views = _) => {
+            match list_get(compiler.types.values, got).kind {
+                .Fn(params = right, result = got_result, mode = _, views = _) => {
+                    var index = 0;
+                    while index < left.count && index < right.count {
+                        let left_id = argument(compiler.types, left, index);
+                        let right_id = argument(compiler.types, right, index);
+                        unify(write compiler, left_id, right_id, write slots, token)?;
+                        index = index + 1;
+                    }
+                    unify(write compiler, result, got_result, write slots, token)?;
+                    return;
+                },
+                _ => {},
+            }
         },
         .Named(declaration = declaration, arguments = left) => {
             match list_get(compiler.types.values, got).kind {
@@ -186,13 +212,23 @@ pub fn call_decl(
     }
     let function_id = specialize(write compiler, declaration, bindings, token, -1)?;
     check_bounds(compiler, declaration, bindings, token)?;
+    return finish_call(write compiler, function_id, args, nodes, token)?;
+}
+
+pub fn finish_call(
+    compiler: write Compiler,
+    function_id: int,
+    args: List[Expr],
+    nodes: Range,
+    token: Token,
+) -> Expr ! FrontendError {
     let function = list_get(compiler.types.functions, function_id);
     if list_len(args) != function.params.count {
         diagnostic("E_CALL", token, "incorrect argument count")?;
     }
     let base = list_len(compiler.flow.loans);
     var checked_arguments = List[int]();
-    index = 0;
+    var index = 0;
     while index < list_len(args) {
         let parameter = list_get(compiler.types.parameters, function.params.start + index);
         let value = list_get(args, index);
