@@ -1,8 +1,8 @@
 import diagnostics.{FrontendError};
 import errors.{member_variant};
-import impl_checks.{impl_method, sole_method};
+import impl_checks.{impl_function, sole_method};
 import lang_items.{LangItem, lang_decl};
-import matching.{match_value};
+import matching.{match_statement, match_value};
 import model.{Compiler, Expr, Token, diagnostic};
 import symbols.{intern};
 import synth;
@@ -58,14 +58,8 @@ pub fn convert_error(
     let failure = intern(write compiler.symbols, "try$err");
     let owned = Expr(id = stored, type_id = result_type, path = -1, borrowed = false);
     let value = synth.lowered(write compiler, owned, at);
-    let ok_body = synth.branch(write compiler, synth.name(write compiler, ok, at), at);
-    let ok_arm = synth.arm(
-        write compiler,
-        variant_name(compiler, result_type, 0),
-        [synth.pattern(write compiler, -1, ok, at)],
-        ok_body,
-        at,
-    );
+    let unit = variant_fields(compiler, result_type, 0) == 0;
+    let ok_arm = ok_arm(write compiler, result_type, unit, ok, at);
     let error = synth.name(write compiler, failure, at);
     let moved = synth.argument(write compiler, -1, error, Authority.Own, at);
     let declaration = list_get(compiler.types.functions, function_id).declaration;
@@ -82,21 +76,31 @@ pub fn convert_error(
         at,
     );
     let arms = children(write compiler.tree, [ok_arm, err_arm]);
+    if unit {
+        let done = match_statement(write compiler, token, value, Authority.Own, arms)?;
+        return Expr(id = done.id, type_id = 0, path = -1, borrowed = false);
+    }
     return match_value(write compiler, token, value, Authority.Own, arms)?;
 }
 
 fn from_function(compiler: Compiler, impl_index: int) -> int {
     let item = list_get(compiler.impls, impl_index);
     let name = sole_method(compiler, item.trait_declaration);
-    let value = list_get(compiler.declarations, item.declaration).value;
-    match list_get(compiler.tree.nodes, value).kind {
-        .Impl(target = _, trait_name = _, methods = methods) => {
-            return impl_method(compiler, methods, name);
-        },
-        _ => {
-            return -1;
-        },
+    return impl_function(compiler, item.declaration, name);
+}
+
+fn ok_arm(compiler: write Compiler, result_type: int, unit: bool, ok: int, at: int) -> int {
+    let name = variant_name(compiler, result_type, 0);
+    if unit {
+        return synth.arm(write compiler, name, [], synth.block(write compiler, [], at), at);
     }
+    let body = synth.branch(write compiler, synth.name(write compiler, ok, at), at);
+    return synth.arm(write compiler, name, [synth.pattern(write compiler, -1, ok, at)], body, at);
+}
+
+fn variant_fields(compiler: Compiler, type_id: int, index: int) -> int {
+    let variants = list_get(compiler.types.values, type_id).variants;
+    return list_get(compiler.types.variants, variants.start + index).fields.count;
 }
 
 fn variant_name(compiler: Compiler, type_id: int, index: int) -> int {

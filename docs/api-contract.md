@@ -168,7 +168,7 @@ As of 2026-09-20:
 
 | Rule | Violation |
 | --- | --- |
-| 1 | `std/text.mana` exports prefixed free functions (`text_len`, `text_find`); `fs` and `process` keep prefixed `extern` twins beside the qualified forms |
+| 1 | `std/text.mana` exports prefixed free functions (`text_len`, `text_slice`); `fs` and `process` keep prefixed `extern` twins beside the qualified forms |
 | 2 | `Map.get` aborts on a missing key; `to_int` returns `int` and aborts on bad input where the draft says `Option[int]`; `fs.exists` is fallible where the draft says `bool` |
 | 2 | Runtime failures print no location |
 | 7 | `Map` and `Set` need an import; `s.len()` fails without `import text` |

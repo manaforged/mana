@@ -9,7 +9,8 @@ import test_run.{Outcome, run_all, runner};
 import test_mutate.{prove};
 import test_gate.{compare_digests, digest_lines, mark_flaky, mode_checks, reversed, self_check};
 import test_spec.{spec_anchors, spec_problem, spec_report};
-import text.{text_ends, text_find, text_int, text_len, text_number, text_quote, text_slice};
+import text.{text_len, text_slice};
+import time.{Duration};
 
 struct Options {
     compiler: str;
@@ -71,9 +72,9 @@ fn options(arguments: List[str]) -> Options ! IOError {
             if argument == "--with" {
                 result.compiler = path_absolute(arguments[index])?;
             } else {
-                result.jobs = text_int(arguments[index]);
+                result.jobs = arguments[index].to_int().expect("invalid integer");
             }
-        } else if text_find(argument, "-", 0) == 0 {
+        } else if argument.starts_with("-") {
             return .Err(IOError.InvalidInput(message = "unknown option: " + argument));
         } else {
             result.filters.push(own argument);
@@ -91,7 +92,7 @@ fn wanted(filters: List[str], name: str) -> bool {
         return true;
     }
     for filter in filters {
-        if text_find(name, filter, 0) >= 0 {
+        if name.contains(filter) {
             return true;
         }
     }
@@ -111,7 +112,7 @@ fn entries(dir: str) -> List[str] {
 
 fn discover(dir: str, prefix: str, filters: List[str], cases: write List[Case]) {
     for entry in entries(dir) {
-        if text_ends(entry, ".expect") {
+        if entry.ends_with(".expect") {
             let stem = text_slice(entry, 0, text_len(entry) - 7);
             let name = prefix + stem;
             if wanted(filters, name) {
@@ -128,7 +129,7 @@ fn discover(dir: str, prefix: str, filters: List[str], cases: write List[Case]) 
 fn orphans(dir: str) -> List[str] ! IOError {
     var found: List[str] = [];
     for entry in entries(dir) {
-        if text_ends(entry, ".mana") && !text_ends(entry, "_support.mana") {
+        if entry.ends_with(".mana") && !entry.ends_with("_support.mana") {
             let stem = text_slice(entry, 0, text_len(entry) - 5);
             if !is_file(dir + "/" + stem + ".expect") {
                 found.push(own dir + "/" + entry);
@@ -140,7 +141,7 @@ fn orphans(dir: str) -> List[str] ! IOError {
 
 fn git_line(words: List[str], root: str) -> str {
     let stem = root + "/.mana/test/git";
-    match own process_capture(words, stem + ".out", stem + ".err", 30) {
+    match own process_capture(words, stem + ".out", stem + ".err", .Some(Duration.seconds(30))) {
         .Ok(value = status) => {
             if status == 0 {
                 match own fs_read(stem + ".out") {
@@ -158,29 +159,29 @@ fn git_line(words: List[str], root: str) -> str {
 
 fn receipt(outcomes: List[Outcome], compiler: str, root: str, passed: int) -> str ! IOError {
     var head = git_line(["git", "rev-parse", "HEAD"], root);
-    if text_ends(head, "\n") {
+    if head.ends_with("\n") {
         head = text_slice(head, 0, text_len(head) - 1);
     }
     let dirty = git_line(["git", "status", "--porcelain", "--untracked-files=no"], root) != "";
-    var text = "{\"schema\":1,\"head\":" + text_quote(head)
+    var text = "{\"schema\":1,\"head\":" + head.quote()
         + ",\"dirty\":" + bool_text(dirty) + ",\"compiler\":"
-        + text_quote(digest_bytes(fs.read_bytes(compiler)?)) + ",\"cases\":"
-        + text_number(outcomes.len())
-        + ",\"passed\":" + text_number(passed) + ",\"results\":{";
+        + digest_bytes(fs.read_bytes(compiler)?).quote() + ",\"cases\":"
+        + outcomes.len().to_str()
+        + ",\"passed\":" + passed.to_str() + ",\"results\":{";
     var index = 0;
     for outcome in outcomes {
         if index > 0 {
             text += ",";
         }
-        text += text_quote(outcome.name) + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
-            + text_quote(outcome.digest) + "}";
+        text += outcome.name.quote() + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
+            + outcome.digest.quote() + "}";
         index += 1;
     }
     var verdict = "clean";
     if passed != outcomes.len() {
         verdict = "reject";
     }
-    return text + "},\"verdict\":" + text_quote(verdict) + "}\n";
+    return text + "},\"verdict\":" + verdict.quote() + "}\n";
 }
 
 fn bool_text(value: bool) -> str {
@@ -270,10 +271,10 @@ pub fn test_command(arguments: List[str]) ! IOError {
     if chosen.self_check {
         let missed = self_check(outcomes) + mode_checks(chosen.compiler, root)?;
         if missed != 0 {
-            print(text_number(missed) + " engine checks missed");
+            print(missed.to_str() + " engine checks missed");
             process_exit(1);
         }
-        print(text_number(outcomes.len()) + " engine checks caught");
+        print(outcomes.len().to_str() + " engine checks caught");
         return .Ok;
     }
     if chosen.prove.len() > 0 {
@@ -300,7 +301,7 @@ pub fn test_command(arguments: List[str]) ! IOError {
         if passing > 0 {
             process_exit(1);
         }
-        print(text_number(outcomes.len()) + " cases fail at base");
+        print(outcomes.len().to_str() + " cases fail at base");
         return .Ok;
     }
     var passed = 0;
@@ -331,9 +332,9 @@ pub fn test_command(arguments: List[str]) ! IOError {
     fs.write(root + "/.mana/test/receipt.json", receipt(outcomes, chosen.compiler, root, passed)?)?;
     let failed = outcomes.len() - passed + missing;
     if failed > 0 {
-        print(text_number(failed) + " of " + text_number(outcomes.len() + missing)
+        print(failed.to_str() + " of " + (outcomes.len() + missing).to_str()
             + " test cases failed");
         process_exit(1);
     }
-    print(text_number(passed) + " test cases passed");
+    print(passed.to_str() + " test cases passed");
 }

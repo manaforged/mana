@@ -26,11 +26,48 @@ extern "inflateEnd" fn z_inflate_end(stream: usize) -> int;
 const Z_CHUNK: int = 16384;
 const Z_STREAM_SIZE: int = 112;
 
-@derive(Display)
 pub enum CompressError {
     Limit(limit: int);
     Data(code: int);
     Stream(code: int);
+}
+
+impl Display for CompressError {
+    fn display(self) -> str {
+        match self {
+            .Limit(limit = limit) => {
+                return f"inflate: output exceeds limit of {limit} bytes";
+            },
+            .Data(code = code) => {
+                return "inflate: " + zlib_reason(code);
+            },
+            .Stream(code = code) => {
+                return "deflate: " + zlib_reason(code);
+            },
+        }
+    }
+}
+
+fn zlib_reason(code: int) -> str {
+    if code == -1 {
+        return "stream already finished";
+    }
+    if code == 2 {
+        return "preset dictionary required";
+    }
+    if code == -3 {
+        return "corrupt data";
+    }
+    if code == -4 {
+        return "out of memory";
+    }
+    if code == -5 {
+        return "truncated input";
+    }
+    if code == -6 {
+        return "incompatible zlib version";
+    }
+    return "inconsistent stream state";
 }
 
 fn z_alloc() -> usize {
@@ -87,13 +124,9 @@ pub struct Compressor {
     finished: bool;
 }
 
-pub fn compressor(gzip: bool) -> Compressor {
+fn open_compressor(bits: int) -> Compressor {
     unsafe {
         let stream = z_alloc();
-        var bits = 15;
-        if gzip {
-            bits = 31;
-        }
         let version = cstr("1");
         let code = z_deflate_init(stream, 6, 8, bits, 8, 0, version, Z_STREAM_SIZE);
         free(version);
@@ -106,6 +139,14 @@ pub fn compressor(gzip: bool) -> Compressor {
 }
 
 impl Compressor {
+    pub fn deflate() -> Compressor {
+        return open_compressor(15);
+    }
+
+    pub fn gzip() -> Compressor {
+        return open_compressor(31);
+    }
+
     pub fn push(write self, data: Slice[u8], finish: bool, out: write List[u8]) ! CompressError {
         unsafe {
             if self.finished {
@@ -242,7 +283,7 @@ impl Drop for Decompressor {
 }
 
 pub fn deflate(data: Slice[u8]) -> List[u8] ! CompressError {
-    var c = compressor(false);
+    var c = Compressor.deflate();
     var out: List[u8] = [];
     c.push(data, true, write out)?;
     c.close();
@@ -258,7 +299,7 @@ pub fn inflate(data: Slice[u8], limit: int) -> List[u8] ! CompressError {
 }
 
 pub fn gzip_encode(data: Slice[u8]) -> List[u8] ! CompressError {
-    var c = compressor(true);
+    var c = Compressor.gzip();
     var out: List[u8] = [];
     c.push(data, true, write out)?;
     c.close();

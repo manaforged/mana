@@ -3,56 +3,33 @@ import diagnostics.{FrontendError};
 import expressions.{expression};
 import functions.{specialize};
 import infer.{finish_call, unify};
+import infer_error.{missing_argument};
 import model.{Compiler, Expr, Token, diagnostic};
 import slices.{coerce_sequence};
-import symbols.{spelling};
+import substitution.{bind_arguments, substitute, substitute_all};
 import syntax.{Range, child};
 import traits.{check_bounds};
-import type_model.{argument, arguments};
-import types.{concrete, list_of};
+import type_model.{arguments};
 
-fn expected_for(
+pub fn expected_for(
     compiler: write Compiler,
     pattern: int,
     slots: List[int],
     token: Token,
 ) -> int ! FrontendError {
+    let known = substitute(write compiler, pattern, slots, token)?;
+    if known >= 0 {
+        return known;
+    }
     match list_get(compiler.types.values, pattern).kind {
-        .Parameter(declaration = _, index = index) => {
-            if index >= 0 && index < list_len(slots) {
-                return list_get(slots, index);
-            }
-            return -1;
-        },
-        .List(element = element) => {
-            let inner = expected_for(write compiler, element, slots, token)?;
-            if inner < 0 {
+        .Fn(params = params, result = _, mode = mode, views = views, send = send) => {
+            let values = substitute_all(write compiler, params, slots, token)?;
+            if list_len(values) != params.count {
                 return -1;
             }
-            return list_of(write compiler, inner, token)?;
-        },
-        .Fn(params = params, result = result, mode = mode, views = views, send = send) => {
-            var values = List[int]();
-            var index = 0;
-            while index < params.count {
-                let item = argument(compiler.types, params, index);
-                let known = expected_for(write compiler, item, slots, token)?;
-                if known < 0 {
-                    return -1;
-                }
-                list_push(values, own known);
-                index = index + 1;
-            }
-            var output = expected_for(write compiler, result, slots, token)?;
-            if output < 0 {
-                output = 0;
-            }
-            return intern_fn(write compiler, values, output, mode, views, send, token)?;
+            return intern_fn(write compiler, values, 0, mode, views, send, token)?;
         },
         _ => {},
-    }
-    if concrete(compiler, pattern) {
-        return pattern;
     }
     return -1;
 }
@@ -92,6 +69,7 @@ pub fn generic_method(
     }
     let self_pattern = list_get(compiler.types.parameters, function.params.start).type_id;
     unify(write compiler, self_pattern, receiver_type, write slots, token)?;
+    bind_arguments(write compiler, function.arguments, write slots, token)?;
     var args = List[Expr]();
     let self_mode = list_get(compiler.types.parameters, function.params.start).mode;
     let converted = coerce_sequence(write compiler, receiver, receiver_type, self_mode, token)?;
@@ -114,9 +92,7 @@ pub fn generic_method(
     index = 0;
     while index < count {
         if list_get(slots, index) < 0 {
-            let params = list_get(compiler.declarations, declaration).parameters;
-            let name = child(compiler.tree, params, index);
-            diagnostic("E_INFER", token, "cannot infer " + spelling(compiler.symbols, name))?;
+            missing_argument(write compiler, declaration, index, token)?;
         }
         list_push(values, own list_get(slots, index));
         index = index + 1;

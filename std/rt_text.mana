@@ -1,5 +1,6 @@
 import mem.{
-    byte_at, compare_bytes, copy_bytes, grab, last_owner, release_block, retain, set_byte, unique,
+    alloc_counted, byte_at, compare_bytes, copy_bytes, free, is_unique, release_last, retain,
+    set_byte,
 };
 
 fn data(text: int) -> int {
@@ -30,7 +31,7 @@ fn set(text: int, p: int, count: int, cap: int) {
 
 fn fresh(count: int) -> int {
     unsafe {
-        let p = grab(count + 1);
+        let p = alloc_counted(count + 1);
         set_byte(p + count, 0);
         return p;
     }
@@ -49,19 +50,17 @@ fn rt_buf_share(text: int) {
 fn rt_str_drop(text: int) {
     unsafe {
         let p = data(text);
-        if p != 0 && capacity(text) > 0 && last_owner(p - 8) {
-            release_block(p - 8);
+        if p != 0 && capacity(text) > 0 && release_last(p - 8) {
+            free(p - 8);
         }
         set(text, 0, 0, 0);
     }
 }
 
 @export("tgen_str_new")
-pub unsafe fn text_new(out: int, bytes: int, count: int) {
+pub(std) unsafe fn text_new(out: int, bytes: int, count: int) {
     unsafe {
-        let p = fresh(count);
-        copy_bytes(p, bytes, count);
-        set(out, p, count, count + 1);
+        copy_bytes(text_fresh(out, count), bytes, count);
     }
 }
 
@@ -76,29 +75,73 @@ fn rt_str_concat(out: int, left: int, right: int) {
     }
 }
 
+fn spare(text: int, need: int) -> bool {
+    unsafe {
+        let p = data(text);
+        return capacity(text) > need && p != 0 && is_unique(p - 8);
+    }
+}
+
+fn close_in_place(text: int, need: int) {
+    unsafe {
+        set_byte(data(text) + need, 0);
+        word_write(text + 8, need);
+    }
+}
+
+fn grown_capacity(text: int, need: int) -> int {
+    if need + 1 < 2 * length(text) {
+        return 2 * length(text);
+    }
+    return need + 1;
+}
+
+fn grown_copy(text: int, need: int) -> int {
+    unsafe {
+        let grown = alloc_counted(grown_capacity(text, need));
+        copy_bytes(grown, data(text), length(text));
+        set_byte(grown + need, 0);
+        return grown;
+    }
+}
+
+fn adopt(text: int, grown: int, need: int) {
+    let cap = grown_capacity(text, need);
+    rt_str_drop(text);
+    set(text, grown, need, cap);
+}
+
 fn append_bytes(text: int, bytes: int, count: int) {
     unsafe {
-        let need = length(text) + count;
-        let p = data(text);
-        if capacity(text) > need && p != 0 && unique(p - 8) {
-            copy_bytes(p + length(text), bytes, count);
-            set_byte(p + need, 0);
-            unsafe {
-                word_write(text + 8, need);
-            }
+        let start = length(text);
+        let need = start + count;
+        if spare(text, need) {
+            copy_bytes(data(text) + start, bytes, count);
+            close_in_place(text, need);
             return;
         }
-        var cap = need + 1;
-        if cap < 2 * length(text) {
-            cap = 2 * length(text);
-        }
-        let grown = grab(cap);
-        copy_bytes(grown, p, length(text));
-        copy_bytes(grown + length(text), bytes, count);
-        set_byte(grown + need, 0);
-        rt_str_drop(text);
-        set(text, grown, need, cap);
+        let grown = grown_copy(text, need);
+        copy_bytes(grown + start, bytes, count);
+        adopt(text, grown, need);
     }
+}
+
+pub(std) unsafe fn text_extend(text: int, count: int) -> int {
+    let start = length(text);
+    let need = start + count;
+    if spare(text, need) {
+        close_in_place(text, need);
+        return data(text) + start;
+    }
+    let grown = grown_copy(text, need);
+    adopt(text, grown, need);
+    return grown + start;
+}
+
+pub(std) unsafe fn text_fresh(out: int, count: int) -> int {
+    let p = fresh(count);
+    set(out, p, count, count + 1);
+    return p;
 }
 
 @export("tgen_str_append")
@@ -162,7 +205,7 @@ fn rt_text_byte(text: int, index: int) -> int {
 }
 
 @export("tgen_append_raw")
-pub unsafe fn text_append_raw(text: int, bytes: int, count: int) {
+pub(std) unsafe fn text_append_raw(text: int, bytes: int, count: int) {
     append_bytes(text, bytes, count);
 }
 
@@ -170,7 +213,7 @@ fn append_byte(text: int, value: int) {
     unsafe {
         let need = length(text) + 1;
         let p = data(text);
-        if capacity(text) > need && p != 0 && unique(p - 8) {
+        if capacity(text) > need && p != 0 && is_unique(p - 8) {
             set_byte(p + length(text), value);
             set_byte(p + need, 0);
             unsafe {

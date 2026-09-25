@@ -2,11 +2,12 @@ import fs;
 import fs.{mkdir as fs_mkdir, read as fs_read};
 import utf8.{decode_lossy};
 import path.{parent as path_parent};
-import io.{IOError, io_message};
+import io.{IOError};
 import process.{capture as process_capture};
 import test_case.{Case, Expect, digest, format_expect, parse_expect};
-import text.{text_find, text_len, text_number, text_quote, text_replace, text_slice};
+import text.{text_len, text_slice};
 import thread;
+import time.{Duration};
 import thread.{Channel, Thread};
 
 pub struct Outcome {
@@ -72,7 +73,8 @@ struct Captured {
 }
 
 fn capture(invocation: List[str], stem: str, seconds: int) -> Captured ! IOError {
-    let status = process_capture(invocation, stem + ".stdout", stem + ".stderr", seconds)?;
+    let timeout = Duration.seconds(seconds);
+    let status = process_capture(invocation, stem + ".stdout", stem + ".stderr", .Some(timeout))?;
     return Captured(
         status = status,
         stdout = read_or_empty(stem + ".stdout"),
@@ -84,7 +86,7 @@ fn line_at(text: str, index: int) -> str {
     var start = 0;
     var line = 0;
     while line < index {
-        let end = text_find(text, "\n", start);
+        let end = text.find_from("\n", start) ?? -1;
         if end < 0 {
             return "<end>";
         }
@@ -94,7 +96,7 @@ fn line_at(text: str, index: int) -> str {
     if start >= text_len(text) {
         return "<end>";
     }
-    let end = text_find(text, "\n", start);
+    let end = text.find_from("\n", start) ?? -1;
     if end < 0 {
         return text_slice(text, start, text_len(text));
     }
@@ -109,17 +111,17 @@ fn first_difference(label: str, expected: str, actual: str) -> str {
             return label + ": trailing newline differs";
         }
     }
-    return label + " line " + text_number(index + 1) + ": expected "
-        + text_quote(line_at(expected, index)) + ", got " + text_quote(line_at(actual, index));
+    return label + " line " + (index + 1).to_str() + ": expected "
+        + line_at(expected, index).quote() + ", got " + line_at(actual, index).quote();
 }
 
 fn compare(expected: Expect, actual: Expect) -> str {
     if actual.status == 142 && expected.status != 142 {
-        return "timed out after " + text_number(expected.limit) + " seconds";
+        return "timed out after " + expected.limit.to_str() + " seconds";
     }
     if expected.status != actual.status {
-        return "status: expected " + text_number(expected.status) + ", got "
-            + text_number(actual.status);
+        return "status: expected " + expected.status.to_str() + ", got "
+            + actual.status.to_str();
     }
     if expected.stdout != actual.stdout {
         return first_difference("stdout", expected.stdout, actual.stdout);
@@ -173,8 +175,8 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
         engine = copy(expected.engine),
         limit = expected.limit,
         status = result.status,
-        stdout = text_replace(result.stdout, prefix, ""),
-        stderr = text_replace(result.stderr, prefix, ""),
+        stdout = result.stdout.replace(prefix, ""),
+        stderr = result.stderr.replace(prefix, ""),
     );
 }
 
@@ -195,12 +197,12 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
                     expected = parsed;
                 },
                 .Err(error = error) => {
-                    return failed(case, "invalid .expect: " + io_message(error));
+                    return failed(case, f"invalid .expect: {error}");
                 },
             }
         },
         .Err(error = error) => {
-            return failed(case, io_message(error));
+            return failed(case, f"{error}");
         },
     }
     match own execute(tool, root, case, expected) {
@@ -219,7 +221,7 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
             );
         },
         .Err(error = error) => {
-            var outcome = failed(case, io_message(error));
+            var outcome = failed(case, f"{error}");
             outcome.spec = copy(expected.spec);
             outcome.engine = copy(expected.engine);
             return outcome;
@@ -264,7 +266,7 @@ pub fn run_all(cases: List[Case], tool: Runner, root: str, jobs: int) -> List[Ou
         outcomes.push(own next_outcome(results));
     }
     for handle in own workers {
-        thread.join(own handle);
+        handle.join();
     }
     return outcomes;
 }

@@ -1,6 +1,7 @@
 import map.{Set};
 import path;
 import process;
+import cli_help.{render_help};
 import text.{text_find};
 
 pub struct CliOption {
@@ -24,6 +25,36 @@ pub trait CliDeclare {
 @lang(cli_read)
 pub trait CliRead {
     fn cli_read(parser: CliParser, field: str) -> Self;
+}
+
+pub enum CliError {
+    Help;
+    Unknown(option: str);
+    Unexpected(argument: str);
+    MissingValue(option: str);
+    BadValue(option: str, value: str);
+}
+
+impl Display for CliError {
+    fn display(self) -> str {
+        match self {
+            .Help => {
+                return "help requested";
+            },
+            .Unknown(option = option) => {
+                return "unknown option " + option;
+            },
+            .Unexpected(argument = argument) => {
+                return "unexpected argument " + argument;
+            },
+            .MissingValue(option = option) => {
+                return "option --" + option + " requires a value";
+            },
+            .BadValue(option = option, value = value) => {
+                return "option --" + option + " has invalid value '" + value + "'";
+            },
+        }
+    }
 }
 
 pub struct CliParser {
@@ -87,49 +118,12 @@ fn find_short(spec: Cli, letter: str) -> int {
     return -1;
 }
 
-fn option_line(option: CliOption) -> str {
-    var line = "  ";
-    if option.short != "" {
-        line += "-" + option.short + ", ";
-    } else {
-        line += "    ";
-    }
-    line += "--" + option.name;
-    if !option.takes_value && option.default == "true" {
-        line += ", --no-" + option.name;
-    }
-    if option.takes_value {
-        line += " VALUE";
-    }
-    if option.help != "" {
-        while line.len() < 28 {
-            line += " ";
-        }
-        line += option.help;
-    }
-    return line;
-}
-
 pub fn help_text(spec: Cli) -> str {
-    var out = "usage: " + spec.program + " [options]";
-    if spec.positional != "" {
-        out += " " + spec.positional;
-    }
-    if spec.summary != "" {
-        out += "\n\n" + spec.summary;
-    }
-    out += "\n\noptions:";
-    var i = 0;
-    while i < spec.options.len() {
-        out += "\n" + option_line(spec.options[i]);
-        i += 1;
-    }
-    out += "\n" + option_line(CliOption(name = "help", short = "h", help = "show this help"));
-    return out;
+    return render_help(spec);
 }
 
-fn fail(spec: Cli, message: str) -> Never {
-    process.error(spec.program + ": " + message);
+fn fail(spec: Cli, error: CliError) -> Never {
+    process.error(f"{spec.program}: {error}");
     process.error("try '" + spec.program + " --help' for more information");
     process.exit(2);
 }
@@ -199,7 +193,7 @@ impl CliRead for int {
                 return number;
             },
             .None => {
-                fail(parser.spec, "option --" + name + " needs an integer");
+                fail(parser.spec, .BadValue(option = copy(name), value = parser.args.value(name)));
             },
         }
     }
@@ -217,11 +211,6 @@ impl CliRead for List[str] {
     }
 }
 
-fn show_help(spec: Cli) -> Never {
-    print(help_text(spec));
-    process.exit(0);
-}
-
 fn take_value(
     spec: Cli,
     arguments: List[str],
@@ -229,12 +218,12 @@ fn take_value(
     name: str,
     attached: str,
     has_attached: bool,
-) -> (str, int) {
+) -> (str, int) ! CliError {
     if has_attached {
         return (copy(attached), index);
     }
     if index + 1 >= arguments.len() {
-        fail(spec, "option --" + name + " requires a value");
+        return .Err(.MissingValue(option = copy(name)));
     }
     return (copy(arguments[index + 1]), index + 1);
 }
@@ -246,7 +235,7 @@ fn long_option(
     arguments: List[str],
     index: int,
     arg: str,
-) -> int {
+) -> int ! CliError {
     let eq = text_find(arg, "=", 0);
     var name = copy(arg).slice(2, arg.len());
     var attached = "";
@@ -257,7 +246,7 @@ fn long_option(
         has_attached = true;
     }
     if name == "help" {
-        show_help(spec);
+        return .Err(.Help);
     }
     var at = find_long(spec, name);
     var enabled = "true";
@@ -270,16 +259,16 @@ fn long_option(
         }
     }
     if at < 0 {
-        fail(spec, "unknown option --" + copy(arg).slice(2, arg.len()));
+        return .Err(.Unknown(option = copy(arg)));
     }
     if spec.options[at].takes_value {
-        let pair = take_value(spec, arguments, index, name, attached, has_attached);
+        let pair = take_value(spec, arguments, index, name, attached, has_attached)?;
         values.insert(own copy(name), own copy(pair.0));
         seen.insert(own copy(name));
         return pair.1;
     }
     if has_attached {
-        fail(spec, "option --" + name + " takes no value");
+        return .Err(.BadValue(option = copy(name), value = copy(attached)));
     }
     values.insert(own copy(name), own enabled);
     seen.insert(own name);
@@ -293,19 +282,19 @@ fn short_option(
     arguments: List[str],
     index: int,
     arg: str,
-) -> int {
+) -> int ! CliError {
     let letter = copy(arg).slice(1, 2);
     if letter == "h" && arg.len() == 2 {
-        show_help(spec);
+        return .Err(.Help);
     }
     let at = find_short(spec, letter);
     if at < 0 {
-        fail(spec, "unknown option " + arg);
+        return .Err(.Unknown(option = copy(arg)));
     }
     let name = copy(spec.options[at].name);
     if !spec.options[at].takes_value {
         if arg.len() > 2 {
-            fail(spec, "unknown option " + arg);
+            return .Err(.Unknown(option = copy(arg)));
         }
         values.insert(own copy(name), own "true");
         seen.insert(own name);
@@ -315,18 +304,37 @@ fn short_option(
     var has_attached = false;
     if arg.len() > 2 {
         if arg.byte(2) != 61 {
-            fail(spec, "unknown option " + arg);
+            return .Err(.Unknown(option = copy(arg)));
         }
         attached = copy(arg).slice(3, arg.len());
         has_attached = true;
     }
-    let pair = take_value(spec, arguments, index, name, attached, has_attached);
+    let pair = take_value(spec, arguments, index, name, attached, has_attached)?;
     values.insert(own copy(name), own copy(pair.0));
     seen.insert(own name);
     return pair.1;
 }
 
 pub fn parse_args(spec: Cli, arguments: List[str]) -> CliArgs {
+    match try_parse_args(spec, arguments) {
+        .Ok(value = args) => {
+            return args;
+        },
+        .Err(error = error) => {
+            match error {
+                .Help => {
+                    print(help_text(spec));
+                    process.exit(0);
+                },
+                _ => {
+                    fail(spec, error);
+                },
+            }
+        },
+    }
+}
+
+pub fn try_parse_args(spec: Cli, arguments: List[str]) -> CliArgs ! CliError {
     var seen: Set[str] = Set();
     var values: Map[str, str] = Map();
     var positionals: List[str] = [];
@@ -339,13 +347,13 @@ pub fn parse_args(spec: Cli, arguments: List[str]) -> CliArgs {
             if arg == "--" {
                 only_positionals = true;
             } else if arg.byte(1) == 45 {
-                consumed = long_option(spec, write seen, write values, arguments, i, arg);
+                consumed = long_option(spec, write seen, write values, arguments, i, arg)?;
             } else {
-                consumed = short_option(spec, write seen, write values, arguments, i, arg);
+                consumed = short_option(spec, write seen, write values, arguments, i, arg)?;
             }
         } else {
             if spec.positional == "" {
-                fail(spec, "unexpected argument " + arg);
+                return .Err(.Unexpected(argument = arg));
             }
             positionals.push(own arg);
         }
@@ -363,6 +371,14 @@ pub fn parse_args(spec: Cli, arguments: List[str]) -> CliArgs {
 }
 
 pub fn parse(spec: Cli) -> CliArgs {
+    return parse_args(spec, command_line());
+}
+
+pub fn try_parse(spec: Cli) -> CliArgs ! CliError {
+    return try_parse_args(spec, command_line())?;
+}
+
+fn command_line() -> List[str] {
     let all = process.args();
     var rest: List[str] = [];
     var i = 1;
@@ -370,5 +386,5 @@ pub fn parse(spec: Cli) -> CliArgs {
         rest.push(own copy(all[i]));
         i += 1;
     }
-    return parse_args(spec, rest);
+    return rest;
 }

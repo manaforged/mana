@@ -1,5 +1,5 @@
 import target.{Isa};
-import text.{text_append, text_find, text_len, text_slice, text_starts};
+import text.{text_append, text_len, text_slice};
 import tgen_fold.{drop_dead_writes, fold_operands};
 import tgen_lines.{Parsed};
 
@@ -24,9 +24,9 @@ fn inverse(cond: str, cpu: Isa) -> str {
 
 fn byte_store(line: str, cpu: Isa) -> bool {
     if cpu == Isa.Arm64 {
-        return text_starts(line, "strb w");
+        return line.starts_with("strb w");
     }
-    return text_starts(line, "mov byte ptr [r15+");
+    return line.starts_with("mov byte ptr [r15+");
 }
 
 fn uncovered(parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
@@ -76,26 +76,26 @@ fn fused(parsed: Parsed, cpu: Isa, at: int, open: List[bool]) -> str {
     }
     let set = parsed.lines[at];
     if cpu == Isa.X64 {
-        if !text_starts(set, "set") || text_find(set, " al", 0) != text_len(set) - 3 {
+        if !set.starts_with("set") || (set.find_from(" al", 0) ?? -1) != text_len(set) - 3 {
             return "";
         }
         let cond = inverse(text_slice(set, 3, text_len(set) - 3), cpu);
-        if cond == "" || !text_starts(parsed.lines[at + 1], "mov byte ptr [r15+")
-            || !text_starts(parsed.lines[at + 2], "movzx eax, byte ptr [r15+")
-            || parsed.lines[at + 3] != "test al, al" || !text_starts(parsed.lines[at + 4], "jz ")
+        if cond == "" || !parsed.lines[at + 1].starts_with("mov byte ptr [r15+")
+            || !parsed.lines[at + 2].starts_with("movzx eax, byte ptr [r15+")
+            || parsed.lines[at + 3] != "test al, al" || !parsed.lines[at + 4].starts_with("jz ")
             || !dead_after(parsed, cpu, at + 5, off) {
             return "";
         }
         let jump = parsed.lines[at + 4];
         return "j" + cond + " " + text_slice(jump, 3, text_len(jump));
     }
-    if !text_starts(set, "cset w9, ") {
+    if !set.starts_with("cset w9, ") {
         return "";
     }
     let cond = inverse(text_slice(set, 9, text_len(set)), cpu);
-    if cond == "" || !text_starts(parsed.lines[at + 1], "strb w9, [x20, #")
-        || !text_starts(parsed.lines[at + 2], "ldrb w9, [x20, #")
-        || !text_starts(parsed.lines[at + 3], "cbz w9, ")
+    if cond == "" || !parsed.lines[at + 1].starts_with("strb w9, [x20, #")
+        || !parsed.lines[at + 2].starts_with("ldrb w9, [x20, #")
+        || !parsed.lines[at + 3].starts_with("cbz w9, ")
         || !dead_after(parsed, cpu, at + 4, off) {
         return "";
     }
@@ -132,14 +132,14 @@ pub fn fusions(parsed: Parsed, cpu: Isa, limit: int) -> List[str] {
 
 fn reload(store: str, load: str, cpu: Isa) -> bool {
     if cpu == Isa.Arm64 {
-        return text_starts(store, "str x") && text_starts(load, "ldr x")
+        return store.starts_with("str x") && load.starts_with("ldr x")
             && text_slice(store, 4, text_len(store)) == text_slice(load, 4, text_len(load));
     }
     let prefix = "mov qword ptr [r15+";
-    if !text_starts(store, prefix) || !text_starts(load, "mov ") {
+    if !store.starts_with(prefix) || !load.starts_with("mov ") {
         return false;
     }
-    let comma = text_find(store, "], ", 0);
+    let comma = store.find_from("], ", 0) ?? -1;
     if comma < 0 {
         return false;
     }
@@ -148,12 +148,12 @@ fn reload(store: str, load: str, cpu: Isa) -> bool {
 }
 
 fn swapped(first: str, second: str) -> bool {
-    if !text_starts(first, "mov ") || !text_starts(second, "mov ") {
+    if !first.starts_with("mov ") || !second.starts_with("mov ") {
         return false;
     }
-    let a = text_find(first, ", ", 4);
-    let b = text_find(second, ", ", 4);
-    if a < 0 || b < 0 || text_find(first, "[", 0) >= 0 {
+    let a = first.find_from(", ", 4) ?? -1;
+    let b = second.find_from(", ", 4) ?? -1;
+    if a < 0 || b < 0 || first.contains("[") {
         return false;
     }
     return text_slice(first, 4, a) == text_slice(second, b + 2, text_len(second))

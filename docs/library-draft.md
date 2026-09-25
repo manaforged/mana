@@ -9,7 +9,31 @@ entry if it changes.
 
 Every fallible signature names its set. Every `ref` return derives from
 `self` unless the signature says otherwise. `Display` is implemented for
-every error enum listed here.
+every error enum listed here, and `Display` is the only formatter: one
+line, lower case, `operation path: reason`, then `: ` and the cause when
+the variant wraps one. An OS failure is an `Os(operation, code)` variant
+that renders the system text for `code`. An error from a lower module is
+a typed variant (`HttpError.Net(NetError)`), not a string. Errors from
+several modules combine through a union (`fn run() ! IOError |
+SqliteError`) and `?`.
+
+Each error type lives in its public module: `json.JsonError`
+(`Syntax(line, column, message)`, `Depth(line, column, limit)`,
+`Size(limit, size)`), `toml.TomlError` (`Syntax(line, message)`,
+`Duplicate(line, key)`), `url.UrlError` (`Invalid(text, message)`),
+`regex.RegexError` (`BadPattern(offset, message)`),
+`compress.CompressError` (`Limit(limit)`, `Data(code)`, `Stream(code)`),
+and `utf8.Utf8Error` (`Invalid(offset)`). Parser errors render
+`json 3:7: expected ':'` and `toml line 2: duplicate key name`; the
+others render `operation: reason`, for example
+`compile regex at offset 4: unclosed group` and
+`inflate: corrupt data`.
+
+`cli.parse(spec) -> CliArgs` prints help or the error and exits.
+`cli.try_parse(spec) -> CliArgs ! CliError` and
+`cli.try_parse_args(spec, arguments)` return the error instead.
+`CliError`: `Help`, `Unknown(option)`, `Unexpected(argument)`,
+`MissingValue(option)`, `BadValue(option, value)`.
 
 ## `List[T]`
 
@@ -78,7 +102,7 @@ on an enum.
 ## `Option[T]` and `Result[T, E]`
 
 `Option`: `is_some`, `is_none`, `unwrap_or(own T)`, `expect(str)`,
-`or_err(own E) -> Result[T, E]`, `map`, `take(write self) -> Option[T]`
+`ok_or(own E) -> Result[T, E]`, `map`, `take(write self) -> Option[T]`
 (leaves `.None`). `Result`: `is_ok`, `is_err`,
 `unwrap_or(own T)`, `expect(str)`, `map`, `map_err`, `ok -> Option[T]`.
 
@@ -101,7 +125,7 @@ empty under an expected type, `Map.from(pairs: own List[(K, V)])`. `Set[T: Hash 
 
 `Array[T, N]`: `len`, `[i]`, `slice`, `iter`, and every `Slice` method
 through conversion. `Slice[T]`: `len`, `is_empty`, `[i]`, `first`,
-`last`, `iter`, `contains`, `index_of`, `sort`, `reverse`, `swap`
+`last`, `iter`, `contains`, `position`, `sort`, `reverse`, `swap`
 (write), `slice`, `to_list`. `List[T]` converts to `Slice[T]`, so these
 are the one definition for all three.
 
@@ -129,20 +153,28 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 | `path.parent`, `path.basename`, `path.extension` | `(value: str) -> ref str` |
 | `process.args` | `() -> List[str]`, element 0 is the program |
 | `process.run` | `(command: List[str]) -> int ! IOError` |
+| `process.capture` | `(command: List[str], out: str, err: str, timeout: Option[Duration]) -> int ! IOError` |
 | `process.exit` | `(code: int) -> Never` |
 | `process.env` | `(name: str) -> Option[str]` |
 | `process.cwd`, `process.platform`, `process.sysroot` | `() -> str` |
 | `io.stdin`, `io.stdout`, `io.stderr` | `() -> Reader`, `() -> Writer` |
 | `time.now` | `() -> Instant` |
 | `time.sleep` | `(duration: Duration)` |
+| `time.system_now` | `() -> SystemTime` |
 
 `Metadata`: `size`, `is_file`, `is_dir`, `modified` (Unix seconds).
 
 `IOError`: `NotFound(path)`, `PermissionDenied(path)`,
-`InvalidInput(message)`, `Failure(operation, path, code, message)`.
+`InvalidInput(message)`, `Os(operation, path, code)`.
+
+No public signature carries a time quantity as `int`. A span is
+`Duration`, a monotonic point is `Instant`, a wall-clock point is
+`SystemTime`, and no limit is `Option[Duration]` `.None`. A parameter
+named `timeout` is relative to the call.
 
 `Duration`: `Duration.seconds(n)`, `Duration.millis(n)`, `as_millis`,
-`+`, `-`. `Instant`: `elapsed(self) -> Duration`, `-` between instants.
+`as_seconds`. `Instant`: `elapsed(self) -> Duration`. `SystemTime`:
+`unix_millis`, `unix_seconds`.
 
 `Reader`: `read_line(write self) -> Option[str] ! IOError`,
 `read_all(write self) -> str ! IOError`. `Writer`: `write(write self,
@@ -153,7 +185,7 @@ text: str) ! IOError`, `flush(write self) ! IOError`.
 | Function | Signature |
 | --- | --- |
 | `json.parse` | `(text: str) -> Json ! JsonError` |
-| `json.parse_limited` | `(text: str, limits: JsonLimits) -> Json ! JsonError` |
+| `json.parse_with` | `(text: str, limits: JsonLimits) -> Json ! JsonError` |
 | `json.encode` | `(value: Json) -> str` |
 
 `Json` is `Null`, `Bool(value)`, `Number(value: str)`, `String(value)`,
@@ -169,16 +201,18 @@ Option[ref List[Json]]`, `keys() -> List[str]`, `as_bool`, `as_int`,
 | --- | --- |
 | `http.get` | `(url: str) -> Response ! HttpError` |
 | `http.post` | `(url: str, content_type: str, body: str) -> Response ! HttpError` |
-| `http.send` | `(method: str, url: str, headers: Map[str, str], body: Slice[u8]) -> Response ! HttpError` |
+| `http.send` | `(method: str, url: str, headers: Map[str, str], body: Slice[u8], config: ClientConfig) -> Response ! HttpError` |
 | `http.bind` | `(host: str, port: int) -> Server ! HttpError` |
 | `http.text`, `http.json` | `(status: int, body: str) -> Response` |
 | `http.response` | `(status: int, content_type: str, body: str) -> Response` |
 | `http.binary` | `(status: int, content_type: str, body: Slice[u8]) -> Response` |
 
-`Server.serve(self, handler: fn(Request) -> Response, settings: Options)
-! HttpError` runs `settings.workers` threads (default 8); `limit` stops
-after that many connections, `timeout_ms` and `max_body` bound each
-request. `Server.port()` returns the bound port.
+`Server.serve(self, handler: fn(Request) -> Response, settings:
+ServerConfig) ! HttpError` runs `settings.workers` threads (default 8);
+`limit` stops after that many connections, `timeout: Duration`
+(default 30 s) and `max_body` bound each request. `ClientConfig`:
+`timeout: Duration` (default 30 s), `max_body`, `roots`; `http.get` and
+`http.post` use `ClientConfig()`. Every config field is public. `Server.port()` returns the bound port.
 
 `Request`: `method`, `path`, `query`, `headers`, `body: List[u8]`;
 `text() -> str` (invalid UTF-8 becomes U+FFFD),
@@ -187,6 +221,62 @@ request. `Server.port()` returns the bound port.
 `done`). `Response`: `status`, `headers`, `body: List[u8]`, `text()`,
 `header(name)`. The head of a message must be UTF-8.
 HTTPS uses `tls`.
+
+`HttpError`: `Url(UrlError)`, `Net(NetError)`, `Protocol(message)`.
+`HttpError` implements `From[NetError]` and `From[UrlError]`, so `?`
+converts both.
+`NetError`: `Refused`, `TimedOut`, `Reset`, `Closed` (each
+`operation`), `Dns(host, message)`, `Os(operation, code)`,
+`Tls(operation, message)`. `net.*` and `tls.*` fail with `NetError`.
+`SqliteError`: `Sqlite(operation, code, message)`, where `message`
+comes from the engine.
+
+## `net`, `tls`, `sqlite`
+
+A free function acquires a handle; every other operation is a method on
+the handle. Each handle has private fields and a `Drop` impl that
+releases it. `close()` takes the handle by OWN and reports the release
+error; after it the handle cannot be used. No public signature carries
+an OS or engine handle.
+
+| Function | Signature |
+| --- | --- |
+| `net.connect` | `(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError` |
+| `net.listen` | `(host: str, port: int) -> Listener ! NetError` |
+| `net.resolve` | `(host: str) -> List[str] ! NetError` |
+| `tls.connect` | `(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError` |
+| `tls.accept` | `(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError` |
+| `sqlite.open` | `(path: str) -> Db ! SqliteError` |
+
+`Listener`: `port() -> int`, `accept() -> Conn ! NetError`,
+`close(own self) ! NetError`. `Conn`: `read(write self, max: int) ->
+List[u8] ! NetError` (empty at end of stream), `write_all(write self,
+data: Slice[u8]) ! NetError`, `set_read_timeout(write self, timeout: Option[Duration])`,
+`set_write_timeout(write self, timeout: Option[Duration])`, `close(own self) ! NetError`.
+
+`Tls` owns the `Conn` it wraps and closes it. `TlsConfig`: `roots: str`
+(a PEM file; empty uses the system roots), `timeout: Option[Duration]`
+(default `.None`). `TlsServerConfig`: `certificate`, `key`, `timeout`. Methods:
+`read(limit: int) -> List[u8] ! NetError`, `write_all(data: Slice[u8])
+! NetError`, `close(own self) ! NetError` (sends `close_notify`).
+
+`Db`: `exec(sql) ! SqliteError`, `prepare(sql) -> Stmt ! SqliteError`
+(one statement), `changes() -> int`, `last_insert_rowid() -> int`,
+`transaction(write self, body: fn(Db) -> Result[T, SqliteError]) -> T
+! SqliteError`, `close(own self) ! SqliteError`. `Stmt`:
+`bind(write self, index: int, value: T) ! SqliteError` for `T: Bind`
+(`int`, `f64`, `str`, and `Option[T]`, where `.None` binds NULL),
+`step(write self) -> bool ! SqliteError` (`true` for a row),
+`reset(write self) ! SqliteError`, `column_count()`, `column_name(i)`,
+`column_null(i)`, `int(i)`, `float(i)`, `str(i)`, and `close(own self)`.
+
+```mana
+var stmt = db.prepare("SELECT id, text FROM notes WHERE tag = ?")?;
+stmt.bind(1, tag)?;
+while stmt.step()? {
+    print(f"{stmt.int(0)} {stmt.str(1)}");
+}
+```
 
 ## `crypto`, `sha256`, `encoding`
 
@@ -213,8 +303,8 @@ str`. Hash text as `crypto.sha256_hex(text.bytes())`.
 no copy, `text.to_bytes()` copies it. `utf8.decode(data)` returns
 `str ! Utf8Error` (`Invalid(offset)`), and `utf8.decode_lossy(data)`
 replaces each invalid sequence with U+FFFD. `bytes.append(write list,
-data)` appends a slice. `net.read`, `tls.read`, `compress.*`, and the
-digests return `List[u8]`; `net.write_all` and `tls.write_all` take
+data)` appends a slice. `Conn.read`, `Tls.read`, `compress.*`, and the
+digests return `List[u8]`; `Conn.write_all` and `Tls.write_all` take
 `Slice[u8]`. Text from the system (arguments, environment, directory
 names, standard input, SQLite text) is decoded lossily at the boundary.
 
@@ -223,7 +313,6 @@ names, standard input, SQLite text) is decoded lossily at the boundary.
 | Function | Signature |
 | --- | --- |
 | `thread.spawn` | `(task: own own fn()) -> Thread` |
-| `thread.join` | `(worker: own Thread)`; `Drop` joins too |
 | `thread.channel` | `[T]() -> Channel[T]` |
 | `thread.atomic` | `(value: int) -> AtomicInt` |
 | `sync.mutex` | `[T](value: own T) -> Mutex[T]` |
@@ -234,7 +323,8 @@ names, standard input, SQLite text) is decoded lossily at the boundary.
 (spec section 13); `Guard`, `ReadGuard`, and `WriteGuard` are
 `@not_send`. `Channel[T]`: `send(own T)`, `recv() -> Option[T]` (`.None` once closed
 and empty), `share()`, `close()`. `AtomicInt`: `load`, `store`, `add`,
-`compare_exchange`.
+`compare_exchange`. `Thread.join(own self)` waits for the thread;
+`Drop` joins too.
 
 `Mutex`, `RwLock`, and `Shared` are handles to one heap value with an
 atomic reference count. `share()` returns another handle; the value
@@ -254,7 +344,7 @@ let worker = thread.spawn(own own fn() {
     let count = guard.value();
     count += 1;
 });
-thread.join(own worker);
+worker.join();
 ```
 
 ## Acceptance bar

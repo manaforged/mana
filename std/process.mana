@@ -1,4 +1,4 @@
-import utf8.{lossy};
+import utf8.{decode_lossy_raw};
 import io.{IOError, os_failure};
 import option.{Option};
 import sys.{
@@ -6,16 +6,22 @@ import sys.{
     malloc, strlen, waitpid, sys_write,
 };
 import text.{text_len};
+import time.{Duration};
 
 extern fn process_args() -> List[str];
 extern fn process_platform() -> str;
 
 pub fn run(arguments: List[str]) -> int ! IOError {
-    return spawn(arguments, "", "", 0)?;
+    return spawn(arguments, "", "", .None)?;
 }
 
-pub fn capture(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
-    return spawn(arguments, out, err, seconds)?;
+pub fn capture(
+    arguments: List[str],
+    out: str,
+    err: str,
+    timeout: Option[Duration],
+) -> int ! IOError {
+    return spawn(arguments, out, err, timeout)?;
 }
 
 fn redirect(path: Ptr[u8], fd: int) {
@@ -28,7 +34,16 @@ fn redirect(path: Ptr[u8], fd: int) {
     }
 }
 
-fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+fn spawn(
+    arguments: List[str],
+    out: str,
+    err: str,
+    timeout: Option[Duration],
+) -> int ! IOError {
+    var seconds = 0;
+    if let .Some(span) = timeout {
+        seconds = (span.as_millis() + 999) / 1000;
+    }
     unsafe {
         let n = list_len(arguments);
         if n == 0 || n > 62 {
@@ -110,7 +125,7 @@ fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOErro
         if status % 128 != 0 {
             return 128 + status % 128;
         }
-        return .Err(.Failure(operation = "wait", path = first, code = 5, message = "wait failed"));
+        return .Err(.Os(operation = "wait", path = first, code = 5));
     }
 }
 
@@ -141,7 +156,7 @@ pub fn env(name: str) -> Option[str] {
             return .None;
         }
         let p: Ptr[u8] = ptr_cast(found);
-        return .Some(lossy(p, strlen(p)));
+        return .Some(decode_lossy_raw(p, strlen(p)));
     }
 }
 
@@ -156,7 +171,7 @@ pub fn cwd() -> str {
             free(buffer);
             return ".";
         }
-        let path = lossy(buffer, strlen(buffer));
+        let path = decode_lossy_raw(buffer, strlen(buffer));
         free(buffer);
         return path;
     }

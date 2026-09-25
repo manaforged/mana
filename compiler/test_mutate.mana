@@ -1,7 +1,7 @@
 import diagnostics.{line_at};
 import fs;
 import fs.{mkdir as fs_mkdir, read as fs_read};
-import io.{IOError, io_message};
+import io.{IOError};
 import lexer.{lex_source};
 import model.{Token};
 import process.{capture as process_capture, run as process_run};
@@ -10,8 +10,9 @@ import symbols.{spelling, symbols};
 import sys.{cstr, free, getenv, getpid, setenv};
 import test_case.{Case};
 import test_run.{run_all, runner};
-import text.{text_find, text_int, text_len, text_number, text_slice, text_starts};
+import text.{text_len, text_slice};
 import thread;
+import time.{Duration};
 import thread.{Channel, Thread};
 
 struct Mutant {
@@ -115,7 +116,8 @@ fn build(plan: Plan, scratch: str) -> int ! IOError {
         "env", "MANA_HOME=" + scratch, copy(plan.compiler), "build", scratch + "/mana.mana", "-o",
         scratch + "/mana",
     ];
-    return process_capture(words, scratch + "/build.out", scratch + "/build.err", plan.limit)?;
+    let timeout = Duration.seconds(plan.limit);
+    return process_capture(words, scratch + "/build.out", scratch + "/build.err", .Some(timeout))?;
 }
 
 fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> str {
@@ -140,7 +142,8 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
     }
     let log = scratch + "/.mana/test/self";
     let words = ["env", "MANA_HOME=" + scratch, scratch + "/mana", "test", "--self", "--jobs", "2"];
-    match own process_capture(words, log + ".out", log + ".err", plan.limit) {
+    let timeout = Duration.seconds(plan.limit);
+    match own process_capture(words, log + ".out", log + ".err", .Some(timeout)) {
         .Ok(value = status) => {
             if status == 142 {
                 return "the engine self-check timing out";
@@ -167,7 +170,7 @@ fn control(plan: Plan, scratch: str, index: int, engine: bool, jobs: int) -> Ver
             }
         },
         .Err(error = error) => {
-            failing = io_message(error);
+            failing = f"{error}";
         },
     }
     if failing != "" {
@@ -186,11 +189,11 @@ fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOEr
         + text_slice(original, mutant.offset + text_len(mutant.before), text_len(original));
     fs.write(scratch + "/" + mutant.path, changed)?;
     let status = build(plan, scratch)?;
-    let site = mutant.path + ":" + text_number(mutant.line) + ": " + mutant.before + " -> "
+    let site = mutant.path + ":" + mutant.line.to_str() + ": " + mutant.before + " -> "
         + mutant.after;
     var by = "";
     if status == 0 {
-        let engine = text_starts(mutant.path, "compiler/test_");
+        let engine = mutant.path.starts_with("compiler/test_");
         by = killer(plan, scratch, !engine, engine, 4);
     }
     fs.write(scratch + "/" + mutant.path, original)?;
@@ -209,7 +212,7 @@ fn verdict(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict {
             return result;
         },
         .Err(error = error) => {
-            let line = "mutation run failed: " + io_message(error);
+            let line = f"mutation run failed: {error}";
             return Verdict(index = index, kind = 3, line = line);
         },
     }
@@ -229,11 +232,11 @@ fn next_verdict(results: Channel[Verdict]) -> Verdict {
 fn targets_of(root: str, targets: List[str]) -> List[Mutant] ! IOError {
     var found: List[Mutant] = [];
     for target in targets {
-        let colon = text_find(target, ":", 0);
-        let dash = text_find(target, "-", colon);
+        let colon = target.find_from(":", 0) ?? -1;
+        let dash = target.find_from("-", colon) ?? -1;
         let path = text_slice(target, 0, colon);
-        let from = text_int(text_slice(target, colon + 1, dash));
-        let to = text_int(text_slice(target, dash + 1, text_len(target)));
+        let from = text_slice(target, colon + 1, dash).to_int().expect("invalid integer");
+        let to = text_slice(target, dash + 1, text_len(target)).to_int().expect("invalid integer");
         mutants(path, fs_read(root + "/" + path)?, from, to, write found);
     }
     return found;
@@ -247,7 +250,7 @@ pub fn prove(
     jobs: int,
 ) -> int ! IOError {
     let all = targets_of(root, targets)?;
-    let stem = root + "/.mana/test/mutant-" + text_number(process_id());
+    let stem = root + "/.mana/test/mutant-" + process_id().to_str();
     var limit = 600;
     if nested() {
         limit = nested_limit();
@@ -260,7 +263,7 @@ pub fn prove(
     );
     var engine = false;
     for mutant in all {
-        engine = engine || text_starts(mutant.path, "compiler/test_");
+        engine = engine || mutant.path.starts_with("compiler/test_");
     }
     let results = thread.channel[Verdict]();
     let next = thread.atomic(0);
@@ -276,12 +279,12 @@ pub fn prove(
         let whole = engine;
         let width = jobs;
         let task = own fn() {
-            let scratch = base + "-" + text_number(slot);
+            let scratch = base + "-" + slot.to_str();
             var ready = "";
             match own prepare(mine.root, scratch) {
                 .Ok => {},
                 .Err(error = error) => {
-                    ready = "mutation run failed: " + io_message(error);
+                    ready = f"mutation run failed: {error}";
                 },
             }
             var index = counter.add(1) - 1;
@@ -309,13 +312,13 @@ pub fn prove(
     while received <= all.len() {
         let result = next_verdict(results);
         if slots[result.index].kind != -1 {
-            failure = "mutation run failed: mutant " + text_number(result.index) + " judged twice";
+            failure = "mutation run failed: mutant " + result.index.to_str() + " judged twice";
         }
         slots[result.index] = copy(result);
         received += 1;
     }
     for handle in own workers {
-        thread.join(own handle);
+        handle.join();
     }
     process_run(["sh", "-c", "rm -rf \"$0\"-*", stem])?;
     if slots[0].kind == 4 {
@@ -349,7 +352,7 @@ pub fn prove(
             survivors += 1;
         }
     }
-    print(text_number(all.len()) + " mutants: " + text_number(killed) + " killed, "
-        + text_number(stillborn) + " did not compile, " + text_number(survivors) + " survived");
+    print(all.len().to_str() + " mutants: " + killed.to_str() + " killed, "
+        + stillborn.to_str() + " did not compile, " + survivors.to_str() + " survived");
     return survivors;
 }

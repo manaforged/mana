@@ -2,7 +2,7 @@ import layouts.{field_offset};
 import model.{Compiler};
 import symbols.{spelling};
 import syntax.{Range};
-import text.{text_len, text_number};
+import text.{text_len};
 import tgen.{Tgen, intern_text, reach, repr_ty, scalar_ty, tcall, tputs};
 import tgen_own.{drop_symbol};
 import tgen_asm as asm;
@@ -10,6 +10,7 @@ import tgen_isa as isa;
 import tgen_ops.{float_type, unsigned_int};
 import display.{display_type};
 import types.{enum_type};
+import scalars.{is_bool, is_char, is_scalar, is_str};
 
 fn remember(list: write List[int], ty: int) {
     var i = 0;
@@ -24,7 +25,7 @@ fn remember(list: write List[int], ty: int) {
 
 pub fn show_symbol(g: write Tgen, ty: int) -> str {
     remember(write g.shows, ty);
-    return "tgen_show_" + text_number(ty);
+    return "tgen_show_" + ty.to_str();
 }
 
 pub fn showable(compiler: Compiler, ty: int) -> bool {
@@ -49,22 +50,22 @@ fn field(compiler: Compiler, g: write Tgen, fid: int) {
         tcall(write g, sym);
         return;
     }
-    if ty == 2 {
+    if is_str(ty) {
         isa.mov(write g, "x0", "x22");
         isa.lea(write g, "x1", "x19", off);
         tcall(write g, "tgen_append_quoted");
         return;
     }
-    if !scalar_ty(compiler, ty) || ty == 0 {
+    if !scalar_ty(compiler, ty) || is_scalar(ty, .Void) {
         return;
     }
     if float_type(ty) {
         isa.pload(write g, "x0", "x19", off, ty);
-        if ty == 11 {
+        if is_scalar(ty, .F32) {
             isa.widen_f32_arg(write g);
         }
         isa.mov(write g, "x0", "x22");
-        if ty == 11 {
+        if is_scalar(ty, .F32) {
             tcall(write g, "tgen_append_f32");
         } else {
             tcall(write g, "tgen_append_f64");
@@ -74,9 +75,9 @@ fn field(compiler: Compiler, g: write Tgen, fid: int) {
     isa.pload(write g, "x1", "x19", off, ty);
     isa.mov(write g, "x0", "x22");
     var sym = "tgen_append_i64";
-    if ty == 14 {
+    if is_char(ty) {
         sym = "tgen_append_char";
-    } else if ty == 1 {
+    } else if is_bool(ty) {
         sym = "tgen_append_bool";
     } else if unsigned_int(ty) {
         sym = "tgen_append_u64";
@@ -122,14 +123,14 @@ fn union_type(compiler: Compiler, ty: int) -> bool {
 }
 
 pub fn show_helper(compiler: Compiler, g: write Tgen, ty: int) {
-    let name = "tgen_show_" + text_number(ty);
+    let name = "tgen_show_" + ty.to_str();
     let info = list_get(compiler.types.values, ty);
     asm.fn_label(write g, name);
     let user = list_get(compiler.display_fns, ty);
     if user >= 0 {
         reach(write g, user);
         let drop = drop_symbol(write g, 2);
-        asm.show_user(write g, "tgen_f" + text_number(user), drop);
+        asm.show_user(write g, "tgen_f" + user.to_str(), drop);
         return;
     }
     asm.show_enter(write g);
@@ -144,7 +145,7 @@ pub fn show_helper(compiler: Compiler, g: write Tgen, ty: int) {
     var v = 0;
     while v < info.variants.count {
         let variant = list_get(compiler.types.variants, info.variants.start + v);
-        let skip = "Lw" + text_number(ty) + "_" + text_number(v);
+        let skip = "Lw" + ty.to_str() + "_" + v.to_str();
         isa.branch_tag(write g, "x19", v, "ne", skip);
         let vname = spelling(compiler.symbols, variant.name);
         if union {

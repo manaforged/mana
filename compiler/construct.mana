@@ -1,13 +1,17 @@
 import authority.{check_access, own_value};
 import diagnostics.{FrontendError};
 import expressions.{expression};
+import generics.{named_type, parameter_bindings};
+import infer.{unify};
+import infer_error.{missing_argument};
+import method_generics.{expected_for};
 import ir.{Operation, append, checked, edges};
 import model.{Compiler, Expr, Token, contains, diagnostic};
 import names.{field_access};
 import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
 import type_display.{type_name};
-import type_model.{argument, never_id};
+import type_model.{argument, arguments, never_id};
 import types.{types_match, variant_index};
 import view_types.{holds_view};
 
@@ -80,6 +84,95 @@ fn member_value(
     );
 }
 
+fn argument_field(
+    compiler: Compiler,
+    fields: Range,
+    nodes: Range,
+    index: int,
+    token: Token,
+) -> int ! FrontendError {
+    var field_name = -1;
+    match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
+        .Argument(name = name, value = _, mode = mode) => {
+            if rank(mode) != 0 {
+                diagnostic("E_CALL", token, "constructor requires bare fields")?;
+            }
+            field_name = name;
+            if field_name < 0 && fields.count == 1 && nodes.count == 1 {
+                field_name = list_get(compiler.types.fields, fields.start).name;
+            }
+            if field_name < 0 {
+                diagnostic("E_CALL", token, "constructor requires named fields")?;
+            }
+        },
+        _ => {
+            diagnostic("E_CALL", token, "invalid constructor argument")?;
+        },
+    }
+    var field_index = 0;
+    while field_index < fields.count
+        && list_get(compiler.types.fields, fields.start + field_index).name != field_name {
+        field_index = field_index + 1;
+    }
+    if field_index == fields.count {
+        diagnostic("E_CALL", token, "unknown constructor field")?;
+    }
+    return field_index;
+}
+
+fn argument_value(compiler: Compiler, nodes: Range, index: int) -> int {
+    match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
+        .Argument(name = _, value = value, mode = _) => {
+            return value;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn infer_record(
+    compiler: write Compiler,
+    target: int,
+    token: Token,
+    nodes: Range,
+) -> Expr ! FrontendError {
+    let wanted = compiler.expected;
+    let bindings = parameter_bindings(write compiler, target, token)?;
+    let pattern = named_type(write compiler, target, bindings, token)?;
+    let fields = list_get(compiler.types.values, pattern).fields;
+    var slots = List[int]();
+    while list_len(slots) < bindings.count {
+        list_push(slots, own -1);
+    }
+    if wanted >= 0 {
+        unify(write compiler, pattern, wanted, write slots, token)?;
+    }
+    var values = List[Expr]();
+    var index = 0;
+    while index < nodes.count {
+        let field_index = argument_field(compiler, fields, nodes, index, token)?;
+        let field_type = list_get(compiler.types.fields, fields.start + field_index).type_id;
+        compiler.expected = expected_for(write compiler, field_type, slots, token)?;
+        let value = expression(write compiler, argument_value(compiler, nodes, index))?;
+        compiler.expected = wanted;
+        unify(write compiler, field_type, value.type_id, write slots, token)?;
+        list_push(values, own value);
+        index = index + 1;
+    }
+    index = 0;
+    while index < list_len(slots) {
+        if list_get(slots, index) < 0 {
+            missing_argument(write compiler, target, index, token)?;
+        }
+        index = index + 1;
+    }
+    let inferred = arguments(write compiler.types, slots);
+    let type_id = named_type(write compiler, target, inferred, token)?;
+    let concrete = list_get(compiler.types.values, type_id).fields;
+    return construct_with(write compiler, type_id, concrete, -1, token, nodes, values)?;
+}
+
 pub fn construct(
     compiler: write Compiler,
     type_id: int,
@@ -88,48 +181,38 @@ pub fn construct(
     token: Token,
     nodes: Range,
 ) -> Expr ! FrontendError {
+    return construct_with(write compiler, type_id, fields, variant, token, nodes, List[Expr]())?;
+}
+
+fn construct_with(
+    compiler: write Compiler,
+    type_id: int,
+    fields: Range,
+    variant: int,
+    token: Token,
+    nodes: Range,
+    values: List[Expr],
+) -> Expr ! FrontendError {
     var names = List[int]();
     var arguments = List[int]();
     var index = 0;
     while index < nodes.count {
-        let argument = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
-        var field_name = -1;
-        var value_id = -1;
-        match argument.kind {
-            .Argument(name = name, value = value, mode = mode) => {
-                if rank(mode) != 0 {
-                    diagnostic("E_CALL", token, "constructor requires bare fields")?;
-                }
-                field_name = name;
-                if field_name < 0 && fields.count == 1 && nodes.count == 1 {
-                    field_name = list_get(compiler.types.fields, fields.start).name;
-                }
-                if field_name < 0 {
-                    diagnostic("E_CALL", token, "constructor requires named fields")?;
-                }
-                value_id = value;
-            },
-            _ => {
-                diagnostic("E_CALL", token, "invalid constructor argument")?;
-            },
-        }
+        let field_index = argument_field(compiler, fields, nodes, index, token)?;
+        let field_name = list_get(compiler.types.fields, fields.start + field_index).name;
         if contains[int](names, field_name) {
             diagnostic("E_CALL", token, "duplicate constructor field")?;
         }
-        var field_index = 0;
-        while field_index < fields.count
-            && list_get(compiler.types.fields, fields.start + field_index).name != field_name {
-            field_index = field_index + 1;
-        }
-        if field_index == fields.count {
-            diagnostic("E_CALL", token, "unknown constructor field")?;
-        }
         field_access(compiler, type_id, fields.start + field_index, token)?;
         let field = list_get(compiler.types.fields, fields.start + field_index);
-        let saved = compiler.expected;
-        compiler.expected = field.type_id;
-        let value = expression(write compiler, value_id)?;
-        compiler.expected = saved;
+        var value = Expr(id = -1, type_id = -1, path = -1, borrowed = false);
+        if index < list_len(values) {
+            value = list_get(values, index);
+        } else {
+            let saved = compiler.expected;
+            compiler.expected = field.type_id;
+            value = expression(write compiler, argument_value(compiler, nodes, index))?;
+            compiler.expected = saved;
+        }
         if value.type_id != never_id()
             && !types_match(compiler, value.type_id, field.type_id) {
             if holds_view(compiler, value.type_id) && !holds_view(compiler, field.type_id) {
@@ -173,8 +256,11 @@ pub fn construct(
                 )?;
             }
             let saved = compiler.expected;
+            let saved_scope = compiler.flow.scope;
             compiler.expected = field.type_id;
+            compiler.flow.scope = type_scope(compiler, type_id, saved_scope);
             let fallback = expression(write compiler, field.default)?;
+            compiler.flow.scope = saved_scope;
             compiler.expected = saved;
             if fallback.type_id != field.type_id {
                 diagnostic(
@@ -247,6 +333,17 @@ pub fn record_declaration(compiler: Compiler, target: int) -> bool {
         },
         _ => {
             return false;
+        },
+    }
+}
+
+fn type_scope(compiler: Compiler, type_id: int, fallback: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return list_get(compiler.declarations, declaration).scope;
+        },
+        _ => {
+            return fallback;
         },
     }
 }

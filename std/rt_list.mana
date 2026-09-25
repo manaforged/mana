@@ -1,7 +1,6 @@
 import mem.{
-    copy_bytes, fill_bytes, grab, header, invoke, last_owner, move_bytes, release_block, retain,
-    unique,
-    word,
+    alloc_counted, copy_bytes, fill_bytes, free, header, invoke, is_unique, load_word, move_bytes,
+    release_last, retain,
 };
 
 fn data(list: int) -> int {
@@ -58,7 +57,7 @@ fn swap_bytes(left: int, right: int, size: int) {
 fn rt_list_drop(list: int, size: int, drop: int) {
     unsafe {
         let p = data(list);
-        if p != 0 && last_owner(header(p)) {
+        if p != 0 && release_last(header(p)) {
             if drop != 0 {
                 var i = 0;
                 while i < length(list) {
@@ -66,7 +65,7 @@ fn rt_list_drop(list: int, size: int, drop: int) {
                     i += 1;
                 }
             }
-            release_block(header(p));
+            free(header(p));
         }
         clear(list);
     }
@@ -108,7 +107,7 @@ fn rt_list_unique(list: int, size: int, share: int) {
         if p == 0 || sole(p) {
             return;
         }
-        let fresh = grab(capacity(list) * size);
+        let fresh = alloc_counted(capacity(list) * size);
         copy_bytes(fresh, p, length(list) * size);
         if share != 0 {
             var i = 0;
@@ -117,18 +116,18 @@ fn rt_list_unique(list: int, size: int, share: int) {
                 i += 1;
             }
         }
-        last_owner(header(p));
+        release_last(header(p));
         put(list, 0, fresh);
     }
 }
 
 fn regrow(list: int, cap: int, size: int) {
     unsafe {
-        let p = grab(cap * size);
+        let p = alloc_counted(cap * size);
         let old = data(list);
         if old != 0 {
             copy_bytes(p, old, length(list) * size);
-            release_block(header(old));
+            free(header(old));
         }
         put(list, 0, p);
         put(list, 2, cap);
@@ -305,7 +304,7 @@ fn rt_list_remove(out: int, list: int, index: int, size: int, share: int) {
 @export("tgen_env_new")
 fn rt_env_new(size: int, drop: int) -> int {
     unsafe {
-        let block = grab(8 + size);
+        let block = alloc_counted(8 + size);
         put(block, 0, drop);
         fill_bytes(block + 8, 0, size);
         return block + 8;
@@ -315,7 +314,7 @@ fn rt_env_new(size: int, drop: int) -> int {
 @export("tgen_fn_share")
 fn rt_fn_share(function: int) {
     unsafe {
-        let env = word(function, 1);
+        let env = load_word(function, 1);
         if env != 0 {
             retain(env - 16);
         }
@@ -325,10 +324,10 @@ fn rt_fn_share(function: int) {
 @export("tgen_fn_drop")
 fn rt_fn_drop(function: int) {
     unsafe {
-        let env = word(function, 1);
-        if env != 0 && last_owner(env - 16) {
-            invoke(word(env - 8, 0), env);
-            release_block(env - 16);
+        let env = load_word(function, 1);
+        if env != 0 && release_last(env - 16) {
+            invoke(load_word(env - 8, 0), env);
+            free(env - 16);
         }
         put(function, 0, 0);
         put(function, 1, 0);
