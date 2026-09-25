@@ -1,9 +1,9 @@
 import aead.{Aead};
 import aes.{Aes};
 import error.{CryptoError};
+import os.bytes.{load_be32, store_be32, xor_into};
 import ghash.{Ghash};
 import subtle.{constant_time_eq};
-import words.{xor_into, zeros};
 
 pub struct AesGcm {
     cipher: Aes;
@@ -14,19 +14,10 @@ fn scratch() -> List[u64] {
     return [0, 0, 0, 0, 0, 0, 0, 0];
 }
 
-fn set_counter(block: Ptr[u8], value: int) {
-    unsafe {
-        ptr_write(ptr_add(block, 12), u8((value >> 24) & 255));
-        ptr_write(ptr_add(block, 13), u8((value >> 16) & 255));
-        ptr_write(ptr_add(block, 14), u8((value >> 8) & 255));
-        ptr_write(ptr_add(block, 15), u8(value & 255));
-    }
-}
-
 impl AesGcm {
     pub fn new(key: Slice[u8]) -> AesGcm ! CryptoError {
         let q = scratch();
-        let blocks = zeros(64);
+        let blocks = List[u8].filled(64, u8(0));
         unsafe {
             let cipher = Aes.new(key, slice_ptr(slice_of(q)))?;
             cipher.encrypt4(slice_ptr(slice_of(blocks)), slice_ptr(slice_of(q)));
@@ -47,12 +38,11 @@ impl AesGcm {
     }
 
     fn counter_mode(self, first: Slice[u8], input: Slice[u8]) -> List[u8] {
-        let out = zeros(input.len());
-        let blocks = zeros(64);
+        let out = List[u8].filled(input.len(), u8(0));
+        let blocks = List[u8].filled(64, u8(0));
         let q = scratch();
-        let start = int(first[12]) << 24 | int(first[13]) << 16 | int(first[14]) << 8
-            | int(first[15]);
         unsafe {
+            let start = load_be32(ptr_add(slice_ptr(first), 12));
             let p = slice_ptr(slice_of(blocks));
             var at = 0;
             var counter = start + 1;
@@ -64,7 +54,7 @@ impl AesGcm {
                         ptr_write(ptr_add(p, index * 16 + byte), first[byte]);
                         byte += 1;
                     }
-                    set_counter(ptr_add(p, index * 16), (counter + index) & 4294967295);
+                    store_be32(ptr_add(p, index * 16 + 12), (counter + index) & 4294967295);
                     index += 1;
                 }
                 self.cipher.encrypt4(p, slice_ptr(slice_of(q)));
@@ -87,7 +77,7 @@ impl AesGcm {
         hash.update_padded(ciphertext);
         hash.update_lengths(aad.len(), ciphertext.len());
         let sum = hash.finish();
-        let blocks = zeros(64);
+        let blocks = List[u8].filled(64, u8(0));
         let q = scratch();
         unsafe {
             let p = slice_ptr(slice_of(blocks));

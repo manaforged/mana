@@ -1,9 +1,5 @@
+import cursor.{Cursor};
 import toml.{Toml, TomlError};
-
-struct Reader {
-    pos: int;
-    line: int;
-}
 
 struct Entry {
     path: List[str];
@@ -11,39 +7,32 @@ struct Entry {
     line: int;
 }
 
-fn peek(text: str, reader: Reader) -> int {
-    if reader.pos >= text.len() {
-        return -1;
-    }
-    return text.byte(reader.pos);
-}
-
-fn fail(reader: Reader, message: str) -> TomlError {
+fn fail(reader: Cursor, message: str) -> TomlError {
     return .Syntax(line = reader.line, message = message);
 }
 
-fn skip_blank(text: str, reader: write Reader) {
-    var byte = peek(text, reader);
+fn skip_blank(text: str, reader: write Cursor) {
+    var byte = reader.peek(text);
     while byte == 32 || byte == 9 {
         reader.pos += 1;
-        byte = peek(text, reader);
+        byte = reader.peek(text);
     }
 }
 
-fn skip_comment(text: str, reader: write Reader) {
-    if peek(text, reader) == 35 {
-        while peek(text, reader) != 10 && peek(text, reader) != -1 {
+fn skip_comment(text: str, reader: write Cursor) {
+    if reader.peek(text) == 35 {
+        while reader.peek(text) != 10 && reader.peek(text) != -1 {
             reader.pos += 1;
         }
     }
 }
 
-fn skip_space(text: str, reader: write Reader) {
+fn skip_space(text: str, reader: write Cursor) {
     var moving = true;
     while moving {
         skip_blank(text, write reader);
         skip_comment(text, write reader);
-        let byte = peek(text, reader);
+        let byte = reader.peek(text);
         if byte == 10 {
             reader.line += 1;
             reader.pos += 1;
@@ -55,17 +44,17 @@ fn skip_space(text: str, reader: write Reader) {
     }
 }
 
-fn end_line(text: str, reader: write Reader) ! TomlError {
+fn end_line(text: str, reader: write Cursor) ! TomlError {
     skip_blank(text, write reader);
     skip_comment(text, write reader);
-    let byte = peek(text, reader);
+    let byte = reader.peek(text);
     if byte == 13 {
         reader.pos += 1;
     }
-    if peek(text, reader) == -1 {
+    if reader.peek(text) == -1 {
         return .Ok;
     }
-    if peek(text, reader) != 10 {
+    if reader.peek(text) != 10 {
         return .Err(fail(reader, "expected end of line"));
     }
     reader.pos += 1;
@@ -74,18 +63,14 @@ fn end_line(text: str, reader: write Reader) ! TomlError {
 }
 
 fn bare(byte: int) -> bool {
-    return (byte >= 48 && byte <= 57)
-        || (byte >= 65 && byte <= 90)
-        || (byte >= 97 && byte <= 122)
-        || byte == 45
-        || byte == 95;
+    return byte.is_ascii_alphanumeric() || byte == 45 || byte == 95;
 }
 
-fn basic_string(text: str, reader: write Reader) -> str ! TomlError {
+fn basic_string(text: str, reader: write Cursor) -> str ! TomlError {
     reader.pos += 1;
     var out = "";
     var start = reader.pos;
-    var byte = peek(text, reader);
+    var byte = reader.peek(text);
     while byte != 34 {
         if byte == -1 || byte == 10 {
             return .Err(fail(reader, "unterminated string"));
@@ -107,18 +92,18 @@ fn basic_string(text: str, reader: write Reader) -> str ! TomlError {
         } else {
             reader.pos += 1;
         }
-        byte = peek(text, reader);
+        byte = reader.peek(text);
     }
     out += text.slice(start, reader.pos);
     reader.pos += 1;
     return out;
 }
 
-fn literal_string(text: str, reader: write Reader) -> str ! TomlError {
+fn literal_string(text: str, reader: write Cursor) -> str ! TomlError {
     reader.pos += 1;
     let start = reader.pos;
-    while peek(text, reader) != 39 {
-        if peek(text, reader) == -1 || peek(text, reader) == 10 {
+    while reader.peek(text) != 39 {
+        if reader.peek(text) == -1 || reader.peek(text) == 10 {
             return .Err(fail(reader, "unterminated string"));
         }
         reader.pos += 1;
@@ -128,9 +113,9 @@ fn literal_string(text: str, reader: write Reader) -> str ! TomlError {
     return value;
 }
 
-fn key_part(text: str, reader: write Reader) -> str ! TomlError {
+fn key_part(text: str, reader: write Cursor) -> str ! TomlError {
     skip_blank(text, write reader);
-    let byte = peek(text, reader);
+    let byte = reader.peek(text);
     if byte == 34 {
         return basic_string(text, write reader)?;
     }
@@ -138,7 +123,7 @@ fn key_part(text: str, reader: write Reader) -> str ! TomlError {
         return literal_string(text, write reader)?;
     }
     let start = reader.pos;
-    while bare(peek(text, reader)) {
+    while bare(reader.peek(text)) {
         reader.pos += 1;
     }
     if reader.pos == start {
@@ -147,11 +132,11 @@ fn key_part(text: str, reader: write Reader) -> str ! TomlError {
     return text.slice(start, reader.pos);
 }
 
-fn key_path(text: str, reader: write Reader) -> List[str] ! TomlError {
+fn key_path(text: str, reader: write Cursor) -> List[str] ! TomlError {
     var parts: List[str] = [];
     parts.push(own key_part(text, write reader)?);
     skip_blank(text, write reader);
-    while peek(text, reader) == 46 {
+    while reader.peek(text) == 46 {
         reader.pos += 1;
         parts.push(own key_part(text, write reader)?);
         skip_blank(text, write reader);
@@ -159,20 +144,13 @@ fn key_path(text: str, reader: write Reader) -> List[str] ! TomlError {
     return parts;
 }
 
-fn scalar(text: str, reader: write Reader) -> Toml ! TomlError {
+fn scalar(text: str, reader: write Cursor) -> Toml ! TomlError {
     let start = reader.pos;
-    var byte = peek(text, reader);
-    while byte != -1
-        && byte != 44
-        && byte != 93
-        && byte != 125
-        && byte != 10
-        && byte != 13
-        && byte != 35
-        && byte != 32
-        && byte != 9 {
+    var byte = reader.peek(text);
+    while byte != -1 && byte != 44 && byte != 93 && byte != 125 && byte != 10 && byte != 13
+        && byte != 35 && byte != 32 && byte != 9 {
         reader.pos += 1;
-        byte = peek(text, reader);
+        byte = reader.peek(text);
     }
     let word = text.slice(start, reader.pos).replace("_", "");
     if word == "true" {
@@ -190,17 +168,17 @@ fn scalar(text: str, reader: write Reader) -> Toml ! TomlError {
     return .Err(fail(reader, "invalid value"));
 }
 
-fn array(text: str, reader: write Reader) -> Toml ! TomlError {
+fn array(text: str, reader: write Cursor) -> Toml ! TomlError {
     reader.pos += 1;
     var items: List[Toml] = [];
     skip_space(text, write reader);
-    while peek(text, reader) != 93 {
+    while reader.peek(text) != 93 {
         items.push(own value(text, write reader)?);
         skip_space(text, write reader);
-        if peek(text, reader) == 44 {
+        if reader.peek(text) == 44 {
             reader.pos += 1;
             skip_space(text, write reader);
-        } else if peek(text, reader) != 93 {
+        } else if reader.peek(text) != 93 {
             return .Err(fail(reader, "expected ',' or ']'"));
         }
     }
@@ -208,14 +186,14 @@ fn array(text: str, reader: write Reader) -> Toml ! TomlError {
     return Toml.Array(items = items);
 }
 
-fn inline_table(text: str, reader: write Reader) -> Toml ! TomlError {
+fn inline_table(text: str, reader: write Cursor) -> Toml ! TomlError {
     reader.pos += 1;
     var fields: Map[str, Toml] = Map();
     skip_blank(text, write reader);
-    while peek(text, reader) != 125 {
+    while reader.peek(text) != 125 {
         let key = key_part(text, write reader)?;
         skip_blank(text, write reader);
-        if peek(text, reader) != 61 {
+        if reader.peek(text) != 61 {
             return .Err(fail(reader, "expected '='"));
         }
         reader.pos += 1;
@@ -225,10 +203,10 @@ fn inline_table(text: str, reader: write Reader) -> Toml ! TomlError {
         }
         fields.insert(own key, own value(text, write reader)?);
         skip_blank(text, write reader);
-        if peek(text, reader) == 44 {
+        if reader.peek(text) == 44 {
             reader.pos += 1;
             skip_blank(text, write reader);
-        } else if peek(text, reader) != 125 {
+        } else if reader.peek(text) != 125 {
             return .Err(fail(reader, "expected ',' or '}'"));
         }
     }
@@ -236,8 +214,8 @@ fn inline_table(text: str, reader: write Reader) -> Toml ! TomlError {
     return Toml.Table(fields = fields);
 }
 
-fn value(text: str, reader: write Reader) -> Toml ! TomlError {
-    let byte = peek(text, reader);
+fn value(text: str, reader: write Cursor) -> Toml ! TomlError {
+    let byte = reader.peek(text);
     if byte == 34 {
         return Toml.String(value = basic_string(text, write reader)?);
     }
@@ -302,15 +280,15 @@ fn build(entries: List[Entry], prefix: List[str]) -> Map[str, Toml] {
 }
 
 pub(std) fn parse_document(text: str) -> Toml ! TomlError {
-    var reader = Reader(pos = 0, line = 1);
+    var reader = Cursor();
     var entries: List[Entry] = [];
     var table: List[str] = [];
     skip_space(text, write reader);
-    while peek(text, reader) != -1 {
-        if peek(text, reader) == 91 {
+    while reader.peek(text) != -1 {
+        if reader.peek(text) == 91 {
             reader.pos += 1;
             table = key_path(text, write reader)?;
-            if peek(text, reader) != 93 {
+            if reader.peek(text) != 93 {
                 return .Err(fail(reader, "expected ']'"));
             }
             reader.pos += 1;
@@ -318,7 +296,7 @@ pub(std) fn parse_document(text: str) -> Toml ! TomlError {
             let line = reader.line;
             var path = copy(table);
             path.extend(own key_path(text, write reader)?);
-            if peek(text, reader) != 61 {
+            if reader.peek(text) != 61 {
                 return .Err(fail(reader, "expected '='"));
             }
             reader.pos += 1;

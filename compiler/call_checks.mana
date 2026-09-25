@@ -1,0 +1,136 @@
+import closures.{fn_mode};
+import diagnostics.{Code, FrontendError};
+import authority.{trivial_type};
+import model.{Compiler, Expr, Token, diagnostic, diagnostic_related};
+import symbols.{spelling};
+import syntax.{Authority, is_own, is_read, is_write, rank};
+import type_display.{type_name};
+import type_intern.{borrowed_fn};
+import type_model.{Parameter, never_id};
+import types.{fn_type, types_match};
+import unsafe_context.{require_unsafe};
+import view_types.{region_result};
+import places.{paths_overlap};
+
+pub fn check_unsafe_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
+    let function = list_get(compiler.types.functions, function_id);
+    if function.foreign >= 0 {
+        require_unsafe(compiler, token, "foreign call requires unsafe")?;
+    }
+    let declaration = function.declaration;
+    if declaration >= 0 && list_get(compiler.declarations, declaration).unsafe_fn {
+        require_unsafe(compiler, token, "unsafe fn call requires unsafe")?;
+    }
+}
+
+pub fn check_noalloc_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
+    if compiler.flow.function < 0
+        || !list_get(compiler.types.functions, compiler.flow.function).noalloc {
+        return;
+    }
+    let callee = list_get(compiler.types.functions, function_id);
+    if !callee.noalloc {
+        diagnostic(Code.Noalloc, token, "a @noalloc function may only call @noalloc callees")?;
+    }
+}
+
+pub fn check_argument_type(
+    compiler: Compiler,
+    parameter: Parameter,
+    arg_type: int,
+    token: Token,
+) ! FrontendError {
+    let want = parameter.type_id;
+    if arg_type == never_id() || types_match(compiler, arg_type, want) {
+        return;
+    }
+    if !is_own(parameter.mode) && borrowed_fn(compiler.types, arg_type, want) {
+        return;
+    }
+    let message = "argument '" + spelling(compiler.symbols, parameter.name) + "' expects "
+        + type_name(compiler, want);
+    let wanted_mode = rank(fn_mode(compiler, want));
+    if fn_type(compiler, want) && rank(fn_mode(compiler, arg_type)) > wanted_mode {
+        diagnostic(Code.Authority, token, message + ", got " + type_name(compiler, arg_type))?;
+    }
+    diagnostic(Code.Call, token, message)?;
+}
+
+pub fn argument_spelling(compiler: Compiler, node: int, token: Token) -> Authority ! FrontendError {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Argument(name = name, value = _, mode = mode) => {
+            if name >= 0 {
+                diagnostic(Code.Call, token, "function arguments are positional")?;
+            }
+            return mode;
+        },
+        _ => return Authority.Read,
+    }
+}
+
+pub fn check_spelling(
+    compiler: Compiler,
+    spelled: Authority,
+    mode: Authority,
+    parameter: int,
+    type_id: int,
+    value: Expr,
+    token: Token,
+) ! FrontendError {
+    if is_read(mode) {
+        if !is_read(spelled) {
+            diagnostic(Code.Authority, token, "a READ argument stays bare")?;
+        }
+        return;
+    }
+    if is_write(mode) {
+        if !is_write(spelled) {
+            let name = spelling(compiler.symbols, parameter);
+            diagnostic(Code.Authority, token, "argument '" + name + "' needs 'write'")?;
+        }
+        return;
+    }
+    if trivial_type(compiler, type_id) || value.path < 0 || region_result(compiler, value) {
+        return;
+    }
+    if !is_own(spelled) {
+        let name = spelling(compiler.symbols, parameter);
+        diagnostic(Code.Authority, token, "argument '" + name + "' needs 'own'")?;
+    }
+}
+
+pub fn check_overlap(
+    compiler: Compiler,
+    arguments: List[Expr],
+    modes: List[Authority],
+    token: Token,
+) ! FrontendError {
+    var index = 0;
+    while index < list_len(arguments) {
+        let argument = list_get(arguments, index);
+        if !is_read(list_get(modes, index)) && argument.path >= 0 {
+            var other = 0;
+            while other < list_len(arguments) {
+                let peer = list_get(arguments, other);
+                if other != index && peer.path >= 0 && !trivial_type(compiler, peer.type_id)
+                    && paths_overlap(compiler, argument.path, peer.path) {
+                    diagnostic_related(
+                        Code.LoanConflict,
+                        token,
+                        "overlapping loan with a WRITE or OWN argument",
+                        token.span,
+                        "other argument",
+                    )?;
+                }
+                other = other + 1;
+            }
+        }
+        index = index + 1;
+    }
+}
+
+pub fn check_arity(got: int, wanted: int, token: Token) ! FrontendError {
+    if got != wanted {
+        diagnostic(Code.Call, token, "incorrect argument count")?;
+    }
+}

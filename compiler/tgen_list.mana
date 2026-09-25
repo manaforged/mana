@@ -1,17 +1,63 @@
 import intrinsic_kind.{Intrinsic, intrinsic_text};
+import ir.{is_place};
 import layouts.{size_of};
 import model.{Compiler};
 import source.{Span};
-import syntax.{Range};
+import syntax.{Range, rank};
 import tgen.{Tgen, emit_where, tcall, tfst, toff, tunimpl, value_ty, view_ptr};
 import tgen_isa as isa;
 import tgen_call.{arg_mode, arg_node, ty_of};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue};
 import tgen_own.{fn_pointer};
 import tgen_pointer.{inline_list_at};
-import types.{element_type};
+import tgen_seq.{element_address};
+import types.{element_type, list_type};
+
 pub fn element_size(compiler: Compiler, g: Tgen, list: int) -> int {
     return size_of(g.lay, element_type(compiler, value_ty(compiler, ty_of(compiler, list))));
+}
+
+pub fn element_view(compiler: Compiler, id: int) -> int {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Argument(value = v, mode = mode, field = _) => {
+            if rank(mode) != 0 {
+                return -1;
+            }
+            return element_view(compiler, v);
+        },
+        .Intrinsic(kind = kind, arguments = args) => {
+            let source = arg_node(compiler, args, 0);
+            if kind == Intrinsic.ListGet && arg_mode(compiler, source) == 0
+                && is_place(compiler, source) && !view_ptr(compiler, node.type_id) {
+                return id;
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+pub fn element_read(compiler: Compiler, g: write Tgen, id: int, base: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Intrinsic(kind = _, arguments = args) => {
+            let source = arg_node(compiler, args, 0);
+            let at = toff(g, base);
+            if !list_type(compiler, value_ty(compiler, ty_of(compiler, source))) {
+                element_address(compiler, write g, args, at, base + 1, node.span);
+                isa.load(write g, "x10", at, 3);
+                return;
+            }
+            rvalue(compiler, write g, arg_node(compiler, args, 1), at, base + 1);
+            emit_where(compiler, write g, node.span);
+            place_addr(compiler, write g, source, "x0");
+            isa.load(write g, "x1", at, 3);
+            inline_list_at(write g, element_size(compiler, g, source));
+            isa.result_mov(write g, "x10");
+        },
+        _ => {},
+    }
 }
 
 pub fn list_op(

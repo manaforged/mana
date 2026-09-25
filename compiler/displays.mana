@@ -1,12 +1,13 @@
 import diagnostics.{FrontendError};
-import drops.{trait_method};
-import methods.{receiver_method};
+import drops.{trait_function};
 import model.{Compiler, Token};
-import lang_items.{LangItem, lang_decl};
+import lang_items.{LangItem, derives, lang_decl};
 import traits.{impl_fits};
 import types.{concrete};
+import type_model.{argument};
+import builtin_traits.{builtin_scalar};
 
-pub fn display_trait(compiler: Compiler) -> int {
+fn display_trait(compiler: Compiler) -> int {
     return lang_decl(compiler, LangItem.Display);
 }
 
@@ -18,12 +19,12 @@ pub fn user_display(compiler: Compiler, type_id: int) -> bool {
     for item in compiler.impls {
         if item.trait_declaration == trait_id {
             match impl_fits(compiler, item, type_id) {
-                .Ok(value = fits) => {
+                .Ok(fits) => {
                     if fits {
                         return true;
                     }
                 },
-                .Err(error = _) => {},
+                .Err(_) => {},
             }
         }
     }
@@ -36,11 +37,38 @@ pub fn resolve_displays(compiler: write Compiler, token: Token) ! FrontendError 
         let type_id = list_len(compiler.display_fns);
         list_push(compiler.display_fns, own -1);
         if trait_id >= 0 && concrete(compiler, type_id) && user_display(compiler, type_id) {
-            let generic = trait_method(write compiler, trait_id, type_id)?;
-            if generic >= 0 {
-                let function = receiver_method(write compiler, generic, type_id, token)?;
-                list_set(compiler.display_fns, type_id, own function);
-            }
+            let function = trait_function(write compiler, trait_id, type_id, token)?;
+            list_set(compiler.display_fns, type_id, own function);
         }
     }
+}
+
+pub fn displayable(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Parameter(declaration = _, index = _) => return true,
+        _ => return builtin_scalar(type_id) || display_type(compiler, type_id),
+    }
+}
+
+pub fn display_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = declaration, arguments = _) => {
+            return derives_display(compiler, declaration) || user_display(compiler, type_id);
+        },
+        .Union(members) => {
+            var index = 0;
+            while index < members.count {
+                if !display_type(compiler, argument(compiler.types, members, index)) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        _ => return false,
+    }
+}
+
+pub fn derives_display(compiler: Compiler, declaration: int) -> bool {
+    return derives(compiler, declaration, LangItem.Display);
 }

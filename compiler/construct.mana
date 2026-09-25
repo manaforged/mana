@@ -1,5 +1,5 @@
 import authority.{check_access, own_value};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import expressions.{expression};
 import generics.{named_type, parameter_bindings};
 import infer.{unify};
@@ -9,36 +9,38 @@ import ir.{Operation, append, checked, edges};
 import model.{Compiler, Expr, Token, contains, diagnostic};
 import names.{field_access};
 import symbols.{spelling};
-import syntax.{Authority, Range, child, rank};
+import syntax.{Authority, Range, argument_value, child, is_read};
 import type_display.{type_name};
 import type_model.{argument, arguments, never_id};
 import types.{types_match, variant_index};
 import view_types.{holds_view};
+import substitution.{empty_slots};
+import view_stores.{check_owned_store};
 
 pub fn enum_value(
     compiler: write Compiler,
     type_id: int,
     name: int,
-    arguments: Range,
+    argument_range: Range,
     token: Token,
 ) -> Expr ! FrontendError {
     let index = variant_index(compiler, type_id, name);
     if index < 0 {
         let member = union_member(compiler, type_id, name);
         if member >= 0 {
-            return member_value(write compiler, type_id, member, name, arguments, token)?;
+            return member_value(write compiler, type_id, member, name, argument_range, token)?;
         }
-        diagnostic("E_TYPE", token, "unknown variant: " + spelling(compiler.symbols, name))?;
+        diagnostic(Code.Type, token, "unknown variant: " + spelling(compiler.symbols, name))?;
     }
     let variants = list_get(compiler.types.values, type_id).variants;
     let fields = list_get(compiler.types.variants, variants.start + index).fields;
-    return construct(write compiler, type_id, fields, index, token, arguments)?;
+    return construct(write compiler, type_id, fields, index, token, argument_range)?;
 }
 
 fn union_member(compiler: Compiler, type_id: int, name: int) -> int {
     var found = -1;
     match list_get(compiler.types.values, type_id).kind {
-        .Union(members = members) => {
+        .Union(members) => {
             var index = 0;
             while index < members.count {
                 if variant_index(compiler, argument(compiler.types, members, index), name) >= 0 {
@@ -60,14 +62,14 @@ fn member_value(
     type_id: int,
     member: int,
     name: int,
-    arguments: Range,
+    argument_range: Range,
     token: Token,
 ) -> Expr ! FrontendError {
     let member_type = match list_get(compiler.types.values, type_id).kind {
-        .Union(members = members) => argument(compiler.types, members, member),
+        .Union(members) => argument(compiler.types, members, member),
         _ => -1,
     };
-    let inner = enum_value(write compiler, member_type, name, arguments, token)?;
+    let inner = enum_value(write compiler, member_type, name, argument_range, token)?;
     let stored = own_value(write compiler, inner, token)?;
     let item = append(
         write compiler,
@@ -94,20 +96,18 @@ fn argument_field(
     var field_name = -1;
     match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
         .Argument(name = name, value = _, mode = mode) => {
-            if rank(mode) != 0 {
-                diagnostic("E_CALL", token, "constructor requires bare fields")?;
+            if !is_read(mode) {
+                diagnostic(Code.Call, token, "constructor requires bare fields")?;
             }
             field_name = name;
             if field_name < 0 && fields.count == 1 && nodes.count == 1 {
                 field_name = list_get(compiler.types.fields, fields.start).name;
             }
             if field_name < 0 {
-                diagnostic("E_CALL", token, "constructor requires named fields")?;
+                diagnostic(Code.Call, token, "constructor requires named fields")?;
             }
         },
-        _ => {
-            diagnostic("E_CALL", token, "invalid constructor argument")?;
-        },
+        _ => diagnostic(Code.Call, token, "invalid constructor argument")?,
     }
     var field_index = 0;
     while field_index < fields.count
@@ -115,20 +115,9 @@ fn argument_field(
         field_index = field_index + 1;
     }
     if field_index == fields.count {
-        diagnostic("E_CALL", token, "unknown constructor field")?;
+        diagnostic(Code.Call, token, "unknown constructor field")?;
     }
     return field_index;
-}
-
-fn argument_value(compiler: Compiler, nodes: Range, index: int) -> int {
-    match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
-        .Argument(name = _, value = value, mode = _) => {
-            return value;
-        },
-        _ => {
-            return -1;
-        },
-    }
 }
 
 pub fn infer_record(
@@ -141,12 +130,9 @@ pub fn infer_record(
     let bindings = parameter_bindings(write compiler, target, token)?;
     let pattern = named_type(write compiler, target, bindings, token)?;
     let fields = list_get(compiler.types.values, pattern).fields;
-    var slots = List[int]();
-    while list_len(slots) < bindings.count {
-        list_push(slots, own -1);
-    }
+    var slots = empty_slots(bindings.count);
     if wanted >= 0 {
-        unify(write compiler, pattern, wanted, write slots, token)?;
+        unify(compiler, pattern, wanted, write slots, token)?;
     }
     var values = List[Expr]();
     var index = 0;
@@ -154,9 +140,10 @@ pub fn infer_record(
         let field_index = argument_field(compiler, fields, nodes, index, token)?;
         let field_type = list_get(compiler.types.fields, fields.start + field_index).type_id;
         compiler.expected = expected_for(write compiler, field_type, slots, token)?;
-        let value = expression(write compiler, argument_value(compiler, nodes, index))?;
+        let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
+        let value = expression(write compiler, value_id)?;
         compiler.expected = wanted;
-        unify(write compiler, field_type, value.type_id, write slots, token)?;
+        unify(compiler, field_type, value.type_id, write slots, token)?;
         list_push(values, own value);
         index = index + 1;
     }
@@ -194,13 +181,13 @@ fn construct_with(
     values: List[Expr],
 ) -> Expr ! FrontendError {
     var names = List[int]();
-    var arguments = List[int]();
+    var argument_nodes = List[int]();
     var index = 0;
     while index < nodes.count {
         let field_index = argument_field(compiler, fields, nodes, index, token)?;
         let field_name = list_get(compiler.types.fields, fields.start + field_index).name;
         if contains[int](names, field_name) {
-            diagnostic("E_CALL", token, "duplicate constructor field")?;
+            diagnostic(Code.Call, token, "duplicate constructor field")?;
         }
         field_access(compiler, type_id, fields.start + field_index, token)?;
         let field = list_get(compiler.types.fields, fields.start + field_index);
@@ -210,19 +197,16 @@ fn construct_with(
         } else {
             let saved = compiler.expected;
             compiler.expected = field.type_id;
-            value = expression(write compiler, argument_value(compiler, nodes, index))?;
+            let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
+            value = expression(write compiler, value_id)?;
             compiler.expected = saved;
         }
-        if value.type_id != never_id()
-            && !types_match(compiler, value.type_id, field.type_id) {
-            if holds_view(compiler, value.type_id) && !holds_view(compiler, field.type_id) {
-                diagnostic("E_VIEW_STORE", token, "cannot store a view in an owned field")?;
-            }
+        if value.type_id != never_id() && !types_match(compiler, value.type_id, field.type_id) {
+            check_owned_store(compiler, value.type_id, field.type_id, token)?;
             diagnostic(
-                "E_CALL",
+                Code.Call,
                 token,
-                "invalid type for field: "
-                    + spelling(compiler.symbols, field_name),
+                "invalid type for field: " + spelling(compiler.symbols, field_name),
             )?;
         }
         var stored = 0;
@@ -240,7 +224,7 @@ fn construct_with(
             value.type_id,
             token,
         );
-        list_push(arguments, own item);
+        list_push(argument_nodes, own item);
         list_push(names, own field_name);
         index = index + 1;
     }
@@ -250,7 +234,7 @@ fn construct_with(
         if !contains[int](names, field.name) {
             if field.default < 0 {
                 diagnostic(
-                    "E_CALL",
+                    Code.Call,
                     token,
                     "constructor requires every field of " + type_name(compiler, type_id),
                 )?;
@@ -264,7 +248,7 @@ fn construct_with(
             compiler.expected = saved;
             if fallback.type_id != field.type_id {
                 diagnostic(
-                    "E_CALL",
+                    Code.Call,
                     token,
                     "invalid default for field: " + spelling(compiler.symbols, field.name),
                 )?;
@@ -288,20 +272,19 @@ fn construct_with(
                 field.type_id,
                 token,
             );
-            list_push(arguments, own default_item);
+            list_push(argument_nodes, own default_item);
             list_push(names, own field.name);
         }
         field_index = field_index + 1;
     }
     if list_len(names) != fields.count {
         diagnostic(
-            "E_CALL",
+            Code.Call,
             token,
-            "constructor requires every field of "
-                + type_name(compiler, type_id),
+            "constructor requires every field of " + type_name(compiler, type_id),
         )?;
     }
-    let range = edges(write compiler, arguments);
+    let range = edges(write compiler, argument_nodes);
     return checked(
         write compiler,
         own Operation.Construct(variant = variant, arguments = range),
@@ -328,12 +311,8 @@ pub fn expected_record(compiler: Compiler, target: int) -> int {
 pub fn record_declaration(compiler: Compiler, target: int) -> bool {
     let declaration = list_get(compiler.declarations, target);
     match list_get(compiler.tree.nodes, declaration.value).kind {
-        .Record(fields = _) => {
-            return true;
-        },
-        _ => {
-            return false;
-        },
+        .Record(_) => return true,
+        _ => return false,
     }
 }
 
@@ -342,8 +321,6 @@ fn type_scope(compiler: Compiler, type_id: int, fallback: int) -> int {
         .Named(declaration = declaration, arguments = _) => {
             return list_get(compiler.declarations, declaration).scope;
         },
-        _ => {
-            return fallback;
-        },
+        _ => return fallback,
     }
 }

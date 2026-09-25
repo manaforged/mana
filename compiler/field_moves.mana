@@ -1,17 +1,18 @@
-import authority.{check_access, path_name, place, root_local};
+import authority.{check_access};
 import declarations.{constant_index};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import drops.{drops_type};
 import expressions.{expression, local_value};
 import ir.{Operation, append};
 import model.{Compiler, Expr, Token, diagnostic, local_index};
 import names.{settle_apply};
-import syntax.{Authority, rank};
+import syntax.{Authority, is_own};
+import places.{path_name, place, root_local};
 
 pub fn field_base(compiler: write Compiler, receiver: int) -> Expr ! FrontendError {
     let node = list_get(compiler.tree.nodes, receiver);
     match node.kind {
-        .Name(symbol = name) => {
+        .Name(name) => {
             if constant_index(compiler, name) < 0 && local_index(compiler, name) >= 0 {
                 settle_apply(write compiler, receiver);
                 let token = list_get(compiler.tokens, node.token);
@@ -28,7 +29,7 @@ pub fn whole_local(compiler: write Compiler, name: int, token: Token) -> Expr ! 
     let index = local_index(compiler, name);
     if list_get(compiler.flow.locals, index).moved_fields != 0 {
         diagnostic(
-            "E_AUTHORITY",
+            Code.Authority,
             token,
             "use of partially moved value: " + path_name(compiler, value.path),
         )?;
@@ -49,7 +50,7 @@ pub fn field_place(
     if index >= 0 && slot >= 0
         && moved_slot(list_get(compiler.flow.locals, index).moved_fields, slot) {
         diagnostic(
-            "E_AUTHORITY",
+            Code.Authority,
             token,
             "use of moved field: " + path_name(compiler, top_field(compiler, path)),
         )?;
@@ -63,24 +64,21 @@ pub fn move_field(compiler: write Compiler, value: Expr, token: Token) -> int ! 
     if value.borrowed || top_field(compiler, value.path) != value.path || slot < 0 || slot >= 63
         || index < compiler.flow.frame {
         diagnostic(
-            "E_MOVE_FIELD",
-            token,
-            "cannot move a field; use copy(...) or move the whole value",
+            Code.MoveField, token, "cannot move a field; use copy(...) or move the whole value",
         )?;
     }
     var local = list_get(compiler.flow.locals, index);
     let binding = list_get(compiler.bindings, local.binding);
-    if rank(binding.mode) != 2 || local.moved {
+    if !is_own(binding.mode) || local.moved {
         diagnostic(
-            "E_MOVE_FIELD",
-            token,
+            Code.MoveField, token,
             "cannot move a field out of a value this scope does not own; use copy(...)",
         )?;
     }
     if drops_type(write compiler, binding.type_id) {
         let owner = list_get(compiler.places, value.path).parent;
         diagnostic(
-            "E_MOVE_FIELD",
+            Code.MoveField,
             token,
             "cannot move a field out of '" + path_name(compiler, owner)
                 + "': its type implements Drop, which needs the whole value",

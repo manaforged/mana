@@ -1,37 +1,30 @@
-import diagnostics.{FrontendError, record};
+import diagnostics.{Code, FrontendError, record};
 import model.{token_text, Compiler, contains, diagnostic, eat, look, need, peek, take};
-import parse_blocks.{parse_block};
+import parse_blocks.{body_block, parse_block};
 import parse_generics.{parameters};
 import parse_types.{parameter_mode, parse_type};
-import parser.{node, parse_expression, symbol};
+import parser.{authority_prefix, call_arguments, node, parse_expression, symbol};
 import symbols.{intern};
-import syntax.{Authority, Declaration, Range, Syntax, children};
+import syntax.{Authority, Declaration, Range, Syntax, child, children, is_read};
 import rt.text.{text_byte, text_len, text_slice};
 
 fn attribute_arguments(compiler: write Compiler) -> Range ! FrontendError {
-    var values = List[int]();
-    var done = eat(write compiler, ")");
-    while !done {
-        let token = compiler.position;
-        var name_id = -1;
-        if token_text(compiler.symbols, look(compiler, 1)) == "=" {
-            name_id = symbol(write compiler)?;
-            need(write compiler, "=")?;
+    let token = compiler.position;
+    let arguments = call_arguments(write compiler)?;
+    var index = 0;
+    while index < arguments.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, arguments, index)).kind {
+            .Argument(name = _, value = _, mode = mode) => {
+                if !is_read(mode) {
+                    let at = list_get(compiler.tokens, token);
+                    diagnostic(Code.Parse, at, "an attribute argument takes no write or own")?;
+                }
+            },
+            _ => {},
         }
-        let value = parse_expression(write compiler, 0)?;
-        let argument = node(
-            write compiler,
-            own Syntax.Argument(name = name_id, value = value, mode = Authority.Read),
-            token,
-        );
-        list_push(values, own argument);
-        done = eat(write compiler, ")");
-        if !done {
-            need(write compiler, ",")?;
-            done = eat(write compiler, ")");
-        }
+        index = index + 1;
     }
-    return children(write compiler.tree, values);
+    return arguments;
 }
 
 fn attributes(compiler: write Compiler) -> Range ! FrontendError {
@@ -74,12 +67,7 @@ fn separator_done(compiler: write Compiler, closing: str, separator: str) -> boo
 }
 
 fn receiver(compiler: write Compiler, token: int) -> int ! FrontendError {
-    var mode = Authority.Read;
-    if eat(write compiler, "write") {
-        mode = Authority.Write;
-    } else if eat(write compiler, "own") {
-        mode = Authority.Own;
-    }
+    let mode = authority_prefix(write compiler);
     need(write compiler, "self")?;
     let name_id = intern(write compiler.symbols, "self");
     return node(
@@ -110,15 +98,13 @@ fn members(
             }
             let name_id = symbol(write compiler)?;
             if contains[int](names, name_id) {
-                diagnostic("E_PARSE", peek(compiler), "duplicate field or parameter")?;
+                diagnostic(Code.Parse, peek(compiler), "duplicate field or parameter")?;
             }
             list_push(names, own name_id);
             need(write compiler, ":")?;
             var mode = Authority.Read;
-            if function && parameter_mode(compiler) && eat(write compiler, "write") {
-                mode = Authority.Write;
-            } else if function && parameter_mode(compiler) && eat(write compiler, "own") {
-                mode = Authority.Own;
+            if function && parameter_mode(compiler) {
+                mode = authority_prefix(write compiler);
             }
             let type_name = parse_type(write compiler)?;
             var default = -1;
@@ -155,7 +141,7 @@ fn enumeration(compiler: write Compiler, token: int) -> int ! FrontendError {
         let variant_token = compiler.position;
         let name_id = symbol(write compiler)?;
         if contains[int](names, name_id) {
-            diagnostic("E_PARSE", peek(compiler), "duplicate variant")?;
+            diagnostic(Code.Parse, peek(compiler), "duplicate variant")?;
         }
         list_push(names, own name_id);
         var fields = Range(start = 0, count = 0);
@@ -169,7 +155,7 @@ fn enumeration(compiler: write Compiler, token: int) -> int ! FrontendError {
     }
     if list_len(values) == 0 {
         diagnostic(
-            "E_PARSE",
+            Code.Parse,
             list_get(compiler.tokens, token),
             "enum requires at least one variant",
         )?;
@@ -193,7 +179,7 @@ fn function(compiler: write Compiler, token: int, external: bool) -> int ! Front
     if external || token_text(compiler.symbols, peek(compiler)) == ";" {
         need(write compiler, ";")?;
     } else {
-        body = parse_block(write compiler)?;
+        body = body_block(write compiler, result >= 0)?;
     }
     return node(
         write compiler,
@@ -265,10 +251,7 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
         let text = token_text(compiler.symbols, peek(compiler));
         if text_len(text) > 1 && text_byte(text, 0) == 34 {
             take(write compiler)?;
-            foreign = intern(
-                write compiler.symbols,
-                text_slice(text, 1, text_len(text) - 1),
-            );
+            foreign = intern(write compiler.symbols, text_slice(text, 1, text_len(text) - 1));
         }
     }
     let unsafe_fn = eat(write compiler, "unsafe");
@@ -331,14 +314,14 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
     }
     if external && (category != 0 || type_params.count != 0) {
         diagnostic(
-            "E_PARSE",
+            Code.Parse,
             list_get(compiler.tokens, token),
             "extern requires a non-generic fn",
         )?;
     }
     if unsafe_fn && (category != 0 || external) {
         diagnostic(
-            "E_PARSE",
+            Code.Parse,
             list_get(compiler.tokens, token),
             "unsafe requires a fn that is not extern",
         )?;
@@ -363,13 +346,15 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
 }
 
 fn recover(compiler: write Compiler, start: int) {
-    if compiler.position <= start { compiler.position = start + 1; }
+    if compiler.position <= start {
+        compiler.position = start + 1;
+    }
     var scanning = true;
     while scanning {
         let value = token_text(compiler.symbols, peek(compiler));
-        if value == "" || value == "fn" || value == "struct" || value == "enum"
-            || value == "pub" || value == "extern" || value == "impl" || value == "trait"
-            || value == "const" || value == "example" || value == "@" {
+        if value == "" || value == "fn" || value == "struct" || value == "enum" || value == "pub"
+            || value == "extern" || value == "impl" || value == "trait" || value == "const"
+            || value == "example" || value == "@" {
             scanning = false;
         } else {
             compiler.position = compiler.position + 1;
@@ -382,7 +367,7 @@ pub fn parse_declarations(compiler: write Compiler) {
         let start = compiler.position;
         match own parse_declaration(write compiler) {
             .Ok => {},
-            .Err(error = error) => {
+            .Err(error) => {
                 record(write compiler.diagnostics, own error);
                 recover(write compiler, start);
             },

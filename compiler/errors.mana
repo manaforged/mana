@@ -1,6 +1,6 @@
 import authority.{own_value};
-import diagnostics.{FrontendError};
-import error_from.{convert_error, from_impl};
+import diagnostics.{Code, FrontendError};
+import error_from.{convert_error, from_impl, subset_union, widen_error};
 import ir.{Operation, checked};
 import scope_drops.{exit_drops};
 import model.{contains, Compiler, Expr, Token, diagnostic};
@@ -12,14 +12,12 @@ import type_intern.{intern_type};
 import type_model.{argument, arguments, never_id, Field, TypeKind, Variant};
 import types.{enum_type};
 
+pub const NOT_MEMBER: int = -2;
+
 pub fn fallible(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .Result(value = _, error = _) => {
-            return true;
-        },
-        _ => {
-            return false;
-        },
+        .Result(value = _, error = _) => return true,
+        _ => return false,
     }
 }
 
@@ -28,7 +26,7 @@ pub fn member_variant(compiler: Compiler, declared: int, member: int) -> int {
         return -1;
     }
     match list_get(compiler.types.values, declared).kind {
-        .Union(members = members) => {
+        .Union(members) => {
             var index = 0;
             while index < members.count {
                 if argument(compiler.types, members, index) == member {
@@ -39,7 +37,7 @@ pub fn member_variant(compiler: Compiler, declared: int, member: int) -> int {
         },
         _ => {},
     }
-    return -2;
+    return NOT_MEMBER;
 }
 
 fn option_element(compiler: Compiler, type_id: int) -> int {
@@ -48,9 +46,9 @@ fn option_element(compiler: Compiler, type_id: int) -> int {
         return -1;
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = declaration, arguments = arguments) => {
+        .Named(declaration = declaration, arguments = type_arguments) => {
             if declaration == option {
-                return argument(compiler.types, arguments, 0);
+                return argument(compiler.types, type_arguments, 0);
             }
         },
         _ => {},
@@ -71,10 +69,10 @@ pub fn propagate(
     match kind {
         .Result(value = result, error = error) => {
             if compiler.flow.error < 0 {
-                diagnostic("E_ERROR_SET", token, "? requires a declared error set")?;
+                diagnostic(Code.ErrorSet, token, "? requires a declared error set")?;
             }
             let variant = member_variant(compiler, compiler.flow.error, error);
-            if variant == -2 {
+            if variant == NOT_MEMBER {
                 let from = from_impl(compiler, compiler.flow.error, error, token)?;
                 if from >= 0 {
                     let stored = own_value(write compiler, value, token)?;
@@ -87,8 +85,19 @@ pub fn propagate(
                         token_id,
                     )?;
                 }
+                if subset_union(compiler, compiler.flow.error, error) {
+                    let stored = own_value(write compiler, value, token)?;
+                    return widen_error(
+                        write compiler,
+                        stored,
+                        value.type_id,
+                        error,
+                        token,
+                        token_id,
+                    )?;
+                }
                 diagnostic(
-                    "E_ERROR",
+                    Code.Error,
                     token,
                     "? propagates " + type_name(compiler, error) + ", the function declares "
                         + type_name(compiler, compiler.flow.error),
@@ -107,21 +116,25 @@ pub fn propagate(
             let element = option_element(compiler, value.type_id);
             if element >= 0 {
                 if option_element(compiler, compiler.flow.result) < 0 {
-                    diagnostic("E_ERROR", token, "? on Option requires an Option result")?;
+                    diagnostic(Code.Error, token, "? on Option requires an Option result")?;
                 }
                 let stored = own_value(write compiler, value, token)?;
                 let drops = exit_drops(write compiler, token, -1)?;
                 return checked(
                     write compiler,
-                    own Operation.Propagate(value = stored, variant = -2, drops = drops),
+                    own Operation.Propagate(value = stored, variant = NOT_MEMBER, drops = drops),
                     element,
                     token,
                 );
             }
-            diagnostic("E_ERROR", token, "? requires a fallible result")?;
+            diagnostic(Code.Error, token, "? requires a fallible result")?;
         },
     }
     return Expr(id = -1, type_id = 0, path = -1, borrowed = false);
+}
+
+fn enum_members_only(token: Token) ! FrontendError {
+    diagnostic(Code.ErrorSet, token, "an error union names enums only")?;
 }
 
 fn member_name(compiler: Compiler, member: int, token: Token) -> int ! FrontendError {
@@ -129,9 +142,7 @@ fn member_name(compiler: Compiler, member: int, token: Token) -> int ! FrontendE
         .Named(declaration = declaration, arguments = _) => {
             return list_get(compiler.declarations, declaration).name;
         },
-        _ => {
-            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
-        },
+        _ => enum_members_only(token)?,
     }
     return -1;
 }
@@ -146,10 +157,10 @@ pub fn union_type(
     while index < list_len(members) {
         let member = list_get(members, index);
         if !enum_type(compiler, member) {
-            diagnostic("E_ERROR_SET", token, "an error union names enums only")?;
+            enum_members_only(token)?;
         }
         if contains(values, member) {
-            diagnostic("E_ERROR_SET", token, "duplicate member in an error union")?;
+            diagnostic(Code.ErrorSet, token, "duplicate member in an error union")?;
         }
         list_push(values, own member);
         index = index + 1;
@@ -167,11 +178,7 @@ pub fn union_type(
         outer = outer + 1;
     }
     let range = arguments(write compiler.types, values);
-    let id = intern_type(
-        write compiler.types,
-        own TypeKind.Union(members = range),
-        token,
-    )?;
+    let id = intern_type(write compiler.types, own TypeKind.Union(members = range), token)?;
     var type_info = list_get(compiler.types.values, id);
     if type_info.ready {
         return id;

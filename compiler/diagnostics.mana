@@ -3,6 +3,151 @@ import process.{error as process_error};
 import source.{Source, Span};
 import rt.text.{text_len, text_slice};
 
+@derive(Eq)
+pub enum Code {
+    Lex;
+    Parse;
+    Name;
+    Module;
+    Type;
+    Call;
+    CallOnce;
+    Authority;
+    Match;
+    Number;
+    Format;
+    Error;
+    ErrorSet;
+    Return;
+    Entry;
+    Layout;
+    Io;
+    Unsupported;
+    Move;
+    MoveField;
+    Derive;
+    Literal;
+    RegionSource;
+    RegionEscape;
+    LoanConflict;
+    ViewStore;
+    Noalloc;
+    Impl;
+    ImplOverlap;
+    Infer;
+    Target;
+    Unsafe;
+    Send;
+    Lang;
+    Bound;
+    UnusedVar;
+    Unused;
+    Shadow;
+    UnusedImport;
+}
+
+@derive(Eq)
+enum Category {
+    Parse;
+    Types;
+    Ownership;
+    Warning;
+    Other;
+}
+
+pub fn code_text(code: Code) -> str {
+    match code {
+        .Lex => return "E_LEX",
+        .Parse => return "E_PARSE",
+        .Name => return "E_NAME",
+        .Module => return "E_MODULE",
+        .Type => return "E_TYPE",
+        .Call => return "E_CALL",
+        .CallOnce => return "E_CALL_ONCE",
+        .Authority => return "E_AUTHORITY",
+        .Match => return "E_MATCH",
+        .Number => return "E_NUMBER",
+        .Format => return "E_FORMAT",
+        .Error => return "E_ERROR",
+        .ErrorSet => return "E_ERROR_SET",
+        .Return => return "E_RETURN",
+        .Entry => return "E_ENTRY",
+        .Layout => return "E_LAYOUT",
+        .Io => return "E_IO",
+        .Unsupported => return "E_UNSUPPORTED",
+        .Move => return "E_MOVE",
+        .MoveField => return "E_MOVE_FIELD",
+        .Derive => return "E_DERIVE",
+        .Literal => return "E_LITERAL",
+        .RegionSource => return "E_REGION_SOURCE",
+        .RegionEscape => return "E_REGION_ESCAPE",
+        .LoanConflict => return "E_LOAN_CONFLICT",
+        .ViewStore => return "E_VIEW_STORE",
+        .Noalloc => return "E_NOALLOC",
+        .Impl => return "E_IMPL",
+        .ImplOverlap => return "E_IMPL_OVERLAP",
+        .Infer => return "E_INFER",
+        .Target => return "E_TARGET",
+        .Unsafe => return "E_UNSAFE",
+        .Send => return "E_SEND",
+        .Lang => return "E_LANG",
+        .Bound => return "E_BOUND",
+        .UnusedVar => return "W_VAR",
+        .Unused => return "W_UNUSED",
+        .Shadow => return "W_SHADOW",
+        .UnusedImport => return "W_IMPORT",
+    }
+}
+
+fn category(code: Code) -> Category {
+    match code {
+        .Lex => return Category.Parse,
+        .Parse => return Category.Parse,
+        .Type => return Category.Types,
+        .Call => return Category.Types,
+        .CallOnce => return Category.Types,
+        .Move => return Category.Ownership,
+        .MoveField => return Category.Ownership,
+        .RegionSource => return Category.Ownership,
+        .RegionEscape => return Category.Ownership,
+        .LoanConflict => return Category.Ownership,
+        .ViewStore => return Category.Ownership,
+        .Noalloc => return Category.Ownership,
+        .UnusedVar => return Category.Warning,
+        .Unused => return Category.Warning,
+        .Shadow => return Category.Warning,
+        .UnusedImport => return Category.Warning,
+        _ => return Category.Other,
+    }
+}
+
+pub fn is_warning(code: Code) -> bool {
+    return category(code) == Category.Warning;
+}
+
+fn fix_json(code: Code) -> str {
+    match code {
+        .UnusedVar => return "{\"op\":\"drop_var\"}",
+        .Authority => return "{\"op\":\"spell\"}",
+        _ => return "null",
+    }
+}
+
+fn no_fix_reason(code: Code) -> str {
+    match category(code) {
+        .Parse => return "parse",
+        .Types => return "types",
+        .Ownership => return "authority",
+        _ => return "no automatic edit",
+    }
+}
+
+impl Display for Code {
+    fn display(self) -> str {
+        return code_text(self);
+    }
+}
+
 @derive(Display)
 pub enum FrontendError {
     Reported(diagnostic: Diagnostic);
@@ -10,7 +155,7 @@ pub enum FrontendError {
 
 @derive(Display)
 pub struct Diagnostic {
-    pub code: str;
+    pub code: Code;
     pub span: Span;
     pub message: str;
     pub related_span: Span;
@@ -19,20 +164,16 @@ pub struct Diagnostic {
 
 pub fn record(diagnostics: write List[Diagnostic], error: own FrontendError) {
     match own error {
-        .Reported(diagnostic = diagnostic) => {
-            list_push(diagnostics, own diagnostic);
-        },
+        .Reported(diagnostic) => list_push(diagnostics, own diagnostic),
     }
 }
 
 pub fn read_io[T](result: own Result[T, IOError], span: Span) -> T ! FrontendError {
     match own result {
-        .Ok(value = value) => {
-            return value;
-        },
-        .Err(error = error) => {
+        .Ok(value) => return value,
+        .Err(error) => {
             let diagnostic = Diagnostic(
-                code = "E_IO",
+                code = Code.Io,
                 span = span,
                 message = f"{error}",
                 related_span = Span(source = -1, start = 0, end = 0),
@@ -78,8 +219,7 @@ pub fn path_of(sources: List[Source], sysroot: str, source: int) -> str {
 }
 
 pub fn location(sources: List[Source], sysroot: str, span: Span) -> str {
-    return path_of(sources, sysroot, span.source) + ":"
-        + line_at(sources, span).to_str() + ":"
+    return path_of(sources, sysroot, span.source) + ":" + line_at(sources, span).to_str() + ":"
         + column_at(sources, span).to_str();
 }
 
@@ -87,34 +227,8 @@ fn related_json(item: Diagnostic) -> str {
     if item.related_span.source < 0 {
         return "[]";
     }
-    return "[{\"message\":" + item.related_message.quote()
-        + ",\"span\":{\"start\":" + item.related_span.start.to_str()
-        + ",\"end\":" + item.related_span.end.to_str() + "}}]";
-}
-
-fn fix_json(code: str) -> str {
-    if code == "W_VAR" {
-        return "{\"op\":\"drop_var\"}";
-    }
-    if code == "E_AUTHORITY" {
-        return "{\"op\":\"spell\"}";
-    }
-    return "null";
-}
-
-fn no_fix_reason(code: str) -> str {
-    if code.starts_with("E_PARSE") {
-        return "parse";
-    }
-    if code.starts_with("E_TYPE") || code.starts_with("E_CALL") {
-        return "types";
-    }
-    if code.starts_with("E_LOAN") || code.starts_with("E_REGION")
-        || code.starts_with("E_MOVE") || code.starts_with("E_VIEW")
-        || code.starts_with("E_NOALLOC") {
-        return "authority";
-    }
-    return "no automatic edit";
+    return "[{\"message\":" + item.related_message.quote() + ",\"span\":{\"start\":"
+        + item.related_span.start.to_str() + ",\"end\":" + item.related_span.end.to_str() + "}}]";
 }
 
 pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) {
@@ -133,26 +247,24 @@ pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) 
                 output = output + ",";
             }
             var severity = "error";
-            if item.code.starts_with("W_") {
+            if is_warning(item.code) {
                 severity = "warning";
             }
             var fix = fix_json(item.code);
-            output = output + "{\"code\":" + item.code.quote()
-                + ",\"severity\":" + severity.quote()
-                + ",\"message\":" + item.message.quote()
-                + ",\"file\":" + path.quote()
-                + ",\"span\":{\"start\":" + item.span.start.to_str()
-                + ",\"end\":" + item.span.end.to_str() + "}"
-                + ",\"related\":" + related_json(item)
-                + ",\"fix\":" + fix;
+            let code = code_text(item.code);
+            output = output + "{\"code\":" + code.quote() + ",\"severity\":" + severity.quote()
+                + ",\"message\":" + item.message.quote() + ",\"file\":" + path.quote()
+                + ",\"span\":{\"start\":" + item.span.start.to_str() + ",\"end\":"
+                + item.span.end.to_str() + "}" + ",\"related\":" + related_json(item) + ",\"fix\":"
+                + fix;
             if fix == "null" {
                 output = output + ",\"no_fix\":" + no_fix_reason(item.code).quote();
             }
             output = output + "}";
         } else {
             process_error(
-                path + ":" + line.to_str() + ":" + column.to_str()
-                    + ": " + item.code + ": " + item.message,
+                path + ":" + line.to_str() + ":" + column.to_str() + ": " + code_text(item.code)
+                    + ": " + item.message,
             );
             excerpt(sources, item.span);
             if item.related_span.source >= 0 {

@@ -1,16 +1,17 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import model.{Compiler, diagnostic};
 import resolve_types.{resolve_type};
 import symbols.{spelling};
-import syntax.{Range, child, rank};
-import type_model.{argument, arguments};
-import types.{view_inner, view_type, view_writable};
+import syntax.{Range, child};
+import type_model.{argument, arguments, parameter_at};
+import types.{view_type};
+import infer.{unify_types};
 
 pub fn sole_method(compiler: Compiler, trait_declaration: int) -> int {
     let body = list_get(compiler.declarations, trait_declaration).value;
     var found = -1;
     match list_get(compiler.tree.nodes, body).kind {
-        .TraitBody(methods = methods) => {
+        .TraitBody(methods) => {
             var index = 0;
             while index < methods.count {
                 let method = child(compiler.tree, methods, index);
@@ -28,7 +29,7 @@ pub fn sole_method(compiler: Compiler, trait_declaration: int) -> int {
     return found;
 }
 
-pub fn impl_method(compiler: Compiler, methods: Range, name: int) -> int {
+fn impl_method(compiler: Compiler, methods: Range, name: int) -> int {
     var index = 0;
     while index < methods.count {
         match list_get(compiler.tree.nodes, child(compiler.tree, methods, index)).kind {
@@ -60,9 +61,7 @@ pub fn impl_method(compiler: Compiler, methods: Range, name: int) -> int {
 fn impl_methods(compiler: Compiler, declaration: int) -> Range {
     let value = list_get(compiler.declarations, declaration).value;
     match list_get(compiler.tree.nodes, value).kind {
-        .Impl(target = _, trait_name = _, methods = methods) => {
-            return methods;
-        },
+        .Impl(target = _, trait_name = _, methods = methods) => return methods,
         _ => {},
     }
     return Range(start = 0, count = 0);
@@ -108,9 +107,7 @@ fn provided_body(compiler: Compiler, method: int) -> int {
             attributes = _,
         ) => {
             match list_get(compiler.tree.nodes, value).kind {
-                .Function(parameters = _, result = _, error = _, body = body) => {
-                    return body;
-                },
+                .Function(parameters = _, result = _, error = _, body = body) => return body,
                 _ => {},
             }
         },
@@ -147,11 +144,7 @@ fn overrides(compiler: Compiler, methods: Range, name: int) -> bool {
     return false;
 }
 
-pub fn provided_methods(
-    compiler: Compiler,
-    trait_declaration: int,
-    declaration: int,
-) -> List[int] {
+pub fn provided_methods(compiler: Compiler, trait_declaration: int, declaration: int) -> List[int] {
     var found = List[int]();
     let have = impl_methods(compiler, declaration);
     let wanted = trait_methods(compiler, trait_declaration);
@@ -170,21 +163,10 @@ pub fn provided_methods(
 fn trait_methods(compiler: Compiler, trait_declaration: int) -> Range {
     let value = list_get(compiler.declarations, trait_declaration).value;
     match list_get(compiler.tree.nodes, value).kind {
-        .TraitBody(methods = methods) => {
-            return methods;
-        },
+        .TraitBody(methods) => return methods,
         _ => {},
     }
     return Range(start = 0, count = 0);
-}
-
-fn same_type(compiler: Compiler, left: int, right: int) -> bool {
-    if left == right {
-        return true;
-    }
-    return view_type(compiler, left) && view_type(compiler, right)
-        && view_inner(compiler, left) == view_inner(compiler, right)
-        && view_writable(compiler, left) == view_writable(compiler, right);
 }
 
 fn trait_position(compiler: Compiler, parameters: Range, name: int) -> int {
@@ -206,7 +188,7 @@ fn trait_position(compiler: Compiler, parameters: Range, name: int) -> int {
 fn impl_position(compiler: Compiler, params: Range, name: int) -> int {
     var index = 0;
     while index < params.count {
-        if list_get(compiler.types.parameters, params.start + index).name == name {
+        if parameter_at(compiler.types, params, index).name == name {
             return index;
         }
         index = index + 1;
@@ -283,7 +265,8 @@ fn same_signature(
                 return false;
             }
             let wanted_result = resolve_type(write compiler, result_syntax, trait_id, bound)?;
-            if !same_type(compiler, wanted_result, result)
+            var none = List[int]();
+            if !unify_types(compiler, wanted_result, result, write none, true)
                 && !same_region(compiler, wanted_result, function_id, parameters) {
                 return false;
             }
@@ -296,8 +279,7 @@ fn same_signature(
             }
             var index = 0;
             while index < parameters.count {
-                let actual = list_get(compiler.types.parameters, params.start + index);
-                let actual_mode = rank(actual.mode);
+                let actual = parameter_at(compiler.types, params, index);
                 let actual_type = actual.type_id;
                 let node = child(compiler.tree, parameters, index);
                 match list_get(compiler.tree.nodes, node).kind {
@@ -306,13 +288,12 @@ fn same_signature(
                         if type_syntax >= 0 {
                             wanted = resolve_type(write compiler, type_syntax, trait_id, bound)?;
                         }
-                        if rank(mode) != actual_mode || !same_type(compiler, wanted, actual_type) {
+                        let fits = unify_types(compiler, wanted, actual_type, write none, true);
+                        if mode != actual.mode || !fits {
                             return false;
                         }
                     },
-                    _ => {
-                        return false;
-                    },
+                    _ => return false,
                 }
                 index = index + 1;
             }
@@ -349,7 +330,7 @@ pub fn check_impls(compiler: write Compiler) ! FrontendError {
                     let function_id = impl_method(compiler, have, name);
                     if function_id < 0 && !provided {
                         let label = spelling(compiler.symbols, name);
-                        diagnostic("E_IMPL", token, "impl is missing trait method " + label)?;
+                        diagnostic(Code.Impl, token, "impl is missing trait method " + label)?;
                     }
                     if function_id >= 0 {
                         let same = same_signature(
@@ -363,7 +344,7 @@ pub fn check_impls(compiler: write Compiler) ! FrontendError {
                         if !same {
                             let label = spelling(compiler.symbols, name);
                             diagnostic(
-                                "E_IMPL",
+                                Code.Impl,
                                 token,
                                 "impl method " + label + " does not match the trait signature",
                             )?;

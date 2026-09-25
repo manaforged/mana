@@ -1,21 +1,31 @@
 import os.mem.{alloc, copy_bytes, fill_bytes, free, invoke, retain};
+import rt.cells.{Cell, cell};
 import rt.list.{rt_list_push};
 
-extern "CreateThread" fn win_thread(sa: int, stack: int, start: int, param: int, flags: int, tid: int) -> int;
+extern "CreateThread" fn win_thread(
+    sa: int,
+    stack: int,
+    start: int,
+    param: int,
+    flags: int,
+    tid: int,
+) -> int;
 extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
 extern "CloseHandle" fn win_close(handle: int) -> int;
 extern "AcquireSRWLockExclusive" fn win_lock_exclusive(lock: int);
 extern "AcquireSRWLockShared" fn win_lock_shared(lock: int);
 extern "ReleaseSRWLockExclusive" fn win_unlock_exclusive(lock: int);
 extern "ReleaseSRWLockShared" fn win_unlock_shared(lock: int);
-extern "SleepConditionVariableSRW" fn win_cond_wait(cond: int, lock: int, ms: int, flags: int) -> int;
+extern "SleepConditionVariableSRW" fn win_cond_wait(
+    cond: int,
+    lock: int,
+    ms: int,
+    flags: int,
+) -> int;
 extern "WakeConditionVariable" fn win_cond_wake(cond: int);
 extern "WakeAllConditionVariable" fn win_cond_wake_all(cond: int);
 
 extern fn fn_drop(function: int);
-
-const THUNK: int = 16;
-const TID: int = 17;
 
 const REFS: int = 0;
 const LOCK: int = 8;
@@ -28,14 +38,8 @@ const COUNT: int = 56;
 const CAP: int = 64;
 const MODE: int = 16;
 
-fn cell(slot: int) -> int {
-    unsafe {
-        return static_cell(slot);
-    }
-}
-
 @export("tgen_box_new")
-pub fn win_box_new(size: int) -> int {
+fn rt_box_new(size: int) -> int {
     var bytes = size;
     if bytes < 8 {
         bytes = 8;
@@ -44,7 +48,7 @@ pub fn win_box_new(size: int) -> int {
 }
 
 @export("tgen_thread_main")
-pub fn win_thread_main(task: int) -> int {
+fn rt_thread_main(task: int) -> int {
     unsafe {
         invoke(word_read(task), word_read(task + 8));
         fn_drop(task);
@@ -54,15 +58,15 @@ pub fn win_thread_main(task: int) -> int {
 }
 
 @export("tgen_thread_spawn")
-pub fn win_thread_spawn(task: int) -> int {
+fn rt_thread_spawn(task: int) -> int {
     unsafe {
         let copy = alloc(16);
         word_write(copy, word_read(task));
         word_write(copy + 8, word_read(task + 8));
         word_write(task, 0);
         word_write(task + 8, 0);
-        let thunk = word_read(cell(THUNK));
-        let h = win_thread(0, 8388608, thunk, copy, 0, cell(TID));
+        let thunk = word_read(cell(.ThreadStart));
+        let h = win_thread(0, 8388608, thunk, copy, 0, cell(.ThreadId));
         if h == 0 {
             panic("thread spawn failed");
         }
@@ -71,7 +75,7 @@ pub fn win_thread_spawn(task: int) -> int {
 }
 
 @export("tgen_thread_join")
-pub fn win_thread_join(thread: int) -> int {
+fn rt_thread_join(thread: int) -> int {
     unsafe {
         win_wait(thread, 0 - 1);
         win_close(thread);
@@ -80,7 +84,7 @@ pub fn win_thread_join(thread: int) -> int {
 }
 
 @export("tgen_channel_bounded")
-pub fn win_channel_bounded(capacity: int) -> int {
+fn rt_channel_bounded(capacity: int) -> int {
     unsafe {
         let ch = alloc(72);
         fill_bytes(ch, 0, 72);
@@ -91,12 +95,12 @@ pub fn win_channel_bounded(capacity: int) -> int {
 }
 
 @export("tgen_channel_new")
-pub fn win_channel_new() -> int {
-    return win_channel_bounded(0);
+fn rt_channel_new() -> int {
+    return rt_channel_bounded(0);
 }
 
 @export("tgen_channel_share")
-pub fn win_channel_share(handle: int) -> int {
+fn rt_channel_share(handle: int) -> int {
     unsafe {
         retain(handle + REFS);
         return handle;
@@ -104,14 +108,14 @@ pub fn win_channel_share(handle: int) -> int {
 }
 
 @export("tgen_channel_release")
-pub fn win_channel_release(handle: int) -> int {
+fn rt_channel_release(handle: int) -> int {
     unsafe {
         return atomic_add(handle + REFS, 0 - 1);
     }
 }
 
 @export("tgen_channel_close")
-pub fn win_channel_close(handle: int) -> int {
+fn rt_channel_close(handle: int) -> int {
     unsafe {
         win_lock_exclusive(handle + LOCK);
         word_write(handle + CLOSED, 1);
@@ -123,7 +127,7 @@ pub fn win_channel_close(handle: int) -> int {
 }
 
 @export("tgen_channel_free")
-pub fn win_channel_free(handle: int) -> int {
+fn rt_channel_free(handle: int) -> int {
     unsafe {
         free(handle);
         return 0;
@@ -131,7 +135,7 @@ pub fn win_channel_free(handle: int) -> int {
 }
 
 @export("tgen_channel_send")
-pub fn win_channel_send(handle: int, packet: int, size: int) {
+fn rt_channel_send(handle: int, packet: int, size: int) {
     unsafe {
         let item = alloc(16 + size);
         word_write(item, 0);
@@ -161,7 +165,7 @@ pub fn win_channel_send(handle: int, packet: int, size: int) {
 }
 
 @export("tgen_channel_recv")
-pub fn win_channel_recv(handle: int, fill: int) -> int {
+fn rt_channel_recv(handle: int, fill: int) -> int {
     unsafe {
         win_lock_exclusive(handle + LOCK);
         while word_read(handle + HEAD) == 0 && word_read(handle + CLOSED) == 0 {
@@ -187,7 +191,7 @@ pub fn win_channel_recv(handle: int, fill: int) -> int {
 }
 
 @export("tgen_atomic_op")
-pub fn win_atomic(op: int, target: int, a: int, b: int) -> int {
+fn rt_atomic(op: int, target: int, a: int, b: int) -> int {
     unsafe {
         if op == 0 {
             return atomic_load(target);
@@ -207,7 +211,7 @@ pub fn win_atomic(op: int, target: int, a: int, b: int) -> int {
 }
 
 @export("tgen_sync_new")
-pub fn win_sync_new(kind: int) -> int {
+fn rt_sync_new(kind: int) -> int {
     unsafe {
         let s = alloc(32);
         fill_bytes(s, 0, 32);
@@ -217,7 +221,7 @@ pub fn win_sync_new(kind: int) -> int {
 }
 
 @export("tgen_sync_share")
-pub fn win_sync_share(handle: int) -> int {
+fn rt_sync_share(handle: int) -> int {
     unsafe {
         retain(handle + REFS);
         return handle;
@@ -225,14 +229,14 @@ pub fn win_sync_share(handle: int) -> int {
 }
 
 @export("tgen_sync_release")
-pub fn win_sync_release(handle: int) -> int {
+fn rt_sync_release(handle: int) -> int {
     unsafe {
         return atomic_add(handle + REFS, 0 - 1);
     }
 }
 
 @export("tgen_sync_free")
-pub fn win_sync_free(handle: int) -> int {
+fn rt_sync_free(handle: int) -> int {
     unsafe {
         free(handle);
         return 0;
@@ -240,7 +244,7 @@ pub fn win_sync_free(handle: int) -> int {
 }
 
 @export("tgen_mutex_lock")
-pub fn win_mutex_lock(handle: int) -> int {
+fn rt_mutex_lock(handle: int) -> int {
     unsafe {
         win_lock_exclusive(handle + LOCK);
         return 0;
@@ -248,7 +252,7 @@ pub fn win_mutex_lock(handle: int) -> int {
 }
 
 @export("tgen_mutex_unlock")
-pub fn win_mutex_unlock(handle: int) -> int {
+fn rt_mutex_unlock(handle: int) -> int {
     unsafe {
         win_unlock_exclusive(handle + LOCK);
         return 0;
@@ -256,7 +260,7 @@ pub fn win_mutex_unlock(handle: int) -> int {
 }
 
 @export("tgen_rw_read")
-pub fn win_rw_read(handle: int) -> int {
+fn rt_rw_read(handle: int) -> int {
     unsafe {
         win_lock_shared(handle + LOCK);
         word_write(handle + MODE, 1);
@@ -265,7 +269,7 @@ pub fn win_rw_read(handle: int) -> int {
 }
 
 @export("tgen_rw_write")
-pub fn win_rw_write(handle: int) -> int {
+fn rt_rw_write(handle: int) -> int {
     unsafe {
         win_lock_exclusive(handle + LOCK);
         word_write(handle + MODE, 2);
@@ -274,7 +278,7 @@ pub fn win_rw_write(handle: int) -> int {
 }
 
 @export("tgen_rw_unlock")
-pub fn win_rw_unlock(handle: int) -> int {
+fn rt_rw_unlock(handle: int) -> int {
     unsafe {
         if word_read(handle + MODE) == 1 {
             win_unlock_shared(handle + LOCK);

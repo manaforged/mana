@@ -1,9 +1,12 @@
-import diagnostics.{FrontendError};
-import model.{token_text, Compiler, eat, look, need, peek, take, valid_name};
+import diagnostics.{Code, FrontendError};
+import identifiers.{valid_name};
+import model.{token_text, Compiler, Token, diagnostic, eat, look, need, peek, take};
+import parse_branches.{match_body};
 import parse_patterns.{pattern_value};
 import parse_types.{parse_type};
-import parser.{match_body, node, parse_expression, symbol};
-import syntax.{Authority, Syntax, children};
+import parser.{authority_prefix, node, parse_expression, symbol};
+import syntax.{Syntax, children};
+import rt.text.{text_slice};
 
 pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
@@ -15,6 +18,33 @@ pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
     }
     let range = children(write compiler.tree, statements);
     return node(write compiler, own Syntax.Block(statements = range), token);
+}
+
+pub fn body_block(compiler: write Compiler, returns: bool) -> int ! FrontendError {
+    let outer = compiler.value_body;
+    compiler.value_body = returns;
+    let body = parse_block(write compiler);
+    compiler.value_body = outer;
+    return body?;
+}
+
+fn unended(compiler: Compiler, value: int) ! FrontendError {
+    let token = peek(compiler);
+    if token_text(compiler.symbols, token) != "}" {
+        return;
+    }
+    let span = list_get(compiler.tree.nodes, value).span;
+    let text = text_slice(list_get(compiler.sources, span.source).text, span.start, span.end);
+    let at = Token(symbol = token.symbol, span = span);
+    if compiler.value_body {
+        diagnostic(
+            Code.Return,
+            at,
+            "the body ends with '" + text + "' but does not return it; write 'return " + text
+                + ";'",
+        )?;
+    }
+    diagnostic(Code.Parse, at, "expected ';' after '" + text + "'")?;
 }
 
 fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
@@ -110,12 +140,7 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
         list_push(bindings, own node(write compiler, own Syntax.Name(symbol = name_id), item));
     }
     need(write compiler, "in")?;
-    var mode = Authority.Read;
-    if eat(write compiler, "own") {
-        mode = Authority.Own;
-    } else if eat(write compiler, "write") {
-        mode = Authority.Write;
-    }
+    let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
     let body = parse_block(write compiler)?;
     let range = children(write compiler.tree, bindings);
@@ -286,6 +311,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
             token,
         );
     }
+    unended(compiler, target)?;
     need(write compiler, ";")?;
     return node(write compiler, own Syntax.Evaluate(value = target), token);
 }

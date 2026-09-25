@@ -1,4 +1,4 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import lang_items.{result_field, result_variant};
 import model.{Compiler, Token, diagnostic};
 import resolve_types.{resolve_type};
@@ -6,11 +6,10 @@ import symbols.{intern};
 import syntax.{Range, child};
 import type_intern.{intern_type};
 import drops.{drops_type};
-import type_model.{Field, TypeKind, Variant, argument, arguments};
-import display.{derives_display};
-import displays.{user_display};
+import type_model.{Field, TypeKind, Variant, arguments};
 import types.{enum_type};
 import scalars.{is_scalar};
+import displays.{derives_display, displayable};
 
 pub fn check_arguments(
     compiler: Compiler,
@@ -21,9 +20,9 @@ pub fn check_arguments(
     let expected = list_get(compiler.declarations, declaration).parameters.count;
     if expected != values.count {
         if values.count == 0 {
-            diagnostic("E_TYPE", token, "type arguments required")?;
+            diagnostic(Code.Type, token, "type arguments required")?;
         }
-        diagnostic("E_TYPE", token, "incorrect type argument count")?;
+        diagnostic(Code.Type, token, "incorrect type argument count")?;
     }
 }
 
@@ -51,7 +50,7 @@ fn fields(
     compiler: write Compiler,
     nodes: Range,
     declaration: int,
-    arguments: Range,
+    argument_range: Range,
     public: bool,
 ) -> Range ! FrontendError {
     var values = List[Field]();
@@ -61,9 +60,9 @@ fn fields(
         let token = list_get(compiler.tokens, node.token);
         match node.kind {
             .Member(name = name, type_name = syntax, default = fallback, exported = exported) => {
-                let type_id = resolve_type(write compiler, syntax, declaration, arguments)?;
+                let type_id = resolve_type(write compiler, syntax, declaration, argument_range)?;
                 if is_scalar(type_id, .Void) {
-                    diagnostic("E_TYPE", token, "field cannot contain void")?;
+                    diagnostic(Code.Type, token, "field cannot contain void")?;
                 }
                 list_push(
                     values,
@@ -76,9 +75,7 @@ fn fields(
                     ),
                 );
             },
-            _ => {
-                diagnostic("E_TYPE", token, "invalid field declaration")?;
-            },
+            _ => diagnostic(Code.Type, token, "invalid field declaration")?,
         }
         index = index + 1;
     }
@@ -94,21 +91,21 @@ fn fields(
 pub fn named_type(
     compiler: write Compiler,
     declaration: int,
-    arguments: Range,
+    argument_range: Range,
     token: Token,
 ) -> int ! FrontendError {
-    check_arguments(compiler, declaration, arguments, token)?;
+    check_arguments(compiler, declaration, argument_range, token)?;
     let source = list_get(compiler.declarations, declaration);
     let node = list_get(compiler.tree.nodes, source.value);
     match node.kind {
         .Function(parameters = _, result = _, error = _, body = _) => {
-            diagnostic("E_TYPE", token, "function is not a type")?;
+            diagnostic(Code.Type, token, "function is not a type")?;
         },
         _ => {},
     }
     let id = intern_type(
         write compiler.types,
-        own TypeKind.Named(declaration = declaration, arguments = arguments),
+        own TypeKind.Named(declaration = declaration, arguments = argument_range),
         token,
     )?;
     var value = list_get(compiler.types.values, id);
@@ -118,22 +115,26 @@ pub fn named_type(
     value.ready = true;
     list_set(compiler.types.values, id, own value);
     match node.kind {
-        .Record(fields = nodes) => {
-            value.fields = fields(write compiler, nodes, declaration, arguments, false)?;
+        .Record(nodes) => {
+            value.fields = fields(write compiler, nodes, declaration, argument_range, false)?;
         },
-        .Enumeration(variants = nodes) => {
+        .Enumeration(nodes) => {
             var variants = List[Variant]();
             var index = 0;
             while index < nodes.count {
                 let variant = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
                 match variant.kind {
                     .Variant(name = name, fields = members) => {
-                        let range = fields(write compiler, members, declaration, arguments, true)?;
+                        let range = fields(
+                            write compiler,
+                            members,
+                            declaration,
+                            argument_range,
+                            true,
+                        )?;
                         list_push(variants, own Variant(name = name, fields = range));
                     },
-                    _ => {
-                        diagnostic("E_TYPE", token, "invalid enum variant")?;
-                    },
+                    _ => diagnostic(Code.Type, token, "invalid enum variant")?,
                 }
                 index = index + 1;
             }
@@ -164,8 +165,8 @@ pub fn named_type(
         index = 0;
         while index < value.fields.count {
             let field = list_get(compiler.types.fields, value.fields.start + index);
-            if !displays(compiler, field.type_id) {
-                diagnostic("E_DERIVE", token, "a derived field must be Display")?;
+            if !displayable(compiler, field.type_id) {
+                diagnostic(Code.Derive, token, "a derived field must be Display")?;
             }
             index = index + 1;
         }
@@ -175,8 +176,8 @@ pub fn named_type(
             var field_index = 0;
             while field_index < variant.fields.count {
                 let field = list_get(compiler.types.fields, variant.fields.start + field_index);
-                if !displays(compiler, field.type_id) {
-                    diagnostic("E_DERIVE", token, "a derived field must be Display")?;
+                if !displayable(compiler, field.type_id) {
+                    diagnostic(Code.Derive, token, "a derived field must be Display")?;
                 }
                 field_index = field_index + 1;
             }
@@ -203,10 +204,10 @@ pub fn result_type(
         _ => {},
     }
     if !valid {
-        diagnostic("E_ERROR", token, "error set must be an enum")?;
+        diagnostic(Code.Error, token, "error set must be an enum")?;
     }
-    if !displays(compiler, error) {
-        diagnostic("E_DERIVE", token, "an error set must derive Display")?;
+    if !displayable(compiler, error) {
+        diagnostic(Code.Derive, token, "an error set must derive Display")?;
     }
     let id = intern_type(
         write compiler.types,
@@ -255,30 +256,10 @@ pub fn result_type(
     return id;
 }
 
-fn displays(compiler: Compiler, type_id: int) -> bool {
-    if type_id < 13 {
-        return !is_scalar(type_id, .Void);
+pub fn check_pair(count: int, token: Token) ! FrontendError {
+    if count != 2 {
+        diagnostic(Code.Type, token, "a tuple has two elements")?;
     }
-    match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = declaration, arguments = _) => {
-            return derives_display(compiler, declaration) || user_display(compiler, type_id);
-        },
-        .Union(members = members) => {
-            var index = 0;
-            while index < members.count {
-                if !displays(compiler, argument(compiler.types, members, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-            return true;
-        },
-        .Parameter(declaration = _, index = _) => {
-            return true;
-        },
-        _ => {},
-    }
-    return false;
 }
 
 pub fn intern_tuple(
@@ -286,13 +267,11 @@ pub fn intern_tuple(
     members: List[int],
     token: Token,
 ) -> int ! FrontendError {
-    if list_len(members) != 2 {
-        diagnostic("E_TYPE", token, "a tuple has two elements")?;
-    }
+    check_pair(list_len(members), token)?;
     var index = 0;
     while index < list_len(members) {
         if list_get(members, index) == 0 {
-            diagnostic("E_TYPE", token, "a tuple cannot contain void")?;
+            diagnostic(Code.Type, token, "a tuple cannot contain void")?;
         }
         index = index + 1;
     }

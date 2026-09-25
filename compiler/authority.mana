@@ -1,105 +1,21 @@
-import bindings.{live_holder, scope_holder};
-import drops.{holds_drop};
-import diagnostics.{FrontendError};
+import deferred_loans.{loan_conflict};
+import diagnostics.{Code, FrontendError};
 import field_moves.{move_field};
 import ir.{Operation, append};
 import scalars.{is_str};
-import model.{
-    Compiler, Expr, Loan, Local, Place, Token, diagnostic, diagnostic_related,
-    local_binding,
-};
-import origin.{write_hint};
-import return_region.{check_return_region};
-import slice_returns.{check_slice_return, check_slice_write};
-import materialize.{materialize_list, materialize_str, materialize_view, text_list};
-import source.{Span};
-import symbols.{spelling};
-import syntax.{Authority, rank};
-import type_model.{argument};
-import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
-import view_types.{holds_view, region_result};
-
-pub fn place(compiler: write Compiler, root: int, parent: int, field: int) -> int {
-    let id = list_len(compiler.places);
-    list_push(compiler.places, own Place(root = root, parent = parent, field = field));
-    return id;
-}
-
-fn depth(compiler: Compiler, path: int) -> int {
-    var current = path;
-    var result = 0;
-    while current >= 0 {
-        current = list_get(compiler.places, current).parent;
-        result = result + 1;
-    }
-    return result;
-}
-
-pub fn paths_overlap(compiler: Compiler, left: int, right: int) -> bool {
-    if left < 0 || right < 0 {
-        return false;
-    }
-    if list_get(compiler.places, left).root != list_get(compiler.places, right).root {
-        return false;
-    }
-    var lhs = left;
-    var rhs = right;
-    var left_depth = depth(compiler, left);
-    var right_depth = depth(compiler, right);
-    while left_depth > right_depth {
-        lhs = list_get(compiler.places, lhs).parent;
-        left_depth = left_depth - 1;
-    }
-    while right_depth > left_depth {
-        rhs = list_get(compiler.places, rhs).parent;
-        right_depth = right_depth - 1;
-    }
-    while lhs >= 0 {
-        if list_get(compiler.places, lhs).field != list_get(compiler.places, rhs).field {
-            return false;
-        }
-        lhs = list_get(compiler.places, lhs).parent;
-        rhs = list_get(compiler.places, rhs).parent;
-    }
-    return true;
-}
+import model.{Compiler, Expr, Loan, Local, Token, diagnostic, local_binding};
+import origin.{moved_value, write_hint};
+import poison.{poisoned};
+import slice_returns.{check_slice_write};
+import materialize.{materialize_str, materialize_view};
+import syntax.{Authority, is_own, is_read, is_write};
+import types.{view_inner, view_type, view_writable};
+import view_types.{region_result};
+import places.{list_view, path_name, paths_overlap, root_local};
+import loans.{live_loan, push_loan};
 
 pub fn trivial_type(compiler: Compiler, type_id: int) -> bool {
     return list_get(compiler.types.values, type_id).trivial;
-}
-
-pub fn path_name(compiler: Compiler, path: int) -> str {
-    if path < 0 { return ""; }
-    let value = list_get(compiler.places, path);
-    if value.parent < 0 {
-        return spelling(compiler.symbols, list_get(compiler.bindings, value.root).name);
-    }
-    if value.field < 0 { return path_name(compiler, value.parent) + "[]"; }
-    let name = list_get(compiler.types.fields, value.field).name;
-    return path_name(compiler, value.parent) + "." + spelling(compiler.symbols, name);
-}
-
-pub fn root_local(compiler: Compiler, path: int) -> int {
-    if path < 0 { return -1; }
-    let root = list_get(compiler.places, path).root;
-    var index = list_len(compiler.flow.locals) - 1;
-    while index >= 0 {
-        if list_get(compiler.flow.locals, index).binding == root {
-            return index;
-        }
-        index = index - 1;
-    }
-    return -1;
-}
-
-pub fn list_view(compiler: Compiler, path: int) -> bool {
-    var current = path;
-    while current >= 0 {
-        let value = list_get(compiler.places, current);
-        if value.parent >= 0 && value.field < 0 { return true; }
-        current = value.parent;
-    }
-    return false;
 }
 
 pub fn check_access(
@@ -113,16 +29,9 @@ pub fn check_access(
         let loan = list_get(compiler.flow.loans, index);
         let inner = index >= value.loans_from && index < value.loans_to;
         if !inner && paths_overlap(compiler, loan.path, value.path)
-            && (rank(loan.mode) != 0 || rank(mode) != 0)
+            && (!is_read(loan.mode) || !is_read(mode))
             && live_loan(compiler, loan, token.span.start) {
-            diagnostic_related(
-                "E_LOAN_CONFLICT",
-                token,
-                "overlapping authority grants: "
-                    + path_name(compiler, loan.path) + " and " + path_name(compiler, value.path),
-                loan.span,
-                "other grant",
-            )?;
+            loan_conflict(compiler, loan, value.path, mode, token)?;
         }
         index = index + 1;
     }
@@ -139,85 +48,18 @@ pub fn borrow(
         granted = Authority.Read;
     }
     check_access(compiler, value, granted, token)?;
-    if value.path >= 0 {
-        list_push(
-            compiler.flow.loans,
-            own Loan(path = value.path, mode = granted, span = token.span, holder = -1),
-        );
-    }
-}
-
-pub fn live_loan(compiler: Compiler, loan: Loan, at: int) -> bool {
-    return loan.holder < 0 || loan.scoped && scope_holder(compiler, loan.holder, loan.span.start)
-        || live_holder(compiler, loan.holder, loan.span.start, at, list_len(compiler.flow.loans));
-}
-
-pub fn end_loans(compiler: write Compiler, base: int) {
-    var kept = base;
-    var index = base;
-    while index < list_len(compiler.flow.loans) {
-        let loan = list_get(compiler.flow.loans, index);
-        if loan.holder >= 0 && live_loan(compiler, loan, -1) {
-            list_set(compiler.flow.loans, kept, own loan);
-            kept = kept + 1;
-        }
-        index = index + 1;
-    }
-    while list_len(compiler.flow.loans) > kept { list_pop(compiler.flow.loans); }
+    let loan = Loan(path = value.path, mode = granted, span = token.span, holder = -1);
+    push_loan(write compiler, loan);
 }
 
 pub fn mark_written(compiler: write Compiler, path: int) {
     let index = root_local(compiler, path);
-    if index < 0 { return; }
+    if index < 0 {
+        return;
+    }
     var local = list_get(compiler.flow.locals, index);
     local.written = true;
     list_set(compiler.flow.locals, index, own local);
-}
-
-pub fn should_loan(compiler: Compiler, type_id: int, path: int) -> bool {
-    if path < 0 { return false; }
-    if holds_view(compiler, type_id) {
-        return true;
-    }
-    let root = list_get(compiler.places, path).root;
-    let container = list_get(compiler.bindings, root).type_id;
-    return list_type(compiler, container) && element_type(compiler, container) == type_id
-        && !trivial_type(compiler, type_id);
-}
-
-pub fn set_loan(compiler: write Compiler, binding: int, path: int) {
-    let span = list_get(compiler.bindings, binding).token.span;
-    hold_path(write compiler, binding, path, span);
-}
-
-pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) {
-    let type_id = list_get(compiler.bindings, binding).type_id;
-    let scoped = holds_drop(write compiler, type_id);
-    if should_loan(compiler, type_id, path) {
-        var mode = Authority.Read;
-        if view_writable(compiler, type_id) || write_view_payload(compiler, type_id) {
-            mode = Authority.Write;
-        }
-        list_push(
-            compiler.flow.loans,
-            own Loan(path = path, mode = mode, span = span, holder = binding, scoped = scoped),
-        );
-    }
-}
-
-pub fn region_names(compiler: Compiler, type_id: int, name: int) -> bool {
-    if type_id < 0 { return false; }
-    match list_get(compiler.types.values, type_id).kind {
-        .View(inner = _, writable = _, sources = sources) => {
-            var source = 0;
-            while source < sources.count {
-                if argument(compiler.types, sources, source) == name { return true; }
-                source = source + 1;
-            }
-        },
-        _ => {},
-    }
-    return false;
 }
 
 pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
@@ -231,23 +73,38 @@ pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! Fron
         if value.path < 0 && !value.borrowed {
             return;
         }
-        diagnostic("E_AUTHORITY", token, "WRITE requires a writable binding or field")?;
+        diagnostic(Code.Authority, token, "WRITE requires a writable binding or field")?;
     }
     let binding = local_binding(compiler, index);
-    if !binding.mutable || rank(binding.mode) == 0 {
-        var message = "cannot grant WRITE to '"
-            + path_name(compiler, value.path) + "'";
+    if (!binding.mutable || is_read(binding.mode)) && !poisoned(compiler, binding.type_id) {
+        var message = "cannot grant WRITE to '" + path_name(compiler, value.path) + "'";
         message = message + write_hint(compiler, index);
-        diagnostic("E_AUTHORITY", token, message)?;
+        diagnostic(Code.Authority, token, message)?;
     }
     if list_get(compiler.flow.locals, index).moved {
-        diagnostic("E_AUTHORITY", token, "use of moved value: " + path_name(compiler, value.path))?;
+        moved_value(compiler, index, path_name(compiler, value.path), token)?;
     }
     if list_view(compiler, value.path) {
-        diagnostic("E_AUTHORITY", token, "a list view cannot grant WRITE")?;
+        diagnostic(Code.Authority, token, "a list view cannot grant WRITE")?;
     }
     check_access(compiler, value, Authority.Write, token)?;
     mark_written(write compiler, value.path);
+}
+
+pub fn pass_value(
+    compiler: write Compiler,
+    value: Expr,
+    mode: Authority,
+    token: Token,
+) -> int ! FrontendError {
+    if is_own(mode) {
+        return own_value(write compiler, value, token)?;
+    }
+    if is_write(mode) {
+        require_write(write compiler, value, token)?;
+    }
+    borrow(write compiler, value, mode, token)?;
+    return value.id;
 }
 
 pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
@@ -276,33 +133,36 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
             return value.id;
         }
     }
-    if value.path < 0 {
-        if value.borrowed {
-            if is_str(value.type_id) { return materialize_str(write compiler, value, token)?; }
-            diagnostic("E_AUTHORITY", token, "cannot move a borrowed value; use copy(...)")?;
+    let field = value.path >= 0 && list_get(compiler.places, value.path).parent >= 0
+        && !list_view(compiler, value.path);
+    if value.borrowed && !field {
+        if is_str(value.type_id) {
+            return materialize_str(write compiler, value, token)?;
         }
+        diagnostic(Code.Authority, token, "cannot move a borrowed value; use copy(...)")?;
+    }
+    if value.path < 0 {
         return value.id;
     }
-    if list_get(compiler.places, value.path).parent >= 0 && !list_view(compiler, value.path) {
+    if field {
         return move_field(write compiler, value, token)?;
-    }
-    if value.borrowed {
-        if is_str(value.type_id) { return materialize_str(write compiler, value, token)?; }
-        diagnostic("E_AUTHORITY", token, "cannot move a borrowed value; use copy(...)")?;
     }
     check_access(compiler, value, Authority.Own, token)?;
     let index = root_local(compiler, value.path);
     var local = list_get(compiler.flow.locals, index);
     let binding = list_get(compiler.bindings, local.binding);
-    if rank(binding.mode) != 2 || local.moved {
-        if is_str(value.type_id) { return materialize_str(write compiler, value, token)?; }
+    if !is_own(binding.mode) || local.moved {
+        if is_str(value.type_id) {
+            return materialize_str(write compiler, value, token)?;
+        }
         diagnostic(
-            "E_AUTHORITY",
+            Code.Authority,
             token,
             "cannot transfer OWN from '" + path_name(compiler, value.path) + "'",
         )?;
     }
     local.moved = true;
+    local.moved_at = token.span;
     list_set(compiler.flow.locals, index, own local);
     return append(write compiler, own Operation.Move(value = value.id), value.type_id, token);
 }
@@ -311,9 +171,14 @@ pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
     var index = 0;
     while index < list_len(branch) {
         var local = list_get(compiler.flow.locals, index);
-        if list_get(branch, index).moved { local.moved = true; }
+        if list_get(branch, index).moved && !local.moved {
+            local.moved = true;
+            local.moved_at = list_get(branch, index).moved_at;
+        }
         local.moved_fields = local.moved_fields | list_get(branch, index).moved_fields;
-        if list_get(branch, index).written { local.written = true; }
+        if list_get(branch, index).written {
+            local.written = true;
+        }
         if list_get(branch, index).loans_from < local.loans_from {
             local.loans_from = list_get(branch, index).loans_from;
         }
@@ -332,64 +197,4 @@ pub fn merge_written(compiler: write Compiler, branch: List[Local]) {
         }
         index = index + 1;
     }
-}
-
-pub fn align_return(
-    compiler: Compiler,
-    value: Expr,
-    result: int,
-    token: Token,
-) -> int ! FrontendError {
-    var type_id = value.type_id;
-    if view_type(compiler, type_id) && view_inner(compiler, type_id) == result {
-        type_id = result;
-    }
-    if view_type(compiler, result) && view_inner(compiler, result) == value.type_id
-        || text_list(compiler, type_id, result) {
-        type_id = result;
-    }
-    if view_type(compiler, result) || holds_view(compiler, result) {
-        check_view_return(compiler, value, result, token)?;
-    }
-    if view_type(compiler, result) && view_type(compiler, type_id)
-        && view_inner(compiler, type_id) == view_inner(compiler, result)
-        && (view_writable(compiler, type_id) || !view_writable(compiler, result)) {
-        type_id = result;
-    }
-    return type_id;
-}
-
-pub fn return_store(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
-    if view_type(compiler, compiler.flow.result) {
-        return value.id;
-    }
-    let result = compiler.flow.result;
-    if text_list(compiler, value.type_id, result) {
-        return materialize_list(write compiler, value, result, token)?;
-    }
-    return own_value(write compiler, value, token)?;
-}
-
-pub fn check_view_return(
-    compiler: Compiler,
-    value: Expr,
-    result: int,
-    token: Token,
-) ! FrontendError {
-    if value.path < 0 && list_type(compiler, result) && holds_view(compiler, result) {
-        diagnostic("E_REGION_ESCAPE", token, "a local is not a region source")?;
-    }
-    var region = -1;
-    if compiler.flow.function >= 0 {
-        region = list_get(compiler.types.functions, compiler.flow.function).region;
-    }
-    if region >= 0 && !view_type(compiler, result) {
-        check_return_region(compiler, value.id, region, token)?;
-        return;
-    }
-    if !view_type(compiler, result) {
-        check_slice_return(compiler, value, result, token)?;
-        return;
-    }
-    check_return_region(compiler, value.id, result, token)?;
 }

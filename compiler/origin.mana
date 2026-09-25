@@ -1,4 +1,9 @@
-import model.{Compiler, Origin};
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, Origin, Token, diagnostic, diagnostic_related};
+import symbols.{spelling};
+import syntax.{is_read};
+import type_display.{type_name};
+import type_model.{parameter_at};
 
 pub fn set_origin(compiler: write Compiler, id: int, origin: Origin) {
     var binding = copy(list_get(compiler.bindings, id));
@@ -12,14 +17,42 @@ pub fn write_hint(compiler: Compiler, index: int) -> str {
         return "";
     }
     match binding.origin {
-        .Let => {
-            return "; declare it with 'var'";
-        },
-        .Pattern(path = _) => {
+        .Let => return "; declare it with 'var'",
+        .Pattern(_) => {
             return "; pattern bindings are read-only, match with 'write' to change the payload";
         },
-        .Other => {
-            return "";
-        },
+        .Other => return parameter_hint(compiler, index),
     }
+}
+
+fn parameter_hint(compiler: Compiler, index: int) -> str {
+    if compiler.flow.function < 0 {
+        return "";
+    }
+    let function = list_get(compiler.types.functions, compiler.flow.function);
+    let position = index - compiler.flow.frame;
+    if position < 0 || position >= function.params.count {
+        return "";
+    }
+    let parameter = parameter_at(compiler.types, function.params, position);
+    let binding = list_get(compiler.bindings, list_get(compiler.flow.locals, index).binding);
+    if parameter.name != binding.name || !is_read(parameter.mode) {
+        return "";
+    }
+    let name = spelling(compiler.symbols, parameter.name);
+    if parameter.receiver {
+        return "; the method takes READ self, declare it with 'write self' to change it";
+    }
+    return "; parameter " + name + " is READ, declare it as '" + name + ": write "
+        + type_name(compiler, parameter.type_id) + "' to change it";
+}
+
+pub fn moved_value(compiler: Compiler, index: int, name: str, token: Token) ! FrontendError {
+    let message = "use of moved value: " + name + "; to keep using it, pass copy(" + name
+        + ") where it moves";
+    let site = list_get(compiler.flow.locals, index).moved_at;
+    if site.source < 0 {
+        diagnostic(Code.Authority, token, message)?;
+    }
+    diagnostic_related(Code.Authority, token, message, site, "moved here")?;
 }

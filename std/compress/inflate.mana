@@ -1,38 +1,25 @@
-import compress.bit_reader.{BitReader, Stop};
+import compress.{Stop};
+import os.bytes.{Endian, byte_shift};
+import compress.bit_reader.{BitReader};
 import compress.checksum.{adler32_update, crc32_table, crc32_update};
 import compress.codes.{
-    CodeTables,
-    DEFLATE_METHOD,
-    GZIP_COMMENT,
-    GZIP_EXTRA,
-    GZIP_HEADER_CRC,
-    GZIP_ID1,
-    GZIP_ID2,
-    GZIP_NAME,
-    GZIP_RESERVED,
-    MASK32,
-    WINDOW,
-    Wrapper,
-    ZLIB_CHECK,
-    ZLIB_DICTIONARY,
-    ZLIB_WINDOW_INFO,
-    code_tables,
-    fixed_distance_lengths,
-    fixed_literal_lengths,
+    CodeTables, DEFLATE_METHOD, GZIP_COMMENT, GZIP_EXTRA, GZIP_HEADER_CRC, GZIP_ID1, GZIP_ID2,
+    GZIP_NAME, GZIP_RESERVED, MASK32, WINDOW, Wrapper, ZLIB_CHECK, ZLIB_DICTIONARY,
+    ZLIB_WINDOW_INFO, code_tables, fixed_distance_lengths, fixed_literal_lengths,
 };
 import compress.huffman.{build_decoder};
 import compress.inflate_block.{Codes, Output, inflate_block};
 
 const KEEP_WINDOWS: int = 4;
 
-pub enum Stage {
+pub(std) enum Stage {
     Header;
     Blocks;
     Trailer;
     Done;
 }
 
-pub struct Inflater {
+pub(std) struct Inflater {
     reader: BitReader;
     out: Output;
     stage: Stage;
@@ -76,12 +63,8 @@ impl Inflater {
 
     pub fn ended(self) -> bool {
         match self.stage {
-            .Done => {
-                return true;
-            },
-            _ => {
-                return false;
-            },
+            .Done => return true,
+            _ => return false,
         }
     }
 
@@ -102,9 +85,7 @@ impl Inflater {
                             truncate(write self.out.hist, kept);
                             live = false;
                         },
-                        _ => {
-                            return .Err(stop);
-                        },
+                        _ => return .Err(stop),
                     }
                 },
             }
@@ -178,8 +159,7 @@ impl Inflater {
         }
         self.wrapper = .Zlib;
         self.check = 1;
-        if (first & 15) != DEFLATE_METHOD
-            || (first >> 4) > ZLIB_WINDOW_INFO
+        if (first & 15) != DEFLATE_METHOD || (first >> 4) > ZLIB_WINDOW_INFO
             || (first * 256 + second) % ZLIB_CHECK != 0 {
             return .Err(.Corrupt);
         }
@@ -230,16 +210,12 @@ impl Inflater {
         return .Ok;
     }
 
-    fn word(write self, big_endian: bool) -> int ! Stop {
+    fn word(write self, order: Endian) -> int ! Stop {
         var value = 0;
         var i = 0;
         while i < 4 {
             let byte = self.reader.byte()?;
-            if big_endian {
-                value = (value << 8) | byte;
-            } else {
-                value = value | (byte << (8 * i));
-            }
+            value = value | (byte << byte_shift(i, 4, order));
             i += 1;
         }
         return value;
@@ -250,16 +226,16 @@ impl Inflater {
         let wrapper = copy(self.wrapper);
         match wrapper {
             .Zlib => {
-                if self.word(true)? != self.check {
+                if self.word(.Big)? != self.check {
                     return .Err(.Corrupt);
                 }
             },
             .Gzip => {
-                if self.word(false)? != self.check {
+                if self.word(.Little)? != self.check {
                     return .Err(.Corrupt);
                 }
                 let size = (self.out.trimmed + self.out.hist.len()) & MASK32;
-                if self.word(false)? != size {
+                if self.word(.Little)? != size {
                     return .Err(.Corrupt);
                 }
             },

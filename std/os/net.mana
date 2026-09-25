@@ -1,7 +1,9 @@
 import os.bytes.{from_raw};
-import utf8.{decode_lossy_raw};
-import os.socket.{net_start, os, resolver_message};
-import os.sys.{c_int, calloc, cstr, exit, free, strlen};
+import os.ffi.{c_int, c_text, cstr};
+import os.socket.{net_start, resolver_message};
+import os.socket_abi.{socket_abi};
+import os.mem.{alloc, fill_bytes};
+import os.sys.{free};
 import rt.text.{text_len};
 
 @link("ws2_32", "windows")
@@ -70,10 +72,8 @@ pub(std) struct Endpoint {
 
 pub(std) fn zeroed(size: int) -> Ptr[u8] {
     unsafe {
-        let block = calloc(usize(1), usize(size));
-        if block == usize(0) {
-            exit(1);
-        }
+        let block = alloc(size);
+        fill_bytes(block, 0, size);
         let p: Ptr[u8] = ptr_cast(block);
         return p;
     }
@@ -96,9 +96,9 @@ pub(std) fn socket_error(fd: int) -> int {
         let length = zeroed(4);
         let size: Ptr[u32] = ptr_cast(length);
         ptr_write(size, u32(4));
-        let system = os();
+        let abi = socket_abi();
         var code = -1;
-        if c_int(getsockopt(fd, system.sol_socket, system.so_error, value, length)) == 0 {
+        if c_int(getsockopt(fd, abi.sol_socket, abi.so_error, value, length)) == 0 {
             let p: Ptr[i32] = ptr_cast(value);
             code = int(ptr_read(p));
         }
@@ -125,7 +125,7 @@ pub(std) fn local_port(fd: int) -> int {
 }
 
 pub(std) fn endpoints(head: usize) -> List[Endpoint] {
-    let offset = os().addr_offset / 8;
+    let offset = socket_abi().addr_offset / 8;
     var out: List[Endpoint] = [];
     unsafe {
         var node = head;
@@ -141,7 +141,7 @@ pub(std) fn endpoints(head: usize) -> List[Endpoint] {
                     kind = int(ptr_read(ptr_add(fields, 2))),
                     protocol = int(ptr_read(ptr_add(fields, 3))),
                     address = from_raw(address, length),
-                )
+                ),
             );
             node = ptr_read(ptr_add(words, 5));
         }
@@ -151,7 +151,7 @@ pub(std) fn endpoints(head: usize) -> List[Endpoint] {
 
 pub(std) fn endpoint_text(endpoint: Endpoint) -> str {
     var offset = 4;
-    if endpoint.family == os().inet6 {
+    if endpoint.family == socket_abi().inet6 {
         offset = 8;
     }
     unsafe {
@@ -159,7 +159,7 @@ pub(std) fn endpoint_text(endpoint: Endpoint) -> str {
         let source = ptr_add(slice_ptr(slice_of(endpoint.address)), offset);
         var text = "";
         if inet_ntop(endpoint.family, source, out, 64) != usize(0) {
-            text = decode_lossy_raw(out, strlen(out));
+            text = c_text(out);
         }
         free(out);
         return text;
@@ -195,7 +195,7 @@ pub(std) fn addresses(host: str, service: str, flags: int) -> Lookup {
         let slot: Ptr[usize] = ptr_cast(head);
         let list = ptr_read(slot);
         free(head);
-        if code == os().gai_system {
+        if code == socket_abi().gai_system {
             return .System(code = system_code);
         }
         if code != 0 {

@@ -1,6 +1,7 @@
+import attributes.{Attribute, attribute_of};
 import displays.{resolve_displays};
 import declarations.{declaration_token, declarations};
-import diagnostics.{Diagnostic, FrontendError, record};
+import diagnostics.{Code, Diagnostic, FrontendError, record};
 import ir.{CheckedFunction};
 import lang_items.{collect_lang_items};
 import layouts.{layout_order};
@@ -8,16 +9,17 @@ import drops.{holds_drop, resolve_drops};
 import scope_drops.{fall_off_drops};
 import model.{Compiler, Loan, Local, Token, bind, diagnostic, local_binding, warn};
 import poison.{error_since};
-import warnings.{unused_imports, unused_lets};
+import warnings.{shadowed_names, unused_imports, unused_lets};
 import parse_declarations.{parse_declarations};
 import statements.{block};
 import symbols.{spelling};
-import syntax.{Range, Syntax, child, rank};
+import syntax.{Range, Syntax, child, is_own, is_read, is_write};
 import rt.text.{text_len};
 import source.{Span};
 import type_display.{function_name};
 import type_model.{argument, never_id};
 import types.{concrete};
+import scalars.{is_scalar};
 
 fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     let function = list_get(compiler.types.functions, index);
@@ -53,7 +55,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
             write compiler,
             parameter.name,
             parameter.type_id,
-            rank(parameter.mode) != 0,
+            !is_read(parameter.mode),
             parameter.mode,
             parameter_token,
         );
@@ -63,14 +65,14 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     let body = fall_off_drops(write compiler, checked_body, token)?;
     if function.result == never_id() && !body.returns {
         diagnostic(
-            "E_RETURN",
+            Code.Return,
             token,
             "a Never function must not reach its end in " + function_name(compiler, index),
         )?;
     }
-    if function.result != 0 && function.result != never_id() && !body.returns {
+    if !is_scalar(function.result, .Void) && function.result != never_id() && !body.returns {
         diagnostic(
-            "E_RETURN",
+            Code.Return,
             token,
             "not all paths return a value in " + function_name(compiler, index),
         )?;
@@ -87,6 +89,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     if !error_since(compiler, first_diagnostic) {
         unused_var(write compiler, function.params.count);
         unused_lets(write compiler, first_binding);
+        shadowed_names(write compiler, first_binding);
     }
 }
 
@@ -95,12 +98,12 @@ fn unused_var(compiler: write Compiler, parameters: int) {
     while index < list_len(compiler.flow.locals) {
         let local = list_get(compiler.flow.locals, index);
         let binding = local_binding(compiler, index);
-        if binding.mutable && rank(binding.mode) == 2 && !local.written {
+        if binding.mutable && is_own(binding.mode) && !local.written {
             let name = copy(spelling(compiler.symbols, binding.name));
             let location = binding.token;
             warn(
                 write compiler,
-                "W_VAR",
+                Code.UnusedVar,
                 location,
                 "var binding is never assigned or written: " + name,
             );
@@ -111,151 +114,75 @@ fn unused_var(compiler: write Compiler, parameters: int) {
 
 fn unsupported_name(compiler: Compiler, kind: Syntax) -> str {
     match kind {
-        .FString(parts = _) => {
+        .FString(_) => return "",
+        .FHole(_) => return "",
+        .Character(_) => return "",
+        .Index(value = _, index = _) => return "",
+        .Method(name = _, value = _, exported = _, parameters = _, bounds = _, attributes = _) => {
             return "";
         },
-        .FHole(value = _) => {
-            return "";
-        },
-        .Character(symbol = _) => {
-            return "";
-        },
-        .Index(value = _, index = _) => {
-            return "";
-        },
-        .Method(
-            name = _,
-            value = _,
-            exported = _,
-            parameters = _,
-            bounds = _,
-            attributes = _,
-        ) => {
-            return "";
-        },
-        .TupleValue(elements = _) => {
-            return "";
-        },
-        .TupleField(value = _, name = _) => {
-            return "";
-        },
+        .TupleValue(_) => return "",
+        .TupleField(value = _, name = _) => return "",
         .Prefixed(mode = mode, value = _) => {
-            if rank(mode) == 1 {
+            if is_write(mode) {
                 return "write receiver";
             }
             return "";
         },
-        .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => {
-            return "";
-        },
-        .FunctionType(parameters = _, result = _, authority = _) => {
-            return "";
-        },
-        .Bounds(start = _, end = _) => {
-            return "";
-        },
-        .RefType(value = _, regions = _, writable = _) => {
-            return "";
-        },
-        .NeverType => {
-            return "";
-        },
-        .SelfType => {
-            return "";
-        },
-        .UnitType => {
-            return "unit type";
-        },
-        .TupleType(elements = _) => {
-            return "";
-        },
-        .Bound(name = _, traits = _) => {
-            return "";
-        },
-        .ErrorUnion(members = _) => {
-            return "";
-        },
+        .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => return "",
+        .FunctionType(parameters = _, result = _, authority = _) => return "",
+        .Bounds(start = _, end = _) => return "",
+        .RefType(value = _, regions = _, writable = _) => return "",
+        .NeverType => return "",
+        .SelfType => return "",
+        .UnitType => return "unit type",
+        .TupleType(_) => return "",
+        .Bound(name = _, traits = _) => return "",
+        .ErrorUnion(_) => return "",
         .Attribute(name = name, arguments = arguments) => {
-            let label = spelling(compiler.symbols, name);
-            if label == "noalloc" || label == "send" || label == "not_send" || label == "lang"
-                || label == "export" || label == "link" || label == "os" {
-                return "";
-            }
-            if label != "derive" {
-                return "attribute";
+            match attribute_of(compiler, name) {
+                .Some(known) => {
+                    if known != Attribute.Derive {
+                        return "";
+                    }
+                },
+                .None => return "attribute",
             }
             var index = 0;
             while index < arguments.count {
-                let argument = list_get(
+                let argument_node = list_get(
                     compiler.tree.nodes,
                     child(compiler.tree, arguments, index),
                 );
-                match argument.kind {
+                match argument_node.kind {
                     .Argument(name = _, value = value, mode = _) => {
                         let derived = list_get(compiler.tree.nodes, value).kind;
                         match derived {
-                            .Name(symbol = _) => {},
-                            _ => {
-                                return "attribute";
-                            },
+                            .Name(_) => {},
+                            _ => return "attribute",
                         }
                     },
-                    _ => {
-                        return "attribute";
-                    },
+                    _ => return "attribute",
                 }
                 index = index + 1;
             }
             return "";
         },
-        .Impl(target = _, trait_name = _, methods = _) => {
-            return "";
-        },
-        .TraitBody(methods = _) => {
-            return "";
-        },
-        .Example(target = _, body = _) => {
-            return "";
-        },
-        .CompoundAssign(target = _, operator = _, value = _) => {
-            return "";
-        },
-        .Guard(pattern = _, value = _, fallback = _) => {
-            return "";
-        },
-        .IfLet(pattern = _, value = _, yes = _, no = _) => {
-            return "";
-        },
-        .For(bindings = _, mode = _, value = _, body = _) => {
-            return "";
-        },
-        .Break => {
-            return "";
-        },
-        .Continue => {
-            return "";
-        },
-        .Defer(body = _) => {
-            return "";
-        },
-        .TupleBinding(names = _, value = _) => {
-            return "";
-        },
-        .Binary(operator = operator, left = _, right = _) => {
-            if spelling(compiler.symbols, operator) == "??" {
-                return "";
-            }
-            return "";
-        },
-        .Argument(name = _, value = _, mode = _) => {
-            return "";
-        },
-        .Parameter(name = _, type_name = _, mode = _, receiver = _) => {
-            return "";
-        },
-        _ => {
-            return "";
-        },
+        .Impl(target = _, trait_name = _, methods = _) => return "",
+        .TraitBody(_) => return "",
+        .Example(target = _, body = _) => return "",
+        .CompoundAssign(target = _, operator = _, value = _) => return "",
+        .Guard(pattern = _, value = _, fallback = _) => return "",
+        .IfLet(pattern = _, value = _, yes = _, no = _) => return "",
+        .For(bindings = _, mode = _, value = _, body = _) => return "",
+        .Break => return "",
+        .Continue => return "",
+        .Defer(_) => return "",
+        .TupleBinding(names = _, value = _) => return "",
+        .Binary(operator = _, left = _, right = _) => return "",
+        .Argument(name = _, value = _, mode = _) => return "",
+        .Parameter(name = _, type_name = _, mode = _, receiver = _) => return "",
+        _ => return "",
     }
 }
 
@@ -269,7 +196,7 @@ fn unsupported(compiler: write Compiler) {
             list_push(
                 compiler.diagnostics,
                 own Diagnostic(
-                    code = "E_UNSUPPORTED",
+                    code = Code.Unsupported,
                     span = item.span,
                     message = message,
                     related_span = Span(source = -1, start = 0, end = 0),
@@ -281,10 +208,6 @@ fn unsupported(compiler: write Compiler) {
     }
 }
 
-fn has_error(compiler: Compiler) -> bool {
-    return error_since(compiler, 0);
-}
-
 pub fn check(compiler: write Compiler) {
     parse_declarations(write compiler);
     if list_len(compiler.diagnostics) > 0 {
@@ -292,7 +215,7 @@ pub fn check(compiler: write Compiler) {
     }
     match own collect_lang_items(write compiler) {
         .Ok => {},
-        .Err(error = error) => {
+        .Err(error) => {
             record(write compiler.diagnostics, own error);
             return;
         },
@@ -310,29 +233,23 @@ pub fn check(compiler: write Compiler) {
     while true {
         match own resolve_drops(write compiler, token) {
             .Ok => {},
-            .Err(error = error) => {
-                record(write compiler.diagnostics, own error);
-            },
+            .Err(error) => record(write compiler.diagnostics, own error),
         }
         match own resolve_displays(write compiler, token) {
             .Ok => {},
-            .Err(error = error) => {
-                record(write compiler.diagnostics, own error);
-            },
+            .Err(error) => record(write compiler.diagnostics, own error),
         }
         if index >= list_len(compiler.types.functions) {
             break;
         }
         match own function_body(write compiler, index) {
             .Ok => {},
-            .Err(error = error) => {
-                record(write compiler.diagnostics, own error);
-            },
+            .Err(error) => record(write compiler.diagnostics, own error),
         }
         index = index + 1;
     }
     unused_imports(write compiler);
-    if has_error(compiler) {
+    if error_since(compiler, 0) {
         return;
     }
     var type_id = 0;
@@ -341,11 +258,9 @@ pub fn check(compiler: write Compiler) {
         type_id = type_id + 1;
     }
     match own layout_order(compiler) {
-        .Ok(value = order) => {
+        .Ok(order) => {
             compiler.layout = order;
         },
-        .Err(error = error) => {
-            record(write compiler.diagnostics, own error);
-        },
+        .Err(error) => record(write compiler.diagnostics, own error),
     }
 }

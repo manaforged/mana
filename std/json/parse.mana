@@ -1,9 +1,10 @@
+import cursor.{Cursor};
 import json.{Json, JsonError, JsonLimits};
 import rt.text.{text_char};
 import utf8.{text_scalar, text_scalar_width};
 
 struct Reader {
-    pos: int;
+    at: Cursor;
     depth: int;
     limit: int;
 }
@@ -30,114 +31,84 @@ fn syntax(text: str, pos: int, message: str) -> JsonError {
     return .Syntax(line = place.0, column = place.1, message = message);
 }
 
-fn peek(text: str, pos: int) -> int {
-    if pos >= text.len() {
-        return -1;
-    }
-    return text.byte(pos);
-}
-
-fn digit(byte: int) -> bool {
-    return byte >= 48 && byte <= 57;
-}
-
 fn skip_space(text: str, reader: write Reader) {
-    var byte = peek(text, reader.pos);
+    var byte = reader.at.peek(text);
     while byte == 32 || byte == 9 || byte == 10 || byte == 13 {
-        reader.pos += 1;
-        byte = peek(text, reader.pos);
-    }
-}
-
-fn skip_digits(text: str, reader: write Reader) {
-    while digit(peek(text, reader.pos)) {
-        reader.pos += 1;
+        reader.at.pos += 1;
+        byte = reader.at.peek(text);
     }
 }
 
 fn require_digit(text: str, reader: write Reader) ! JsonError {
-    if !digit(peek(text, reader.pos)) {
-        return .Err(syntax(text, reader.pos, "expected digit"));
+    if !reader.at.peek(text).is_ascii_digit() {
+        return .Err(syntax(text, reader.at.pos, "expected digit"));
     }
-    skip_digits(text, write reader);
+    reader.at.skip_digits(text);
 }
 
 fn keyword(text: str, reader: write Reader, word: str) ! JsonError {
     var i = 0;
     while i < word.len() {
-        if peek(text, reader.pos + i) != word.byte(i) {
-            return .Err(syntax(text, reader.pos, "invalid literal"));
+        if reader.at.peek_ahead(text, i) != word.byte(i) {
+            return .Err(syntax(text, reader.at.pos, "invalid literal"));
         }
         i += 1;
     }
-    reader.pos += word.len();
+    reader.at.pos += word.len();
 }
 
 fn number(text: str, reader: write Reader) -> Json ! JsonError {
-    let start = reader.pos;
-    if peek(text, reader.pos) == 45 {
-        reader.pos += 1;
+    let start = reader.at.pos;
+    if reader.at.peek(text) == 45 {
+        reader.at.pos += 1;
     }
-    if peek(text, reader.pos) == 48 {
-        reader.pos += 1;
+    if reader.at.peek(text) == 48 {
+        reader.at.pos += 1;
     } else {
         require_digit(text, write reader)?;
     }
-    if peek(text, reader.pos) == 46 {
-        reader.pos += 1;
+    if reader.at.peek(text) == 46 {
+        reader.at.pos += 1;
         require_digit(text, write reader)?;
     }
-    let exponent = peek(text, reader.pos);
+    let exponent = reader.at.peek(text);
     if exponent == 101 || exponent == 69 {
-        reader.pos += 1;
-        let sign = peek(text, reader.pos);
+        reader.at.pos += 1;
+        let sign = reader.at.peek(text);
         if sign == 43 || sign == 45 {
-            reader.pos += 1;
+            reader.at.pos += 1;
         }
         require_digit(text, write reader)?;
     }
-    return .Number(copy(text.slice(start, reader.pos)));
-}
-
-fn hex_value(byte: int) -> int {
-    if digit(byte) {
-        return byte - 48;
-    }
-    if byte >= 97 && byte <= 102 {
-        return byte - 87;
-    }
-    if byte >= 65 && byte <= 70 {
-        return byte - 55;
-    }
-    return -1;
+    return .Number(copy(text.slice(start, reader.at.pos)));
 }
 
 fn hex4(text: str, reader: write Reader) -> int ! JsonError {
     var code = 0;
     var i = 0;
     while i < 4 {
-        let value = hex_value(peek(text, reader.pos));
+        let value = reader.at.peek(text).hex_value() ?? -1;
         if value < 0 {
-            return .Err(syntax(text, reader.pos, "invalid unicode escape"));
+            return .Err(syntax(text, reader.at.pos, "invalid unicode escape"));
         }
         code = code * 16 + value;
-        reader.pos += 1;
+        reader.at.pos += 1;
         i += 1;
     }
     return code;
 }
 
 fn unicode(text: str, reader: write Reader, out: write str) ! JsonError {
-    let start = reader.pos - 2;
+    let start = reader.at.pos - 2;
     var code = hex4(text, write reader)?;
     if code >= 0xdc00 && code < 0xe000 {
         return .Err(syntax(text, start, "unpaired surrogate"));
     }
     if code >= 0xd800 && code < 0xdc00 {
-        if peek(text, reader.pos) != 92 || peek(text, reader.pos + 1) != 117 {
+        if reader.at.peek(text) != 92 || reader.at.peek_ahead(text, 1) != 117 {
             return .Err(syntax(text, start, "unpaired surrogate"));
         }
-        reader.pos += 2;
+        reader.at.pos += 2;
         let low = hex4(text, write reader)?;
         if low < 0xdc00 || low >= 0xe000 {
             return .Err(syntax(text, start, "unpaired surrogate"));
@@ -170,21 +141,21 @@ fn simple_escape(byte: int) -> int {
 }
 
 fn escape(text: str, reader: write Reader, out: write str) ! JsonError {
-    let byte = peek(text, reader.pos + 1);
-    reader.pos += 2;
+    let byte = reader.at.peek_ahead(text, 1);
+    reader.at.pos += 2;
     if byte == 117 {
         unicode(text, write reader, write out)?;
         return .Ok;
     }
     let decoded = simple_escape(byte);
     if decoded < 0 {
-        return .Err(syntax(text, reader.pos - 1, "invalid escape"));
+        return .Err(syntax(text, reader.at.pos - 1, "invalid escape"));
     }
     out.append(text_char(decoded));
 }
 
 fn string(text: str, reader: write Reader) -> str ! JsonError {
-    let open = reader.pos;
+    let open = reader.at.pos;
     let n = text.len();
     var out = "";
     var pos = open + 1;
@@ -203,9 +174,9 @@ fn string(text: str, reader: write Reader) -> str ! JsonError {
             more = false;
         } else if byte == 92 {
             out.append(text.slice(start, pos));
-            reader.pos = pos;
+            reader.at.pos = pos;
             escape(text, write reader, write out)?;
-            pos = reader.pos;
+            pos = reader.at.pos;
             start = pos;
         } else if byte < 32 {
             return .Err(syntax(text, pos, "control character in string"));
@@ -217,33 +188,33 @@ fn string(text: str, reader: write Reader) -> str ! JsonError {
             pos += width;
         }
     }
-    reader.pos = pos;
+    reader.at.pos = pos;
     return out;
 }
 
 fn enter(text: str, reader: write Reader) ! JsonError {
     if reader.depth >= reader.limit {
-        let place = location(text, reader.pos);
+        let place = location(text, reader.at.pos);
         return .Err(.Depth(line = place.0, column = place.1, limit = reader.limit));
     }
     reader.depth += 1;
-    reader.pos += 1;
+    reader.at.pos += 1;
 }
 
 fn close(text: str, reader: write Reader, byte: int, message: str) ! JsonError {
-    if peek(text, reader.pos) != byte {
-        return .Err(syntax(text, reader.pos, message));
+    if reader.at.peek(text) != byte {
+        return .Err(syntax(text, reader.at.pos, message));
     }
     reader.depth -= 1;
-    reader.pos += 1;
+    reader.at.pos += 1;
 }
 
 fn more_items(text: str, reader: write Reader) -> bool {
     skip_space(text, write reader);
-    if peek(text, reader.pos) != 44 {
+    if reader.at.peek(text) != 44 {
         return false;
     }
-    reader.pos += 1;
+    reader.at.pos += 1;
     return true;
 }
 
@@ -251,7 +222,7 @@ fn array(text: str, reader: write Reader) -> Json ! JsonError {
     enter(text, write reader)?;
     var items: List[Json] = [];
     skip_space(text, write reader);
-    if peek(text, reader.pos) != 93 {
+    if reader.at.peek(text) != 93 {
         var more = true;
         while more {
             let item = value(text, write reader)?;
@@ -267,19 +238,19 @@ fn object(text: str, reader: write Reader) -> Json ! JsonError {
     enter(text, write reader)?;
     var fields: Map[str, Json] = Map();
     skip_space(text, write reader);
-    if peek(text, reader.pos) != 125 {
+    if reader.at.peek(text) != 125 {
         var more = true;
         while more {
             skip_space(text, write reader);
-            if peek(text, reader.pos) != 34 {
-                return .Err(syntax(text, reader.pos, "expected string key"));
+            if reader.at.peek(text) != 34 {
+                return .Err(syntax(text, reader.at.pos, "expected string key"));
             }
             let key = string(text, write reader)?;
             skip_space(text, write reader);
-            if peek(text, reader.pos) != 58 {
-                return .Err(syntax(text, reader.pos, "expected ':'"));
+            if reader.at.peek(text) != 58 {
+                return .Err(syntax(text, reader.at.pos, "expected ':'"));
             }
-            reader.pos += 1;
+            reader.at.pos += 1;
             let item = value(text, write reader)?;
             fields.insert(own key, own item);
             more = more_items(text, write reader);
@@ -291,7 +262,7 @@ fn object(text: str, reader: write Reader) -> Json ! JsonError {
 
 fn value(text: str, reader: write Reader) -> Json ! JsonError {
     skip_space(text, write reader);
-    let byte = peek(text, reader.pos);
+    let byte = reader.at.peek(text);
     if byte == 123 {
         return object(text, write reader)?;
     }
@@ -314,24 +285,24 @@ fn value(text: str, reader: write Reader) -> Json ! JsonError {
         keyword(text, write reader, "null")?;
         return .Null;
     }
-    if byte == 45 || digit(byte) {
+    if byte == 45 || byte.is_ascii_digit() {
         return number(text, write reader)?;
     }
     if byte < 0 {
-        return .Err(syntax(text, reader.pos, "unexpected end of input"));
+        return .Err(syntax(text, reader.at.pos, "unexpected end of input"));
     }
-    return .Err(syntax(text, reader.pos, "unexpected character"));
+    return .Err(syntax(text, reader.at.pos, "unexpected character"));
 }
 
 pub(std) fn parse_document(text: str, limits: JsonLimits) -> Json ! JsonError {
     if text.len() > limits.bytes {
         return .Err(.Size(limit = limits.bytes, size = text.len()));
     }
-    var reader = Reader(pos = 0, depth = 0, limit = limits.depth);
+    var reader = Reader(at = Cursor(), depth = 0, limit = limits.depth);
     let result = value(text, write reader)?;
     skip_space(text, write reader);
-    if reader.pos < text.len() {
-        return .Err(syntax(text, reader.pos, "trailing characters"));
+    if reader.at.pos < text.len() {
+        return .Err(syntax(text, reader.at.pos, "trailing characters"));
     }
     return result;
 }

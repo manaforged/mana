@@ -1,9 +1,7 @@
-import fs;
 import fs.{mkdir as fs_mkdir, read_str as fs_read};
-import utf8.{decode_lossy};
 import path.{parent as path_parent};
 import io.{IOError};
-import process.{capture as process_capture};
+import process.{Output, output as process_output};
 import test_case.{Case, Expect, digest, format_expect, parse_expect};
 import rt.text.{text_len, text_slice};
 import thread;
@@ -34,17 +32,6 @@ fn failed(case: Case, detail: str) -> Outcome {
     );
 }
 
-pub fn read_or_empty(path: str) -> str {
-    match own fs.read(path) {
-        .Ok(value = data) => {
-            return decode_lossy(data);
-        },
-        .Err(error = _) => {
-            return "";
-        },
-    }
-}
-
 pub struct Runner {
     compiler: str;
     home: str;
@@ -66,20 +53,8 @@ fn command(home: str, program: str) -> List[str] {
     return words;
 }
 
-struct Captured {
-    status: int;
-    stdout: str;
-    stderr: str;
-}
-
-fn capture(invocation: List[str], stem: str, seconds: int) -> Captured ! IOError {
-    let timeout = Duration.seconds(seconds);
-    let status = process_capture(invocation, stem + ".stdout", stem + ".stderr", .Some(timeout))?;
-    return Captured(
-        status = status,
-        stdout = read_or_empty(stem + ".stdout"),
-        stderr = read_or_empty(stem + ".stderr"),
-    );
+fn capture(invocation: List[str], seconds: int) -> Output ! IOError {
+    return process_output(invocation, .Some(Duration.seconds(seconds)))?;
 }
 
 fn line_at(text: str, index: int) -> str {
@@ -120,8 +95,7 @@ fn compare(expected: Expect, actual: Expect) -> str {
         return "timed out after " + expected.limit.to_str() + " seconds";
     }
     if expected.status != actual.status {
-        return "status: expected " + expected.status.to_str() + ", got "
-            + actual.status.to_str();
+        return "status: expected " + expected.status.to_str() + ", got " + actual.status.to_str();
     }
     if expected.stdout != actual.stdout {
         return first_difference("stdout", expected.stdout, actual.stdout);
@@ -163,12 +137,12 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
     if kind != "run" && kind != "fail" && kind != "reject" && kind != "diag" && kind != "holes" {
         return .Err(IOError.InvalidInput(message = "unknown case kind: " + kind));
     }
-    var result = capture(invocation(tool, kind, case.source, binary), binary + ".tool", 30)?;
+    var result = capture(invocation(tool, kind, case.source, binary), 30)?;
     if kind == "run" || kind == "fail" {
         if result.status != 0 {
             return .Err(IOError.InvalidInput(message = "build failed: " + result.stderr));
         }
-        result = capture(command(tool.home, binary), binary, expected.limit)?;
+        result = capture(command(tool.home, binary), expected.limit)?;
     }
     let prefix = root + "/";
     return Expect(
@@ -193,22 +167,18 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
         stderr = "",
     );
     match own fs_read(case.expect) {
-        .Ok(value = text) => {
+        .Ok(text) => {
             match own parse_expect(text) {
-                .Ok(value = parsed) => {
+                .Ok(parsed) => {
                     expected = parsed;
                 },
-                .Err(error = error) => {
-                    return failed(case, f"invalid .expect: {error}");
-                },
+                .Err(error) => return failed(case, f"invalid .expect: {error}"),
             }
         },
-        .Err(error = error) => {
-            return failed(case, f"{error}");
-        },
+        .Err(error) => return failed(case, f"{error}"),
     }
     match own execute(tool, root, case, expected) {
-        .Ok(value = actual) => {
+        .Ok(actual) => {
             let text = format_expect(actual);
             let detail = compare(expected, actual);
             return Outcome(
@@ -222,7 +192,7 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
                 digest = digest(text),
             );
         },
-        .Err(error = error) => {
+        .Err(error) => {
             var outcome = failed(case, f"{error}");
             outcome.spec = copy(expected.spec);
             outcome.engine = copy(expected.engine);
@@ -233,12 +203,8 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
 
 fn next_outcome(results: Channel[Outcome]) -> Outcome {
     match own results.recv() {
-        .Some(value = item) => {
-            return item;
-        },
-        .None => {
-            panic("results channel closed early");
-        },
+        .Some(item) => return item,
+        .None => panic("results channel closed early"),
     }
 }
 

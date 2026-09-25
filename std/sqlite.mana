@@ -1,3 +1,4 @@
+import os.mem.{alloc};
 import option.{Option};
 import utf8.{decode_lossy_raw};
 import os.sqlite.{
@@ -8,7 +9,8 @@ import os.sqlite.{
     sqlite3_last_insert_rowid, sqlite3_open_v2, sqlite3_prepare_v2, sqlite3_reset, sqlite3_sql,
     sqlite3_step,
 };
-import os.sys.{cstr, exit, free, malloc, strlen};
+import os.ffi.{c_text, cstr};
+import os.sys.{free};
 import rt.text.{text_byte, text_len, text_slice};
 
 const OPEN_READ_WRITE_CREATE: int = 6;
@@ -41,21 +43,11 @@ pub struct Stmt {
     db: usize;
 }
 
-fn c_text(address: usize) -> str {
-    unsafe {
-        if address == usize(0) {
-            return "";
-        }
-        let p: Ptr[u8] = ptr_cast(address);
-        return decode_lossy_raw(p, strlen(p));
-    }
-}
-
 fn failure(db: usize, operation: str, code: int) -> SqliteError {
     unsafe {
-        var text = c_text(sqlite3_errstr(code));
+        var text = c_text(ptr_cast(sqlite3_errstr(code)));
         if db != usize(0) {
-            text = c_text(sqlite3_errmsg(db));
+            text = c_text(ptr_cast(sqlite3_errmsg(db)));
         }
         return .Sqlite(operation = operation, code = code, message = text);
     }
@@ -67,10 +59,7 @@ fn misuse(operation: str, text: str) -> SqliteError {
 
 fn slot() -> Ptr[usize] {
     unsafe {
-        let block = malloc(usize(8));
-        if block == usize(0) {
-            exit(1);
-        }
+        let block = alloc(8);
         let cell: Ptr[usize] = ptr_cast(block);
         ptr_write(cell, usize(0));
         return cell;
@@ -195,7 +184,7 @@ impl Db {
             if handle == usize(0) {
                 return .Err(misuse("prepare", "no statement"));
             }
-            let used = text_len(c_text(sqlite3_sql(handle)));
+            let used = text_len(c_text(ptr_cast(sqlite3_sql(handle))));
             if used < text_len(sql) && !blank(text_slice(sql, used, text_len(sql))) {
                 sqlite3_finalize(handle);
                 return .Err(misuse("prepare", "prepare takes one statement"));
@@ -225,18 +214,16 @@ impl Db {
     pub fn transaction[T](write self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError {
         self.exec("BEGIN")?;
         match own body(self) {
-            .Ok(value = value) => {
+            .Ok(value) => {
                 match own self.exec("COMMIT") {
-                    .Ok => {
-                        return value;
-                    },
-                    .Err(error = error) => {
+                    .Ok => return value,
+                    .Err(error) => {
                         rollback(self)?;
                         return .Err(error);
                     },
                 }
             },
-            .Err(error = error) => {
+            .Err(error) => {
                 rollback(self)?;
                 return .Err(error);
             },
@@ -288,9 +275,7 @@ impl Bind for str {
 impl[T: Bind] Bind for Option[T] {
     fn bind_code(self, stmt: Stmt, index: int) -> int {
         match self {
-            .Some(value = value) => {
-                return value.bind_code(stmt, index);
-            },
+            .Some(value) => return value.bind_code(stmt, index),
             .None => {
                 unsafe {
                     return sqlite3_bind_null(stmt.handle, index);
@@ -361,7 +346,7 @@ impl Stmt {
     pub fn column_name(self, index: int) -> str {
         let handle = column(self, index);
         unsafe {
-            return c_text(sqlite3_column_name(handle, index));
+            return c_text(ptr_cast(sqlite3_column_name(handle, index)));
         }
     }
 

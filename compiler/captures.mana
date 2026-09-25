@@ -1,6 +1,11 @@
-import model.{Compiler, Local, Token, fail, local_index};
+import closures.{fn_mode};
+import model.{Compiler, Local, Token, diagnostic, fail, local_index};
 import symbols.{spelling};
-import syntax.{Authority, Range, child, rank};
+import syntax.{Authority, Range, child, is_own, is_read, is_write};
+import diagnostics.{Code, FrontendError};
+import authority.{trivial_type};
+import type_model.{argument};
+import types.{view_inner, view_type, view_writable};
 
 pub fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
     if id < 0 {
@@ -8,17 +13,13 @@ pub fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
     }
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
-        .Name(symbol = name) => {
+        .Name(name) => {
             if local_index(compiler, name) >= 0 {
                 list_push(names, own name);
             }
         },
-        .Argument(name = _, value = value, mode = _) => {
-            capture_names(compiler, value, write names);
-        },
-        .Field(value = value, name = _) => {
-            capture_names(compiler, value, write names);
-        },
+        .Argument(name = _, value = value, mode = _) => capture_names(compiler, value, write names),
+        .Field(value = value, name = _) => capture_names(compiler, value, write names),
         .Call(value = value, arguments = arguments) => {
             capture_names(compiler, value, write names);
             walk_range(compiler, arguments, write names);
@@ -27,9 +28,7 @@ pub fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
             capture_names(compiler, left, write names);
             capture_names(compiler, right, write names);
         },
-        .Unary(operator = _, value = value) => {
-            capture_names(compiler, value, write names);
-        },
+        .Unary(operator = _, value = value) => capture_names(compiler, value, write names),
         .Assign(target = target, value = value) => {
             capture_names(compiler, target, write names);
             capture_names(compiler, value, write names);
@@ -38,23 +37,15 @@ pub fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
             capture_names(compiler, target, write names);
             capture_names(compiler, value, write names);
         },
-        .Evaluate(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .Block(statements = statements) => {
-            walk_range(compiler, statements, write names);
-        },
-        .Return(value = value) => {
-            capture_names(compiler, value, write names);
-        },
+        .Evaluate(value) => capture_names(compiler, value, write names),
+        .Block(statements) => walk_range(compiler, statements, write names),
+        .Return(value) => capture_names(compiler, value, write names),
         .If(condition = condition, yes = yes, no = no) => {
             capture_names(compiler, condition, write names);
             capture_names(compiler, yes, write names);
             capture_names(compiler, no, write names);
         },
-        _ => {
-            capture_more(compiler, id, write names);
-        },
+        _ => capture_more(compiler, id, write names),
     }
 }
 
@@ -78,40 +69,20 @@ fn capture_more(compiler: Compiler, id: int, names: write List[int]) {
         ) => {
             capture_names(compiler, value, write names);
         },
-        .TupleField(value = value, name = _) => {
-            capture_names(compiler, value, write names);
-        },
-        .Prefixed(mode = _, value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .Propagate(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .FHole(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .Branch(value = value) => {
-            capture_names(compiler, value, write names);
-        },
-        .FString(parts = parts) => {
-            walk_range(compiler, parts, write names);
-        },
-        .ListLiteral(elements = elements) => {
-            walk_range(compiler, elements, write names);
-        },
+        .TupleField(value = value, name = _) => capture_names(compiler, value, write names),
+        .Prefixed(mode = _, value = value) => capture_names(compiler, value, write names),
+        .Propagate(value) => capture_names(compiler, value, write names),
+        .FHole(value) => capture_names(compiler, value, write names),
+        .Branch(value) => capture_names(compiler, value, write names),
+        .FString(parts) => walk_range(compiler, parts, write names),
+        .ListLiteral(elements) => walk_range(compiler, elements, write names),
         .Repeat(value = value, count = count) => {
             capture_names(compiler, value, write names);
             capture_names(compiler, count, write names);
         },
-        .TupleValue(elements = elements) => {
-            walk_range(compiler, elements, write names);
-        },
-        .Shorthand(name = _, arguments = arguments) => {
-            walk_range(compiler, arguments, write names);
-        },
-        _ => {
-            capture_statement(compiler, id, write names);
-        },
+        .TupleValue(elements) => walk_range(compiler, elements, write names),
+        .Shorthand(name = _, arguments = arguments) => walk_range(compiler, arguments, write names),
+        _ => capture_statement(compiler, id, write names),
     }
 }
 
@@ -120,9 +91,7 @@ fn capture_statement(compiler: Compiler, id: int, names: write List[int]) {
         .Binding(name = _, mutable = _, hint = _, value = value, kw = _) => {
             capture_names(compiler, value, write names);
         },
-        .TupleBinding(names = _, value = value) => {
-            capture_names(compiler, value, write names);
-        },
+        .TupleBinding(names = _, value = value) => capture_names(compiler, value, write names),
         .While(condition = condition, body = body) => {
             capture_names(compiler, condition, write names);
             capture_names(compiler, body, write names);
@@ -147,12 +116,8 @@ fn capture_statement(compiler: Compiler, id: int, names: write List[int]) {
             capture_names(compiler, value, write names);
             capture_names(compiler, fallback, write names);
         },
-        .Defer(body = body) => {
-            capture_names(compiler, body, write names);
-        },
-        .Unsafe(body = body) => {
-            capture_names(compiler, body, write names);
-        },
+        .Defer(body) => capture_names(compiler, body, write names),
+        .Unsafe(body) => capture_names(compiler, body, write names),
         .Closure(parameters = _, result = _, authority = _, body = body, moves = _) => {
             capture_names(compiler, body, write names);
         },
@@ -168,55 +133,111 @@ fn walk_range(compiler: Compiler, range: Range, names: write List[int]) {
     }
 }
 
-fn expected_mode(compiler: Compiler) -> int {
-    if compiler.expected < 0 {
-        return -1;
-    }
-    match list_get(compiler.types.values, compiler.expected).kind {
-        .Fn(params = _, result = _, mode = mode, views = _, send = _) => {
-            return mode;
-        },
-        _ => {
-            return -1;
-        },
-    }
-}
-
 pub fn closure_mode(compiler: Compiler, spelled: Authority) -> Authority {
-    if rank(spelled) > 0 {
+    if !is_read(spelled) {
         return spelled;
     }
-    let expected = expected_mode(compiler);
-    if expected == 2 {
-        return Authority.Own;
-    }
-    if expected == 1 {
-        return Authority.Write;
-    }
-    return spelled;
+    return fn_mode(compiler, compiler.expected);
 }
 
-pub fn capture_rank(before: Local, after: Local) -> int {
+pub fn captured_authority(before: Local, after: Local) -> Authority {
     if after.moved && !before.moved {
-        return 2;
+        return Authority.Own;
     }
     if after.written {
-        return 1;
+        return Authority.Write;
     }
-    return 0;
+    return Authority.Read;
 }
 
 pub fn require_capture(
     compiler: write Compiler,
     mode: Authority,
-    used: int,
+    used: Authority,
     name: int,
     token: Token,
 ) {
-    if used != 1 || rank(mode) >= 1 {
+    if !is_write(used) || !is_read(mode) {
         return;
     }
     let captured = spelling(compiler.symbols, name);
     let message = "the closure writes captured '" + captured + "'; declare it write fn";
-    fail(write compiler, "E_AUTHORITY", token, message);
+    fail(write compiler, Code.Authority, token, message);
+}
+
+pub fn expected_param(compiler: Compiler, index: int) -> int {
+    if compiler.expected < 0 {
+        return -1;
+    }
+    match list_get(compiler.types.values, compiler.expected).kind {
+        .Fn(params = params, result = _, mode = _, views = _, send = _) => {
+            if index < params.count {
+                return argument(compiler.types, params, index);
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+pub fn expected_result(compiler: Compiler) -> int {
+    if compiler.expected < 0 {
+        return 0;
+    }
+    match list_get(compiler.types.values, compiler.expected).kind {
+        .Fn(params = _, result = result, mode = _, views = _, send = _) => return result,
+        _ => {},
+    }
+    return 0;
+}
+
+pub fn parameter_type(compiler: Compiler, expected: int, declared: int) -> int {
+    if expected >= 0 && view_type(compiler, expected) && !view_writable(compiler, expected)
+        && view_inner(compiler, expected) == declared && trivial_type(compiler, declared) {
+        return expected;
+    }
+    return declared;
+}
+
+pub fn moved_captures(
+    compiler: write Compiler,
+    moves: Range,
+    slots: List[int],
+    mode: Authority,
+    token: Token,
+) -> List[int] ! FrontendError {
+    var bindings = List[int]();
+    if moves.count > 0 && !is_own(mode) {
+        diagnostic(Code.Move, token, "moves(...) requires an own fn closure")?;
+    }
+    var index = 0;
+    while index < moves.count {
+        let name = child(compiler.tree, moves, index);
+        var found = -1;
+        var position = 0;
+        while position < list_len(slots) {
+            let slot = list_get(slots, position);
+            let binding = list_get(compiler.flow.locals, slot).binding;
+            if list_get(compiler.bindings, binding).name == name {
+                found = slot;
+            }
+            position = position + 1;
+        }
+        if found < 0 {
+            diagnostic(
+                Code.Move,
+                token,
+                "moves names a value the closure does not capture: "
+                    + spelling(compiler.symbols, name),
+            )?;
+        }
+        let outer = list_get(compiler.flow.locals, found);
+        list_push(
+            compiler.flow.locals,
+            own Local(binding = outer.binding, moved = false, written = false, loans_from = -1),
+        );
+        list_push(bindings, own outer.binding);
+        index = index + 1;
+    }
+    return bindings;
 }

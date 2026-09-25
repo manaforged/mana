@@ -1,0 +1,105 @@
+import diagnostics.{FrontendError};
+import model.{token_text, Compiler, eat, need, peek, take};
+import parse_blocks.{parse_block};
+import parse_patterns.{pattern_head};
+import parser.{authority_prefix, node, parse_expression};
+import syntax.{Syntax, children};
+
+fn jump_keyword(text: str) -> bool {
+    return text == "return" || text == "break" || text == "continue";
+}
+
+fn jump_block(compiler: write Compiler, close: str) -> int ! FrontendError {
+    let token = compiler.position;
+    let first = token_text(compiler.symbols, peek(compiler));
+    take(write compiler)?;
+    var jump = node(write compiler, own Syntax.Break, token);
+    if first == "continue" {
+        jump = node(write compiler, own Syntax.Continue, token);
+    } else if first == "return" {
+        var result = -1;
+        let next = token_text(compiler.symbols, peek(compiler));
+        if next != close && next != ";" {
+            result = parse_expression(write compiler, 0)?;
+        }
+        jump = node(write compiler, own Syntax.Return(value = result), token);
+    }
+    if close == "}" {
+        eat(write compiler, ";");
+    }
+    need(write compiler, close)?;
+    let range = children(write compiler.tree, [jump]);
+    return node(write compiler, own Syntax.Block(statements = range), token);
+}
+
+fn value_body(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    if eat(write compiler, "=>") {
+        let value = parse_expression(write compiler, 0)?;
+        need(write compiler, ",")?;
+        return node(write compiler, own Syntax.Branch(value = value), token);
+    }
+    need(write compiler, "{")?;
+    if jump_keyword(token_text(compiler.symbols, peek(compiler))) {
+        return jump_block(write compiler, "}")?;
+    }
+    let value = parse_expression(write compiler, 0)?;
+    need(write compiler, "}")?;
+    return node(write compiler, own Syntax.Branch(value = value), token);
+}
+
+pub fn arm_body(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    let first = token_text(compiler.symbols, peek(compiler));
+    if first == "{" {
+        return parse_block(write compiler)?;
+    }
+    if jump_keyword(first) {
+        return jump_block(write compiler, ",")?;
+    }
+    let value = parse_expression(write compiler, 0)?;
+    need(write compiler, ",")?;
+    return node(write compiler, own Syntax.Branch(value = value), token);
+}
+
+pub fn conditional_value(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let condition = parse_expression(write compiler, 0)?;
+    let yes = value_body(write compiler)?;
+    var no = -1;
+    if eat(write compiler, "else") {
+        if eat(write compiler, "if") {
+            let nested = compiler.position - 1;
+            no = conditional_value(write compiler, nested)?;
+        } else {
+            no = value_body(write compiler)?;
+        }
+    }
+    return node(write compiler, own Syntax.If(condition = condition, yes = yes, no = no), token);
+}
+
+pub fn match_body(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let mode = authority_prefix(write compiler);
+    let value = parse_expression(write compiler, 0)?;
+    need(write compiler, "{")?;
+    var arms = List[int]();
+    while !eat(write compiler, "}") {
+        let arm_token = compiler.position;
+        let head = pattern_head(write compiler)?;
+        need(write compiler, "=>")?;
+        let body = arm_body(write compiler)?;
+        let arm = node(
+            write compiler,
+            own Syntax.Arm(
+                type_name = head.type_name,
+                variant = head.variant,
+                fields = head.fields,
+                body = body,
+            ),
+            arm_token,
+        );
+        list_push(arms, own arm);
+        eat(write compiler, ",");
+    }
+    let range = children(write compiler.tree, arms);
+    return node(write compiler, own Syntax.Match(value = value, mode = mode, arms = range), token);
+}

@@ -2,7 +2,7 @@ import ir.{is_place};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{spelling};
-import scalars.{is_scalar, is_str};
+import scalars.{int_bits, is_scalar, is_str};
 import tgen.{
     Tgen, bslot, emit_where, intern_f32, intern_f64, repr_ty, scalar_ty, taval, tbrz, tdiestr,
     tfresh, tfst, tfval, tjump, tlabel, tli, tlit, toff, tunimpl, value_ty, view_ptr,
@@ -14,8 +14,9 @@ import tgen_clos.{closure_value, invoke};
 import tgen_flow.{emit_coalesce, emit_match, emit_propagate};
 import tgen_imm.{emit_binary, literal_int};
 import tgen_intr.{intrinsic};
+import tgen_list.{element_read, element_view};
 import tgen_text.{literal, text_binary};
-import tgen_ops.{cast, int_bits, invert, negate};
+import tgen_ops.{cast, invert, negate};
 import tgen_own.{drop_at, owning, share_at, zero_bytes};
 import types.{view_type};
 
@@ -56,7 +57,7 @@ pub fn local_store(compiler: Compiler, g: write Tgen, name: int, ty: int) {
 pub fn place_addr(compiler: Compiler, g: write Tgen, id: int, reg: str) -> bool {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
-        .Local(name = name) => {
+        .Local(name) => {
             let slot = bslot(compiler, write g, name);
             let off = slot_off(g, slot);
             if through(compiler, g, name, slot) {
@@ -66,9 +67,7 @@ pub fn place_addr(compiler: Compiler, g: write Tgen, id: int, reg: str) -> bool 
             }
             return true;
         },
-        .Argument(value = v, mode = _, field = _) => {
-            return place_addr(compiler, write g, v, reg);
-        },
+        .Argument(value = v, mode = _, field = _) => return place_addr(compiler, write g, v, reg),
         .Field(value = v, name = field, owned = _) => {
             if !place_addr(compiler, write g, v, reg) {
                 return false;
@@ -82,14 +81,16 @@ pub fn place_addr(compiler: Compiler, g: write Tgen, id: int, reg: str) -> bool 
             }
             return true;
         },
-        _ => {
-            return false;
-        },
+        _ => return false,
     }
 }
 
 pub fn operand(compiler: Compiler, g: write Tgen, id: int, tmp: int, base: int) {
-    if !is_place(compiler, id) {
+    let element = element_view(compiler, id);
+    if element >= 0 {
+        element_read(compiler, write g, element, base);
+        isa.store(write g, tmp, "x10", 3);
+    } else if !is_place(compiler, id) {
         value(compiler, write g, id, tmp, base);
     }
 }
@@ -98,7 +99,8 @@ pub fn operand_addr(compiler: Compiler, g: write Tgen, id: int, tmp: int, reg: s
     if place_addr(compiler, write g, id, reg) {
         return;
     }
-    if view_ptr(compiler, list_get(compiler.checked.nodes, id).type_id) {
+    if element_view(compiler, id) >= 0
+        || view_ptr(compiler, list_get(compiler.checked.nodes, id).type_id) {
         isa.load(write g, reg, tmp, 3);
     } else {
         isa.addr(write g, reg, tmp);
@@ -142,7 +144,7 @@ pub fn view_of(compiler: Compiler, g: write Tgen, id: int, vty: int, dst: int, b
 }
 
 pub fn operand_done(compiler: Compiler, g: write Tgen, id: int, tmp: int) {
-    if !is_place(compiler, id) {
+    if !is_place(compiler, id) && element_view(compiler, id) < 0 {
         let ty = list_get(compiler.checked.nodes, id).type_id;
         drop_at(compiler, write g, tmp, ty);
     }
@@ -170,7 +172,7 @@ fn read_local(compiler: Compiler, g: write Tgen, id: int, ty: int, dst: int, mov
 
 fn frame_place(compiler: Compiler, g: write Tgen, id: int) -> int {
     match list_get(compiler.checked.nodes, id).kind {
-        .Local(name = name) => {
+        .Local(name) => {
             let slot = bslot(compiler, write g, name);
             if through(compiler, g, name, slot) {
                 return -1;
@@ -184,9 +186,7 @@ fn frame_place(compiler: Compiler, g: write Tgen, id: int) -> int {
             }
             return base + field_offset(g.lay, field);
         },
-        _ => {
-            return -1;
-        },
+        _ => return -1,
     }
 }
 
@@ -245,13 +245,9 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     let ty = repr_ty(compiler, node.type_id);
     match node.kind {
-        .Number(value = v) => {
-            number(compiler, write g, v, ty, dst);
-        },
-        .String(value = v) => {
-            literal(compiler, write g, v, dst);
-        },
-        .Boolean(value = v) => {
+        .Number(v) => number(compiler, write g, v, ty, dst),
+        .String(v) => literal(compiler, write g, v, dst),
+        .Boolean(v) => {
             var b = 0;
             if v {
                 b = 1;
@@ -259,7 +255,7 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
             tli(write g, b);
             tfst(write g, dst, 1);
         },
-        .Local(name = name) => {
+        .Local(name) => {
             if scalar_ty(compiler, ty) {
                 local_load(compiler, write g, name, ty);
                 tfst(write g, dst, ty);
@@ -267,22 +263,16 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
                 read_local(compiler, write g, id, ty, dst, false);
             }
         },
-        .Argument(value = v, mode = _, field = _) => {
-            value(compiler, write g, v, dst, base);
-        },
-        .Move(value = v) => {
+        .Argument(value = v, mode = _, field = _) => value(compiler, write g, v, dst, base),
+        .Move(v) => {
             if is_place(compiler, v) && owning(compiler, ty) {
                 read_local(compiler, write g, v, ty, dst, true);
             } else {
                 value(compiler, write g, v, dst, base);
             }
         },
-        .Copy(value = v) => {
-            rvalue(compiler, write g, v, dst, base);
-        },
-        .Binary(operator = _, left = _, right = _) => {
-            binary(compiler, write g, id, dst, base);
-        },
+        .Copy(v) => rvalue(compiler, write g, v, dst, base),
+        .Binary(operator = _, left = _, right = _) => binary(compiler, write g, id, dst, base),
         .Unary(operator = operator, value = v) => {
             let op = spelling(compiler.symbols, operator);
             let src = toff(g, base);
@@ -294,7 +284,7 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
                 negate(write g, ty, src, dst);
             }
         },
-        .Cast(value = v) => {
+        .Cast(v) => {
             let from = value_ty(compiler, list_get(compiler.checked.nodes, v).type_id);
             let src = toff(g, base);
             rvalue(compiler, write g, v, src, base + 1);
@@ -340,16 +330,12 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
         .Coalesce(value = v, fallback = fb, variant = variant, field = field) => {
             emit_coalesce(compiler, write g, v, fb, variant, field, ty, dst, base);
         },
-        .Todo(value = _) => {
+        .Todo(_) => {
             emit_where(compiler, write g, node.span);
             tdiestr(write g, "todo reached");
         },
-        .Block(statements = _) => {
-            stmt(compiler, write g, id, base);
-        },
-        _ => {
-            tunimpl(write g, "expression outside T3");
-        },
+        .Block(_) => stmt(compiler, write g, id, base),
+        _ => tunimpl(write g, "expression outside T3"),
     }
 }
 

@@ -1,14 +1,25 @@
-import os.mem.{alloc, copy_bytes, fill_bytes, free as release, realloc as grow, set_byte};
-import rt.io.{flush_output};
+import os.ffi.{c_text, cstr};
+import os.mem.{alloc, free as release};
 import option.{Option};
-import rt.text.{text_len};
+import rt.cells.{Cell, cell};
+import rt.io.{flush_output};
+import rt.os;
+import rt.thread;
 import utf8.{decode_lossy_raw};
 
 extern "GetStdHandle" fn win_std_handle(which: int) -> int;
-extern "ReadFile" fn win_read_file(handle: int, data: Ptr[u8], count: int, done: int, over: int) -> int;
-extern "WriteFile" fn win_write_file(handle: int, data: Ptr[u8], count: int, done: int, over: int) -> int;
+extern "ReadFile" fn win_read(handle: int, data: Ptr[u8], size: int, done: int, over: int) -> int;
+extern "WriteFile" fn win_write(handle: int, data: Ptr[u8], size: int, done: int, over: int) -> int;
 extern "ExitProcess" fn win_exit(code: int);
-extern "CreateFileA" fn win_open(path: Ptr[u8], access: int, share: int, sa: int, disp: int, attr: int, tmpl: int) -> int;
+extern "CreateFileA" fn win_open(
+    path: Ptr[u8],
+    access: int,
+    share: int,
+    sa: int,
+    disp: int,
+    attr: int,
+    tmpl: int,
+) -> int;
 extern "CloseHandle" fn win_close(handle: int) -> int;
 extern "SetFilePointerEx" fn win_seek(handle: int, dist: int, fresh: int, whence: int) -> int;
 extern "GetFileAttributesA" fn win_attrs(path: Ptr[u8]) -> int;
@@ -30,17 +41,7 @@ extern "FindFirstFileA" fn win_find_first(path: Ptr[u8], data: int) -> int;
 extern "FindNextFileA" fn win_find_next(handle: int, data: int) -> int;
 extern "FindClose" fn win_find_close(handle: int) -> int;
 
-const DONE: int = 12;
-const SEEKED: int = 13;
-const CONSOLE: int = 14;
-
-fn cell(slot: int) -> int {
-    unsafe {
-        return static_cell(slot);
-    }
-}
-
-pub fn handle(fd: int) -> int {
+pub(std) fn handle(fd: int) -> int {
     unsafe {
         if fd >= 0 && fd <= 2 {
             return win_std_handle(0 - 10 - fd);
@@ -49,11 +50,9 @@ pub fn handle(fd: int) -> int {
     }
 }
 
-pub fn exit(code: int) -> int {
+pub(std) fn exit(code: int) -> int {
     flush_output();
-    unsafe {
-        win_exit(code);
-    }
+    exit_now(code);
     return code;
 }
 
@@ -64,69 +63,15 @@ pub fn exit_now(code: int) -> int {
     return 0;
 }
 
-pub fn cstr(value: str) -> Ptr[u8] {
-    unsafe {
-        let n = text_len(value);
-        let a = alloc(n + 1);
-        let p: Ptr[u8] = ptr_cast(a);
-        copy_bytes(a, int(usize(str_bytes(value))), n);
-        ptr_write(ptr_add(p, n), u8(0));
-        return p;
-    }
-}
-
-@derive(Eq)
-pub(std) enum ErrorClass {
-    NotFound;
-    Denied;
-    NotDir;
-    Exists;
-    Other;
-}
-
-pub(std) fn error_class(code: int) -> ErrorClass {
-    if code == 2 || code == 3 {
-        return .NotFound;
-    }
-    if code == 5 {
-        return .Denied;
-    }
-    if code == 123 || code == 267 {
-        return .NotDir;
-    }
-    if code == 183 || code == 80 {
-        return .Exists;
-    }
-    return .Other;
-}
-
 pub(std) extern fn stat(path: Ptr[u8], out: Ptr[i64]) -> int;
 
-pub fn errno_text(code: int) -> str {
+pub(std) fn errno_text(code: int) -> str {
     return f"windows error {code}";
 }
 
-pub fn c_int(value: int) -> int {
-    return ((value & 4294967295) ^ 2147483648) - 2147483648;
-}
-
-pub fn malloc(size: usize) -> usize {
+pub(std) fn malloc(size: usize) -> usize {
     unsafe {
         return usize(alloc(int(size)));
-    }
-}
-
-pub fn calloc(n: usize, size: usize) -> usize {
-    unsafe {
-        let a = alloc(int(n) * int(size));
-        fill_bytes(a, 0, int(n) * int(size));
-        return usize(a);
-    }
-}
-
-pub fn realloc(p: Ptr[u8], size: usize) -> usize {
-    unsafe {
-        return usize(grow(int(usize(p)), int(size)));
     }
 }
 
@@ -136,42 +81,29 @@ pub fn free(p: Ptr[u8]) {
     }
 }
 
-pub fn memcpy(dst: Ptr[u8], src: Ptr[u8], n: usize) -> usize {
-    unsafe {
-        copy_bytes(int(usize(dst)), int(usize(src)), int(n));
-        return usize(dst);
-    }
-}
+@noalloc
+@link("ntdll")
+pub(std) extern "strlen" fn strlen(s: Ptr[u8]) -> int;
 
-pub fn strlen(s: Ptr[u8]) -> int {
+pub(std) fn read(fd: int, buf: Ptr[u8], n: int) -> int {
     unsafe {
-        var n = 0;
-        while int(ptr_read(ptr_add(s, n))) != 0 {
-            n = n + 1;
-        }
-        return n;
-    }
-}
-
-pub fn read(fd: int, buf: Ptr[u8], n: int) -> int {
-    unsafe {
-        if win_read_file(handle(fd), buf, n, cell(DONE), 0) == 0 {
+        if win_read(handle(fd), buf, n, cell(.Transferred), 0) == 0 {
             return 0 - 1;
         }
-        return word_read(cell(DONE));
+        return word_read(cell(.Transferred));
     }
 }
 
-pub fn sys_write(fd: int, buf: Ptr[u8], n: int) -> int {
+pub(std) fn sys_write(fd: int, buf: Ptr[u8], n: int) -> int {
     unsafe {
-        if win_write_file(handle(fd), buf, n, cell(DONE), 0) == 0 {
+        if win_write(handle(fd), buf, n, cell(.Transferred), 0) == 0 {
             return 0 - 1;
         }
-        return word_read(cell(DONE));
+        return word_read(cell(.Transferred));
     }
 }
 
-pub fn open(path: Ptr[u8], flags: int, mode: int) -> int {
+pub(std) fn open(path: Ptr[u8], flags: int, mode: int) -> int {
     unsafe {
         var access = 2147483648;
         if flags & 3 == 1 {
@@ -195,13 +127,13 @@ pub fn open(path: Ptr[u8], flags: int, mode: int) -> int {
     }
 }
 
-pub fn creat(path: Ptr[u8], mode: int) -> int {
+pub(std) fn creat(path: Ptr[u8], mode: int) -> int {
     unsafe {
         return win_open(path, 1073741824, 7, 0, 2, 128, 0);
     }
 }
 
-pub fn close(fd: int) -> int {
+pub(std) fn close(fd: int) -> int {
     unsafe {
         if win_close(handle(fd)) == 0 {
             return 0 - 1;
@@ -210,16 +142,16 @@ pub fn close(fd: int) -> int {
     }
 }
 
-pub fn lseek(fd: int, off: int, whence: int) -> int {
+pub(std) fn lseek(fd: int, off: int, whence: int) -> int {
     unsafe {
-        if win_seek(handle(fd), off, cell(SEEKED), whence) == 0 {
+        if win_seek(handle(fd), off, cell(.Seeked), whence) == 0 {
             return 0 - 1;
         }
-        return word_read(cell(SEEKED));
+        return word_read(cell(.Seeked));
     }
 }
 
-pub fn access(path: Ptr[u8], mode: int) -> int {
+pub(std) fn access(path: Ptr[u8], mode: int) -> int {
     unsafe {
         if int(win_attrs(path) & 4294967295) == int(4294967295) {
             return 0 - 1;
@@ -228,7 +160,7 @@ pub fn access(path: Ptr[u8], mode: int) -> int {
     }
 }
 
-pub fn getcwd(buf: Ptr[u8], size: int) -> usize {
+pub(std) fn getcwd(buf: Ptr[u8], size: int) -> usize {
     unsafe {
         let n = win_getcwd(size, buf);
         if n == 0 || n > size {
@@ -261,16 +193,16 @@ pub fn getpid() -> usize {
     }
 }
 
-pub fn isatty(fd: usize) -> usize {
+pub(std) fn isatty(fd: usize) -> usize {
     unsafe {
-        if win_console_mode(handle(int(fd)), cell(CONSOLE)) == 0 {
+        if win_console_mode(handle(int(fd)), cell(.Console)) == 0 {
             return usize(0);
         }
         return usize(1);
     }
 }
 
-pub fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
+pub(std) fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
     unsafe {
         let ticks = alloc(8);
         win_filetime(ticks);
@@ -283,7 +215,7 @@ pub fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
     }
 }
 
-pub fn usleep(usecs: int) -> int {
+pub(std) fn usleep(usecs: int) -> int {
     unsafe {
         win_sleep(usecs / 1000);
         return 0;
@@ -297,34 +229,34 @@ fn status(ok: int) -> int {
     return 0;
 }
 
-pub fn unlink(path: Ptr[u8]) -> int {
+pub(std) fn unlink(path: Ptr[u8]) -> int {
     unsafe {
         return status(win_delete(path));
     }
 }
 
-pub fn rmdir(path: Ptr[u8]) -> int {
+pub(std) fn rmdir(path: Ptr[u8]) -> int {
     unsafe {
         return status(win_rmdir(path));
     }
 }
 
-pub fn rename(from: Ptr[u8], to: Ptr[u8]) -> int {
+pub(std) fn rename(from: Ptr[u8], to: Ptr[u8]) -> int {
     unsafe {
         return status(win_move(from, to));
     }
 }
 
-pub fn mkdir(path: Ptr[u8], mode: int) -> int {
+pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
     unsafe {
         return status(win_mkdir(path, 0));
     }
 }
 
-pub fn opendir(path: Ptr[u8]) -> usize {
+pub(std) fn opendir(path: Ptr[u8]) -> usize {
     unsafe {
         let state = alloc(336);
-        let pattern = cstr(decode_lossy_raw(path, strlen(path)) + "/*");
+        let pattern = cstr(c_text(path) + "/*");
         let found = win_find_first(pattern, state + 16);
         free(pattern);
         if found == 0 - 1 {
@@ -349,7 +281,7 @@ pub(std) fn dir_next(dir: usize) -> usize {
     }
 }
 
-pub fn closedir(dir: usize) -> int {
+pub(std) fn closedir(dir: usize) -> int {
     unsafe {
         win_find_close(word_read(int(dir)));
         release(int(dir));

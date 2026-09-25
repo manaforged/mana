@@ -1,5 +1,7 @@
 import model.{Compiler, Token, warn};
+import names.{implicit_name, import_index, visible_declaration};
 import symbols.{spelling};
+import diagnostics.{Code};
 
 pub fn user_source(compiler: Compiler, source: int) -> bool {
     if source < 0 {
@@ -16,7 +18,7 @@ fn quiet_name(compiler: Compiler, name: int) -> bool {
 fn name_counts(compiler: Compiler, tokens: List[int]) -> List[int] {
     var counts = List[int]();
     while list_len(counts) < list_len(compiler.symbols.names) {
-        list_push(counts, own 0);
+        list_push(counts, 0);
     }
     for index in tokens {
         let symbol = list_get(compiler.tokens, index).symbol;
@@ -57,7 +59,7 @@ pub fn unused_imports(compiler: write Compiler) {
                 if !quiet_name(compiler, imported.name) && list_get(counts, imported.name) == 0 {
                     let token = Token(symbol = imported.name, span = imported.span);
                     let name = copy(spelling(compiler.symbols, imported.name));
-                    warn(write compiler, "W_IMPORT", token, "unused import: " + name);
+                    warn(write compiler, Code.UnusedImport, token, "unused import: " + name);
                 }
             }
         }
@@ -83,15 +85,55 @@ pub fn unused_lets(compiler: write Compiler, first: int) {
         let binding = copy(list_get(compiler.bindings, index));
         let wanted = match binding.origin {
             .Let => true,
-            .Pattern(path = _) => false,
+            .Pattern(_) => false,
             .Other => false,
         };
-        if wanted
-            && user_source(compiler, binding.token.span.source)
+        if wanted && user_source(compiler, binding.token.span.source)
             && !quiet_name(compiler, binding.name)
             && !used_after(compiler, binding.name, binding.token.span.start) {
             let name = copy(spelling(compiler.symbols, binding.name));
-            warn(write compiler, "W_UNUSED", binding.token, "unused binding: " + name);
+            warn(write compiler, Code.Unused, binding.token, "unused binding: " + name);
+        }
+        index = index + 1;
+    }
+}
+
+fn declared_kind(compiler: Compiler, id: int) -> str {
+    if id < 0 {
+        return "";
+    }
+    let value = list_get(compiler.declarations, id).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .Record(_) => return "type",
+        .Enumeration(_) => return "type",
+        .TraitBody(_) => return "trait",
+        _ => return "",
+    }
+}
+
+fn shadowed_kind(compiler: Compiler, scope: int, name: int) -> str {
+    if import_index(compiler, scope, name) >= 0 {
+        return "import";
+    }
+    var id = visible_declaration(compiler, scope, name);
+    if id < 0 {
+        id = implicit_name(compiler, name);
+    }
+    return declared_kind(compiler, id);
+}
+
+pub fn shadowed_names(compiler: write Compiler, first: int) {
+    var index = first;
+    while index < list_len(compiler.bindings) {
+        let binding = copy(list_get(compiler.bindings, index));
+        let source = binding.token.span.source;
+        if user_source(compiler, source) && !quiet_name(compiler, binding.name) {
+            let kind = shadowed_kind(compiler, source, binding.name);
+            if kind != "" {
+                let name = copy(spelling(compiler.symbols, binding.name));
+                let message = "local " + name + " shadows the " + kind + " " + name;
+                warn(write compiler, Code.Shadow, binding.token, message);
+            }
         }
         index = index + 1;
     }

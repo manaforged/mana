@@ -1,25 +1,21 @@
-import authority.{
-    borrow, end_loans, merge_moves, own_value, require_write, set_loan, trivial_type,
-};
-import diagnostics.{FrontendError};
-import drops.{check_temporary_drop};
+import authority.{merge_moves, trivial_type};
+import diagnostics.{Code, FrontendError};
 import conditions.{branch_value};
-import expressions.{expression};
 import ir.{Operation, append, edge, edges};
-import model.{
-    Block, Compiler, Expr, Loan, Origin, Token, bind, contains, diagnostic, local_index,
-};
+import model.{Block, Compiler, Expr, Loan, Origin, Token, bind, contains, diagnostic, local_index};
 import model.{node_token};
 import origin.{set_origin};
+import patterns.{scrutinee};
 import nested_patterns.{flatten_arms};
 import resolve_types.{current_type};
 import statements.{block};
 import symbols.{find, spelling};
-import syntax.{Authority, Range, child, rank};
+import syntax.{Authority, Range, child, is_write};
 import type_display.{type_name};
 import type_model.{never_id};
-import types.{enum_type, variant_index, view_inner, view_type, view_writable};
+import types.{variant_index, view_writable};
 import view_types.{holds_view};
+import loans.{end_loans, hold_path, push_loan, unheld_loans};
 
 pub struct MatchResult {
     id: int;
@@ -31,11 +27,10 @@ fn elided(compiler: Compiler, owner: int, variant_id: int, name: int) -> bool {
     match list_get(compiler.types.values, owner).kind {
         .Result(value = value, error = _) => {
             let first = list_get(compiler.types.values, owner).variants.start;
-            return value == 0 && variant_id == first && name == find(compiler.symbols, "value");
+            let slot = name < 0 || name == find(compiler.symbols, "value");
+            return value == 0 && variant_id == first && slot;
         },
-        _ => {
-            return false;
-        },
+        _ => return false,
     }
 }
 
@@ -66,14 +61,14 @@ pub fn match_bindings(
         match pattern.kind {
             .Pattern(field = name, binding = name_id, nested = nested) => {
                 if nested >= 0 {
-                    diagnostic("E_UNSUPPORTED", token, "nested patterns work in match arms only")?;
+                    diagnostic(Code.Unsupported, token, "nested patterns work in match arms only")?;
                 }
                 var wanted = name;
                 if wanted < 0 && variant.fields.count == 1 {
                     wanted = list_get(compiler.types.fields, variant.fields.start).name;
                 }
                 if contains[int](fields, wanted) {
-                    diagnostic("E_MATCH", token, "duplicate pattern field")?;
+                    diagnostic(Code.Match, token, "duplicate pattern field")?;
                 }
                 list_push(fields, own wanted);
                 var index = 0;
@@ -91,13 +86,13 @@ pub fn match_bindings(
                     continue;
                 }
                 if index == variant.fields.count {
-                    diagnostic("E_MATCH", token, "unknown pattern field")?;
+                    diagnostic(Code.Match, token, "unknown pattern field")?;
                 }
                 let field_id = variant.fields.start + index;
                 let field = list_get(compiler.types.fields, field_id);
                 if spelling(compiler.symbols, name_id) != "_" {
                     if local_index(compiler, name_id) >= 0 {
-                        diagnostic("E_MATCH", token, "pattern binding already exists")?;
+                        diagnostic(Code.Match, token, "pattern binding already exists")?;
                     }
                     let location = list_get(compiler.tokens, pattern.token + 2);
                     var binding_mode = mode;
@@ -108,12 +103,12 @@ pub fn match_bindings(
                         write compiler,
                         name_id,
                         field.type_id,
-                        rank(binding_mode) == 1,
+                        is_write(binding_mode),
                         binding_mode,
                         location,
                     );
                     set_origin(write compiler, binding, Origin.Pattern(path = path));
-                    set_loan(write compiler, binding, path);
+                    hold_path(write compiler, binding, path, location.span);
                     let item = append(
                         write compiler,
                         own Operation.Pattern(name = binding, field = field_id, mode = mode),
@@ -123,16 +118,17 @@ pub fn match_bindings(
                     list_push(bindings, own item);
                 }
             },
-            _ => {
-                diagnostic("E_MATCH", token, "invalid pattern field")?;
-            },
+            _ => diagnostic(Code.Match, token, "invalid pattern field")?,
         }
         pattern_index = pattern_index + 1;
     }
     if list_len(fields) != variant.fields.count
         && !elided_all(compiler, owner, variant_id, fields) {
-        diagnostic("E_MATCH", token, "pattern requires every field of "
-            + spelling(compiler.symbols, variant.name))?;
+        diagnostic(
+            Code.Match,
+            token,
+            "pattern requires every field of " + spelling(compiler.symbols, variant.name),
+        )?;
     }
     return edges(write compiler, bindings);
 }
@@ -152,37 +148,15 @@ fn matching(
 ) -> MatchResult ! FrontendError {
     let arms = flatten_arms(write compiler, written_arms)?;
     let mark = list_len(compiler.flow.loans);
-    var value = expression(write compiler, value_id)?;
-    let scoped = holds_view(compiler, value.type_id);
-    var mode = requested;
-    if rank(mode) == 0 && temporary(compiler, value) {
-        mode = Authority.Own;
-    }
+    let subject = scrutinee(write compiler, value_id, requested, "match", token)?;
+    let value = subject.value;
+    let mode = subject.mode;
+    let initializer = subject.initializer;
     if value.type_id == never_id() {
         return MatchResult(id = value.id, returns = false, type_id = never_id());
     }
-    if view_type(compiler, value.type_id) && !view_writable(compiler, value.type_id) {
-        value.type_id = view_inner(compiler, value.type_id);
-    }
-    if !enum_type(compiler, value.type_id) {
-        diagnostic("E_MATCH", token, "match requires an enum value")?;
-    }
     let variants = list_get(compiler.types.values, value.type_id).variants;
-    let loans = list_len(compiler.flow.loans);
-    var initializer = value.id;
-    check_temporary_drop(write compiler, value, token)?;
-    if rank(mode) == 2 {
-        initializer = own_value(write compiler, value, token)?;
-    } else {
-        if rank(mode) == 1 {
-            require_write(write compiler, value, token)?;
-        }
-        borrow(write compiler, value, mode, token)?;
-    }
-    var held = List[Loan]();
-    if scoped {
-        held = release_scrutinee(write compiler, mark);
-    }
+    let held = release_scrutinee(write compiler, mark);
     var checked_arms = List[int]();
     let before = copy(compiler.flow.locals);
     var joined = copy(before);
@@ -206,12 +180,10 @@ fn matching(
                 arm_fields = fields;
                 arm_body = body;
             },
-            _ => {
-                diagnostic("E_MATCH", arm_token, "invalid match arm")?;
-            },
+            _ => diagnostic(Code.Match, arm_token, "invalid match arm")?,
         }
         if wildcard || list_len(covered) == variants.count {
-            diagnostic("E_MATCH", arm_token, "unreachable match arm")?;
+            diagnostic(Code.Match, arm_token, "unreachable match arm")?;
         }
         compiler.flow.locals = copy(before);
         let arm_loans = list_len(compiler.flow.loans);
@@ -223,16 +195,16 @@ fn matching(
             if arm_type_id >= 0 {
                 let arm_type = current_type(write compiler, arm_type_id)?;
                 if arm_type != value.type_id {
-                    diagnostic("E_MATCH", arm_token, "expected variant of "
-                        + type_name(compiler, value.type_id))?;
+                    diagnostic(
+                        Code.Match,
+                        arm_token,
+                        "expected variant of " + type_name(compiler, value.type_id),
+                    )?;
                 }
             }
-            variant_id = variant_index(compiler, value.type_id, arm_variant);
-            if variant_id < 0 {
-                diagnostic("E_MATCH", arm_token, "unknown variant")?;
-            }
+            variant_id = pattern_variant(compiler, value.type_id, arm_variant, arm_token)?;
             if contains[int](covered, variant_id) {
-                diagnostic("E_MATCH", arm_token, "duplicate match arm")?;
+                diagnostic(Code.Match, arm_token, "duplicate match arm")?;
             }
             list_push(covered, own variant_id);
             bindings = match_bindings(
@@ -256,7 +228,7 @@ fn matching(
                 result_type = branch.type_id;
             } else if branch.type_id != never_id() && branch.type_id != result_type {
                 diagnostic(
-                    "E_MATCH",
+                    Code.Match,
                     arm_token,
                     "arms differ: " + type_name(compiler, result_type) + " and "
                         + type_name(compiler, branch.type_id),
@@ -269,9 +241,7 @@ fn matching(
             body_id = body.id;
             arm_returns = body.returns;
         }
-        if scoped {
-            end_loans(write compiler, arm_loans);
-        }
+        end_loans(write compiler, arm_loans);
         let checked_arm = append(
             write compiler,
             own Operation.Arm(
@@ -298,14 +268,14 @@ fn matching(
     }
     if !wildcard && list_len(covered) != variants.count {
         diagnostic(
-            "E_MATCH",
+            Code.Match,
             token,
-            "non-exhaustive match; missing variant of "
-                + type_name(compiler, value.type_id),
+            "non-exhaustive match on " + type_name(compiler, value.type_id) + "; missing "
+                + missing_variants(compiler, variants, covered) + "; add those arms or '_ =>'",
         )?;
     }
     compiler.flow.locals = joined;
-    end_loans(write compiler, loans);
+    end_loans(write compiler, mark);
     let range = edges(write compiler, checked_arms);
     var node_type = 0;
     if valued && result_type >= 0 {
@@ -320,30 +290,38 @@ fn matching(
     return MatchResult(id = id, returns = returns, type_id = result_type);
 }
 
-pub fn release_scrutinee(compiler: write Compiler, mark: int) -> List[Loan] {
-    var held = List[Loan]();
-    var index = mark;
-    while index < list_len(compiler.flow.loans) {
-        let loan = list_get(compiler.flow.loans, index);
-        if loan.holder < 0 {
-            list_push(held, own loan);
+fn missing_variants(compiler: Compiler, variants: Range, covered: List[int]) -> str {
+    var names = "";
+    var index = 0;
+    while index < variants.count {
+        if !contains[int](covered, index) {
+            if names != "" {
+                names = names + ", ";
+            }
+            let variant = list_get(compiler.types.variants, variants.start + index);
+            names = names + "." + spelling(compiler.symbols, variant.name);
         }
         index = index + 1;
     }
+    return names;
+}
+
+pub fn release_scrutinee(compiler: write Compiler, mark: int) -> List[Loan] {
+    let held = unheld_loans(compiler, mark);
     end_loans(write compiler, mark);
     return held;
 }
 
 pub fn hold_arm(compiler: write Compiler, bindings: Range, held: List[Loan]) {
     if bindings.count > 0 {
-        hold_loans(write compiler, held, -1);
+        hold_copies(write compiler, held, -1);
     }
     var index = 0;
     while index < bindings.count {
         let node = edge(compiler, bindings, index);
         match list_get(compiler.checked.nodes, node).kind {
             .Pattern(name = binding, field = _, mode = _) => {
-                hold_loans(write compiler, held, binding);
+                hold_copies(write compiler, held, binding);
             },
             _ => {},
         }
@@ -351,12 +329,11 @@ pub fn hold_arm(compiler: write Compiler, bindings: Range, held: List[Loan]) {
     }
 }
 
-fn hold_loans(compiler: write Compiler, held: List[Loan], holder: int) {
+fn hold_copies(compiler: write Compiler, held: List[Loan], holder: int) {
     for loan in held {
-        list_push(
-            compiler.flow.loans,
-            own Loan(path = loan.path, mode = loan.mode, span = loan.span, holder = holder),
-        );
+        var kept = loan;
+        kept.holder = holder;
+        push_loan(write compiler, kept);
     }
 }
 
@@ -372,8 +349,25 @@ pub fn match_statement(
 }
 
 pub fn match_value(
-    compiler: write Compiler, token: Token, value_id: int, mode: Authority, arms: Range,
+    compiler: write Compiler,
+    token: Token,
+    value_id: int,
+    mode: Authority,
+    arms: Range,
 ) -> Expr ! FrontendError {
     let result = matching(write compiler, token, value_id, mode, arms, true)?;
     return Expr(id = result.id, type_id = result.type_id, path = -1, borrowed = false);
+}
+
+pub fn pattern_variant(
+    compiler: Compiler,
+    type_id: int,
+    name: int,
+    token: Token,
+) -> int ! FrontendError {
+    let variant = variant_index(compiler, type_id, name);
+    if variant < 0 {
+        diagnostic(Code.Match, token, "unknown variant")?;
+    }
+    return variant;
 }

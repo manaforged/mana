@@ -1,9 +1,10 @@
 import model.{Compiler};
 import symbols.{spelling};
-import syntax.{Range, child};
+import syntax.{Range, child, is_own, is_write};
 import rt.text.{text_byte, text_len, text_slice};
 import type_model.{argument};
-import types.{primitive_name};
+import scalars.{is_numeric, is_str};
+import types.{primitive_name, view_inner};
 
 fn module_label(compiler: Compiler, scope: int) -> str {
     let file = list_get(compiler.modules, scope).file;
@@ -35,7 +36,7 @@ fn shared_name(compiler: Compiler, id: int) -> bool {
     return false;
 }
 
-pub fn declaration_name(compiler: Compiler, id: int) -> str {
+fn declaration_name(compiler: Compiler, id: int) -> str {
     let declaration = list_get(compiler.declarations, id);
     let name = spelling(compiler.symbols, declaration.name);
     if shared_name(compiler, id) {
@@ -65,13 +66,9 @@ pub fn type_name(compiler: Compiler, type_id: int) -> str {
         return "";
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Primitive(code = code) => {
-            return primitive_name(code);
-        },
-        .Never => {
-            return "Never";
-        },
-        .Union(members = members) => {
+        .Primitive(code) => return primitive_name(code),
+        .Never => return "Never",
+        .Union(members) => {
             var output = "";
             var index = 0;
             while index < members.count {
@@ -87,18 +84,12 @@ pub fn type_name(compiler: Compiler, type_id: int) -> str {
             let owner = list_get(compiler.declarations, declaration);
             return "$" + spelling(compiler.symbols, child(compiler.tree, owner.parameters, index));
         },
-        .List(element = element) => {
-            return "List[" + type_name(compiler, element) + "]";
-        },
-        .Pointer(element = element) => {
-            return "Ptr[" + type_name(compiler, element) + "]";
-        },
+        .List(element) => return "List[" + type_name(compiler, element) + "]",
+        .Pointer(element) => return "Ptr[" + type_name(compiler, element) + "]",
         .Array(element = element, count = count) => {
             return "Array[" + type_name(compiler, element) + ", " + count.to_str() + "]";
         },
-        .Slice(element = element) => {
-            return "Slice[" + type_name(compiler, element) + "]";
-        },
+        .Slice(element) => return "Slice[" + type_name(compiler, element) + "]",
         .View(inner = inner, writable = writable, sources = sources) => {
             var prefix = "ref";
             if writable {
@@ -106,7 +97,7 @@ pub fn type_name(compiler: Compiler, type_id: int) -> str {
             }
             return prefix + region_label(compiler, sources) + " " + type_name(compiler, inner);
         },
-        .Tuple(members = members) => {
+        .Tuple(members) => {
             var output = "(";
             var index = 0;
             while index < members.count {
@@ -139,15 +130,15 @@ pub fn type_name(compiler: Compiler, type_id: int) -> str {
         },
         .Fn(params = params, result = result, mode = mode, views = views, send = send) => {
             var prefix = "fn";
-            if mode == 1 {
+            if is_write(mode) {
                 prefix = "write fn";
-            } else if mode == 2 {
+            } else if is_own(mode) {
                 prefix = "own fn";
             }
             if !send {
                 prefix = "@not_send " + prefix;
             }
-            if views && mode != 1 {
+            if views && !is_write(mode) {
                 prefix = "ref " + prefix;
             }
             var output = prefix + "(";
@@ -176,9 +167,20 @@ pub fn function_name(compiler: Compiler, function_id: int) -> str {
         if index > 0 {
             result = result + ",";
         }
-        result = result
-            + type_name(compiler, argument(compiler.types, function.arguments, index));
+        result = result + type_name(compiler, argument(compiler.types, function.arguments, index));
         index = index + 1;
     }
     return result + "]";
+}
+
+pub fn conversion_hint(compiler: Compiler, want: int, got: int) -> str {
+    let target = view_inner(compiler, want);
+    let source = view_inner(compiler, got);
+    if is_str(target) && !is_str(source) {
+        return "; build text with an f-string, f\"{value}\", or call value.to_str()";
+    }
+    if is_numeric(target) && is_numeric(source) {
+        return "; convert with " + type_name(compiler, target) + "(...)";
+    }
+    return "";
 }

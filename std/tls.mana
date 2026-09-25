@@ -1,10 +1,11 @@
+import os.mem.{alloc};
 import os.bytes.{append_raw};
 import io.{IOError, Reader, Writer};
-import utf8.{decode_lossy_raw};
 import net;
 import net.{Conn, NetError};
 import option.{Option};
-import os.sys.{c_int, cstr, exit, free, malloc, strlen};
+import os.ffi.{c_int, c_text, cstr};
+import os.sys.{free};
 import rt.text.{text_byte, text_len};
 import time.{Duration, deadline_after};
 import os.tls.{
@@ -85,14 +86,11 @@ fn receive(session: Tls, buffer: write List[u8], limit: int) -> int ! NetError {
         size = CHUNK;
     }
     unsafe {
-        let block = malloc(usize(size));
-        if block == usize(0) {
-            exit(1);
-        }
+        let block = alloc(size);
         let chunk: Ptr[u8] = ptr_cast(block);
         let got = match own drive(session, .Read(buffer = chunk, size = size), "tls read") {
-            .Ok(value = result) => result,
-            .Err(error = error) => {
+            .Ok(result) => result,
+            .Err(error) => {
                 free(chunk);
                 return .Err(error);
             },
@@ -291,7 +289,7 @@ fn handshake_error(connection: Tls, result: int) -> NetError {
             err_clear_error();
             return .Tls(
                 operation = "tls handshake " + connection.peer,
-                message = c_text(x509_verify_text(verify)),
+                message = c_text(ptr_cast(x509_verify_text(verify))),
             );
         }
         return ssl_failure(connection, result, "tls handshake");
@@ -328,25 +326,12 @@ fn queued_error(operation: str, code: int) -> NetError {
         return .Closed(operation = operation);
     }
     unsafe {
-        let block = malloc(usize(256));
-        if block == usize(0) {
-            exit(1);
-        }
+        let block = alloc(256);
         let buffer: Ptr[u8] = ptr_cast(block);
         err_error_string(code, buffer, usize(256));
-        let message = decode_lossy_raw(buffer, strlen(buffer));
+        let message = c_text(buffer);
         free(buffer);
         return .Tls(operation = operation, message = message);
-    }
-}
-
-fn c_text(address: usize) -> str {
-    unsafe {
-        if address == usize(0) {
-            return "";
-        }
-        let bytes: Ptr[u8] = ptr_cast(address);
-        return decode_lossy_raw(bytes, strlen(bytes));
     }
 }
 

@@ -74,7 +74,7 @@ fn depth_map(texts: List[str]) -> List[int] {
     var index = 0;
     while index < list_len(texts) {
         let text = list_get(texts, index);
-        if closer(text) {
+        if closer(text) && depth > 0 {
             depth = depth - 1;
         }
         list_push(depths, own depth);
@@ -104,7 +104,7 @@ fn split_operators(texts: List[str], depths: List[int]) -> List[int] {
         var best = 100;
         var index = 0;
         while index < list_len(texts) {
-            if list_get(depths, index) == level {
+            if index > 0 && list_get(depths, index) == level {
                 let rank = precedence(list_get(texts, index));
                 if rank > 0 && rank < best {
                     best = rank;
@@ -116,7 +116,7 @@ fn split_operators(texts: List[str], depths: List[int]) -> List[int] {
             var cuts = List[int]();
             index = 0;
             while index < list_len(texts) {
-                if list_get(depths, index) == level
+                if index > 0 && list_get(depths, index) == level
                     && precedence(list_get(texts, index)) == best {
                     list_push(cuts, own index);
                 }
@@ -129,7 +129,7 @@ fn split_operators(texts: List[str], depths: List[int]) -> List[int] {
     return List[int]();
 }
 
-fn without_trailing_commas(texts: List[str]) -> List[str] {
+pub fn without_trailing_commas(texts: List[str]) -> List[str] {
     var out = List[str]();
     var index = 0;
     while index < list_len(texts) {
@@ -205,9 +205,7 @@ fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
         return;
     }
     let line = render(texts);
-    if indent * 4 + text_len(line) <= 100
-        || list_len(texts) < 4
-        || has_comment(texts) {
+    if indent * 4 + text_len(line) <= 100 || list_len(texts) < 3 || has_comment(texts) {
         text_append(write out, indentation(indent) + line + "\n");
         return;
     }
@@ -226,7 +224,7 @@ fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
         index = index + 1;
     }
     let depths = depth_map(texts);
-    if open >= 0 && list_get(depths, open) > operator_level(texts, depths) {
+    if open >= 0 && list_get(depths, open) >= operator_level(texts, depths) {
         open = -1;
     }
     if open >= 0 && packable(texts, open, close) {
@@ -253,25 +251,41 @@ fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
             index = index + 1;
         }
         if group < close {
-            emit_wrapped(write out, indent + 1, slice(texts, group, close));
+            var last = slice(texts, group, close);
+            if list_get(texts, open) == "(" {
+                list_push(last, own ",");
+            }
+            emit_wrapped(write out, indent + 1, last);
         }
         emit_wrapped(write out, indent, slice(texts, close, list_len(texts)));
         return;
     }
-    let cuts = split_operators(texts, depths);
+    var cuts = split_operators(texts, depths);
     if list_len(cuts) == 0 {
         text_append(write out, indentation(indent) + line + "\n");
         return;
     }
-    emit_wrapped(write out, indent, slice(texts, 0, list_get(cuts, 0)));
-    var start = list_get(cuts, 0);
-    index = 1;
+    list_push(cuts, own list_len(texts));
+    var start = 0;
+    var level = indent;
+    index = 0;
     while index < list_len(cuts) {
-        emit_wrapped(write out, indent + 1, slice(texts, start, list_get(cuts, index)));
-        start = list_get(cuts, index);
+        var end = list_get(cuts, index);
+        while index + 1 < list_len(cuts)
+            && fits(level, slice(texts, start, list_get(cuts, index + 1))) {
+            index = index + 1;
+            end = list_get(cuts, index);
+        }
+        emit_wrapped(write out, level, slice(texts, start, end));
+        start = end;
+        level = indent + 1;
         index = index + 1;
     }
-    emit_wrapped(write out, indent + 1, slice(texts, start, list_len(texts)));
+}
+
+fn fits(indent: int, texts: List[str]) -> bool {
+    let width = indent * 4 + text_len(render(without_trailing_commas(texts)));
+    return width <= 100 && !has_comment(texts);
 }
 
 pub fn emit_lines(out: write str, lines: List[List[str]], indents: List[int]) {

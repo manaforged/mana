@@ -1,8 +1,8 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, look, need, peek, take};
-import parser.{node, symbol};
+import parser.{authority_prefix, node, symbol};
 import symbols.{intern};
-import syntax.{Authority, Range, Syntax, children, rank};
+import syntax.{Authority, Range, Syntax, children, is_write};
 import rt.text.{text_byte, text_len};
 
 fn region_list(compiler: write Compiler) -> Range ! FrontendError {
@@ -22,11 +22,12 @@ fn region_list(compiler: write Compiler) -> Range ! FrontendError {
 
 fn reference(compiler: write Compiler, token: int, mode: Authority) -> int ! FrontendError {
     var regions = Range(start = 0, count = 0);
-    if eat(write compiler, "(") {
+    if attached_paren(compiler, -1) {
+        take(write compiler)?;
         regions = region_list(write compiler)?;
     }
     let inner = parse_type(write compiler)?;
-    let writable = rank(mode) == 1;
+    let writable = is_write(mode);
     return node(
         write compiler,
         own Syntax.RefType(value = inner, regions = regions, writable = writable),
@@ -73,10 +74,8 @@ pub fn closure_parameters(compiler: write Compiler) -> Range ! FrontendError {
     while !done {
         let token = compiler.position;
         var mode = Authority.Read;
-        if parameter_mode(compiler) && eat(write compiler, "write") {
-            mode = Authority.Write;
-        } else if parameter_mode(compiler) && eat(write compiler, "own") {
-            mode = Authority.Own;
+        if parameter_mode(compiler) {
+            mode = authority_prefix(write compiler);
         }
         let name_id = symbol(write compiler)?;
         var type_name = -1;
@@ -112,7 +111,7 @@ fn function_type(compiler: write Compiler, token: int, mode: Authority) -> int !
         let parameter = parse_type(write compiler)?;
         if eat(write compiler, ":") {
             diagnostic(
-                "E_PARSE",
+                Code.Parse,
                 list_get(compiler.tokens, item),
                 "a function type takes parameter types; write fn(int) -> int",
             )?;
@@ -142,6 +141,18 @@ pub fn type_arguments(compiler: write Compiler) -> Range ! FrontendError {
     while !done {
         var argument = -1;
         let first = token_text(compiler.symbols, peek(compiler));
+        var at = 0;
+        if first == "write" {
+            at = 1;
+        }
+        let head = token_text(compiler.symbols, look(compiler, at));
+        if head == "ref" && attached_paren(compiler, at) {
+            diagnostic(
+                Code.Parse,
+                look(compiler, at),
+                "a region list goes on the outer result: write -> ref(a) Option[ref T]",
+            )?;
+        }
         if text_len(first) > 0 && text_byte(first, 0) >= 48 && text_byte(first, 0) <= 57 {
             let token = compiler.position;
             take(write compiler)?;
@@ -237,4 +248,10 @@ fn single_type(compiler: write Compiler) -> int ! FrontendError {
 
 fn attached(compiler: Compiler, word: str) -> bool {
     return token_text(compiler.symbols, look(compiler, 1)) == word;
+}
+
+fn attached_paren(compiler: Compiler, at: int) -> bool {
+    let next = look(compiler, at + 1);
+    return token_text(compiler.symbols, next) == "("
+        && next.span.start == look(compiler, at).span.end;
 }

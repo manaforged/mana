@@ -1,11 +1,22 @@
 import os.bytes.{append};
-import os.sys.{exit, free, malloc, memcpy, realloc};
-import utf8.{decode_lossy_raw};
+import os.mem.{alloc, copy_bytes, free, realloc};
+import utf8.{decode_at, decode_lossy_raw};
 import option.{Option};
 import rt.text.{
-    text_append, text_byte, text_char, text_find, text_float, text_float_valid, text_len,
+    ascii_shift, text_append, text_byte, text_find, text_float, text_float_valid, text_len,
     text_parse_int, text_quote, text_replace, text_slice,
 };
+
+fn matches_at(value: str, offset: int, part: str) -> bool {
+    var index = 0;
+    while index < text_len(part) {
+        if text_byte(value, offset + index) != text_byte(part, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
 
 pub struct Lines {
     text: ref str;
@@ -23,29 +34,8 @@ pub struct Chars {
     pos: int;
 }
 
-fn space(byte: int) -> bool {
-    return byte == 32 || (byte >= 9 && byte <= 13);
-}
-
-fn ascii_shift(value: str, low: int, high: int, delta: int) -> str {
-    var out = "";
-    var start = 0;
-    var index = 0;
-    let n = text_len(value);
-    while index < n {
-        let byte = text_byte(value, index);
-        if byte >= low && byte <= high {
-            text_append(write out, text_slice(value, start, index));
-            text_append(write out, text_char(byte + delta));
-            start = index + 1;
-        }
-        index = index + 1;
-    }
-    text_append(write out, text_slice(value, start, n));
-    return out;
-}
-
 impl str {
+    @noalloc
     pub fn bytes(self) -> Slice[u8] {
         return slice_of(self);
     }
@@ -56,14 +46,17 @@ impl str {
         return out;
     }
 
+    @noalloc
     pub fn len(self) -> int {
         return text_len(self);
     }
 
+    @noalloc
     pub fn is_empty(self) -> bool {
         return text_len(self) == 0;
     }
 
+    @noalloc
     pub fn byte(self, index: int) -> int {
         return text_byte(self, index);
     }
@@ -72,10 +65,12 @@ impl str {
         return text_slice(self, start, end);
     }
 
+    @noalloc
     pub fn find(self, needle: str) -> Option[int] {
         return self.find_from(needle, 0);
     }
 
+    @noalloc
     pub fn find_from(self, needle: str, start: int) -> Option[int] {
         let found = text_find(self, needle, start);
         if found < 0 {
@@ -84,6 +79,7 @@ impl str {
         return .Some(found);
     }
 
+    @noalloc
     pub fn rfind(self, needle: str) -> Option[int] {
         var last = -1;
         var found = text_find(self, needle, 0);
@@ -97,6 +93,7 @@ impl str {
         return .Some(last);
     }
 
+    @noalloc
     pub fn contains(self, needle: str) -> bool {
         return text_find(self, needle, 0) >= 0;
     }
@@ -105,7 +102,7 @@ impl str {
         if text_len(self) < text_len(prefix) {
             return false;
         }
-        return text_slice(self, 0, text_len(prefix)) == prefix;
+        return matches_at(self, 0, prefix);
     }
 
     pub fn ends_with(self, suffix: str) -> bool {
@@ -113,7 +110,7 @@ impl str {
         if n < text_len(suffix) {
             return false;
         }
-        return text_slice(self, n - text_len(suffix), n) == suffix;
+        return matches_at(self, n - text_len(suffix), suffix);
     }
 
     pub fn replace(self, before: str, after: str) -> str {
@@ -126,7 +123,7 @@ impl str {
 
     pub fn trim_start(self) -> ref str {
         var start = 0;
-        while start < text_len(self) && space(text_byte(self, start)) {
+        while start < text_len(self) && text_byte(self, start).is_ascii_whitespace() {
             start = start + 1;
         }
         return text_slice(self, start, text_len(self));
@@ -134,7 +131,7 @@ impl str {
 
     pub fn trim_end(self) -> ref str {
         var end = text_len(self);
-        while end > 0 && space(text_byte(self, end - 1)) {
+        while end > 0 && text_byte(self, end - 1).is_ascii_whitespace() {
             end = end - 1;
         }
         return text_slice(self, 0, end);
@@ -166,10 +163,12 @@ impl str {
         return .Some(value = (head, tail));
     }
 
+    @noalloc
     pub fn chars(self) -> Chars {
         return Chars(text = self, pos = 0);
     }
 
+    @noalloc
     pub fn lines(self) -> Lines {
         return Lines(text = self, pos = 0);
     }
@@ -236,26 +235,15 @@ impl Iterator[char] for Chars {
         if self.pos >= n {
             return .None;
         }
-        let lead = text_byte(self.text, self.pos);
-        var code = lead;
-        var width = 1;
-        if lead >= 240 {
-            code = lead & 7;
-            width = 4;
-        } else if lead >= 224 {
-            code = lead & 15;
-            width = 3;
-        } else if lead >= 192 {
-            code = lead & 31;
-            width = 2;
+        unsafe {
+            let scalar = decode_at(ptr_add(slice_ptr(self.text.bytes()), self.pos), n - self.pos);
+            let code: int = scalar.0;
+            self.pos = self.pos + scalar.1;
+            if code < 0 {
+                return .Some(char(65533));
+            }
+            return .Some(char(code));
         }
-        var index = 1;
-        while index < width && self.pos + index < n {
-            code = code * 64 + (text_byte(self.text, self.pos + index) & 63);
-            index = index + 1;
-        }
-        self.pos = self.pos + width;
-        return .Some(char(code));
     }
 }
 
@@ -264,7 +252,7 @@ impl Iterator[ref str] for Split {
         var i = self.pos;
         let n = text_len(self.text);
         if text_len(self.sep) == 0 {
-            while i < n && space(text_byte(self.text, i)) {
+            while i < n && text_byte(self.text, i).is_ascii_whitespace() {
                 i = i + 1;
             }
             if i >= n {
@@ -272,7 +260,7 @@ impl Iterator[ref str] for Split {
                 return .None;
             }
             let start = i;
-            while i < n && !space(text_byte(self.text, i)) {
+            while i < n && !text_byte(self.text, i).is_ascii_whitespace() {
                 i = i + 1;
             }
             self.pos = i;
@@ -316,17 +304,11 @@ impl Builder {
             cap = cap * 2;
         }
         unsafe {
-            var grown = usize(0);
             if self.data == usize(0) {
-                grown = malloc(usize(cap));
+                self.data = usize(alloc(cap));
             } else {
-                let old: Ptr[u8] = ptr_cast(self.data);
-                grown = realloc(old, usize(cap));
+                self.data = usize(realloc(int(self.data), cap));
             }
-            if grown == usize(0) {
-                exit(1);
-            }
-            self.data = grown;
         }
         self.cap = cap;
     }
@@ -337,8 +319,7 @@ impl Builder {
         }
         self.reserve(n);
         unsafe {
-            let base: Ptr[u8] = ptr_cast(self.data);
-            memcpy(ptr_add(base, self.len), bytes, usize(n));
+            copy_bytes(int(self.data) + self.len, int(usize(bytes)), n);
         }
         self.len = self.len + n;
     }
@@ -358,6 +339,7 @@ impl Builder {
         self.len = self.len + 1;
     }
 
+    @noalloc
     pub fn len(self) -> int {
         return self.len;
     }
@@ -383,8 +365,7 @@ impl Drop for Builder {
     fn drop(write self) {
         if self.data != usize(0) {
             unsafe {
-                let base: Ptr[u8] = ptr_cast(self.data);
-                free(base);
+                free(int(self.data));
             }
             self.data = usize(0);
         }

@@ -1,13 +1,13 @@
-import diagnostics.{FrontendError};
-import model.{token_text, Compiler, diagnostic, eat, identifier, look, name, need, peek, take};
+import diagnostics.{Code, FrontendError};
+import identifiers.{identifier};
+import model.{token_text, Compiler, diagnostic, eat, look, name, need, peek, take};
 import operators.{precedence};
-import parse_blocks.{parse_block};
+import parse_branches.{conditional_value, match_body};
 import parse_closures.{closure};
-import parse_patterns.{pattern_head};
 import parse_strings.{f_string};
 import parse_types.{type_arguments};
 import symbols.{intern};
-import syntax.{Authority, Range, Syntax, add, children, field_of, owned_prefix, rank};
+import syntax.{Authority, Range, Syntax, add, children, field_of, is_read, owned_prefix};
 import rt.text.{text_byte, text_len};
 
 pub fn node(compiler: write Compiler, kind: own Syntax, token: int) -> int {
@@ -26,14 +26,19 @@ pub fn symbol(compiler: write Compiler) -> int ! FrontendError {
     return intern(write compiler.symbols, value);
 }
 
+pub fn authority_prefix(compiler: write Compiler) -> Authority {
+    if eat(write compiler, "write") {
+        return Authority.Write;
+    }
+    if eat(write compiler, "own") {
+        return Authority.Own;
+    }
+    return Authority.Read;
+}
+
 pub fn argument(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
-    var mode = Authority.Read;
-    if eat(write compiler, "write") {
-        mode = Authority.Write;
-    } else if eat(write compiler, "own") {
-        mode = Authority.Own;
-    }
+    let mode = authority_prefix(write compiler);
     var name_id = -1;
     if token_text(compiler.symbols, look(compiler, 1)) == "=" {
         name_id = symbol(write compiler)?;
@@ -115,94 +120,6 @@ fn number_literal(text: str) -> bool {
     return text_len(text) > 0 && text_byte(text, 0) >= 48 && text_byte(text, 0) <= 57;
 }
 
-fn value_body(compiler: write Compiler) -> int ! FrontendError {
-    let token = compiler.position;
-    if eat(write compiler, "=>") {
-        let value = parse_expression(write compiler, 0)?;
-        need(write compiler, ",")?;
-        return node(write compiler, own Syntax.Branch(value = value), token);
-    }
-    need(write compiler, "{")?;
-    let value = parse_expression(write compiler, 0)?;
-    need(write compiler, "}")?;
-    return node(write compiler, own Syntax.Branch(value = value), token);
-}
-
-pub fn arm_body(compiler: write Compiler) -> int ! FrontendError {
-    let token = compiler.position;
-    let first = token_text(compiler.symbols, peek(compiler));
-    if first == "{" {
-        return parse_block(write compiler)?;
-    }
-    if first == "return" || first == "break" || first == "continue" {
-        take(write compiler)?;
-        var jump = node(write compiler, own Syntax.Break, token);
-        if first == "continue" {
-            jump = node(write compiler, own Syntax.Continue, token);
-        } else if first == "return" {
-            var result = -1;
-            if token_text(compiler.symbols, peek(compiler)) != "," {
-                result = parse_expression(write compiler, 0)?;
-            }
-            jump = node(write compiler, own Syntax.Return(value = result), token);
-        }
-        need(write compiler, ",")?;
-        let range = children(write compiler.tree, [jump]);
-        return node(write compiler, own Syntax.Block(statements = range), token);
-    }
-    let value = parse_expression(write compiler, 0)?;
-    need(write compiler, ",")?;
-    return node(write compiler, own Syntax.Branch(value = value), token);
-}
-
-fn conditional_value(compiler: write Compiler, token: int) -> int ! FrontendError {
-    let condition = parse_expression(write compiler, 0)?;
-    let yes = value_body(write compiler)?;
-    var no = -1;
-    if eat(write compiler, "else") {
-        if eat(write compiler, "if") {
-            let nested = compiler.position - 1;
-            no = conditional_value(write compiler, nested)?;
-        } else {
-            no = value_body(write compiler)?;
-        }
-    }
-    return node(write compiler, own Syntax.If(condition = condition, yes = yes, no = no), token);
-}
-
-pub fn match_body(compiler: write Compiler, token: int) -> int ! FrontendError {
-    var mode = Authority.Read;
-    if eat(write compiler, "own") {
-        mode = Authority.Own;
-    } else if eat(write compiler, "write") {
-        mode = Authority.Write;
-    }
-    let value = parse_expression(write compiler, 0)?;
-    need(write compiler, "{")?;
-    var arms = List[int]();
-    while !eat(write compiler, "}") {
-        let arm_token = compiler.position;
-        let head = pattern_head(write compiler)?;
-        need(write compiler, "=>")?;
-        let body = arm_body(write compiler)?;
-        let arm = node(
-            write compiler,
-            own Syntax.Arm(
-                type_name = head.type_name,
-                variant = head.variant,
-                fields = head.fields,
-                body = body,
-            ),
-            arm_token,
-        );
-        list_push(arms, own arm);
-        eat(write compiler, ",");
-    }
-    let range = children(write compiler.tree, arms);
-    return node(write compiler, own Syntax.Match(value = value, mode = mode, arms = range), token);
-}
-
-
 fn shorthand(compiler: write Compiler, token: int) -> int ! FrontendError {
     let name_id = symbol(write compiler)?;
     var arguments = Range(start = 0, count = 0);
@@ -214,12 +131,7 @@ fn shorthand(compiler: write Compiler, token: int) -> int ! FrontendError {
 
 fn atom(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
-    var mode = Authority.Read;
-    if eat(write compiler, "write") {
-        mode = Authority.Write;
-    } else if eat(write compiler, "own") {
-        mode = Authority.Own;
-    }
+    let mode = authority_prefix(write compiler);
     let text = token_text(compiler.symbols, peek(compiler));
     var value = -1;
     if eat(write compiler, "!") || eat(write compiler, "-") || eat(write compiler, "~") {
@@ -260,7 +172,7 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
         let next = peek(compiler);
         if !identifier(token_text(compiler.symbols, next)) {
             diagnostic(
-                "E_PARSE",
+                Code.Parse,
                 next,
                 "expected an expression, got '" + token_text(compiler.symbols, next) + "'",
             )?;
@@ -268,7 +180,7 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
         let name_id = symbol(write compiler)?;
         value = node(write compiler, own Syntax.Name(symbol = name_id), token);
     }
-    if rank(mode) != 0 {
+    if !is_read(mode) {
         return node(write compiler, own Syntax.Prefixed(mode = mode, value = value), token);
     }
     return value;
@@ -292,11 +204,11 @@ fn bracket_value(compiler: write Compiler, token: int) -> int ! FrontendError {
 fn apply_or_index(compiler: write Compiler, value: int, token: int) -> int ! FrontendError {
     let saved = compiler.position;
     match own type_arguments(write compiler) {
-        .Ok(value = arguments) => {
+        .Ok(arguments) => {
             let kind = Syntax.Apply(value = value, arguments = arguments);
             return node(write compiler, own kind, token);
         },
-        .Err(error = _) => {
+        .Err(_) => {
             compiler.position = saved;
         },
     }
@@ -347,11 +259,7 @@ fn postfix(compiler: write Compiler) -> int ! FrontendError {
             } else {
                 let index = parse_expression(write compiler, 0)?;
                 need(write compiler, "]")?;
-                value = node(
-                    write compiler,
-                    own Syntax.Index(value = value, index = index),
-                    token,
-                );
+                value = node(write compiler, own Syntax.Index(value = value, index = index), token);
             }
         } else if eat(write compiler, "(") {
             stray = stray && !field_of(compiler.tree, value, receiver);
@@ -369,7 +277,7 @@ fn postfix(compiler: write Compiler) -> int ! FrontendError {
     }
     if stray {
         let at = list_get(compiler.tokens, token);
-        diagnostic("E_AUTHORITY", at, "own is written only on a method receiver")?;
+        diagnostic(Code.Authority, at, "own is written only on a method receiver")?;
     }
     return value;
 }
@@ -379,8 +287,8 @@ pub fn parse_expression(compiler: write Compiler, minimum: int) -> int ! Fronten
     while precedence(token_text(compiler.symbols, peek(compiler))) >= minimum {
         let token = compiler.position;
         let operator = take(write compiler)?;
-        let rank = precedence(token_text(compiler.symbols, operator));
-        let right = parse_expression(write compiler, rank + 1)?;
+        let strength = precedence(token_text(compiler.symbols, operator));
+        let right = parse_expression(write compiler, strength + 1)?;
         var kind = Syntax.Binary(operator = operator.symbol, left = left, right = right);
         if token_text(compiler.symbols, operator) == ".." {
             kind = Syntax.Bounds(start = left, end = right);

@@ -1,4 +1,5 @@
-import rt.text.{text_append, text_char, text_len};
+import os.mem.{alloc, free, set_byte};
+import rt.text.{text_append, text_len};
 
 extern fn utf8_check(data: Ptr[u8], count: int) -> int;
 
@@ -9,9 +10,7 @@ pub enum Utf8Error {
 impl Display for Utf8Error {
     fn display(self) -> str {
         match self {
-            .Invalid(offset = offset) => {
-                return f"decode utf-8: invalid byte sequence at offset {offset}";
-            },
+            .Invalid(offset) => return f"decode utf-8: invalid byte sequence at offset {offset}",
         }
     }
 }
@@ -46,7 +45,7 @@ pub(std) fn decode_lossy_raw(data: Ptr[u8], count: int) -> str {
             }
             text_append(write out, str_from_bytes(rest, bad));
             text_append(write out, text_scalar(65533));
-            at += bad + scalar_prefix(ptr_add(rest, bad), count - at - bad).1;
+            at += bad + decode_at(ptr_add(rest, bad), count - at - bad).1;
         }
     }
     return out;
@@ -56,36 +55,57 @@ pub fn text_scalar(code: int) -> str {
     if code < 0 || code > 1114111 || (code >= 55296 && code < 57344) {
         panic("invalid scalar value");
     }
-    if code < 128 {
-        return text_char(code);
+    unsafe {
+        let buffer = alloc(4);
+        let width = encode_into(buffer, code);
+        let bytes: Ptr[u8] = ptr_cast(buffer);
+        let text = str_from_bytes(bytes, width);
+        free(buffer);
+        return text;
     }
-    if code < 2048 {
-        return text_char(192 + code / 64) + text_char(128 + code % 64);
-    }
-    if code < 65536 {
-        return text_char(224 + code / 4096)
-            + text_char(128 + (code / 64) % 64)
-            + text_char(128 + code % 64);
-    }
-    return text_char(240 + code / 262144)
-        + text_char(128 + (code / 4096) % 64)
-        + text_char(128 + (code / 64) % 64)
-        + text_char(128 + code % 64);
 }
 
-fn scalar_prefix(data: Ptr[u8], count: int) -> (int, int) {
+pub(std) fn encode_into(target: int, code: int) -> int {
+    unsafe {
+        if code < 128 {
+            set_byte(target, code);
+            return 1;
+        }
+        if code < 2048 {
+            set_byte(target, 192 | (code >> 6));
+            set_byte(target + 1, 128 | (code & 63));
+            return 2;
+        }
+        if code < 65536 {
+            set_byte(target, 224 | (code >> 12));
+            set_byte(target + 1, 128 | ((code >> 6) & 63));
+            set_byte(target + 2, 128 | (code & 63));
+            return 3;
+        }
+        set_byte(target, 240 | (code >> 18));
+        set_byte(target + 1, 128 | ((code >> 12) & 63));
+        set_byte(target + 2, 128 | ((code >> 6) & 63));
+        set_byte(target + 3, 128 | (code & 63));
+        return 4;
+    }
+}
+
+pub(std) fn decode_at(data: Ptr[u8], count: int) -> (int, int) {
     unsafe {
         let lead = int(ptr_read(data));
         if lead < 128 {
-            return (1, 1);
+            return (lead, 1);
         }
         var width = 0;
+        var code = 0;
         var low = 128;
         var high = 191;
         if lead >= 194 && lead <= 223 {
             width = 2;
+            code = lead & 31;
         } else if lead >= 224 && lead <= 239 {
             width = 3;
+            code = lead & 15;
             if lead == 224 {
                 low = 160;
             } else if lead == 237 {
@@ -93,32 +113,39 @@ fn scalar_prefix(data: Ptr[u8], count: int) -> (int, int) {
             }
         } else if lead >= 240 && lead <= 244 {
             width = 4;
+            code = lead & 7;
             if lead == 240 {
                 low = 144;
             } else if lead == 244 {
                 high = 143;
             }
+        } else {
+            return (-1, 1);
         }
         var matched = 1;
-        while matched < width && matched < count {
+        while matched < width {
+            if matched >= count {
+                return (-1, matched);
+            }
             let next = int(ptr_read(ptr_add(data, matched)));
             if next < low || next > high {
-                return (width, matched);
+                return (-1, matched);
             }
+            code = (code << 6) | (next & 63);
             low = 128;
             high = 191;
             matched = matched + 1;
         }
-        return (width, matched);
+        return (code, width);
     }
 }
 
 pub fn text_scalar_width(value: str, index: int) -> int {
     unsafe {
-        let prefix = scalar_prefix(ptr_add(str_bytes(value), index), text_len(value) - index);
-        if prefix.0 == 0 || prefix.1 != prefix.0 {
+        let scalar = decode_at(ptr_add(str_bytes(value), index), text_len(value) - index);
+        if scalar.0 < 0 {
             return 0;
         }
-        return prefix.0;
+        return scalar.1;
     }
 }

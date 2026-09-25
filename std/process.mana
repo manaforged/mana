@@ -1,8 +1,14 @@
-import utf8.{decode_lossy_raw};
-import io.{IOError};
+import fs;
+import utf8.{decode_lossy, decode_lossy_raw};
+import io.{IOError, code_failure};
 import option.{Option};
 import os.spawn.{spawn_wait};
-import os.sys.{env_value, exit as sys_exit, free, getcwd, malloc, strlen, sys_write};
+import os.errno.{ErrorKind, error_kind};
+import os.ffi.{cstr};
+import os.sys.{
+    env_value, exit as sys_exit, free, getcwd, getpid, malloc, mkdir as sys_mkdir, setenv, strlen,
+    sys_write,
+};
 import rt.text.{text_len};
 import time.{Duration};
 
@@ -13,21 +19,70 @@ pub fn run(arguments: List[str]) -> int ! IOError {
     return spawn(arguments, "", "", .None)?;
 }
 
-pub fn capture(
-    arguments: List[str],
-    out: str,
-    err: str,
-    timeout: Option[Duration],
-) -> int ! IOError {
-    return spawn(arguments, out, err, timeout)?;
+pub struct Output {
+    pub status: int;
+    pub stdout: str;
+    pub stderr: str;
 }
 
-fn spawn(
-    arguments: List[str],
-    out: str,
-    err: str,
-    timeout: Option[Duration],
-) -> int ! IOError {
+pub fn output(arguments: List[str], timeout: Option[Duration]) -> Output ! IOError {
+    let dir = scratch()?;
+    match own spawn(arguments, dir + "/out", dir + "/err", timeout) {
+        .Ok(status) => {
+            let out = take(dir + "/out")?;
+            let err = take(dir + "/err")?;
+            fs.remove(dir)?;
+            return Output(status = status, stdout = out, stderr = err);
+        },
+        .Err(error) => {
+            fs.remove(dir)?;
+            return .Err(error);
+        },
+    }
+}
+
+fn take(path: str) -> str ! IOError {
+    if !fs.is_file(path) {
+        return "";
+    }
+    let text = decode_lossy(fs.read(path)?);
+    fs.remove(path)?;
+    return text;
+}
+
+fn temp_dir() -> str {
+    if let .Some(dir) = env("TMPDIR") {
+        return dir;
+    }
+    if let .Some(dir) = env("TEMP") {
+        return dir;
+    }
+    return "/tmp";
+}
+
+fn scratch() -> str ! IOError {
+    let stem = temp_dir() + "/mana-output-" + id().to_str() + "-";
+    var index = 0;
+    while true {
+        let dir = stem + index.to_str();
+        unsafe {
+            let path = cstr(dir);
+            let made = sys_mkdir(path, 448);
+            let code = sys_errno();
+            free(path);
+            if made == 0 {
+                return dir;
+            }
+            if error_kind(code) != ErrorKind.Exists {
+                return .Err(code_failure("mkdir", dir, code));
+            }
+        }
+        index += 1;
+    }
+    return "";
+}
+
+fn spawn(arguments: List[str], out: str, err: str, timeout: Option[Duration]) -> int ! IOError {
     var seconds = 0;
     if let .Some(span) = timeout {
         seconds = (span.as_millis() + 999) / 1000;
@@ -55,6 +110,22 @@ pub fn error(message: str) {
 
 pub fn env(name: str) -> Option[str] {
     return env_value(name);
+}
+
+pub fn set_env(name: str, value: str) {
+    unsafe {
+        let key = cstr(name);
+        let text = cstr(value);
+        setenv(key, text, 1);
+        free(key);
+        free(text);
+    }
+}
+
+pub fn id() -> int {
+    unsafe {
+        return int(getpid());
+    }
 }
 
 pub fn cwd() -> str {

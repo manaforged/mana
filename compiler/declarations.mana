@@ -3,23 +3,24 @@ import derive_traits.{derive_traits};
 import intrinsic_kind.{intrinsic_of};
 import lang_items.{check_derives, collect_lang_from};
 import authority.{trivial_type};
-import diagnostics.{FrontendError, record};
+import diagnostics.{Code, FrontendError, record};
 import functions.{specialize};
 import generics.{named_type, parameter_bindings};
 import methods.{register_impls};
-import model.{Compiler, Constant, Token, diagnostic, fail};
+import model.{Compiler, Constant, Token, diagnostic, fail, local_index};
 import name_index.{find, insert};
-import names.{imported_name, std_scope};
+import names.{imported_name, std_scope, visible_declaration};
 import resolve_types.{resolve_type};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Range, child};
 import impl_checks.{check_impls};
-import type_model.{argument};
+import type_model.{type_children};
 import expressions.{expression};
 import type_display.{type_name};
 import types.{primitive_id};
-import scalars.{is_str};
+import scalars.{is_scalar, is_str};
+import attributes.{Attribute, attribute_text, has_attribute};
 
 pub fn declaration_token(compiler: Compiler, id: int) -> Token {
     let node = list_get(compiler.declarations, id).value;
@@ -39,12 +40,7 @@ fn index_declarations(compiler: write Compiler) {
         if declaration.name >= 0 {
             if find(compiler.names, declaration.scope, declaration.name) >= 0
                 || reserved(compiler, declaration.name) {
-                fail(
-                    write compiler,
-                    "E_NAME",
-                    token,
-                    "duplicate or reserved declaration name",
-                );
+                fail(write compiler, Code.Name, token, "duplicate or reserved declaration name");
             } else {
                 insert(write compiler.names, declaration.scope, declaration.name, index);
             }
@@ -53,21 +49,36 @@ fn index_declarations(compiler: write Compiler) {
         while parameter < declaration.parameters.count {
             let name = child(compiler.tree, declaration.parameters, parameter);
             if reserved(compiler, name) {
-                fail(write compiler, "E_TYPE", token, "reserved type parameter");
+                fail(write compiler, Code.Type, token, "reserved type parameter");
             }
             parameter = parameter + 1;
+        }
+        if !std_scope(compiler, declaration.scope) {
+            std_markers(write compiler, index, token);
         }
         if declaration.external && declaration.foreign < 0 {
             if !std_scope(compiler, declaration.scope) {
                 fail(
                     write compiler,
-                    "E_TYPE",
+                    Code.Type,
                     token,
                     "extern without a symbol is restricted to the standard library",
                 );
             }
         }
         index = index + 1;
+    }
+}
+
+fn std_markers(compiler: write Compiler, index: int, token: Token) {
+    if list_get(compiler.declarations, index).std_only {
+        fail(write compiler, Code.Module, token, "pub(std) is restricted to the standard library");
+    }
+    for kind in [Attribute.Export, Attribute.Lang] {
+        if has_attribute(compiler, index, kind) {
+            let message = "@" + attribute_text(kind) + " is restricted to the standard library";
+            fail(write compiler, Code.Module, token, message);
+        }
     }
 }
 
@@ -79,26 +90,13 @@ fn validate_imports(compiler: write Compiler) {
             let imported = list_get(list_get(compiler.modules, scope).imports, index);
             let token = Token(symbol = imported.name, span = imported.span);
             if reserved(compiler, imported.name) {
-                fail(write compiler, "E_NAME", token, "reserved import name");
+                fail(write compiler, Code.Name, token, "reserved import name");
             } else if find(compiler.names, scope, imported.name) >= 0 {
-                fail(
-                    write compiler,
-                    "E_NAME",
-                    token,
-                    "import conflicts with a declaration",
-                );
+                fail(write compiler, Code.Name, token, "import conflicts with a declaration");
             } else if imported.symbol >= 0 {
-                match own imported_name(
-                    compiler,
-                    scope,
-                    imported.target,
-                    imported.symbol,
-                    token,
-                ) {
-                    .Ok(value = _) => {},
-                    .Err(error = error) => {
-                        record(write compiler.diagnostics, own error);
-                    },
+                match own imported_name(compiler, scope, imported.target, imported.symbol, token) {
+                    .Ok(_) => {},
+                    .Err(error) => record(write compiler.diagnostics, own error),
                 }
             }
             index = index + 1;
@@ -112,38 +110,17 @@ fn public_type(compiler: Compiler, id: int) -> bool {
         return true;
     }
     match list_get(compiler.types.values, id).kind {
-        .Named(declaration = declaration, arguments = values) => {
+        .Named(declaration = declaration, arguments = _) => {
             if !list_get(compiler.declarations, declaration).exported {
                 return false;
             }
-            var index = 0;
-            while index < values.count {
-                if !public_type(compiler, argument(compiler.types, values, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-        },
-        .List(element = element) => {
-            return public_type(compiler, element);
-        },
-        .View(inner = inner, writable = _, sources = _) => {
-            return public_type(compiler, inner);
-        },
-        .Tuple(members = members) => {
-            var index = 0;
-            while index < members.count {
-                if !public_type(compiler, argument(compiler.types, members, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-            return true;
-        },
-        .Result(value = value, error = error) => {
-            return public_type(compiler, value) && public_type(compiler, error);
         },
         _ => {},
+    }
+    for item in type_children(compiler.types, id) {
+        if !public_type(compiler, item) {
+            return false;
+        }
     }
     return true;
 }
@@ -153,16 +130,23 @@ fn public_fields(compiler: Compiler, fields: Range, token: Token) ! FrontendErro
     while index < fields.count {
         let field = list_get(compiler.types.fields, fields.start + index);
         if !public_type(compiler, field.type_id) {
-            diagnostic("E_TYPE", token, "public declaration exposes a private field type")?;
+            diagnostic(Code.Type, token, "public declaration exposes a private field type")?;
         }
         index = index + 1;
     }
 }
 
 pub fn constant_index(compiler: Compiler, name: int) -> int {
+    if local_index(compiler, name) >= 0 {
+        return -1;
+    }
+    let declaration = visible_declaration(compiler, compiler.flow.scope, name);
+    if declaration < 0 {
+        return -1;
+    }
     var index = 0;
     while index < list_len(compiler.constants) {
-        if list_get(compiler.constants, index).name == name {
+        if list_get(compiler.constants, index).declaration == declaration {
             return index;
         }
         index = index + 1;
@@ -176,21 +160,28 @@ pub fn constant_value(compiler: write Compiler, index: int) -> Constant ! Fronte
         return item;
     }
     let token = list_get(compiler.tokens, list_get(compiler.tree.nodes, item.initializer).token);
+    let name = spelling(compiler.symbols, list_get(compiler.declarations, item.declaration).name);
     if item.value == -3 {
-        diagnostic("E_TYPE", token, "constant cycle at " + spelling(compiler.symbols, item.name))?;
+        diagnostic(Code.Type, token, "constant cycle at " + name)?;
     }
     var pending = item;
     pending.value = -3;
     list_set(compiler.constants, index, own pending);
+    let scope = compiler.flow.scope;
+    let locals = compiler.flow.locals.take();
+    compiler.flow.scope = list_get(compiler.declarations, item.declaration).scope;
     compiler.expected = item.type_id;
-    let value = expression(write compiler, item.initializer)?;
+    let evaluated = expression(write compiler, item.initializer);
     compiler.expected = -1;
+    compiler.flow.scope = scope;
+    compiler.flow.locals = locals;
+    let value = evaluated?;
     if value.type_id != item.type_id {
         diagnostic(
-            "E_TYPE",
+            Code.Type,
             token,
-            "constant " + spelling(compiler.symbols, item.name) + " expects "
-                + type_name(compiler, item.type_id) + ", got " + type_name(compiler, value.type_id),
+            "constant " + name + " expects " + type_name(compiler, item.type_id) + ", got "
+                + type_name(compiler, value.type_id),
         )?;
     }
     var resolved = item;
@@ -213,9 +204,7 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
                 if !public_type(compiler, function.result)
                     || !public_type(compiler, function.error) {
                     diagnostic(
-                        "E_TYPE",
-                        token,
-                        "public function exposes a private return or error type",
+                        Code.Type, token, "public function exposes a private return or error type",
                     )?;
                 }
                 index = 0;
@@ -226,9 +215,7 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
                     );
                     if !public_type(compiler, parameter.type_id) {
                         diagnostic(
-                            "E_TYPE",
-                            token,
-                            "public function exposes a private parameter type",
+                            Code.Type, token, "public function exposes a private parameter type",
                         )?;
                     }
                     index = index + 1;
@@ -236,30 +223,24 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
             }
             if declaration.scope == 0 && spelling(compiler.symbols, declaration.name) == "main" {
                 if function.external || declaration.parameters.count > 0
-                    || function.params.count > 0 || function.result != 0 {
-                    diagnostic("E_ENTRY", token, "entry point must be fn main()")?;
+                    || function.params.count > 0 || !is_scalar(function.result, .Void) {
+                    diagnostic(Code.Entry, token, "entry point must be fn main()")?;
                 }
                 compiler.entry = function_id;
             }
         },
-        .Impl(target = _, trait_name = _, methods = _) => {
-            return;
-        },
-        .TraitBody(methods = _) => {
-            return;
-        },
-        .Example(target = _, body = _) => {
-            return;
-        },
+        .Impl(target = _, trait_name = _, methods = _) => return,
+        .TraitBody(_) => return,
+        .Example(target = _, body = _) => return,
         .Constant(type_name = type_syntax, value = initializer) => {
             let type_id = resolve_type(write compiler, type_syntax, id, bindings)?;
             if !is_str(type_id) && !trivial_type(compiler, type_id) {
-                diagnostic("E_TYPE", token, "a constant must be trivial or str")?;
+                diagnostic(Code.Type, token, "a constant must be trivial or str")?;
             }
             list_push(
                 compiler.constants,
                 own Constant(
-                    name = declaration.name,
+                    declaration = id,
                     type_id = type_id,
                     value = -2,
                     initializer = initializer,
@@ -305,7 +286,7 @@ pub fn declarations(compiler: write Compiler) {
     validate_imports(write compiler);
     match own derive_declarations(write compiler) {
         .Ok => {},
-        .Err(error = error) => {
+        .Err(error) => {
             record(write compiler.diagnostics, own error);
             return;
         },
@@ -315,27 +296,21 @@ pub fn declarations(compiler: write Compiler) {
         .Ok => {
             match own check_impls(write compiler) {
                 .Ok => {},
-                .Err(error = error) => {
-                    record(write compiler.diagnostics, own error);
-                },
+                .Err(error) => record(write compiler.diagnostics, own error),
             }
         },
-        .Err(error = error) => {
-            record(write compiler.diagnostics, own error);
-        },
+        .Err(error) => record(write compiler.diagnostics, own error),
     }
     var index = 0;
     while index < headers {
         match own header(write compiler, index) {
             .Ok => {},
-            .Err(error = error) => {
-                record(write compiler.diagnostics, own error);
-            },
+            .Err(error) => record(write compiler.diagnostics, own error),
         }
         index = index + 1;
     }
     if compiler.entry < 0 {
-        fail(write compiler, "E_ENTRY", root_token(compiler), "missing fn main()");
+        fail(write compiler, Code.Entry, root_token(compiler), "missing fn main()");
     }
 }
 

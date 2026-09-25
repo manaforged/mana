@@ -1,19 +1,20 @@
 import ir.{Operation, checked};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import drops.{check_temporary_drop};
-import authority.{borrow, end_loans, own_value, trivial_type};
+import authority.{borrow, own_value, trivial_type};
 import expressions.{expression};
 import model.{token_text, Compiler, Expr, Token, diagnostic};
 import syntax.{Authority};
 import symbols.{spelling};
-import numbers.{number_literal};
+import numbers.{check_constant, number_literal};
 import type_model.{never_id};
-import types.{integer_type, numeric_type, unsigned_type, view_inner};
+import types.{view_inner};
 import noalloc.{note_alloc};
 import compare_traits.{trait_compare};
 import lang_items.{LangItem};
-import type_display.{type_name};
-import scalars.{is_bool, is_char, is_str};
+import type_display.{conversion_hint, type_name};
+import scalars.{is_bool, is_char, is_integer, is_numeric, is_str, is_unsigned};
+import loans.{end_loans};
 
 pub fn precedence(operator: str) -> int {
     if operator == "??" {
@@ -103,7 +104,7 @@ pub fn binary(
     borrow(write compiler, left, Authority.Read, operator)?;
     let saved = compiler.expected;
     compiler.expected = -1;
-    if numeric_type(view_inner(compiler, left.type_id)) {
+    if is_numeric(view_inner(compiler, left.type_id)) {
         compiler.expected = view_inner(compiler, left.type_id);
     }
     if operator_text == "??" {
@@ -121,11 +122,11 @@ pub fn binary(
     let right_ty = view_inner(compiler, right.type_id);
     if operator_text == "&&" || operator_text == "||" {
         if !is_bool(left_ty) || !is_bool(right_ty) {
-            diagnostic("E_TYPE", operator, "logical operators require bool operands")?;
+            diagnostic(Code.Type, operator, "logical operators require bool operands")?;
         }
     } else if operator_text == "==" || operator_text == "!=" {
-        let scalar = numeric_type(left_ty) || is_str(left_ty)
-            || is_bool(left_ty) || is_char(left_ty);
+        let scalar = is_numeric(left_ty) || is_str(left_ty) || is_bool(left_ty)
+            || is_char(left_ty);
         if !scalar && left_ty == right_ty {
             let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, operator, at)?;
             if dispatched.id >= 0 {
@@ -134,14 +135,14 @@ pub fn binary(
         }
         if left_ty != right_ty || !scalar {
             diagnostic(
-                "E_TYPE",
+                Code.Type,
                 operator,
                 "== needs matching types that implement Eq; got " + type_name(compiler, left_ty),
             )?;
         }
     } else if precedence(operator_text) == 15 {
-        let ordered_scalar = numeric_type(left_ty) || is_str(left_ty)
-            || is_bool(left_ty) || is_char(left_ty);
+        let ordered_scalar = is_numeric(left_ty) || is_str(left_ty) || is_bool(left_ty)
+            || is_char(left_ty);
         if !ordered_scalar && left_ty == right_ty {
             let ordered = LangItem.Ord;
             let dispatched = trait_compare(write compiler, left, right, ordered, operator, at)?;
@@ -151,7 +152,7 @@ pub fn binary(
         }
         if !ordered_scalar || left_ty != right_ty {
             diagnostic(
-                "E_TYPE",
+                Code.Type,
                 operator,
                 "< needs matching types that implement Ord; got " + type_name(compiler, left_ty),
             )?;
@@ -161,19 +162,20 @@ pub fn binary(
         if operator_text == "??" {
             let variant_index = present_variant(compiler, left.type_id);
             if variant_index < 0 {
-                diagnostic("E_TYPE", operator, "?? needs an Option or a Result with a value")?;
+                diagnostic(Code.Type, operator, "?? needs an Option or a Result with a value")?;
             }
             let variants = list_get(compiler.types.values, left.type_id).variants;
-            let payload = list_get(compiler.types.variants, variants.start + variant_index)
-                .fields.start;
+            let payload = list_get(
+                compiler.types.variants,
+                variants.start + variant_index,
+            ).fields.start;
             let field = list_get(compiler.types.fields, payload);
             var result_type = field.type_id;
-            if view_inner(compiler, field.type_id) == right_ty
-                && trivial_type(compiler, right_ty) {
+            if view_inner(compiler, field.type_id) == right_ty && trivial_type(compiler, right_ty) {
                 result_type = right_ty;
             }
             if view_inner(compiler, field.type_id) != right_ty {
-                diagnostic("E_TYPE", operator, "?? needs a matching fallback")?;
+                diagnostic(Code.Type, operator, "?? needs a matching fallback")?;
             }
             check_temporary_drop(write compiler, left, operator)?;
             return checked(
@@ -191,26 +193,32 @@ pub fn binary(
         if operator_text == "+" && is_str(left_ty) && is_str(right_ty) {
             type_id = 2;
             note_alloc(write compiler, operator, "string concatenation")?;
-        } else if !numeric_type(left_ty) || left_ty != right_ty {
-            diagnostic("E_TYPE", operator, "arithmetic requires matching numeric types")?;
-        }
-        let bitwise = operator_text == "&" || operator_text == "|"
-            || operator_text == "^" || operator_text == "<<"
-            || operator_text == ">>";
-        if (operator_text == "%" || bitwise) && !integer_type(left_ty) {
+        } else if !is_numeric(left_ty) || left_ty != right_ty {
+            var hint = conversion_hint(compiler, left_ty, right_ty);
+            if hint == "" {
+                hint = conversion_hint(compiler, right_ty, left_ty);
+            }
             diagnostic(
-                "E_TYPE",
+                Code.Type,
                 operator,
-                operator_text + " requires integer operands",
+                operator_text + " needs matching numeric types; got " + type_name(compiler, left_ty)
+                    + " and " + type_name(compiler, right_ty) + hint,
             )?;
         }
+        let bitwise = operator_text == "&" || operator_text == "|" || operator_text == "^"
+            || operator_text == "<<" || operator_text == ">>";
+        if (operator_text == "%" || bitwise) && !is_integer(left_ty) {
+            diagnostic(Code.Type, operator, operator_text + " requires integer operands")?;
+        }
     }
-    return checked(
+    let result = checked(
         write compiler,
         own Operation.Binary(operator = operator.symbol, left = left.id, right = right.id),
         type_id,
         operator,
     );
+    check_constant(compiler, result.id, type_id, operator)?;
+    return result;
 }
 
 pub fn unary(
@@ -223,7 +231,7 @@ pub fn unary(
     if name == "-" {
         let literal = list_get(compiler.tree.nodes, value);
         match literal.kind {
-            .Number(symbol = symbol) => {
+            .Number(symbol) => {
                 let location = list_get(compiler.tokens, literal.token);
                 let raw = spelling(compiler.symbols, symbol);
                 return number_literal(write compiler, raw, location, true)?;
@@ -238,14 +246,14 @@ pub fn unary(
     own_value(write compiler, operand, token)?;
     if name == "!" {
         if !is_bool(operand.type_id) {
-            diagnostic("E_TYPE", token, "! requires bool")?;
+            diagnostic(Code.Type, token, "! requires bool")?;
         }
     } else if name == "~" {
-        if !integer_type(operand.type_id) {
-            diagnostic("E_TYPE", token, "~ requires an integer operand")?;
+        if !is_integer(operand.type_id) {
+            diagnostic(Code.Type, token, "~ requires an integer operand")?;
         }
-    } else if !numeric_type(operand.type_id) || unsigned_type(operand.type_id) {
-        diagnostic("E_TYPE", token, "unary - requires a signed number")?;
+    } else if !is_numeric(operand.type_id) || is_unsigned(operand.type_id) {
+        diagnostic(Code.Type, token, "unary - requires a signed number")?;
     }
     return checked(
         write compiler,

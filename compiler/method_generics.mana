@@ -1,16 +1,16 @@
 import bound_slots.{bound_slots};
 import closures.{intern_fn};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import expressions.{expression};
 import functions.{specialize};
 import infer.{finish_call, unify};
-import infer_error.{missing_argument};
+import infer_error.{identity_function, missing_argument};
 import model.{Compiler, Expr, Token, diagnostic};
 import slices.{coerce_sequence};
-import substitution.{bind_arguments, substitute, substitute_all};
-import syntax.{Range, child};
+import substitution.{bind_arguments, empty_slots, substitute, substitute_all};
+import syntax.{Range, argument_value, child};
 import traits.{check_bounds};
-import type_model.{argument, arguments};
+import type_model.{argument, arguments, parameter_at};
 
 pub fn expected_for(
     compiler: write Compiler,
@@ -35,21 +35,38 @@ pub fn expected_for(
     return -1;
 }
 
-fn argument_value(
-    compiler: Compiler,
-    nodes: Range,
+pub fn result_slots(
+    compiler: write Compiler,
+    declaration: int,
+    wanted: int,
+    token: Token,
+) -> List[int] ! FrontendError {
+    var slots = empty_slots(list_get(compiler.declarations, declaration).parameters.count);
+    let generic = identity_function(compiler, declaration);
+    if wanted >= 0 && generic >= 0 {
+        let result = list_get(compiler.types.functions, generic).result;
+        unify(compiler, result, wanted, write slots, token)?;
+    }
+    return slots;
+}
+
+pub fn parameter_hint(
+    compiler: write Compiler,
+    declaration: int,
+    slots: List[int],
     index: int,
     token: Token,
 ) -> int ! FrontendError {
-    match list_get(compiler.tree.nodes, child(compiler.tree, nodes, index)).kind {
-        .Argument(name = _, value = value, mode = _) => {
-            return value;
-        },
-        _ => {
-            diagnostic("E_CALL", token, "invalid method argument")?;
-        },
+    let generic = identity_function(compiler, declaration);
+    if generic < 0 {
+        return -1;
     }
-    return -1;
+    let function = list_get(compiler.types.functions, generic);
+    if index >= function.params.count {
+        return -1;
+    }
+    let pattern = parameter_at(compiler.types, function.params, index).type_id;
+    return substitute(write compiler, pattern, slots, token)?;
 }
 
 pub fn generic_method(
@@ -65,39 +82,36 @@ pub fn generic_method(
     let function = list_get(compiler.types.functions, generic_id);
     let declaration = function.declaration;
     let count = list_get(compiler.declarations, declaration).parameters.count;
-    var slots = List[int]();
-    while list_len(slots) < count {
-        list_push(slots, own -1);
-    }
+    var slots = empty_slots(count);
     let first = count - explicit.count;
     if first < 0 {
-        diagnostic("E_CALL", token, "too many type arguments")?;
+        diagnostic(Code.Call, token, "too many type arguments")?;
     }
     var given = 0;
     while given < explicit.count {
         list_set(slots, first + given, own argument(compiler.types, explicit, given));
         given = given + 1;
     }
-    let self_pattern = list_get(compiler.types.parameters, function.params.start).type_id;
-    unify(write compiler, self_pattern, receiver_type, write slots, token)?;
+    let self_pattern = parameter_at(compiler.types, function.params, 0).type_id;
+    unify(compiler, self_pattern, receiver_type, write slots, token)?;
     bind_arguments(write compiler, function.arguments, write slots, token)?;
     var args = List[Expr]();
-    let self_mode = list_get(compiler.types.parameters, function.params.start).mode;
+    let self_mode = parameter_at(compiler.types, function.params, 0).mode;
     let converted = coerce_sequence(write compiler, receiver, receiver_type, self_mode, token)?;
     list_push(args, own converted);
     var index = 1;
     while index < nodes.count && index < function.params.count {
-        let pattern = list_get(compiler.types.parameters, function.params.start + index).type_id;
-        let value_id = argument_value(compiler, nodes, index, token)?;
+        let pattern = parameter_at(compiler.types, function.params, index).type_id;
+        let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
         compiler.expected = expected_for(write compiler, pattern, slots, token)?;
         let value = expression(write compiler, value_id)?;
         compiler.expected = -1;
-        unify(write compiler, pattern, value.type_id, write slots, token)?;
+        unify(compiler, pattern, value.type_id, write slots, token)?;
         list_push(args, own value);
         index = index + 1;
     }
     if wanted >= 0 {
-        unify(write compiler, function.result, wanted, write slots, token)?;
+        unify(compiler, function.result, wanted, write slots, token)?;
     }
     bound_slots(write compiler, declaration, function.arguments, write slots, token)?;
     var values = List[int]();

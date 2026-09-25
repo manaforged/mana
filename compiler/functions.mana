@@ -1,28 +1,25 @@
-import sendable.{has_attribute};
+import attributes.{Attribute, has_attribute};
 import exports.{attribute_texts};
 import target.{os_named};
-import authority.{trivial_type};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import generics.{check_arguments, intern_view, result_type};
 import model.{Compiler, Token, diagnostic};
 import resolve_types.{resolve_type};
 import symbols.{spelling};
-import syntax.{Range, child, rank};
+import syntax.{Range, child, is_own};
 import rt.text.{text_len};
 import type_model.{Function, Parameter, argument, argument_hash, same_arguments};
-import types.{enum_type, integer_type, view_inner, view_type};
-import view_types.{holds_view, owned_source};
-import scalars.{is_bool, is_char, is_scalar};
+import types.{enum_type, view_inner, view_type};
+import view_types.{holds_view, region_source};
+import scalars.{is_bool, is_char, is_integer, is_scalar};
 
 fn foreign_scalar(compiler: Compiler, type_id: int) -> bool {
-    if is_scalar(type_id, .Void) || is_bool(type_id) || is_scalar(type_id, .F64)
-        || is_char(type_id) || integer_type(type_id) {
+    if is_scalar(type_id, .Void) || is_bool(type_id) || is_scalar(type_id, .F64) || is_char(type_id)
+        || is_integer(type_id) {
         return true;
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Pointer(element = _) => {
-            return true;
-        },
+        .Pointer(_) => return true,
         _ => {},
     }
     return false;
@@ -34,11 +31,11 @@ fn target_attributes(
     foreign: bool,
     token: Token,
 ) ! FrontendError {
-    let link = attribute_texts(compiler, declaration, "link");
-    if has_attribute(compiler, declaration, "link") && (!foreign || link.is_empty()) {
-        diagnostic("E_TARGET", token, "@link takes a library name on a foreign fn")?;
+    let link = attribute_texts(compiler, declaration, Attribute.Link);
+    if has_attribute(compiler, declaration, Attribute.Link) && (!foreign || link.is_empty()) {
+        diagnostic(Code.Target, token, "@link takes a library name on a foreign fn")?;
     }
-    var labels = attribute_texts(compiler, declaration, "os");
+    var labels = attribute_texts(compiler, declaration, Attribute.Os);
     var index = 1;
     while index < link.len() {
         labels.push(copy(link[index]));
@@ -46,13 +43,13 @@ fn target_attributes(
     }
     for label in labels {
         if os_named(label).is_none() {
-            diagnostic("E_TARGET", token, "@os names an unknown target: " + label)?;
+            diagnostic(Code.Target, token, "@os names an unknown target: " + label)?;
         }
     }
 }
 
 fn has_noalloc(compiler: Compiler, declaration: int) -> bool {
-    return has_attribute(compiler, declaration, "noalloc");
+    return has_attribute(compiler, declaration, Attribute.Noalloc);
 }
 
 fn region_holder(compiler: Compiler, type_id: int) -> bool {
@@ -60,12 +57,8 @@ fn region_holder(compiler: Compiler, type_id: int) -> bool {
         return false;
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = _, arguments = _) => {
-            return true;
-        },
-        .Tuple(members = _) => {
-            return true;
-        },
+        .Named(declaration = _, arguments = _) => return true,
+        .Tuple(_) => return true,
         _ => {},
     }
     return false;
@@ -99,7 +92,7 @@ fn owned_sources(compiler: Compiler, sources: Range, params: List[Parameter]) ->
         let name = argument(compiler.types, sources, index);
         var owned = false;
         for parameter in params {
-            if parameter.name == name && rank(parameter.mode) == 2 {
+            if parameter.name == name && is_own(parameter.mode) {
                 owned = true;
             }
         }
@@ -114,10 +107,7 @@ fn owned_sources(compiler: Compiler, sources: Range, params: List[Parameter]) ->
 fn candidates(compiler: Compiler, params: List[Parameter]) -> List[int] {
     var names = List[int]();
     for parameter in params {
-        let owned = rank(parameter.mode) == 2;
-        let inner = view_inner(compiler, parameter.type_id);
-        let viewed = !trivial_type(compiler, inner) || holds_view(compiler, inner);
-        if !owned && viewed || owned_source(compiler, parameter.mode, parameter.type_id) {
+        if region_source(compiler, parameter.mode, parameter.type_id) {
             list_push(names, own parameter.name);
         }
     }
@@ -166,7 +156,7 @@ fn elided_sources(
     let names = candidates(compiler, params);
     if list_len(names) > 1 {
         diagnostic(
-            "E_REGION_SOURCE",
+            Code.RegionSource,
             token,
             "the result holds views from " + name_list(compiler, names)
                 + "; name the sources as ref(" + name_list(compiler, names) + ")",
@@ -233,10 +223,10 @@ pub fn specialize(
                                 arguments,
                             )?;
                         } else if self_type < 0 {
-                            diagnostic("E_TYPE", token, "self is only valid on a method")?;
+                            diagnostic(Code.Type, token, "self is only valid on a method")?;
                         }
                         if is_scalar(type_id, .Void) {
-                            diagnostic("E_TYPE", token, "parameter cannot contain void")?;
+                            diagnostic(Code.Type, token, "parameter cannot contain void")?;
                         }
                         let span = list_get(compiler.tokens, parameter.token).span;
                         list_push(
@@ -250,9 +240,7 @@ pub fn specialize(
                             ),
                         );
                     },
-                    _ => {
-                        diagnostic("E_TYPE", token, "invalid parameter")?;
-                    },
+                    _ => diagnostic(Code.Type, token, "invalid parameter")?,
                 }
                 index = index + 1;
             }
@@ -268,7 +256,7 @@ pub fn specialize(
             }
             let raw_name = spelling(compiler.symbols, source.name).starts_with("mana_");
             if raw_name {
-                diagnostic("E_NAME", token, "the mana_ prefix is reserved for the runtime")?;
+                diagnostic(Code.Name, token, "the mana_ prefix is reserved for the runtime")?;
             }
             let declared = list_get(compiler.tokens, node.token);
             region = result_region(write compiler, result, params, declared)?;
@@ -281,16 +269,14 @@ pub fn specialize(
                 result_type(write compiler, result, error, token)?;
             }
         },
-        _ => {
-            diagnostic("E_CALL", token, "declaration is not a function")?;
-        },
+        _ => diagnostic(Code.Call, token, "declaration is not a function")?,
     }
     if source.foreign >= 0 {
         index = 0;
         while index < list_len(params) {
             if !foreign_scalar(compiler, list_get(params, index).type_id) {
                 diagnostic(
-                    "E_TYPE",
+                    Code.Type,
                     token,
                     "foreign fn parameters must be void, bool, char, integer, f64, "
                         + "or pointer types",
@@ -300,13 +286,12 @@ pub fn specialize(
         }
         if result >= 0 && !foreign_scalar(compiler, result) {
             diagnostic(
-                "E_TYPE",
-                token,
+                Code.Type, token,
                 "foreign fn result must be void, bool, char, an integer, f64, or a pointer type",
             )?;
         }
         if error >= 0 {
-            diagnostic("E_TYPE", token, "foreign fn cannot declare an error set")?;
+            diagnostic(Code.Type, token, "foreign fn cannot declare an error set")?;
         }
     }
     target_attributes(compiler, declaration, source.foreign >= 0, token)?;

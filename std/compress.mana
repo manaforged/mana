@@ -1,51 +1,42 @@
 import os.bytes.{append};
-import compress.bit_reader.{Stop};
 import compress.deflate.{Deflater};
 import compress.inflate.{Inflater};
 import compress.levels.{DEFAULT_LEVEL};
 import io.{IOError, Writer};
 
-const FINISHED: int = -1;
-const DICTIONARY: int = 2;
-const CORRUPT: int = -3;
-const TRUNCATED: int = -5;
+@derive(Eq)
+pub enum Stop {
+    Need;
+    Corrupt;
+    Limit;
+    Dictionary;
+}
+
+impl Display for Stop {
+    fn display(self) -> str {
+        match self {
+            .Need => return "truncated input",
+            .Corrupt => return "corrupt data",
+            .Limit => return "output limit",
+            .Dictionary => return "preset dictionary required",
+        }
+    }
+}
 
 pub enum CompressError {
     Limit(limit: int);
-    Data(code: int);
-    Stream(code: int);
+    Data(stop: Stop);
+    Finished;
 }
 
 impl Display for CompressError {
     fn display(self) -> str {
         match self {
-            .Limit(limit = limit) => {
-                return f"inflate: output exceeds limit of {limit} bytes";
-            },
-            .Data(code = code) => {
-                return "inflate: " + reason(code);
-            },
-            .Stream(code = code) => {
-                return "deflate: " + reason(code);
-            },
+            .Limit(limit) => return f"inflate: output exceeds limit of {limit} bytes",
+            .Data(stop) => return f"inflate: {stop}",
+            .Finished => return "deflate: stream already finished",
         }
     }
-}
-
-fn reason(code: int) -> str {
-    if code == FINISHED {
-        return "stream already finished";
-    }
-    if code == DICTIONARY {
-        return "preset dictionary required";
-    }
-    if code == CORRUPT {
-        return "corrupt data";
-    }
-    if code == TRUNCATED {
-        return "truncated input";
-    }
-    return "inconsistent stream state";
 }
 
 pub struct Compressor[W] {
@@ -65,7 +56,7 @@ impl[W: Writer] Compressor[W] {
 
     fn pump(write self, data: Slice[u8], finish: bool) ! CompressError {
         if self.engine.finished() {
-            return .Err(.Stream(code = FINISHED));
+            return .Err(.Finished);
         }
         let made = self.engine.write(data, finish);
         append(write self.pending, made);
@@ -108,20 +99,10 @@ pub struct Decompressor {
 }
 
 fn inflate_error(stop: Stop, limit: int) -> CompressError {
-    match stop {
-        .Limit => {
-            return .Limit(limit = limit);
-        },
-        .Dictionary => {
-            return .Data(code = DICTIONARY);
-        },
-        .Need => {
-            return .Data(code = TRUNCATED);
-        },
-        .Corrupt => {
-            return .Data(code = CORRUPT);
-        },
+    if stop == Stop.Limit {
+        return .Limit(limit = limit);
     }
+    return .Data(stop = copy(stop));
 }
 
 impl Decompressor {
@@ -131,12 +112,8 @@ impl Decompressor {
 
     fn run(write self, data: Slice[u8]) ! CompressError {
         match self.engine.write(data, write self.out) {
-            .Ok => {
-                return .Ok;
-            },
-            .Err(stop) => {
-                return .Err(inflate_error(stop, self.limit));
-            },
+            .Ok => return .Ok,
+            .Err(stop) => return .Err(inflate_error(stop, self.limit)),
         }
     }
 
@@ -167,7 +144,7 @@ pub fn inflate(data: Slice[u8], limit: int) -> List[u8] ! CompressError {
     var d = Decompressor.new(limit);
     d.run(data)?;
     if !d.engine.ended() {
-        return .Err(.Data(code = TRUNCATED));
+        return .Err(.Data(stop = .Need));
     }
     return d.finish();
 }

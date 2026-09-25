@@ -1,4 +1,5 @@
 import option.{Option};
+import syntax.{Authority};
 
 @derive(Eq)
 pub enum Intrinsic {
@@ -54,13 +55,54 @@ pub enum Intrinsic {
 
 fn kinds() -> List[Intrinsic] {
     return [
-        .Copy, .Print, .Eprint, .Panic, .ListLen, .ListGet, .ListPush, .ListSet, .ListPop,
-        .ListRemove, .ListSwap, .ListInsert, .ListReserve, .ListCapacity, .ListTake, .SliceOf,
-        .SliceRange, .WrappingAdd, .WrappingSub, .WrappingMul, .PtrRead, .PtrWrite, .PtrAdd,
-        .PtrCast, .StrBytes, .StrFromBytes, .SysErrno, .PtrNew, .PtrTake, .PtrRef, .SlicePtr,
-        .Sha256Hw, .Release, .ArrayFill, .TextDisplay, .AtomicAdd, .AtomicLoad, .AtomicStore,
-        .AtomicSwap, .AtomicCas, .PtrInvoke, .WordRead, .WordWrite, .StaticCell, .F64Bits,
-        .F64FromBits, .F32Bits, .F32FromBits,
+        .Copy,
+        .Print,
+        .Eprint,
+        .Panic,
+        .ListLen,
+        .ListGet,
+        .ListPush,
+        .ListSet,
+        .ListPop,
+        .ListRemove,
+        .ListSwap,
+        .ListInsert,
+        .ListReserve,
+        .ListCapacity,
+        .ListTake,
+        .SliceOf,
+        .SliceRange,
+        .WrappingAdd,
+        .WrappingSub,
+        .WrappingMul,
+        .PtrRead,
+        .PtrWrite,
+        .PtrAdd,
+        .PtrCast,
+        .StrBytes,
+        .StrFromBytes,
+        .SysErrno,
+        .PtrNew,
+        .PtrTake,
+        .PtrRef,
+        .SlicePtr,
+        .Sha256Hw,
+        .Release,
+        .ArrayFill,
+        .TextDisplay,
+        .AtomicAdd,
+        .AtomicLoad,
+        .AtomicStore,
+        .AtomicSwap,
+        .AtomicCas,
+        .PtrInvoke,
+        .WordRead,
+        .WordWrite,
+        .StaticCell,
+        .F64Bits,
+        .F64FromBits,
+        .F32Bits,
+        .F32FromBits,
     ];
 }
 
@@ -69,11 +111,11 @@ fn spellings() -> List[str] {
         "copy", "print", "eprint", "panic", "list_len", "list_get", "list_push", "list_set",
         "list_pop", "list_remove", "list_swap", "list_insert", "list_reserve", "list_capacity",
         "list_take", "slice_of", "slice_range", "wrapping_add", "wrapping_sub", "wrapping_mul",
-        "ptr_read", "ptr_write", "ptr_add", "ptr_cast", "str_bytes", "str_from_bytes",
-        "sys_errno", "ptr_new", "ptr_take", "ptr_ref", "slice_ptr", "sha256_hw", "mana_release",
-        "array_fill", "text_display", "atomic_add", "atomic_load", "atomic_store", "atomic_swap",
-        "atomic_cas", "ptr_invoke", "word_read", "word_write", "static_cell", "f64_bits",
-        "f64_from_bits", "f32_bits", "f32_from_bits",
+        "ptr_read", "ptr_write", "ptr_add", "ptr_cast", "str_bytes", "str_from_bytes", "sys_errno",
+        "ptr_new", "ptr_take", "ptr_ref", "slice_ptr", "sha256_hw", "mana_release", "array_fill",
+        "text_display", "atomic_add", "atomic_load", "atomic_store", "atomic_swap", "atomic_cas",
+        "ptr_invoke", "word_read", "word_write", "static_cell", "f64_bits", "f64_from_bits",
+        "f32_bits", "f32_from_bits",
     ];
 }
 
@@ -124,6 +166,10 @@ pub fn boxed(kind: Intrinsic) -> bool {
     return kind_in(kind, [.PtrNew, .PtrTake, .PtrRef, .SlicePtr]);
 }
 
+pub fn slice_parameter(kind: Intrinsic, index: int) -> bool {
+    return kind == Intrinsic.SlicePtr && index == 0;
+}
+
 pub fn routine(kind: Intrinsic) -> bool {
     return kind == Intrinsic.Sha256Hw;
 }
@@ -154,14 +200,6 @@ pub fn any_sequence(kind: Intrinsic) -> bool {
     return kind_in(kind, [.ListLen, .ListGet, .ListSet, .ListSwap]);
 }
 
-pub fn list_writer(kind: Intrinsic) -> bool {
-    let writers: List[Intrinsic] = [
-        .ListPush, .ListSet, .ListPop, .ListRemove, .ListSwap, .ListInsert, .ListReserve,
-        .ListTake,
-    ];
-    return kind_in(kind, writers);
-}
-
 pub fn allocation(kind: Intrinsic) -> str {
     if kind_in(kind, [.ListPush, .ListInsert, .ListReserve]) {
         return "list growth";
@@ -176,4 +214,52 @@ pub fn allocation(kind: Intrinsic) -> str {
         return "output buffer";
     }
     return "";
+}
+
+@derive(Eq)
+pub enum Borrow {
+    Nothing;
+    Element;
+    Whole;
+}
+
+pub struct Signature {
+    pub modes: List[Authority];
+    pub spelled_write: int = -1;
+    pub borrow: Borrow = Borrow.Nothing;
+}
+
+pub fn signature(kind: Intrinsic) -> Signature {
+    let read = Authority.Read;
+    let writes = Authority.Write;
+    let owns = Authority.Own;
+    match kind {
+        .ListLen => return Signature(modes = [read]),
+        .ListCapacity => return Signature(modes = [read]),
+        .ListGet => return Signature(modes = [read, read], spelled_write = 0, borrow = .Element),
+        .ListPush => return Signature(modes = [writes, owns]),
+        .ListSet => return Signature(modes = [writes, read, owns]),
+        .ListInsert => return Signature(modes = [writes, read, owns]),
+        .ListSwap => return Signature(modes = [writes, read, read]),
+        .ListRemove => return Signature(modes = [writes, read]),
+        .ListReserve => return Signature(modes = [writes, read]),
+        .ListPop => return Signature(modes = [writes]),
+        .ListTake => return Signature(modes = [writes]),
+        .SliceOf => return Signature(modes = [read], borrow = .Whole),
+        .SliceRange => return Signature(modes = [read, read, read], borrow = .Whole),
+        .PtrNew => return Signature(modes = [owns]),
+        _ => return Signature(modes = []),
+    }
+}
+
+pub fn intrinsic_mode(kind: Intrinsic, index: int) -> Authority {
+    let modes = signature(kind).modes;
+    if index < modes.len() {
+        return modes[index];
+    }
+    return Authority.Read;
+}
+
+pub fn borrows_argument(kind: Intrinsic) -> bool {
+    return signature(kind).borrow != Borrow.Nothing;
 }

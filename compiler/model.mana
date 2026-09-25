@@ -1,11 +1,13 @@
 import ir.{CheckedTree};
-import diagnostics.{Diagnostic, FrontendError};
+import diagnostics.{Code, Diagnostic, FrontendError};
 import source.{Source, Span};
 import symbols.{Symbols, spelling};
 import syntax.{Authority, Declaration, Range, Tree};
+import identifiers.{identifier, valid_name};
 import name_index.{NameIndex};
 import type_model.{Types};
-import rt.text.{text_byte, text_len};
+
+pub const EXPECT_WRITE: int = -2;
 
 pub struct Token {
     pub symbol: int;
@@ -34,6 +36,7 @@ pub struct Local {
     pub written: bool;
     pub loans_from: int;
     pub moved_fields: int = 0;
+    pub moved_at: Span = Span(source = -1, start = 0, end = 0);
 }
 
 pub struct Expr {
@@ -111,7 +114,7 @@ pub struct FunctionState {
 }
 
 pub struct Constant {
-    pub name: int;
+    pub declaration: int;
     pub type_id: int;
     pub value: int;
     pub initializer: int;
@@ -133,6 +136,7 @@ pub struct TraitImpl {
 }
 
 pub struct Compiler {
+    pub value_body: bool = false;
     pub sources: List[Source];
     pub symbols: Symbols;
     pub tree: Tree;
@@ -164,9 +168,9 @@ pub struct Compiler {
     pub lang: List[int] = [];
 }
 
-pub fn diagnostic(code: str, token: Token, message: str) ! FrontendError {
+pub fn diagnostic(code: Code, token: Token, message: str) ! FrontendError {
     let value = Diagnostic(
-        code = copy(code),
+        code = code,
         span = token.span,
         message = copy(message),
         related_span = Span(source = -1, start = 0, end = 0),
@@ -176,14 +180,14 @@ pub fn diagnostic(code: str, token: Token, message: str) ! FrontendError {
 }
 
 pub fn diagnostic_related(
-    code: str,
+    code: Code,
     token: Token,
     message: str,
     related_span: Span,
     related_message: str,
 ) ! FrontendError {
     let value = Diagnostic(
-        code = copy(code),
+        code = code,
         span = token.span,
         message = copy(message),
         related_span = related_span,
@@ -211,7 +215,7 @@ pub fn peek(compiler: Compiler) -> Token {
 pub fn take(compiler: write Compiler) -> Token ! FrontendError {
     let token = peek(compiler);
     if token_text(compiler.symbols, token) == "" {
-        diagnostic("E_PARSE", token, "unexpected end of source")?;
+        diagnostic(Code.Parse, token, "unexpected end of source")?;
     }
     compiler.position = compiler.position + 1;
     return token;
@@ -229,7 +233,7 @@ pub fn need(compiler: write Compiler, expected: str) -> Token ! FrontendError {
     let token = take(write compiler)?;
     if token_text(compiler.symbols, token) != expected {
         diagnostic(
-            "E_PARSE",
+            Code.Parse,
             token,
             "expected '" + expected + "', got '" + token_text(compiler.symbols, token) + "'",
         )?;
@@ -241,67 +245,14 @@ pub fn node_token(compiler: Compiler, id: int) -> Token {
     return list_get(compiler.tokens, list_get(compiler.tree.nodes, id).token);
 }
 
-pub fn ascii_letter(byte: int) -> bool {
-    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95;
-}
-
-pub fn ascii_digit(byte: int) -> bool {
-    return byte >= 48 && byte <= 57;
-}
-
-pub fn identifier(value: str) -> bool {
-    if text_len(value) == 0 {
-        return false;
-    }
-    if !ascii_letter(text_byte(value, 0)) {
-        return false;
-    }
-    var index = 1;
-    while index < text_len(value) {
-        let byte = text_byte(value, index);
-        if !ascii_letter(byte) && !ascii_digit(byte) {
-            return false;
-        }
-        index = index + 1;
-    }
-    return true;
-}
-
-pub fn valid_name(value: str) -> bool {
-    return identifier(value)
-        && value != "true"
-        && value != "false"
-        && value != "return"
-        && value != "if"
-        && value != "else"
-        && value != "while"
-        && value != "mut"
-        && value != "var"
-        && value != "own"
-        && value != "write"
-        && value != "enum"
-        && value != "match"
-        && value != "throw"
-        && value != "pub"
-        && value != "import"
-        && value != "as"
-        && value != "extern"
-        && value != "fn"
-        && value != "struct"
-        && value != "ref"
-        && value != "unsafe"
-        && value != "trait"
-        && value != "impl";
-}
-
 pub fn name(compiler: write Compiler) -> str ! FrontendError {
     let token = take(write compiler)?;
     let text = token_text(compiler.symbols, token);
     if !identifier(text) {
-        diagnostic("E_PARSE", token, "expected identifier")?;
+        diagnostic(Code.Parse, token, "expected identifier")?;
     }
     if !valid_name(text) && text != "unsafe" && text != "write" {
-        diagnostic("E_PARSE", token, text + " is a keyword and cannot be a name")?;
+        diagnostic(Code.Parse, token, text + " is a keyword and cannot be a name")?;
     }
     return text;
 }
@@ -362,11 +313,11 @@ pub fn bind(
     return id;
 }
 
-fn push(compiler: write Compiler, code: str, token: Token, message: str) {
+fn push(compiler: write Compiler, code: Code, token: Token, message: str) {
     list_push(
         compiler.diagnostics,
         own Diagnostic(
-            code = copy(code),
+            code = code,
             span = token.span,
             message = copy(message),
             related_span = Span(source = -1, start = 0, end = 0),
@@ -375,7 +326,7 @@ fn push(compiler: write Compiler, code: str, token: Token, message: str) {
     );
 }
 
-pub fn warn(compiler: write Compiler, code: str, token: Token, message: str) {
+pub fn warn(compiler: write Compiler, code: Code, token: Token, message: str) {
     for seen in compiler.diagnostics {
         if seen.span.source == token.span.source && seen.span.start == token.span.start {
             return;
@@ -384,7 +335,7 @@ pub fn warn(compiler: write Compiler, code: str, token: Token, message: str) {
     push(write compiler, code, token, message);
 }
 
-pub fn fail(compiler: write Compiler, code: str, token: Token, message: str) {
+pub fn fail(compiler: write Compiler, code: Code, token: Token, message: str) {
     push(write compiler, code, token, message);
 }
 

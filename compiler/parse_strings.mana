@@ -1,6 +1,6 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import lexer.{hole_end, hole_text, lex_at};
-import model.{take, Compiler, Token, diagnostic};
+import model.{token_text, take, Compiler, Token, diagnostic, peek};
 import parser.{parse_expression};
 import source.{Span};
 import symbols.{intern};
@@ -48,21 +48,38 @@ fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! Fro
     }
     var value = -1;
     match own parse_expression(write compiler, 0) {
-        .Ok(value = parsed) => {
+        .Ok(parsed) => {
             value = parsed;
         },
-        .Err(error = error) => {
+        .Err(error) => {
             compiler.position = saved_position;
             return .Err(error);
         },
     }
+    let next = peek(compiler);
     compiler.position = saved_position;
+    if next.symbol >= 0 {
+        hole_rest(compiler, piece, next)?;
+    }
     return add(
         write compiler.tree,
         own Syntax.FHole(value = value),
         part_span(span, start, end),
         -1,
     );
+}
+
+fn hole_rest(compiler: Compiler, piece: str, next: Token) ! FrontendError {
+    let text = token_text(compiler.symbols, next);
+    if text == ":" {
+        diagnostic(
+            Code.Format,
+            next,
+            "format specs are not supported in {" + piece + "}; remove the ':' part and "
+                + "format the value before the string",
+        )?;
+    }
+    diagnostic(Code.Parse, next, "unexpected '" + text + "' in the hole {" + piece + "}")?;
 }
 
 pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
@@ -86,7 +103,7 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
                 let stop = hole_end(raw, index + 1, limit);
                 if stop < 0 {
                     diagnostic(
-                        "E_LEX",
+                        Code.Lex,
                         Token(symbol = -1, span = span),
                         "unclosed hole in formatted string",
                     )?;
@@ -101,7 +118,7 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
                 index = index + 2;
             } else {
                 diagnostic(
-                    "E_LEX",
+                    Code.Lex,
                     Token(symbol = -1, span = span),
                     "unmatched '}' in formatted string",
                 )?;

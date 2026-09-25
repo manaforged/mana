@@ -4,10 +4,9 @@ import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import io.{IOError};
 import lexer.{lex_source};
 import model.{Token};
-import process.{capture as process_capture, run as process_run};
+import process.{env as process_env, id as process_id, output as process_output, run as process_run};
 import source.{Source, source_lines};
 import symbols.{spelling, symbols};
-import os.sys.{cstr, free, getenv, getpid, setenv};
 import test_case.{Case};
 import test_run.{run_all, runner};
 import rt.text.{text_len, text_slice};
@@ -49,7 +48,7 @@ fn mutants(path: str, text: str, from: int, to: int, found: write List[Mutant]) 
     var names = symbols();
     var trivia = List[Token]();
     match own lex_source(text, 0, write names, write trivia) {
-        .Ok(value = tokens) => {
+        .Ok(tokens) => {
             for token in tokens {
                 let before = spelling(names, token.symbol);
                 let after = swap(before);
@@ -65,33 +64,12 @@ fn mutants(path: str, text: str, from: int, to: int, found: write List[Mutant]) 
                 }
             }
         },
-        .Err(error = _) => {},
-    }
-}
-
-pub fn set_env(key: str, path: str) {
-    unsafe {
-        let name = cstr(key);
-        let value = cstr(path);
-        setenv(name, value, 1);
-        free(name);
-        free(value);
-    }
-}
-
-fn process_id() -> int {
-    unsafe {
-        return int(getpid());
+        .Err(_) => {},
     }
 }
 
 fn nested() -> bool {
-    unsafe {
-        let name = cstr("MANA_TEST_DEPTH");
-        let found = getenv(name);
-        free(name);
-        return found != usize(0);
-    }
+    return process_env("MANA_TEST_DEPTH").is_some();
 }
 
 struct Plan {
@@ -113,11 +91,15 @@ fn prepare(root: str, scratch: str) ! IOError {
 
 fn build(plan: Plan, scratch: str) -> int ! IOError {
     let words = [
-        "env", "MANA_HOME=" + scratch, copy(plan.compiler), "build", scratch + "/mana.mana", "-o",
+        "env",
+        "MANA_HOME=" + scratch,
+        copy(plan.compiler),
+        "build",
+        scratch + "/mana.mana",
+        "-o",
         scratch + "/mana",
     ];
-    let timeout = Duration.seconds(plan.limit);
-    return process_capture(words, scratch + "/build.out", scratch + "/build.err", .Some(timeout))?;
+    return process_output(words, .Some(Duration.seconds(plan.limit)))?.status;
 }
 
 fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> str {
@@ -140,11 +122,10 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
     if !engine || nested() {
         return "";
     }
-    let log = scratch + "/.mana/test/self";
     let words = ["env", "MANA_HOME=" + scratch, scratch + "/mana", "test", "--self", "--jobs", "2"];
-    let timeout = Duration.seconds(plan.limit);
-    match own process_capture(words, log + ".out", log + ".err", .Some(timeout)) {
-        .Ok(value = status) => {
+    match own process_output(words, .Some(Duration.seconds(plan.limit))) {
+        .Ok(result) => {
+            let status = result.status;
             if status == 142 {
                 return "the engine self-check timing out";
             }
@@ -152,9 +133,7 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
                 return "the engine self-check";
             }
         },
-        .Err(error = _) => {
-            return "the engine self-check";
-        },
+        .Err(_) => return "the engine self-check",
     }
     return "";
 }
@@ -162,14 +141,14 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
 fn control(plan: Plan, scratch: str, index: int, engine: bool, jobs: int) -> Verdict {
     var failing = "";
     match own build(plan, scratch) {
-        .Ok(value = status) => {
+        .Ok(status) => {
             if status != 0 {
                 failing = "the unmutated compiler does not build";
             } else {
                 failing = killer(plan, scratch, true, engine, jobs);
             }
         },
-        .Err(error = error) => {
+        .Err(error) => {
             failing = f"{error}";
         },
     }
@@ -179,9 +158,7 @@ fn control(plan: Plan, scratch: str, index: int, engine: bool, jobs: int) -> Ver
     return Verdict(index = index, kind = 5, line = "");
 }
 
-pub fn nested_limit() -> int {
-    return 50;
-}
+pub const NESTED_LIMIT: int = 50;
 
 fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOError {
     let original = fs_read(plan.root + "/" + mutant.path)?;
@@ -208,10 +185,8 @@ fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOEr
 
 fn verdict(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict {
     match own judge(plan, scratch, mutant, index) {
-        .Ok(value = result) => {
-            return result;
-        },
-        .Err(error = error) => {
+        .Ok(result) => return result,
+        .Err(error) => {
             let line = f"mutation run failed: {error}";
             return Verdict(index = index, kind = 3, line = line);
         },
@@ -220,12 +195,8 @@ fn verdict(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict {
 
 fn next_verdict(results: Channel[Verdict]) -> Verdict {
     match own results.recv() {
-        .Some(value = item) => {
-            return item;
-        },
-        .None => {
-            panic("results channel closed early");
-        },
+        .Some(item) => return item,
+        .None => panic("results channel closed early"),
     }
 }
 
@@ -253,7 +224,7 @@ pub fn prove(
     let stem = root + "/.mana/test/mutant-" + process_id().to_str();
     var limit = 600;
     if nested() {
-        limit = nested_limit();
+        limit = NESTED_LIMIT;
     }
     let plan = Plan(
         root = copy(root),
@@ -283,7 +254,7 @@ pub fn prove(
             var ready = "";
             match own prepare(mine.root, scratch) {
                 .Ok => {},
-                .Err(error = error) => {
+                .Err(error) => {
                     ready = f"mutation run failed: {error}";
                 },
             }
@@ -352,7 +323,7 @@ pub fn prove(
             survivors += 1;
         }
     }
-    print(all.len().to_str() + " mutants: " + killed.to_str() + " killed, "
-        + stillborn.to_str() + " did not compile, " + survivors.to_str() + " survived");
+    print(all.len().to_str() + " mutants: " + killed.to_str() + " killed, " + stillborn.to_str()
+        + " did not compile, " + survivors.to_str() + " survived");
     return survivors;
 }

@@ -1,17 +1,11 @@
 import os.mem.{alloc, copy_bytes, free, invoke, realloc, set_byte};
+import os.sys.{strlen, sys_write};
+import rt.cells.{Cell, cell};
 import rt.io.{flush_output};
 import rt.list.{rt_list_push};
 import rt.str.{text_new};
 import rt.text.{text_len};
 
-extern "GetStdHandle" fn win_std_handle(which: int) -> int;
-extern "WriteFile" fn win_write_file(
-    handle: int,
-    data: Ptr[u8],
-    count: int,
-    written: int,
-    overlapped: int,
-) -> int;
 extern "ExitProcess" fn win_exit(code: int);
 extern "GetLastError" fn win_last_error() -> int;
 extern "GetCommandLineA" fn win_command_line() -> Ptr[u8];
@@ -22,30 +16,9 @@ extern fn w64_frame() -> int;
 extern fn w64_wtab() -> int;
 extern fn w64_wtab_n() -> int;
 
-const WRITTEN: int = 8;
-const POOL_BASE: int = 9;
-const POOL_N: int = 10;
-const POOL_CAP: int = 11;
-
-fn cell(slot: int) -> int {
-    unsafe {
-        return static_cell(slot);
-    }
-}
-
 fn ewrite(data: Ptr[u8], count: int) {
     unsafe {
-        win_write_file(win_std_handle(0 - 12), data, count, cell(WRITTEN), 0);
-    }
-}
-
-fn cstr_len(p: Ptr[u8]) -> int {
-    unsafe {
-        var n = 0;
-        while int(ptr_read(ptr_add(p, n))) != 0 {
-            n = n + 1;
-        }
-        return n;
+        sys_write(2, data, count);
     }
 }
 
@@ -106,7 +79,7 @@ fn finish(message: Ptr[u8], count: int, code: int) {
             let pos = word_read(found + 8);
             ewrite(message, count);
             ewrite(str_bytes(" at "), 4);
-            ewrite(path, cstr_len(path));
+            ewrite(path, strlen(path));
             let ln = f"{pos / 65536}";
             let cn = f"{pos % 65536}";
             ewrite(str_bytes(":"), 1);
@@ -125,21 +98,21 @@ fn finish(message: Ptr[u8], count: int, code: int) {
 }
 
 @export("tgen_die")
-pub fn win_die(message: Ptr[u8]) {
+fn rt_die(message: Ptr[u8]) {
     unsafe {
-        finish(message, cstr_len(message), 1);
+        finish(message, strlen(message), 1);
     }
 }
 
 @export("tgen_unimpl")
-pub fn win_unimpl(what: Ptr[u8]) {
+fn rt_unimpl(what: Ptr[u8]) {
     unsafe {
-        finish(what, cstr_len(what), 2);
+        finish(what, strlen(what), 2);
     }
 }
 
 @export("tgen_panic")
-pub fn win_panic(message: int) {
+fn rt_panic(message: int) {
     unsafe {
         let p: Ptr[u8] = ptr_cast(word_read(message));
         finish(p, word_read(message + 8), 1);
@@ -147,7 +120,7 @@ pub fn win_panic(message: int) {
 }
 
 @export("tgen_main_error")
-pub fn win_main_error(message: int) {
+fn rt_main_error(message: int) {
     unsafe {
         flush_output();
         let p: Ptr[u8] = ptr_cast(word_read(message));
@@ -208,7 +181,7 @@ fn collect_args(out: int) {
 }
 
 @export("tgen_process_args")
-pub fn win_process_args(out: int) {
+fn rt_process_args(out: int) {
     unsafe {
         word_write(out, 0);
         word_write(out + 8, 0);
@@ -218,19 +191,19 @@ pub fn win_process_args(out: int) {
 }
 
 @export("tgen_process_platform")
-pub fn win_process_platform() -> str {
+fn rt_process_platform() -> str {
     return "windows";
 }
 
 @export("tgen_errno")
-pub fn win_errno() -> int {
+fn rt_errno() -> int {
     unsafe {
         return win_last_error();
     }
 }
 
 @export("tgen_stat")
-pub fn win_stat(path: Ptr[u8], out: int) -> int {
+fn rt_stat(path: Ptr[u8], out: int) -> int {
     unsafe {
         let info = alloc(48);
         if win_file_info(path, 0, info) == 0 {
@@ -253,14 +226,14 @@ pub fn win_stat(path: Ptr[u8], out: int) -> int {
 }
 
 @export("tgen_pool_mark")
-pub fn win_pool_mark() -> int {
+fn rt_pool_mark() -> int {
     unsafe {
-        return word_read(cell(POOL_N));
+        return word_read(cell(.PoolCount));
     }
 }
 
 @export("tgen_pool_keep")
-pub fn win_pool_keep(value: int, size: int, dropfn: int) -> int {
+fn rt_pool_keep(value: int, size: int, dropfn: int) -> int {
     unsafe {
         var amount = size;
         if amount < 1 {
@@ -268,9 +241,9 @@ pub fn win_pool_keep(value: int, size: int, dropfn: int) -> int {
         }
         let p = alloc(amount);
         copy_bytes(p, value, size);
-        var n = word_read(cell(POOL_N));
-        let cap = word_read(cell(POOL_CAP));
-        var base = word_read(cell(POOL_BASE));
+        var n = word_read(cell(.PoolCount));
+        let cap = word_read(cell(.PoolCapacity));
+        var base = word_read(cell(.PoolBase));
         if n >= cap {
             var next = 16;
             if cap > 0 {
@@ -281,21 +254,21 @@ pub fn win_pool_keep(value: int, size: int, dropfn: int) -> int {
             } else {
                 base = realloc(base, next * 16);
             }
-            word_write(cell(POOL_BASE), base);
-            word_write(cell(POOL_CAP), next);
+            word_write(cell(.PoolBase), base);
+            word_write(cell(.PoolCapacity), next);
         }
         word_write(base + n * 16, p);
         word_write(base + n * 16 + 8, dropfn);
-        word_write(cell(POOL_N), n + 1);
+        word_write(cell(.PoolCount), n + 1);
         return p;
     }
 }
 
 @export("tgen_pool_release")
-pub fn win_pool_release(mark: int) {
+fn rt_pool_release(mark: int) {
     unsafe {
-        var n = word_read(cell(POOL_N));
-        let base = word_read(cell(POOL_BASE));
+        var n = word_read(cell(.PoolCount));
+        let base = word_read(cell(.PoolBase));
         while n > mark {
             n = n - 1;
             let dropfn = word_read(base + n * 16 + 8);
@@ -304,12 +277,12 @@ pub fn win_pool_release(mark: int) {
             }
             free(word_read(base + n * 16));
         }
-        word_write(cell(POOL_N), mark);
+        word_write(cell(.PoolCount), mark);
     }
 }
 
 @export("tgen_start")
-pub fn win_start() {
+fn rt_start() {
     unsafe {
         entry();
         flush_output();

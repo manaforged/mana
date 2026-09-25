@@ -1,12 +1,13 @@
-import diagnostics.{FrontendError};
-import intrinsic_kind.{Intrinsic, slicing};
+import diagnostics.{Code, FrontendError};
+import intrinsic_kind.{Intrinsic, borrows_argument};
 import generics.{intern_view};
-import model.{Compiler, Expr, Token, binding_local};
+import model.{Compiler, Expr, Token, binding_local, diagnostic};
 import return_region.{check_return_region};
 import sequence_types.{slice_type};
-import syntax.{rank};
+import syntax.{is_own, is_write};
 import types.{view_inner};
-import view_types.{holds_view, owned_source};
+import view_types.{holds_view, region_source};
+import type_model.{parameter_at};
 
 pub fn check_call_stores(
     compiler: write Compiler,
@@ -35,15 +36,15 @@ pub fn check_view_store(
     let index = binding_local(compiler, root);
     let function = list_get(compiler.types.functions, compiler.flow.function);
     let binding = list_get(compiler.bindings, root);
-    if index < 0 || index >= function.params.count || rank(binding.mode) != 1 {
+    if index < 0 || index >= function.params.count || !is_write(binding.mode) {
         return;
     }
     var names = List[int]();
     list_push(names, own binding.name);
     var position = 0;
     while position < function.params.count {
-        let parameter = list_get(compiler.types.parameters, function.params.start + position);
-        if owned_source(compiler, parameter.mode, parameter.type_id) {
+        let parameter = parameter_at(compiler.types, function.params, position);
+        if is_own(parameter.mode) && region_source(compiler, parameter.mode, parameter.type_id) {
             list_push(names, own parameter.name);
         }
         position = position + 1;
@@ -59,22 +60,25 @@ pub fn fresh_value(compiler: Compiler, value: int) -> bool {
         return false;
     }
     match item.kind {
-        .String(value = _) => {
-            return true;
-        },
-        .Call(function = _, arguments = _) => {
-            return true;
-        },
-        .Invoke(value = _, arguments = _) => {
-            return true;
-        },
-        .Construct(variant = _, arguments = _) => {
-            return true;
-        },
+        .String(_) => return true,
+        .Call(function = _, arguments = _) => return true,
+        .Invoke(value = _, arguments = _) => return true,
+        .Construct(variant = _, arguments = _) => return true,
         .Intrinsic(kind = kind, arguments = _) => {
-            return kind != Intrinsic.ListGet && !slicing(kind);
+            return !borrows_argument(kind);
         },
         _ => {},
     }
     return false;
+}
+
+pub fn check_owned_store(
+    compiler: Compiler,
+    value_type: int,
+    owner_type: int,
+    token: Token,
+) ! FrontendError {
+    if holds_view(compiler, value_type) && !holds_view(compiler, owner_type) {
+        diagnostic(Code.ViewStore, token, "cannot store a view in an owned field")?;
+    }
 }

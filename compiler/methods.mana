@@ -7,13 +7,12 @@ import syntax.{Range, child, children};
 import drops.{seal_drops};
 import impl_checks.{impl_of, provided_methods};
 import infer.{unify};
-import substitution.{bind_arguments};
+import substitution.{bind_arguments, empty_slots};
 import traits.{record_impl};
 import type_intern.{intern_type};
-import type_model.{TypeKind, argument, arguments};
-import types.{numeric_type};
+import type_model.{TypeKind, argument, arguments, parameter_at};
 import owners.{Owner, owner_key};
-import scalars.{is_bool, is_char, is_str};
+import scalars.{is_bool, is_char, is_numeric, is_str};
 
 pub fn type_owner(compiler: Compiler, type_id: int) -> int {
     if is_str(type_id) {
@@ -22,28 +21,18 @@ pub fn type_owner(compiler: Compiler, type_id: int) -> int {
     if is_char(type_id) {
         return owner_key(.Char);
     }
-    if numeric_type(type_id) || is_bool(type_id) {
+    if is_numeric(type_id) || is_bool(type_id) {
         return owner_key(Owner.Scalar(id = type_id));
     }
     match list_get(compiler.types.values, type_id).kind {
-        .List(element = _) => {
-            return owner_key(.List);
-        },
-        .Result(value = _, error = _) => {
-            return owner_key(.Result);
-        },
-        .Array(element = _, count = _) => {
-            return owner_key(.Array);
-        },
-        .Slice(element = _) => {
-            return owner_key(.Slice);
-        },
+        .List(_) => return owner_key(.List),
+        .Result(value = _, error = _) => return owner_key(.Result),
+        .Array(element = _, count = _) => return owner_key(.Array),
+        .Slice(_) => return owner_key(.Slice),
         .Named(declaration = declaration, arguments = _) => {
             return owner_key(Owner.Declaration(id = declaration));
         },
-        _ => {
-            return owner_key(.Other);
-        },
+        _ => return owner_key(.Other),
     }
 }
 
@@ -81,7 +70,7 @@ pub fn receiver_method(
     if function.arguments.count == 0 || function.params.count == 0 {
         return function_id;
     }
-    let self_type = list_get(compiler.types.parameters, function.params.start).type_id;
+    let self_type = parameter_at(compiler.types, function.params, 0).type_id;
     return bound_method(write compiler, function_id, self_type, receiver_type, token)?;
 }
 
@@ -96,11 +85,8 @@ pub fn bound_method(
     if pattern_type == receiver_type {
         return function_id;
     }
-    var slots = List[int]();
-    while list_len(slots) < function.arguments.count {
-        list_push(slots, own -1);
-    }
-    unify(write compiler, pattern_type, receiver_type, write slots, token)?;
+    var slots = empty_slots(function.arguments.count);
+    unify(compiler, pattern_type, receiver_type, write slots, token)?;
     bind_arguments(write compiler, function.arguments, write slots, token)?;
     var index = 0;
     while index < list_len(slots) {
@@ -192,13 +178,17 @@ fn record_trait_impls(compiler: write Compiler, first: int, total: int) ! Fronte
                     let token = item_token(compiler, index);
                     let bound = parameter_bindings(write compiler, index, token)?;
                     let target_type = resolve_type(write compiler, target, index, bound)?;
-                    let recorded =
-                        record_impl(write compiler, trait_name, target_type, index, bound, token);
+                    let recorded = record_impl(
+                        write compiler,
+                        trait_name,
+                        target_type,
+                        index,
+                        bound,
+                        token,
+                    );
                     match own recorded {
                         .Ok => {},
-                        .Err(error = error) => {
-                            record(write compiler.diagnostics, own error);
-                        },
+                        .Err(error) => record(write compiler.diagnostics, own error),
                     }
                 }
             },
@@ -235,12 +225,7 @@ fn add_method(
     );
 }
 
-fn provided_method(
-    compiler: write Compiler,
-    impl_id: int,
-    item: TraitImpl,
-    method: int,
-) -> int {
+fn provided_method(compiler: write Compiler, impl_id: int, item: TraitImpl, method: int) -> int {
     match list_get(compiler.tree.nodes, method).kind {
         .Method(
             name = name,

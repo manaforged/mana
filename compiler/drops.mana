@@ -1,4 +1,4 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import generics.{trivial_fields};
 import ir.{is_place};
 import model.{Compiler, Expr, Token, contains, diagnostic};
@@ -81,7 +81,7 @@ pub fn drop_trait(compiler: Compiler) -> int {
     return lang_decl(compiler, LangItem.Drop);
 }
 
-pub fn trait_method(
+fn trait_method(
     compiler: write Compiler,
     trait_declaration: int,
     type_id: int,
@@ -99,6 +99,19 @@ pub fn trait_method(
         index = index + 1;
     }
     return -1;
+}
+
+pub fn trait_function(
+    compiler: write Compiler,
+    trait_declaration: int,
+    type_id: int,
+    token: Token,
+) -> int ! FrontendError {
+    let generic = trait_method(write compiler, trait_declaration, type_id)?;
+    if generic < 0 {
+        return -1;
+    }
+    return receiver_method(write compiler, generic, type_id, token)?;
 }
 
 pub fn drops_type(compiler: write Compiler, type_id: int) -> bool {
@@ -129,17 +142,17 @@ fn holds_fields(compiler: write Compiler, fields: Range) -> bool {
 
 pub fn holds_drop(compiler: write Compiler, type_id: int) -> bool {
     while list_len(compiler.drop_holds) <= type_id {
-        list_push(compiler.drop_holds, own 0);
+        list_push(compiler.drop_holds, 0);
     }
     let state = list_get(compiler.drop_holds, type_id);
     if state != 0 {
         return state == 3;
     }
-    list_set(compiler.drop_holds, type_id, own 1);
+    list_set(compiler.drop_holds, type_id, 1);
     let info = list_get(compiler.types.values, type_id);
     var found = !info.trivial && drops_type(write compiler, type_id);
     match info.kind {
-        .List(element = element) => {
+        .List(element) => {
             found = found || holds_drop(write compiler, element);
         },
         _ => {},
@@ -199,7 +212,7 @@ fn drop_allocates(
     }
     let info = list_get(compiler.types.values, type_id);
     match info.kind {
-        .List(element = element) => {
+        .List(element) => {
             if drop_allocates(write compiler, element, write seen)? {
                 return true;
             }
@@ -220,11 +233,7 @@ fn drop_allocates(
     return false;
 }
 
-pub fn check_noalloc_drop(
-    compiler: write Compiler,
-    type_id: int,
-    token: Token,
-) ! FrontendError {
+pub fn check_noalloc_drop(compiler: write Compiler, type_id: int, token: Token) ! FrontendError {
     if compiler.flow.function < 0 || type_id < 0
         || !list_get(compiler.types.functions, compiler.flow.function).noalloc {
         return;
@@ -232,15 +241,11 @@ pub fn check_noalloc_drop(
     var seen = List[int]();
     if drop_allocates(write compiler, type_id, write seen)? {
         let message = "an implicit drop under @noalloc runs a Drop that is not @noalloc";
-        diagnostic("E_NOALLOC", token, message)?;
+        diagnostic(Code.Noalloc, token, message)?;
     }
 }
 
-pub fn check_temporary_drop(
-    compiler: write Compiler,
-    value: Expr,
-    token: Token,
-) ! FrontendError {
+pub fn check_temporary_drop(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
     if !is_place(compiler, value.id) {
         check_noalloc_drop(write compiler, value.type_id, token)?;
     }
@@ -254,11 +259,8 @@ pub fn resolve_drops(compiler: write Compiler, token: Token) ! FrontendError {
         let info = list_get(compiler.types.values, type_id);
         if trait_id >= 0 && !info.trivial && concrete(compiler, type_id)
             && drops_type(write compiler, type_id) {
-            let generic = trait_method(write compiler, trait_id, type_id)?;
-            if generic >= 0 {
-                let function = receiver_method(write compiler, generic, type_id, token)?;
-                list_set(compiler.drop_fns, type_id, own function);
-            }
+            let function = trait_function(write compiler, trait_id, type_id, token)?;
+            list_set(compiler.drop_fns, type_id, own function);
         }
     }
 }

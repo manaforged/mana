@@ -42,7 +42,7 @@ return left == right
 
 Use `snake_case` for functions, bindings, fields, and modules. Use `PascalCase`
 for types. Name predicates for the question they answer: `paths_overlap`,
-`valid_type`, or `contains`.
+`is_str`, or `contains`.
 
 Use `compiler`, `parameter`, and `type_name`, rather than `c`, `param`, and
 `typ`. Short names are fine when they are established terms, such as `lhs`,
@@ -58,7 +58,7 @@ belong in `compiler/authority.mana`. Every caller must use the same rule.
 
 ## Values and errors
 
-Use immutable bindings by default. Add `mut` when the binding must be assigned
+Use `let` bindings by default. Use `var` when the binding must be assigned
 or grant WRITE. Spell `write` and `own` at call sites as the surface page
 requires. Use `copy(value)` when both the source and the new value must remain
 available. Give each copy a reason. Do not shadow a name in one block.
@@ -78,8 +78,8 @@ Write new tests only in a requested test-writing task.
 
 ## Native code and generated snapshots
 
-The same indentation and width rules apply to authored C in
-`std/runtime.c`.
+The same indentation and width rules apply to the authored C runtime leaf
+in `std/rt/tgen_*.c`.
 
 The generated snapshots are one assembly file per target. They are exempt
 from formatting and line limits. Regenerate them from Mana; never fix
@@ -89,7 +89,7 @@ language behavior in a snapshot.
 
 Run `./mana check-style` before considering a unit complete. It checks source
 width, indentation, whitespace, and file length. It does not replace a review
-of names or structure. Mana does not have a canonical source formatter yet.
+of names or structure. `./mana fmt` is the canonical source formatter.
 
 The commands, what
 `./mana verify` runs, and the two-step rule for new syntax are in

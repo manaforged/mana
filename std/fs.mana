@@ -1,12 +1,13 @@
+import os.mem.{alloc};
 import io.{IOError, Reader, Writer, code_failure, os_failure, read_fd, utf8_text, write_fd};
 import os.target.{Os, target_os};
+import os.errno.{ErrorKind, error_kind};
+import os.ffi.{c_text, cstr};
 import os.sys.{
-    ErrorClass, closedir, close as sys_close, creat, cstr, dir_next, error_class, free, malloc,
-    mkdir as sys_mkdir, open as sys_open, opendir, rename as sys_rename, rmdir,
-    stat as sys_stat, strlen, unlink,
+    closedir, close as sys_close, creat, dir_next, free, mkdir as sys_mkdir, open as sys_open,
+    opendir, rename as sys_rename, rmdir, stat as sys_stat, unlink,
 };
 import rt.text.{text_byte, text_len, text_slice};
-import utf8.{decode_lossy_raw};
 
 pub struct File {
     fd: int;
@@ -130,23 +131,15 @@ pub fn append_str(path: str, text: str) ! IOError {
 
 pub fn is_file(path: str) -> bool {
     match stat(path) {
-        .Ok(value = info) => {
-            return info.is_file;
-        },
-        .Err(error = _) => {
-            return false;
-        },
+        .Ok(info) => return info.is_file,
+        .Err(_) => return false,
     }
 }
 
 pub fn is_dir(path: str) -> bool {
     match stat(path) {
-        .Ok(value = info) => {
-            return info.is_dir;
-        },
-        .Err(error = _) => {
-            return false;
-        },
+        .Ok(info) => return info.is_dir,
+        .Err(_) => return false,
     }
 }
 
@@ -186,16 +179,12 @@ pub fn rename(from: str, to: str) ! IOError {
 
 pub fn exists(path: str) -> bool ! IOError {
     match own stat(path) {
-        .Ok(value = _) => {
-            return true;
-        },
-        .Err(error = error) => {
+        .Ok(_) => return true,
+        .Err(error) => {
             match error {
-                .NotFound(path = _) => {
-                    return false;
-                },
+                .NotFound(_) => return false,
                 .Os(operation = _, path = _, code = code) => {
-                    if error_class(code) == ErrorClass.NotDir {
+                    if error_kind(code) == ErrorKind.NotDir {
                         return false;
                     }
                 },
@@ -216,7 +205,7 @@ pub struct Metadata {
 pub fn stat(path: str) -> Metadata ! IOError {
     unsafe {
         let c = cstr(path);
-        let out: Ptr[i64] = ptr_cast(malloc(usize(24)));
+        let out: Ptr[i64] = ptr_cast(alloc(24));
         let code = sys_stat(c, out);
         free(c);
         if code != 0 {
@@ -267,7 +256,7 @@ pub fn list(path: str) -> List[str] ! IOError {
         var entry = dir_next(dir);
         while entry != usize(0) {
             let p: Ptr[u8] = ptr_cast(entry);
-            let name = decode_lossy_raw(p, strlen(p));
+            let name = c_text(p);
             if name != "." && name != ".." {
                 names.push(own name);
             }
@@ -292,8 +281,8 @@ pub fn mkdir(path: str) ! IOError {
                 let made = sys_mkdir(c, 511);
                 let code = sys_errno();
                 free(c);
-                if made != 0 && error_class(code) != ErrorClass.Exists
-                    && error_class(code) != ErrorClass.NotFound {
+                let kind = error_kind(code);
+                if made != 0 && kind != ErrorKind.Exists && kind != ErrorKind.NotFound {
                     return .Err(code_failure("mkdir", path, code));
                 }
             }

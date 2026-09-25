@@ -2,6 +2,8 @@ import os.mem.{
     alloc_counted, byte_at, compare_bytes, copy_bytes, free, is_unique, release_last, retain,
     set_byte,
 };
+import rt.text.{text_len, text_quote};
+import utf8.{decode_at};
 
 fn data(text: int) -> int {
     unsafe {
@@ -209,88 +211,26 @@ pub(std) unsafe fn text_append_raw(text: int, bytes: int, count: int) {
     append_bytes(text, bytes, count);
 }
 
-fn append_byte(text: int, value: int) {
-    unsafe {
-        let need = length(text) + 1;
-        let p = data(text);
-        if capacity(text) > need && p != 0 && is_unique(p - 8) {
-            set_byte(p + length(text), value);
-            set_byte(p + need, 0);
-            unsafe {
-                word_write(text + 8, need);
-            }
-            return;
-        }
-        let grown = fresh(need);
-        copy_bytes(grown, p, length(text));
-        set_byte(grown + length(text), value);
-        rt_str_drop(text);
-        set(text, grown, need, need + 1);
-    }
-}
-
 @export("tgen_append_quoted")
 fn rt_append_quoted(text: int, tail: int) {
-    append_byte(text, 34);
-    rt_str_append(text, tail);
-    append_byte(text, 34);
-}
-
-fn continuation(p: int, at: int) -> int {
     unsafe {
-        let byte = byte_at(p + at);
-        if byte & 192 != 128 {
-            return -1;
-        }
-        return byte & 63;
+        let bytes: Ptr[u8] = ptr_cast(data(tail));
+        let quoted = text_quote(str_from_bytes(bytes, length(tail)));
+        append_bytes(text, int(usize(str_bytes(quoted))), text_len(quoted));
     }
 }
 
 @export("tgen_utf8_check")
 fn rt_utf8_check(p: int, count: int) -> int {
-    unsafe {
-        var i = 0;
-        while i < count {
-            let lead = byte_at(p + i);
-            if lead < 128 {
-                i += 1;
-                continue;
+    var at = 0;
+    while at < count {
+        unsafe {
+            let scalar = decode_at(ptr_cast(p + at), count - at);
+            if scalar.0 < 0 {
+                return at;
             }
-            var need = 0;
-            var code = 0;
-            var least = 0;
-            if lead >= 194 && lead <= 223 {
-                need = 1;
-                code = lead & 31;
-                least = 128;
-            } else if lead >= 224 && lead <= 239 {
-                need = 2;
-                code = lead & 15;
-                least = 2048;
-            } else if lead >= 240 && lead <= 244 {
-                need = 3;
-                code = lead & 7;
-                least = 65536;
-            } else {
-                return i;
-            }
-            if i + need >= count {
-                return i;
-            }
-            var k = 1;
-            while k <= need {
-                let bits = continuation(p, i + k);
-                if bits < 0 {
-                    return i;
-                }
-                code = (code << 6) | bits;
-                k += 1;
-            }
-            if code < least || code > 1114111 || code >= 55296 && code <= 57343 {
-                return i;
-            }
-            i += need + 1;
+            at += scalar.1;
         }
-        return -1;
     }
+    return -1;
 }

@@ -63,17 +63,22 @@ flow fact: it ends at its last use on every path, computed by liveness,
 not by text order. Flow-based liveness is the first unit of M2; it must
 land before the library corpus exists.
 
-OWN is whole value. `own user.name` is rejected. Moving a field out of
-its owner is rejected; `copy` it or replace it.
+OWN is whole value at a call. A direct field may move out of a value the
+scope owns; the value is then partially moved and cannot be used whole
+again. Moving a field out of a READ or WRITE place, or out of a type with
+its own `Drop`, is rejected; `copy` it or replace it.
 
 ### Call-site spelling
 
-A call names every argument authority above READ: `enqueue(own user)`,
-`rename(write user)`, `inspect(user)`. Receivers stay bare for WRITE
-(`users.push(own user)`) and name OWN (`own users.take()`). Every OWN
-and WRITE argument is spelled, temporaries included, so the rule is
-unconditional and greppable. This is Swift's `&` model with one more
-level; it is a readability decision, not an invariant.
+A call names every argument authority above READ on a named value:
+`enqueue(own user)`, `rename(write user)`, `inspect(user)`. Receivers
+stay bare for WRITE (`users.push(own user)`) and name OWN
+(`own users.take()`). `own` is written only on named values. A
+temporary can only move, so it passes bare: `queue.push(build_user())`.
+Trivial arguments also pass bare. Each `own` in source marks a named
+value that moves at that call, so the rule stays greppable. This is
+Swift's `&` model with one more level; it is a readability decision,
+not an invariant.
 
 ### Interior mutability
 
@@ -204,8 +209,8 @@ annotation where it breaks it: an effect summary on a trait, a summary
 on an `extern` line, a declared error set on every fallible function, a
 `Never` return type on a function that does not return.
 
-Targets, measured only after the native backend replaces the C++
-emitter: diagnostics after a small edit under 100 ms, incremental build
+Targets, measured on the native backend with the protocol in
+[roadmap.md](roadmap.md): diagnostics after a small edit under 100 ms, incremental build
 under 500 ms, no-op build instant, transaction revalidation proportional
 to the affected set.
 
@@ -353,7 +358,6 @@ on its source. **authority**: READ, WRITE, or OWN; never "mode" or
 variant, or method is included; **entity id** for the persisted identity.
 **read set**: every fact consulted while checking. **trivial**: copies
 implicitly; **`Copy`**: the trait `copy(value)` requires. **milestone**
-for M0 to M14 on the roadmap; **unit** for U0 to U10 in the plan.
-**conformance cases** live in `tests/`; the **region corpus** is on the
-regions page. **roadmap** is `implementation-map.md`; **plan** is
-`implementation-plan.md`.
+for M0 to M14 on the roadmap. **conformance cases** live in `tests/`;
+the **region corpus** is on the regions page. **roadmap** is
+`roadmap.md`.
