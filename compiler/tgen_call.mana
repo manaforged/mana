@@ -11,8 +11,10 @@ import tgen_asm as asm;
 import tgen_stmt.{computed_write, write_address};
 import tgen_isa as isa;
 import tgen_expr.{
-    copy_in, is_place, operand, operand_addr, operand_done, place_addr, rvalue, value, view_of,
+    copy_in, is_place, local_store, operand, operand_addr, operand_done, place_addr, rvalue, value,
+    view_of,
 };
+import tgen_inline.{inline_body, inline_params};
 import tgen_intr.{text_intrinsic};
 import tgen_ops.{float_type};
 import tgen_own.{drop_at, drop_in_x0, zero_bytes};
@@ -229,6 +231,21 @@ pub fn call(
         return;
     }
     if !stage(compiler, write g, args, base, base + args.count) {
+        return;
+    }
+    let inlined = inline_body(compiler, g, fid);
+    if inlined >= 0 {
+        let params = inline_params(compiler, g, fid);
+        var p = 0;
+        while p < params.count {
+            let ty = repr_ty(compiler, list_get(compiler.bindings, params.start + p).type_id);
+            isa.load(write g, "x9", toff(g, base + p), ty);
+            local_store(compiler, write g, params.start + p, ty);
+            p += 1;
+        }
+        g.inline_depth += 1;
+        value(compiler, write g, inlined, dst, base + args.count + 1);
+        g.inline_depth -= 1;
         return;
     }
     let sret = out != 0 && !scalar_ty(compiler, out);

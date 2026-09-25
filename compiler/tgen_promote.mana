@@ -1,0 +1,214 @@
+import text.{text_find, text_number};
+import tgen.{Tgen};
+import tgen_lines.{Parsed, parse};
+import tgen_peep.{fusions, tidy};
+import tgen_slots.{classify, frame_objects};
+import tgen_webs.{assign, scan};
+
+struct Plan {
+    chosen: List[int];
+    regs: List[str];
+    frame: int;
+    bigger: int;
+}
+
+fn free_regs(body: str, arch: int) -> List[str] {
+    var all = ["rbx", "r12", "r13"];
+    if arch == 0 {
+        all = ["x19", "x22", "x23", "x24", "x25", "x26", "x27", "x28"];
+    }
+    var free: List[str] = [];
+    for reg in all {
+        if text_find(body, reg, 0) < 0 {
+            free.push(own copy(reg));
+        }
+    }
+    return free;
+}
+
+fn score(uses: List[int], flags: List[int], off: int) -> int {
+    return uses[off] * (1 + 999 * (flags[off] / 2));
+}
+
+fn choose(state: List[int], counts: List[int], flags: List[int], count: int) -> List[int] {
+    var uses = copy(counts);
+    var chosen: List[int] = [];
+    while chosen.len() < count {
+        var best = -1;
+        var off = 0;
+        while off < state.len() {
+            if state[off] == 1 && flags[off] % 2 == 0 && uses[off] > 0
+                && (best < 0 || score(uses, flags, off) > score(uses, flags, best)) {
+                best = off;
+            }
+            off += 1;
+        }
+        if best < 0 {
+            return chosen;
+        }
+        chosen.push(best);
+        uses[best] = 0;
+    }
+    return chosen;
+}
+
+fn slot_reg(plan: Plan, off: int) -> str {
+    var index = 0;
+    while index < plan.chosen.len() {
+        if plan.chosen[index] == off {
+            return copy(plan.regs[index]);
+        }
+        index += 1;
+    }
+    return "";
+}
+
+fn save_line(arch: int, reg: str, off: int, load: bool) -> str {
+    if arch == 0 {
+        var op = "str ";
+        if load {
+            op = "ldr ";
+        }
+        return op + reg + ", [x20, #" + text_number(off) + "]";
+    }
+    if load {
+        return "mov " + reg + ", qword ptr [r15+" + text_number(off) + "]";
+    }
+    return "mov qword ptr [r15+" + text_number(off) + "], " + reg;
+}
+
+fn saves(out: write List[str], plan: Plan, arch: int, load: bool) {
+    var index = 0;
+    while index < plan.chosen.len() {
+        out.push(own save_line(arch, plan.regs[index], plan.frame + 8 * index, load));
+        index += 1;
+    }
+}
+
+fn anchors(arch: int, frame: int) -> List[str] {
+    if arch == 0 {
+        return ["sub sp, sp, #" + text_number(frame), "mov x20, sp",
+            "add sp, sp, #" + text_number(frame), "ldp x20, x21, [sp], #16"];
+    }
+    return ["sub rsp, " + text_number(frame), "mov r15, rsp", "lea rsp, [rbp-16]", "pop r14"];
+}
+
+fn emit(parsed: Parsed, arch: int, plan: Plan, owner: List[str], edits: List[str]) -> List[str] {
+    let marks = anchors(arch, plan.frame);
+    let promoting = plan.chosen.len() > 0;
+    var out: List[str] = [];
+    var opened = 0;
+    var closed = 0;
+    var at = 0;
+    while at < parsed.lines.len() {
+        let line = parsed.lines[at];
+        var next = "";
+        if at + 1 < parsed.lines.len() {
+            next = copy(parsed.lines[at + 1]);
+        }
+        let access = copy(parsed.found[at]);
+        var reg = "";
+        if promoting && access.kind != 0 {
+            reg = slot_reg(plan, access.off);
+        }
+        if reg == "" && owner[at] != "" {
+            reg = copy(owner[at]);
+        }
+        if edits[at] == "-" || reg == "-" {
+            at += 1;
+            continue;
+        }
+        if edits[at] != "" {
+            out.push(own copy(edits[at]));
+        } else if reg != "" {
+            if access.kind == 1 && access.reg != reg {
+                out.push(own "mov " + access.reg + ", " + reg);
+            } else if access.kind == 2 && access.reg != reg {
+                out.push(own "mov " + reg + ", " + access.reg);
+            }
+        } else if promoting && line == marks[0] && next == marks[1] {
+            opened += 1;
+            if arch == 0 {
+                out.push(own "sub sp, sp, #" + text_number(plan.bigger));
+            } else {
+                out.push(own "sub rsp, " + text_number(plan.bigger));
+            }
+        } else if promoting && line == marks[2] && next == marks[3] {
+            closed += 1;
+            saves(write out, plan, arch, true);
+            if arch == 0 {
+                out.push(own "add sp, sp, #" + text_number(plan.bigger));
+            } else {
+                out.push(own copy(line));
+            }
+        } else {
+            out.push(own copy(line));
+            if promoting && line == marks[1] {
+                saves(write out, plan, arch, false);
+            }
+        }
+        at += 1;
+    }
+    if promoting && (opened != 1 || closed < 1) {
+        return [];
+    }
+    return out;
+}
+
+fn plain(parsed: Parsed, edits: List[str]) -> List[str] {
+    var out: List[str] = [];
+    var at = 0;
+    while at < parsed.lines.len() {
+        if edits[at] == "" {
+            out.push(own copy(parsed.lines[at]));
+        } else if edits[at] != "-" {
+            out.push(own copy(edits[at]));
+        }
+        at += 1;
+    }
+    return out;
+}
+
+pub fn promote(g: write Tgen, frame: int) {
+    let arch = g.arch;
+    let parsed = parse(g.out, arch);
+    let limit = frame + 8;
+    let edits = fusions(parsed, arch, limit);
+    if !parsed.known {
+        g.out = tidy(plain(parsed, edits), arch);
+        return;
+    }
+    let objects = frame_objects(g, limit);
+    let state = classify(parsed, objects, limit);
+    var uses: List[int] = [];
+    while uses.len() < limit {
+        uses.push(0);
+    }
+    for access in parsed.found {
+        if access.kind != 0 && access.off < limit && state[access.off] == 1 {
+            uses[access.off] = uses[access.off] + 1;
+        }
+    }
+    let found = scan(parsed, state, objects);
+    let regs = free_regs(g.out, arch);
+    var chosen: List[int] = [];
+    if arch == 1 || frame + 8 * regs.len() + 16 < 4096 {
+        chosen = choose(state, uses, found.flags, regs.len());
+    }
+    var skip: List[bool] = [];
+    while skip.len() < limit {
+        skip.push(false);
+    }
+    for off in chosen {
+        skip[off] = true;
+    }
+    let owner = assign(parsed, arch, found, skip);
+    let bigger = frame + (8 * chosen.len() + 15) / 16 * 16;
+    var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger);
+    var lines = emit(parsed, arch, plan, owner, edits);
+    if lines.len() == 0 {
+        plan.chosen = [];
+        lines = emit(parsed, arch, plan, owner, edits);
+    }
+    g.out = tidy(lines, arch);
+}

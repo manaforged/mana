@@ -1,0 +1,171 @@
+import text.{text_append, text_find, text_len, text_slice, text_starts};
+import tgen_lines.{Parsed};
+
+fn inverse(cond: str, arch: int) -> str {
+    var pairs = [
+        ("l", "ge"), ("ge", "l"), ("le", "g"), ("g", "le"), ("e", "ne"), ("ne", "e"),
+        ("b", "ae"), ("ae", "b"), ("be", "a"), ("a", "be"),
+    ];
+    if arch == 0 {
+        pairs = [
+            ("lt", "ge"), ("ge", "lt"), ("le", "gt"), ("gt", "le"), ("eq", "ne"), ("ne", "eq"),
+            ("lo", "hs"), ("hs", "lo"), ("ls", "hi"), ("hi", "ls"), ("mi", "pl"), ("pl", "mi"),
+        ];
+    }
+    for (from, to) in pairs {
+        if from == cond {
+            return copy(to);
+        }
+    }
+    return "";
+}
+
+fn byte_store(line: str, arch: int) -> bool {
+    if arch == 0 {
+        return text_starts(line, "strb w");
+    }
+    return text_starts(line, "mov byte ptr [r15+");
+}
+
+fn uncovered(parsed: Parsed, arch: int, limit: int) -> List[bool] {
+    var open: List[bool] = [];
+    var stamp: List[int] = [];
+    while open.len() < limit {
+        open.push(false);
+        stamp.push(-1);
+    }
+    var segment = 0;
+    var line = 0;
+    while line < parsed.lines.len() {
+        if parsed.merge[line] {
+            segment += 1;
+        }
+        let off = parsed.refs[line];
+        if off >= 0 && off < limit {
+            if byte_store(parsed.lines[line], arch) || parsed.found[line].kind == 2 {
+                stamp[off] = segment;
+            } else if stamp[off] != segment {
+                open[off] = true;
+            }
+        }
+        line += 1;
+    }
+    return open;
+}
+
+fn dead_after(parsed: Parsed, arch: int, from: int, off: int) -> bool {
+    var line = from;
+    while line < parsed.lines.len() && !parsed.merge[line] {
+        if parsed.refs[line] == off {
+            return byte_store(parsed.lines[line], arch) || parsed.found[line].kind == 2;
+        }
+        line += 1;
+    }
+    return true;
+}
+
+fn fused(parsed: Parsed, arch: int, at: int, open: List[bool]) -> str {
+    if at + 4 >= parsed.lines.len() {
+        return "";
+    }
+    let off = parsed.refs[at + 1];
+    if off < 0 || off >= open.len() || open[off] || parsed.refs[at + 2] != off {
+        return "";
+    }
+    let set = parsed.lines[at];
+    if arch == 1 {
+        if !text_starts(set, "set") || text_find(set, " al", 0) != text_len(set) - 3 {
+            return "";
+        }
+        let cond = inverse(text_slice(set, 3, text_len(set) - 3), arch);
+        if cond == "" || !text_starts(parsed.lines[at + 1], "mov byte ptr [r15+")
+            || !text_starts(parsed.lines[at + 2], "movzx eax, byte ptr [r15+")
+            || parsed.lines[at + 3] != "test al, al" || !text_starts(parsed.lines[at + 4], "jz ")
+            || !dead_after(parsed, arch, at + 5, off) {
+            return "";
+        }
+        let jump = parsed.lines[at + 4];
+        return "j" + cond + " " + text_slice(jump, 3, text_len(jump));
+    }
+    if !text_starts(set, "cset w9, ") {
+        return "";
+    }
+    let cond = inverse(text_slice(set, 9, text_len(set)), arch);
+    if cond == "" || !text_starts(parsed.lines[at + 1], "strb w9, [x20, #")
+        || !text_starts(parsed.lines[at + 2], "ldrb w9, [x20, #")
+        || !text_starts(parsed.lines[at + 3], "cbz w9, ")
+        || !dead_after(parsed, arch, at + 4, off) {
+        return "";
+    }
+    return "b." + cond + " " + text_slice(parsed.lines[at + 3], 8, text_len(parsed.lines[at + 3]));
+}
+
+pub fn fusions(parsed: Parsed, arch: int, limit: int) -> List[str] {
+    let open = uncovered(parsed, arch, limit);
+    var edits: List[str] = [];
+    while edits.len() < parsed.lines.len() {
+        edits.push(own "");
+    }
+    var at = 0;
+    while at < parsed.lines.len() {
+        let jump = fused(parsed, arch, at, open);
+        if jump != "" {
+            edits[at] = jump;
+            var gone = 1;
+            var width = 5;
+            if arch == 0 {
+                width = 4;
+            }
+            while gone < width {
+                edits[at + gone] = "-";
+                gone += 1;
+            }
+            at += width;
+        } else {
+            at += 1;
+        }
+    }
+    return edits;
+}
+
+fn reload(store: str, load: str, arch: int) -> bool {
+    if arch == 0 {
+        return text_starts(store, "str x") && text_starts(load, "ldr x")
+            && text_slice(store, 4, text_len(store)) == text_slice(load, 4, text_len(load));
+    }
+    let prefix = "mov qword ptr [r15+";
+    if !text_starts(store, prefix) || !text_starts(load, "mov ") {
+        return false;
+    }
+    let comma = text_find(store, "], ", 0);
+    if comma < 0 {
+        return false;
+    }
+    let reg = text_slice(store, comma + 3, text_len(store));
+    return load == "mov " + reg + ", qword ptr " + text_slice(store, 14, comma + 1);
+}
+
+fn swapped(first: str, second: str) -> bool {
+    if !text_starts(first, "mov ") || !text_starts(second, "mov ") {
+        return false;
+    }
+    let a = text_find(first, ", ", 4);
+    let b = text_find(second, ", ", 4);
+    if a < 0 || b < 0 || text_find(first, "[", 0) >= 0 {
+        return false;
+    }
+    return text_slice(first, 4, a) == text_slice(second, b + 2, text_len(second))
+        && text_slice(first, a + 2, text_len(first)) == text_slice(second, 4, b);
+}
+
+pub fn tidy(lines: List[str], arch: int) -> str {
+    var out = "";
+    var last = "";
+    for line in lines {
+        if !reload(last, line, arch) && !swapped(last, line) {
+            text_append(write out, line + "\n");
+            last = copy(line);
+        }
+    }
+    return out;
+}

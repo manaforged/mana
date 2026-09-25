@@ -1,0 +1,243 @@
+import text.{text_byte, text_find, text_len, text_slice, text_starts};
+import tgen_lines.{Parsed, noreturn_call};
+import tgen_slots.{Frame, exposed, pool_word};
+
+pub struct Web {
+    slot: int;
+    first: int;
+    last: int;
+    loads: int;
+    memory: bool;
+}
+
+pub struct Webs {
+    list: List[Web];
+    flags: List[int];
+}
+
+struct Open {
+    web: List[int];
+    stamp: List[int];
+    segment: int;
+}
+
+fn call_line(line: str) -> bool {
+    return text_starts(line, "call ") || text_starts(line, "bl ") || text_starts(line, "blr ");
+}
+
+fn current(open: Open, slot: int) -> int {
+    if open.stamp[slot] != open.segment {
+        return -1;
+    }
+    return open.web[slot];
+}
+
+fn set_current(open: write Open, slot: int, web: int) {
+    open.stamp[slot] = open.segment;
+    open.web[slot] = web;
+}
+
+fn to_memory(found: write Webs, open: write Open, slot: int) {
+    let web = current(open, slot);
+    if web >= 0 {
+        var closing = found.list[web];
+        closing.memory = true;
+        found.list[web] = closing;
+    }
+    set_current(write open, slot, -2);
+}
+
+fn touch(
+    parsed: Parsed,
+    line: int,
+    state: List[int],
+    frame: Frame,
+    found: write Webs,
+    open: write Open,
+) {
+    let off = parsed.refs[line];
+    if off < 0 {
+        return;
+    }
+    let address = parsed.address[line];
+    var from = off - 7;
+    var to = off + 8;
+    if address {
+        let span = exposed(frame, off);
+        from = span.0;
+        to = span.1;
+    } else if !pool_word(frame, off) {
+        return;
+    }
+    let plain = !address && parsed.found[line].kind != 0;
+    var word = from;
+    if word < 0 {
+        word = 0;
+    }
+    while word < to && word < state.len() {
+        if state[word] == 1 && !(plain && word == off) {
+            if current(open, word) == -1 && found.flags[word] < 2 {
+                found.flags[word] += 2;
+            }
+            to_memory(write found, write open, word);
+            if found.flags[word] % 2 == 0 {
+                found.flags[word] += 1;
+            }
+        }
+        word += 1;
+    }
+}
+
+pub fn scan(parsed: Parsed, state: List[int], frame: Frame) -> Webs {
+    var found = Webs(list = [], flags = []);
+    var open = Open(web = [], stamp = [], segment = 0);
+    while found.flags.len() < state.len() {
+        found.flags.push(0);
+        open.web.push(-1);
+        open.stamp.push(-1);
+    }
+    var line = 0;
+    while line < parsed.lines.len() {
+        if parsed.merge[line] {
+            open.segment += 1;
+        }
+        touch(parsed, line, state, frame, write found, write open);
+        let access = copy(parsed.found[line]);
+        let slot = access.off;
+        if access.kind != 0 && slot < state.len() && state[slot] == 1 {
+            if access.kind == 2 {
+                set_current(write open, slot, found.list.len());
+                let web = Web(slot = slot, first = line, last = line, loads = 0, memory = false);
+                found.list.push(own web);
+            } else {
+                let web = current(open, slot);
+                if web == -1 {
+                    if found.flags[slot] < 2 {
+                        found.flags[slot] += 2;
+                    }
+                } else if web >= 0 {
+                    var growing = found.list[web];
+                    growing.last = line;
+                    growing.loads += 1;
+                    found.list[web] = growing;
+                }
+            }
+        }
+        line += 1;
+    }
+    return found;
+}
+
+fn word(byte: int) -> bool {
+    return (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        || byte == 95;
+}
+
+fn mentions(line: str, name: str) -> bool {
+    var at = text_find(line, name, 0);
+    while at >= 0 {
+        let end = at + text_len(name);
+        let before = at == 0 || !word(text_byte(line, at - 1));
+        let after = end >= text_len(line) || !word(text_byte(line, end));
+        if before && after {
+            return true;
+        }
+        at = text_find(line, name, at + 1);
+    }
+    return false;
+}
+
+fn aliases(reg: str, arch: int) -> List[str] {
+    if arch == 0 {
+        return [copy(reg), "w" + text_slice(reg, 1, text_len(reg))];
+    }
+    if reg == "rcx" {
+        return ["rcx", "ecx", "cx", "cl"];
+    }
+    if reg == "rsi" {
+        return ["rsi", "esi", "si", "sil"];
+    }
+    if reg == "rdi" {
+        return ["rdi", "edi", "di", "dil"];
+    }
+    return [copy(reg), reg + "d", reg + "w", reg + "b"];
+}
+
+fn scratch(arch: int) -> List[str] {
+    if arch == 0 {
+        return ["x12", "x13", "x14", "x15", "x11", "x7", "x6"];
+    }
+    return ["rcx", "rsi", "rdi", "r8", "r9", "r11"];
+}
+
+fn clear(lines: List[str], web: Web, names: List[str]) -> bool {
+    var at = web.first;
+    while at <= web.last {
+        let trap = at + 1 < lines.len() && noreturn_call(lines[at + 1]);
+        if !trap {
+            for name in names {
+                if mentions(lines[at], name) {
+                    return false;
+                }
+            }
+        }
+        at += 1;
+    }
+    return true;
+}
+
+fn call_counts(lines: List[str]) -> List[int] {
+    var counts: List[int] = [];
+    var seen = 0;
+    for line in lines {
+        if call_line(line) && !noreturn_call(line) {
+            seen += 1;
+        }
+        counts.push(seen);
+    }
+    return counts;
+}
+
+pub fn assign(parsed: Parsed, arch: int, found: Webs, skip: List[bool]) -> List[str] {
+    var owner: List[str] = [];
+    while owner.len() < parsed.lines.len() {
+        owner.push(own "");
+    }
+    let calls = call_counts(parsed.lines);
+    let pool = scratch(arch);
+    var busy: List[int] = [];
+    while busy.len() < pool.len() {
+        busy.push(-1);
+    }
+    for web in found.list {
+        if found.flags[web.slot] >= 2 || web.memory || skip[web.slot]
+            || calls[web.last] != calls[web.first] {
+            continue;
+        }
+        if web.loads == 0 {
+            owner[web.first] = "-";
+            continue;
+        }
+        var index = 0;
+        var picked = "";
+        while index < pool.len() && picked == "" {
+            if busy[index] < web.first && clear(parsed.lines, web, aliases(pool[index], arch)) {
+                picked = copy(pool[index]);
+                busy[index] = web.last;
+            }
+            index += 1;
+        }
+        if picked != "" {
+            owner[web.first] = copy(picked);
+            var at = web.first + 1;
+            while at <= web.last {
+                let access = copy(parsed.found[at]);
+                if access.kind == 1 && access.off == web.slot {
+                    owner[at] = copy(picked);
+                }
+                at += 1;
+            }
+        }
+    }
+    return owner;
+}

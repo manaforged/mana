@@ -144,12 +144,64 @@ fn integer(g: write Tgen, op: str, ty: int) -> bool {
     return true;
 }
 
-pub fn arith(g: write Tgen, op: str, ty: int, left: int, right: int, dst: int) -> bool {
+fn truncate(g: write Tgen, ty: int) {
+    let bits = int_bits(ty);
+    let signed = !unsigned_int(ty);
+    if bits == 8 && signed {
+        tputs(write g, "movsx rax, al\n");
+    } else if bits == 8 {
+        tputs(write g, "movzx eax, al\n");
+    } else if bits == 16 && signed {
+        tputs(write g, "movsx rax, ax\n");
+    } else if bits == 16 {
+        tputs(write g, "movzx eax, ax\n");
+    } else if bits == 32 && signed {
+        tputs(write g, "movsxd rax, eax\n");
+    } else if bits == 32 {
+        tputs(write g, "mov eax, eax\n");
+    }
+}
+
+fn trusted_op(g: write Tgen, op: str, ty: int) -> bool {
+    if op == "+" {
+        tputs(write g, "add rax, r10\n");
+    } else if op == "-" {
+        tputs(write g, "sub rax, r10\n");
+    } else if op == "*" {
+        tputs(write g, "imul rax, r10\n");
+    } else if op == "<<" || op == ">>" {
+        var ins = "shl";
+        if op == ">>" && unsigned_int(ty) {
+            ins = "shr";
+        } else if op == ">>" {
+            ins = "sar";
+        }
+        tputs(write g, "mov rcx, r10\n" + ins + " rax, cl\n");
+    } else {
+        return false;
+    }
+    truncate(write g, ty);
+    return true;
+}
+
+pub fn arith(
+    g: write Tgen,
+    op: str,
+    ty: int,
+    left: int,
+    right: int,
+    dst: int,
+    trusted: bool,
+) -> bool {
     if float_type(ty) {
         return float_binary(write g, op, ty, left, right, dst);
     }
     operands(write g, left, right, ty);
-    if !integer(write g, op, ty) {
+    if trusted {
+        if !trusted_op(write g, op, ty) && !integer(write g, op, ty) {
+            return false;
+        }
+    } else if !integer(write g, op, ty) {
         return false;
     }
     tfst(write g, dst, ty);

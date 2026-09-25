@@ -51,12 +51,28 @@ worker-pool server), `crypto` (SHA-256, HMAC-SHA256, random bytes),
 `AtomicInt`), and `sync` (`Mutex`, `RwLock`, `Shared`), over the C leaf
 in `std/tgen_rt.c`. `fs` has `stat` and `walk`.
 
-Measured on the Linux host (Ryzen 9 9950X3D): an uncontended `Mutex`
-lock, add, and unlock is 13.6 ns (C atomics alone 7.8 ns); 4 threads
-doing 1M contended increments each take 208 to 255 ms (glibc
-`pthread_mutex` 147 to 175 ms). `sha256_file` hashes 41 MB/s;
-`sha256sum` with SHA extensions does 2.2 GB/s. Both gaps are codegen:
-every value goes through the frame and every add is overflow checked.
+`mana bench` builds and runs `bench/`. Best of three on 2026-09-25:
+
+| Benchmark | Apple M4 | Ryzen 9 9950X3D |
+| --- | --- | --- |
+| 100M loop iterations | 205 ms | 95 ms |
+| 100M calls | 176 ms | 94 ms |
+| 10M list push and index | 90 ms | 98 ms |
+| 10M uncontended `Mutex` lock, add, unlock | 80 ms | 117 ms |
+| 4 threads x 1M contended increments | 158 ms | 202 ms |
+| SHA-256 over 64 MiB | 1882 MiB/s | 2560 MiB/s |
+
+The Linux host is shared and loaded, so its figures vary by about 30%.
+The x86-64 lock path is bound by the atomic instructions (7.8 ns for
+the pair in C). SHA-256 uses the CPU's SHA instructions through
+`sha256_hw` and falls back to Mana rounds without them.
+
+Codegen after emission: frame words that are never address-taken move
+into callee-saved registers, short store-to-load webs use scratch
+registers, compare and branch fuse, one-expression scalar functions
+inline, and failures find their source location through a table
+instead of a per-statement store. `wrapping_add`, `wrapping_sub`, and
+`wrapping_mul` state modular intent; other arithmetic stays checked.
 
 `apps/notes` (a CLI and a JSON HTTP service over SQLite) and
 `apps/logscan` (a threaded regex log counter) are the application

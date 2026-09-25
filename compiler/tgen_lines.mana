@@ -1,0 +1,247 @@
+import text.{text_byte, text_ends, text_find, text_len, text_number, text_slice, text_starts};
+
+pub struct Access {
+    kind: int;
+    off: int;
+    reg: str;
+}
+
+pub struct Parsed {
+    lines: List[str];
+    found: List[Access];
+    refs: List[int];
+    address: List[bool];
+    merge: List[bool];
+    known: bool;
+}
+
+fn split_lines(body: str) -> List[str] {
+    var lines: List[str] = [];
+    var at = 0;
+    while at < text_len(body) {
+        var end = text_find(body, "\n", at);
+        if end < 0 {
+            end = text_len(body);
+        }
+        lines.push(own text_slice(body, at, end));
+        at = end + 1;
+    }
+    return lines;
+}
+
+pub fn digits(line: str, at: int) -> int {
+    var value = 0;
+    var index = at;
+    while index < text_len(line) && text_byte(line, index) >= 48 && text_byte(line, index) <= 57 {
+        value = value * 10 + text_byte(line, index) - 48;
+        index += 1;
+    }
+    if index == at {
+        return -1;
+    }
+    return value;
+}
+
+fn wide(reg: str, arch: int) -> bool {
+    if arch == 0 {
+        return text_len(reg) >= 2 && text_byte(reg, 0) == 120 && digits(reg, 1) >= 0;
+    }
+    return reg == "rax" || reg == "rbx" || reg == "rcx" || reg == "rdx" || reg == "rsi"
+        || reg == "rdi" || reg == "r8" || reg == "r9" || reg == "r10" || reg == "r11";
+}
+
+fn slot_form(text: str, prefix: str) -> int {
+    if !text_starts(text, prefix) || text_len(text) <= text_len(prefix) + 1 {
+        return -1;
+    }
+    let off = digits(text, text_len(prefix));
+    if off < 0 || text_number(off) != text_slice(text, text_len(prefix), text_len(text) - 1) {
+        return -1;
+    }
+    return off;
+}
+
+fn access(line: str, arch: int) -> Access {
+    let none = Access(kind = 0, off = -1, reg = "");
+    if text_len(line) < 8 {
+        return none;
+    }
+    let op = text_slice(line, 0, 4);
+    if (arch == 0 && op != "ldr " && op != "str ") || (arch == 1 && op != "mov ") {
+        return none;
+    }
+    let comma = text_find(line, ", ", 4);
+    if comma < 0 {
+        return none;
+    }
+    let left = text_slice(line, 4, comma);
+    let right = text_slice(line, comma + 2, text_len(line));
+    if arch == 0 {
+        let off = slot_form(right, "[x20, #");
+        let store = op == "str ";
+        if off < 0 || !(wide(left, 0) || (store && left == "xzr")) {
+            return none;
+        }
+        if store {
+            return Access(kind = 2, off = off, reg = left);
+        }
+        return Access(kind = 1, off = off, reg = left);
+    }
+    if wide(left, 1) {
+        var off = slot_form(right, "qword ptr [r15+");
+        if off < 0 {
+            off = slot_form(right, "[r15+");
+        }
+        if off >= 0 {
+            return Access(kind = 1, off = off, reg = left);
+        }
+    }
+    if wide(right, 1) {
+        var off = slot_form(left, "qword ptr [r15+");
+        if off < 0 {
+            off = slot_form(left, "[r15+");
+        }
+        if off >= 0 {
+            return Access(kind = 2, off = off, reg = right);
+        }
+    }
+    return none;
+}
+
+fn count(line: str, needle: str) -> int {
+    var found = 0;
+    var at = text_find(line, needle, 0);
+    while at >= 0 {
+        found += 1;
+        at = text_find(line, needle, at + 1);
+    }
+    return found;
+}
+
+fn fixed_base(line: str, arch: int) -> bool {
+    if arch == 0 {
+        return line == "mov x20, sp" || line == "stp x20, x21, [sp, #-16]!"
+            || line == "ldp x20, x21, [sp], #16";
+    }
+    return line == "mov r15, rsp" || line == "push r15" || line == "pop r15";
+}
+
+pub fn noreturn_call(line: str) -> bool {
+    return line == "call tgen_die" || line == "bl _tgen_die";
+}
+
+fn label_name(line: str) -> str {
+    if !text_ends(line, ":") || text_starts(line, ".") {
+        return "";
+    }
+    return text_slice(line, 0, text_len(line) - 1);
+}
+
+fn jump_target(line: str) -> str {
+    if text_len(line) < 2 {
+        return "";
+    }
+    let first = text_byte(line, 0);
+    if first != 106 && first != 98 && !text_starts(line, "cb") && !text_starts(line, "tb") {
+        return "";
+    }
+    if text_starts(line, "bl ") || text_starts(line, "blr ") {
+        return "";
+    }
+    let space = text_find(line, " ", 0);
+    if space < 0 {
+        return "";
+    }
+    var at = space + 1;
+    var comma = text_find(line, ", ", 0);
+    while comma > 0 {
+        at = comma + 2;
+        comma = text_find(line, ", ", at);
+    }
+    return text_slice(line, at, text_len(line));
+}
+
+fn merges(lines: List[str]) -> List[bool] {
+    var refs: Map[str, int] = Map();
+    var from: Map[str, int] = Map();
+    var at = 0;
+    while at < lines.len() {
+        let target = jump_target(lines[at]);
+        if target != "" {
+            let seen = refs.at(target) ?? 0;
+            refs.insert(own copy(target), own seen + 1);
+            from.insert(own target, own at);
+        }
+        at += 1;
+    }
+    var result: List[bool] = [];
+    var last_merge = -1;
+    at = 0;
+    while at < lines.len() {
+        let name = label_name(lines[at]);
+        var merge = false;
+        if name != "" && !text_starts(name, "Ltw") {
+            merge = true;
+            let jump = from.at(name) ?? -1;
+            if at > 0 && noreturn_call(lines[at - 1]) && (refs.at(name) ?? 0) == 1
+                && jump >= 0 && jump < at && jump > last_merge {
+                merge = false;
+            }
+        }
+        if merge {
+            last_merge = at;
+        }
+        result.push(merge);
+        at += 1;
+    }
+    return result;
+}
+
+pub fn parse(body: str, arch: int) -> Parsed {
+    let lines = split_lines(body);
+    var base = "[r15+";
+    var name = "r15";
+    if arch == 0 {
+        base = "x20, #";
+        name = "x20";
+    }
+    var found: List[Access] = [];
+    var refs: List[int] = [];
+    var address: List[bool] = [];
+    var known = true;
+    for line in lines {
+        var off = -1;
+        var taken = false;
+        let hits = count(line, base);
+        if hits > 1 || (count(line, name) != hits && !fixed_base(line, arch)) {
+            known = false;
+        }
+        if hits == 1 {
+            off = digits(line, text_find(line, base, 0) + text_len(base));
+            if off < 0 {
+                known = false;
+            }
+            if arch == 0 {
+                taken = text_starts(line, "add ");
+            } else {
+                taken = text_starts(line, "lea ");
+            }
+        }
+        refs.push(off);
+        address.push(taken);
+        if off >= 0 && !taken {
+            found.push(own access(line, arch));
+        } else {
+            found.push(own Access(kind = 0, off = -1, reg = ""));
+        }
+    }
+    let merge = merges(lines);
+    return Parsed(
+        lines = lines,
+        found = found,
+        refs = refs,
+        address = address,
+        merge = merge,
+        known = known,
+    );
+}

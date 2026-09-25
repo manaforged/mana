@@ -151,12 +151,54 @@ fn shift(g: write Tgen, op: str, ty: int) {
     }
 }
 
-pub fn arith(g: write Tgen, op: str, ty: int, left: int, right: int, dst: int) -> bool {
+pub fn wrapping_op(op: str) -> bool {
+    return op == "+" || op == "-" || op == "*" || op == "<<" || op == ">>";
+}
+
+fn trusted_op(g: write Tgen, op: str, ty: int) {
+    var ins = "add";
+    if op == "-" {
+        ins = "sub";
+    } else if op == "*" {
+        ins = "mul";
+    } else if op == "<<" {
+        ins = "lsl";
+    } else if op == ">>" && unsigned_int(ty) {
+        ins = "lsr";
+    } else if op == ">>" {
+        ins = "asr";
+    }
+    tputs(write g, ins + " x9, x9, x10\n");
+    let bits = int_bits(ty);
+    if bits < 64 {
+        var extract = "sbfx";
+        if unsigned_int(ty) {
+            extract = "ubfx";
+        }
+        tputs(write g, extract + " x9, x9, #0, #" + text_number(bits) + "\n");
+    }
+}
+
+pub fn arith(
+    g: write Tgen,
+    op: str,
+    ty: int,
+    left: int,
+    right: int,
+    dst: int,
+    trusted: bool,
+) -> bool {
     if g.arch == 1 {
-        return ox.arith(write g, op, ty, left, right, dst);
+        return ox.arith(write g, op, ty, left, right, dst, trusted);
     }
     if float_type(ty) {
         return float_binary(write g, op, ty, left, right, dst);
+    }
+    if trusted && wrapping_op(op) {
+        operands(write g, left, right, ty);
+        trusted_op(write g, op, ty);
+        tfst(write g, dst, ty);
+        return true;
     }
     if op == "+" || op == "-" {
         operands(write g, left, right, ty);

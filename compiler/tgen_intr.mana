@@ -5,13 +5,15 @@ import symbols.{spelling};
 import syntax.{Range};
 import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
 import tgen.{view_ptr};
+import tgen_routines.{Routine, request};
 import tgen_isa as isa;
 import tgen_show.{show_symbol, showable};
 import tgen_call.{arg_mode, arg_node, release_value, ty_of};
 import tgen_list.{element_size, list_op};
 import tgen_seq.{element_address, sequence_intrinsic, sequence_op};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue, value};
-import tgen_ops.{float_type, unsigned_int};
+import tgen_ops.{arith, float_type, unsigned_int};
+import intrinsics.{wrapping_intrinsic};
 import tgen_own.{drop_at, fn_pointer};
 import type_model.{pointer_element};
 import types.{element_type, list_type};
@@ -231,6 +233,16 @@ fn ptr_op(
         isa.copy_out(write g, at, size);
         return true;
     }
+    if name == "sha256_hw" {
+        ptr_args(compiler, write g, args, base);
+        arg_load(compiler, write g, "x0", args, 0, base);
+        arg_load(compiler, write g, "x1", args, 1, base);
+        arg_load(compiler, write g, "x2", args, 2, base);
+        request(write g.routines, Routine.Sha256);
+        tcall(write g, "tgen_sha256_hw");
+        isa.result_to(write g, dst, 1);
+        return true;
+    }
     if name == "sys_errno" {
         tcall(write g, "tgen_errno");
         isa.result_to(write g, dst, ty);
@@ -276,6 +288,17 @@ pub fn intrinsic(
     span: Span,
 ) {
     let text = spelling(compiler.symbols, name);
+    if wrapping_intrinsic(text) {
+        ptr_args(compiler, write g, args, base);
+        var op = "+";
+        if text == "wrapping_sub" {
+            op = "-";
+        } else if text == "wrapping_mul" {
+            op = "*";
+        }
+        arith(write g, op, ty, toff(g, base), toff(g, base + 1), dst, true);
+        return;
+    }
     if text == "print" || text == "eprint" {
         print_value(compiler, write g, args, text == "eprint", base);
     } else if text == "text_display" {

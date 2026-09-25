@@ -3,6 +3,8 @@ import layouts.{field_offset, size_of, typed_layouts};
 import model.{Compiler};
 import process.{platform as process_platform};
 import text.{text_append, text_number};
+import tgen_promote.{promote};
+import tgen_routines.{routine_text};
 import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, tputs, where_row};
 import tgen_a64 as a64;
 import tgen_asm as asm;
@@ -124,10 +126,7 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     }
     g.sret = g.out_ty != 0 && !scalar_ty(compiler, g.out_ty);
     let name = copy(g.fnname);
-    var saved = "";
-    if frame >= 4096 && g.arch == 0 {
-        saved = take(write g.out);
-    }
+    var saved = take(write g.out);
     asm.prologue(write g, name, frame);
     clear_owned(compiler, write g);
     var start = 0;
@@ -149,14 +148,17 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
         isa.result_from(write g, at, rt);
     }
     asm.teardown(write g, frame);
+    promote(write g, frame);
+    let body = take(write g.out);
+    g.out = take(write saved);
     if frame >= 4096 && g.arch == 0 {
-        let body = take(write g.out);
-        g.out = take(write saved);
         text_append(write g.out, a64.legalize(body));
+    } else {
+        text_append(write g.out, body);
     }
 }
 
-fn take(text: write str) -> str {
+pub fn take(text: write str) -> str {
     let taken = text;
     text = "";
     return taken;
@@ -310,8 +312,11 @@ pub fn typed(compiler: Compiler, target: int) -> str {
         wlabs = List[str](),
         wpaths = List[str](),
         wpos = List[int](),
+        lut = lookup(compiler),
+        routines = List[int](),
+        inline_depth = 0,
     );
-    let lut = lookup(compiler);
+    let lut = copy(g.lut);
     let entry = compiler.entry;
     entry_stub(compiler, write g, entry);
     while list_len(g.reach) <= entry {
@@ -336,6 +341,9 @@ pub fn typed(compiler: Compiler, target: int) -> str {
             where_row(write g, "", 0);
             emit_helpers(compiler, write g);
         }
+    }
+    for routine in copy(g.routines) {
+        tputs(write g, routine_text(routine, g.arch));
     }
     where_row(write g, "", 0);
     pools(write g);

@@ -1,0 +1,128 @@
+import layouts.{size_of};
+import tgen.{Tgen};
+import tgen_lines.{Parsed};
+
+pub struct Extent {
+    start: int;
+    end: int;
+    pool: bool;
+}
+
+pub struct Frame {
+    objects: List[Extent];
+    owner: List[int];
+    top: int;
+}
+
+pub fn frame_objects(g: Tgen, limit: int) -> Frame {
+    var objects: List[Extent] = [];
+    var index = 0;
+    while index < list_len(g.slots) {
+        var size = 8;
+        if list_get(g.smode, index) == 0 {
+            size = size_of(g.lay, list_get(g.sty, index));
+        }
+        let off = list_get(g.loff, index);
+        objects.push(own Extent(start = off, end = off + size, pool = false));
+        index += 1;
+    }
+    index = 0;
+    while index < list_len(g.pool) {
+        let off = list_get(g.poff, index);
+        objects.push(own Extent(start = off, end = off + list_get(g.pool, index), pool = true));
+        index += 1;
+    }
+    var owner: List[int] = [];
+    while owner.len() < limit {
+        owner.push(-1);
+    }
+    var top = 0;
+    index = 0;
+    while index < objects.len() {
+        let object = objects[index];
+        if object.end > top {
+            top = object.end;
+        }
+        var at = object.start;
+        while at < object.end && at < limit {
+            owner[at] = index;
+            at += 1;
+        }
+        index += 1;
+    }
+    return Frame(objects = objects, owner = owner, top = top);
+}
+
+pub fn pool_word(frame: Frame, off: int) -> bool {
+    if off < 0 || off >= frame.owner.len() || frame.owner[off] < 0 {
+        return false;
+    }
+    return frame.objects[frame.owner[off]].pool;
+}
+
+pub fn exposed(frame: Frame, off: int) -> (int, int) {
+    if off >= frame.top {
+        return (off - 7, frame.owner.len());
+    }
+    if off >= 0 && off < frame.owner.len() && frame.owner[off] >= 0 {
+        let object = frame.objects[frame.owner[off]];
+        return (object.start - 7, object.end);
+    }
+    return (off - 7, off + 8);
+}
+
+fn spoil(state: write List[int], from: int, to: int) {
+    var at = from;
+    if at < 0 {
+        at = 0;
+    }
+    while at < to && at < state.len() {
+        state[at] = -1;
+        at += 1;
+    }
+}
+
+pub fn classify(parsed: Parsed, frame: Frame, limit: int) -> List[int] {
+    var state: List[int] = [];
+    var accessed: List[bool] = [];
+    while state.len() < limit {
+        state.push(0);
+        accessed.push(false);
+    }
+    var line = 0;
+    while line < parsed.lines.len() {
+        let off = parsed.refs[line];
+        if off >= 0 && off < limit {
+            accessed[off] = true;
+            let found = copy(parsed.found[line]);
+            if parsed.address[line] {
+                if !pool_word(frame, off) {
+                    let span = exposed(frame, off);
+                    spoil(write state, span.0, span.1);
+                }
+            } else if found.kind == 0 && !pool_word(frame, off) {
+                spoil(write state, off - 7, off + 8);
+            } else if found.kind != 0 && state[off] == 0 {
+                state[off] = 1;
+            }
+        } else if off >= limit {
+            spoil(write state, limit - 8, limit);
+        }
+        line += 1;
+    }
+    var off = 0;
+    while off < limit {
+        if state[off] == 1 {
+            var near = 1;
+            while near < 8 && off + near < limit {
+                if accessed[off + near] {
+                    state[off] = -1;
+                    state[off + near] = -1;
+                }
+                near += 1;
+            }
+        }
+        off += 1;
+    }
+    return state;
+}

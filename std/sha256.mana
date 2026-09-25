@@ -80,10 +80,18 @@ fn schedule(w: Ptr[int], p: Ptr[u8]) {
             let high = ptr_read(ptr_add(w, i - 2));
             let s0 = ((low >> 7 | low << 25) ^ (low >> 18 | low << 14) ^ low >> 3) & MASK;
             let s1 = ((high >> 17 | high << 15) ^ (high >> 19 | high << 13) ^ high >> 10) & MASK;
-            let sum = ptr_read(ptr_add(w, i - 16)) + s0 + ptr_read(ptr_add(w, i - 7)) + s1;
+            let early = ptr_read(ptr_add(w, i - 16)).wrapping_add(s0);
+            let sum = early.wrapping_add(ptr_read(ptr_add(w, i - 7))).wrapping_add(s1);
             ptr_write(ptr_add(w, i), sum & MASK);
             i += 1;
         }
+    }
+}
+
+fn fold(memory: Ptr[int], index: int, value: int) {
+    unsafe {
+        let slot = ptr_add(memory, index);
+        ptr_write(slot, ptr_read(slot).wrapping_add(value) & MASK);
     }
 }
 
@@ -104,26 +112,40 @@ fn compress(memory: Ptr[int], p: Ptr[u8]) {
         while i < 64 {
             let s1 = ((e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7)) & MASK;
             let choose = (e & f) ^ ((e ^ MASK) & g);
-            let first = (h + s1 + choose + ptr_read(ptr_add(table, i)) + ptr_read(ptr_add(w, i)))
-                & MASK;
+            let round = ptr_read(ptr_add(table, i)).wrapping_add(ptr_read(ptr_add(w, i)));
+            let first = h.wrapping_add(s1).wrapping_add(choose).wrapping_add(round) & MASK;
             let s0 = ((a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10)) & MASK;
-            let second = (s0 + ((a & b) ^ (a & c) ^ (b & c))) & MASK;
+            let second = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c)) & MASK;
             h = g;
             g = f;
             f = e;
-            e = (d + first) & MASK;
+            e = d.wrapping_add(first) & MASK;
             d = c;
             c = b;
             b = a;
-            a = (first + second) & MASK;
+            a = first.wrapping_add(second) & MASK;
             i += 1;
         }
-        let words = [a, b, c, d, e, f, g, h];
-        i = 0;
-        while i < 8 {
-            let slot = ptr_add(memory, i);
-            ptr_write(slot, (ptr_read(slot) + words[i]) & MASK);
-            i += 1;
+        fold(memory, 0, a);
+        fold(memory, 1, b);
+        fold(memory, 2, c);
+        fold(memory, 3, d);
+        fold(memory, 4, e);
+        fold(memory, 5, f);
+        fold(memory, 6, g);
+        fold(memory, 7, h);
+    }
+}
+
+fn block(memory: Ptr[int], p: Ptr[u8], count: int) {
+    unsafe {
+        if sha256_hw(memory, p, count) {
+            return;
+        }
+        var index = 0;
+        while index < count {
+            compress(memory, ptr_add(p, index * 64));
+            index += 1;
         }
     }
 }
@@ -138,13 +160,14 @@ impl Sha256 {
                 self.filled += 1;
                 at += 1;
                 if self.filled == 64 {
-                    compress(self.memory, self.block);
+                    block(self.memory, self.block, 1);
                     self.filled = 0;
                 }
             }
-            while count - at >= 64 {
-                compress(self.memory, ptr_add(p, at));
-                at += 64;
+            let whole = (count - at) / 64;
+            if whole > 0 {
+                block(self.memory, ptr_add(p, at), whole);
+                at += whole * 64;
             }
             while at < count {
                 ptr_write(ptr_add(self.block, self.filled), ptr_read(ptr_add(p, at)));
@@ -167,7 +190,7 @@ impl Sha256 {
                 self.filled += 1;
                 self.total += 1;
                 if self.filled == 64 {
-                    compress(self.memory, self.block);
+                    block(self.memory, self.block, 1);
                     self.filled = 0;
                 }
             }
