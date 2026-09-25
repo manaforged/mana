@@ -26,11 +26,13 @@ pub fn has_attribute(compiler: Compiler, declaration: int, label: str) -> bool {
     return false;
 }
 
-fn fields_send(compiler: Compiler, start: int, count: int, seen: write List[int]) -> bool {
+fn fields_send(
+    compiler: Compiler, start: int, count: int, seen: write List[int], allow_views: bool,
+) -> bool {
     var index = 0;
     while index < count {
         let field = list_get(compiler.types.fields, start + index);
-        if !send_walk(compiler, field.type_id, write seen) {
+        if !send_walk(compiler, field.type_id, write seen, allow_views) {
             return false;
         }
         index += 1;
@@ -38,10 +40,13 @@ fn fields_send(compiler: Compiler, start: int, count: int, seen: write List[int]
     return true;
 }
 
-fn members_send(compiler: Compiler, start: int, count: int, seen: write List[int]) -> bool {
+fn members_send(
+    compiler: Compiler, start: int, count: int, seen: write List[int], allow_views: bool,
+) -> bool {
     var index = 0;
     while index < count {
-        if !send_walk(compiler, list_get(compiler.types.arguments, start + index), write seen) {
+        let member = list_get(compiler.types.arguments, start + index);
+        if !send_walk(compiler, member, write seen, allow_views) {
             return false;
         }
         index += 1;
@@ -49,7 +54,7 @@ fn members_send(compiler: Compiler, start: int, count: int, seen: write List[int
     return true;
 }
 
-fn send_walk(compiler: Compiler, type_id: int, seen: write List[int]) -> bool {
+fn send_walk(compiler: Compiler, type_id: int, seen: write List[int], allow_views: bool) -> bool {
     if type_id < 0 {
         return true;
     }
@@ -61,41 +66,44 @@ fn send_walk(compiler: Compiler, type_id: int, seen: write List[int]) -> bool {
     seen.push(type_id);
     let info = list_get(compiler.types.values, type_id);
     match info.kind {
-        .View(inner = _, writable = _, sources = _) => {
-            return false;
+        .View(inner = inner, writable = _, sources = _) => {
+            return allow_views && send_walk(compiler, inner, write seen, allow_views);
         },
-        .Slice(element = _) => {
-            return false;
+        .Slice(element = element) => {
+            return allow_views && send_walk(compiler, element, write seen, allow_views);
         },
         .List(element = element) => {
-            return send_walk(compiler, element, write seen);
+            return send_walk(compiler, element, write seen, allow_views);
         },
         .Array(element = element, count = _) => {
-            return send_walk(compiler, element, write seen);
+            return send_walk(compiler, element, write seen, allow_views);
         },
         .Tuple(members = members) => {
-            return members_send(compiler, members.start, members.count, write seen);
+            return members_send(compiler, members.start, members.count, write seen, allow_views);
         },
         .Union(members = members) => {
-            return members_send(compiler, members.start, members.count, write seen);
+            return members_send(compiler, members.start, members.count, write seen, allow_views);
         },
         .Result(value = value, error = error) => {
-            return send_walk(compiler, value, write seen) && send_walk(compiler, error, write seen);
+            return send_walk(compiler, value, write seen, allow_views)
+                && send_walk(compiler, error, write seen, allow_views);
         },
-        .Fn(params = _, result = _, mode = _, views = views) => {
-            return !views;
+        .Fn(params = _, result = _, mode = _, views = views, send = send) => {
+            return send && (allow_views || !views);
         },
         .Named(declaration = declaration, arguments = _) => {
             if has_attribute(compiler, declaration, "not_send") {
                 return false;
             }
-            if !fields_send(compiler, info.fields.start, info.fields.count, write seen) {
+            let fields = info.fields;
+            if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
                 return false;
             }
             var index = 0;
             while index < info.variants.count {
                 let variant = list_get(compiler.types.variants, info.variants.start + index);
-                if !fields_send(compiler, variant.fields.start, variant.fields.count, write seen) {
+                let fields = variant.fields;
+                if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
                     return false;
                 }
                 index += 1;
@@ -110,7 +118,12 @@ fn send_walk(compiler: Compiler, type_id: int, seen: write List[int]) -> bool {
 
 pub fn sendable(compiler: Compiler, type_id: int) -> bool {
     var seen: List[int] = [];
-    return send_walk(compiler, type_id, write seen);
+    return send_walk(compiler, type_id, write seen, false);
+}
+
+pub fn capture_sendable(compiler: Compiler, type_id: int) -> bool {
+    var seen: List[int] = [];
+    return send_walk(compiler, type_id, write seen, true);
 }
 
 fn closure_captures(compiler: Compiler, id: int) -> List[int] {

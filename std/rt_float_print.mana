@@ -1,0 +1,350 @@
+import bignum.{
+    add_small, big, compare, is_zero, multiply_small, scaled, shift_left, subtract,
+};
+import mem.{alloc, release_block, set_byte};
+import rt_io.{write_out};
+import rt_text.{text_append_raw, text_new};
+
+struct Parts {
+    negative: bool;
+    kind: int;
+    mantissa: int;
+    exponent: int;
+    boundary: bool;
+}
+
+struct Expansion {
+    digits: List[int];
+    exponent: int;
+    exact: bool;
+}
+
+fn parts64(value: f64) -> Parts {
+    let bits = f64_bits(value);
+    let biased = (bits >> 52) & 2047;
+    let fraction = bits & 4503599627370495;
+    var out = Parts(negative = bits < 0, kind = 0, mantissa = 0, exponent = 0, boundary = false);
+    if biased == 2047 {
+        out.kind = 2;
+        if fraction != 0 {
+            out.kind = 3;
+        }
+    } else if biased == 0 {
+        out.kind = 1;
+        if fraction != 0 {
+            out.kind = 0;
+            out.mantissa = fraction;
+            out.exponent = -1074;
+        }
+    } else {
+        out.mantissa = fraction | 4503599627370496;
+        out.exponent = biased - 1075;
+        out.boundary = fraction == 0 && biased > 1;
+    }
+    return out;
+}
+
+fn parts32(value: f32) -> Parts {
+    let bits = f32_bits(value);
+    let biased = (bits >> 23) & 255;
+    let fraction = bits & 8388607;
+    let negative = (bits >> 31) & 1 == 1;
+    var out = Parts(negative = negative, kind = 0, mantissa = 0, exponent = 0, boundary = false);
+    if biased == 255 {
+        out.kind = 2;
+        if fraction != 0 {
+            out.kind = 3;
+        }
+    } else if biased == 0 {
+        out.kind = 1;
+        if fraction != 0 {
+            out.kind = 0;
+            out.mantissa = fraction;
+            out.exponent = -149;
+        }
+    } else {
+        out.mantissa = fraction | 8388608;
+        out.exponent = biased - 150;
+        out.boundary = fraction == 0 && biased > 1;
+    }
+    return out;
+}
+
+fn expand(parts: Parts) -> Expansion {
+    var high = big(parts.mantissa);
+    var low = big(1);
+    if parts.exponent >= 0 {
+        high = shift_left(high, parts.exponent);
+    } else {
+        low = shift_left(low, 0 - parts.exponent);
+    }
+    var width = 0;
+    var probe = parts.mantissa;
+    while probe > 0 {
+        width += 1;
+        probe = probe >> 1;
+    }
+    let power = width + parts.exponent - 1;
+    var k = (power * 78913) >> 18;
+    if k >= 0 {
+        low = scaled(low, k, 0);
+    } else {
+        high = scaled(high, 0 - k, 0);
+    }
+    while compare(high, multiply_small(low, 10)) >= 0 {
+        low = multiply_small(low, 10);
+        k += 1;
+    }
+    while compare(high, low) < 0 {
+        high = multiply_small(high, 10);
+        k -= 1;
+    }
+    var digits = List[int]();
+    while digits.len() < 18 {
+        var digit = 0;
+        while compare(high, low) >= 0 {
+            high = subtract(high, low);
+            digit += 1;
+        }
+        digits.push(digit);
+        high = multiply_small(high, 10);
+    }
+    return Expansion(digits = digits, exponent = k, exact = is_zero(high));
+}
+
+fn rounded(full: Expansion, count: int) -> Expansion {
+    var digits = List[int]();
+    var index = 0;
+    while index < count {
+        digits.push(full.digits[index]);
+        index += 1;
+    }
+    let next = full.digits[count];
+    var up = next > 5;
+    if next == 5 {
+        var rest_zero = full.exact;
+        var after = count + 1;
+        while after < full.digits.len() {
+            rest_zero = rest_zero && full.digits[after] == 0;
+            after += 1;
+        }
+        up = !rest_zero || digits[count - 1] % 2 == 1;
+    }
+    var exponent = full.exponent;
+    if up {
+        var at = count - 1;
+        var carry = true;
+        while carry && at >= 0 {
+            if digits[at] == 9 {
+                digits[at] = 0;
+                at -= 1;
+            } else {
+                digits[at] = digits[at] + 1;
+                carry = false;
+            }
+        }
+        if carry {
+            digits[0] = 1;
+            exponent += 1;
+        }
+    }
+    return Expansion(digits = digits, exponent = exponent, exact = false);
+}
+
+fn fits(parts: Parts, candidate: Expansion) -> bool {
+    var value = big(0);
+    for digit in candidate.digits {
+        value = add_small(multiply_small(value, 10), digit);
+    }
+    let q = candidate.exponent - candidate.digits.len() + 1;
+    var tens_left = 0;
+    var tens_right = 0;
+    if q >= 0 {
+        tens_left = q;
+    } else {
+        tens_right = 0 - q;
+    }
+    var twos_left = 0;
+    var twos_right = 0;
+    if parts.exponent - 2 >= 0 {
+        twos_right = parts.exponent - 2;
+    } else {
+        twos_left = 2 - parts.exponent;
+    }
+    let left = scaled(value, tens_left, twos_left);
+    var gap = 2;
+    if parts.boundary {
+        gap = 1;
+    }
+    let low = scaled(big(4 * parts.mantissa - gap), tens_right, twos_right);
+    let high = scaled(big(4 * parts.mantissa + 2), tens_right, twos_right);
+    let even = parts.mantissa % 2 == 0;
+    let above = compare(left, low);
+    let below = compare(left, high);
+    return (above > 0 || above == 0 && even) && (below < 0 || below == 0 && even);
+}
+
+fn put(target: int, at: int, byte: int) -> int {
+    unsafe {
+        set_byte(target + at, byte);
+        return at + 1;
+    }
+}
+
+fn word_text(target: int, at: int, text: str) -> int {
+    var cursor = at;
+    var index = 0;
+    while index < text.len() {
+        cursor = put(target, cursor, text.byte(index));
+        index += 1;
+    }
+    return cursor;
+}
+
+fn layout(target: int, start: int, shown: Expansion) -> int {
+    var cursor = start;
+    let precision = shown.digits.len();
+    var count = precision;
+    while count > 1 && shown.digits[count - 1] == 0 {
+        count -= 1;
+    }
+    let k = shown.exponent;
+    if k >= -4 && k < precision {
+        if k >= 0 {
+            var index = 0;
+            while index <= k {
+                var digit = 0;
+                if index < count {
+                    digit = shown.digits[index];
+                }
+                cursor = put(target, cursor, 48 + digit);
+                index += 1;
+            }
+            if count > k + 1 {
+                cursor = put(target, cursor, 46);
+                while index < count {
+                    cursor = put(target, cursor, 48 + shown.digits[index]);
+                    index += 1;
+                }
+            }
+            return cursor;
+        }
+        cursor = word_text(target, cursor, "0.");
+        var zeros = 0 - k - 1;
+        while zeros > 0 {
+            cursor = put(target, cursor, 48);
+            zeros -= 1;
+        }
+        var index = 0;
+        while index < count {
+            cursor = put(target, cursor, 48 + shown.digits[index]);
+            index += 1;
+        }
+        return cursor;
+    }
+    cursor = put(target, cursor, 48 + shown.digits[0]);
+    if count > 1 {
+        cursor = put(target, cursor, 46);
+        var index = 1;
+        while index < count {
+            cursor = put(target, cursor, 48 + shown.digits[index]);
+            index += 1;
+        }
+    }
+    cursor = put(target, cursor, 101);
+    var magnitude = k;
+    if k < 0 {
+        cursor = put(target, cursor, 45);
+        magnitude = 0 - k;
+    } else {
+        cursor = put(target, cursor, 43);
+    }
+    if magnitude >= 100 {
+        cursor = put(target, cursor, 48 + magnitude / 100);
+    }
+    cursor = put(target, cursor, 48 + magnitude / 10 % 10);
+    return put(target, cursor, 48 + magnitude % 10);
+}
+
+fn render(target: int, parts: Parts) -> int {
+    var cursor = 0;
+    if parts.negative {
+        cursor = put(target, cursor, 45);
+    }
+    if parts.kind == 1 {
+        return put(target, cursor, 48);
+    }
+    if parts.kind == 2 {
+        return word_text(target, cursor, "inf");
+    }
+    if parts.kind == 3 {
+        return word_text(target, cursor, "nan");
+    }
+    let full = expand(parts);
+    var count = 1;
+    while count < 17 {
+        if fits(parts, rounded(full, count)) {
+            return layout(target, cursor, rounded(full, count));
+        }
+        count += 1;
+    }
+    return layout(target, cursor, rounded(full, 17));
+}
+
+fn buffer() -> int {
+    return alloc(48);
+}
+
+@export("tgen_put_f64")
+fn rt_put_f64(value: f64, err: int) {
+    unsafe {
+        let target = buffer();
+        write_out(target, render(target, parts64(value)), err);
+        release_block(target);
+    }
+}
+
+@export("tgen_put_f32")
+fn rt_put_f32(value: f64, err: int) {
+    unsafe {
+        let target = buffer();
+        write_out(target, render(target, parts32(f32(value))), err);
+        release_block(target);
+    }
+}
+
+@export("tgen_append_f64")
+fn rt_append_f64(text: int, value: f64) {
+    unsafe {
+        let target = buffer();
+        text_append_raw(text, target, render(target, parts64(value)));
+        release_block(target);
+    }
+}
+
+@export("tgen_append_f32")
+fn rt_append_f32(text: int, value: f64) {
+    unsafe {
+        let target = buffer();
+        text_append_raw(text, target, render(target, parts32(f32(value))));
+        release_block(target);
+    }
+}
+
+@export("tgen_display_f64")
+fn rt_display_f64(out: int, value: f64) {
+    unsafe {
+        let target = buffer();
+        text_new(out, target, render(target, parts64(value)));
+        release_block(target);
+    }
+}
+
+@export("tgen_display_f32")
+fn rt_display_f32(out: int, value: f64) {
+    unsafe {
+        let target = buffer();
+        text_new(out, target, render(target, parts32(f32(value))));
+        release_block(target);
+    }
+}

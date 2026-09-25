@@ -1,0 +1,265 @@
+import intrinsic_kind.{Intrinsic};
+import model.{Compiler};
+import syntax.{Range};
+import target.{Isa};
+import text.{text_number};
+import tgen.{Tgen, tdiestr, tfresh, tfst, toff, tputs, value_ty};
+import tgen_intr.{arg_load, pointee, ptr_args};
+import tgen_imm.{literal_int, offset_add, operand_slot, scaled_add};
+import tgen_expr.{rvalue};
+import layouts.{size_of};
+import tgen_call.{arg_node, ty_of};
+import tgen_isa as isa;
+
+fn x64_text(kind: Intrinsic) -> str {
+    match kind {
+        .AtomicAdd => {
+            return "mov r11, rax\nlock xadd qword ptr [r10], rax\nadd rax, r11\n";
+        },
+        .AtomicLoad => {
+            return "mov rax, qword ptr [r10]\n";
+        },
+        .AtomicStore => {
+            return "xchg qword ptr [r10], rax\n";
+        },
+        .AtomicSwap => {
+            return "xchg qword ptr [r10], rax\n";
+        },
+        _ => {
+            return "lock cmpxchg qword ptr [r10], r11\n";
+        },
+    }
+}
+
+fn a64_text(kind: Intrinsic) -> str {
+    match kind {
+        .AtomicAdd => {
+            return "ldaddal x9, x11, [x10]\nadd x9, x11, x9\n";
+        },
+        .AtomicLoad => {
+            return "ldar x9, [x10]\n";
+        },
+        .AtomicStore => {
+            return "stlr x9, [x10]\n";
+        },
+        .AtomicSwap => {
+            return "swpal x9, x9, [x10]\n";
+        },
+        _ => {
+            return "casal x9, x11, [x10]\n";
+        },
+    }
+}
+
+pub fn atomic_op(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, "x10", args, 0, base);
+    if args.count > 1 {
+        arg_load(compiler, write g, "x9", args, 1, base);
+    }
+    if args.count > 2 {
+        arg_load(compiler, write g, "x11", args, 2, base);
+    }
+    if g.target.isa == Isa.X64 {
+        tputs(write g, x64_text(kind));
+    } else {
+        tputs(write g, a64_text(kind));
+    }
+    if kind != Intrinsic.AtomicStore {
+        tfst(write g, dst, 3);
+    }
+}
+
+pub fn pointer_add(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
+    let size = size_of(g.lay, pointee(compiler, args));
+    let first = arg_node(compiler, args, 0);
+    let second = arg_node(compiler, args, 1);
+    let first_ty = value_ty(compiler, ty_of(compiler, first));
+    let second_ty = value_ty(compiler, ty_of(compiler, second));
+    let literal = literal_int(compiler, second);
+    var right = operand_slot(compiler, write g, second, second_ty);
+    var left = operand_slot(compiler, write g, first, first_ty);
+    let inner = base + args.count + 1;
+    if left < 0 || (right < 0 && literal.is_none()) {
+        left = toff(g, base);
+        rvalue(compiler, write g, first, left, inner);
+    }
+    if literal.is_none() && right < 0 {
+        right = toff(g, base + 1);
+        rvalue(compiler, write g, second, right, inner);
+    }
+    isa.load(write g, "x9", left, 3);
+    if literal.is_some() {
+        offset_add(write g, (literal ?? 0) * size);
+    } else {
+        isa.load(write g, "x10", right, second_ty);
+        scaled_add(write g, size);
+    }
+    tfst(write g, dst, 3);
+}
+
+pub fn invoke_raw(compiler: Compiler, g: write Tgen, args: Range, base: int) {
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, "x11", args, 0, base);
+    arg_load(compiler, write g, "x0", args, 1, base);
+    if g.target.isa == Isa.X64 {
+        tputs(write g, "call r11\n");
+    } else {
+        tputs(write g, "blr x11\n");
+    }
+}
+
+pub fn word_access(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    let first = arg_node(compiler, args, 0);
+    var address = operand_slot(compiler, write g, first, 3);
+    if kind == Intrinsic.WordWrite {
+        let second = arg_node(compiler, args, 1);
+        var value = operand_slot(compiler, write g, second, 3);
+        if address < 0 || value < 0 {
+            ptr_args(compiler, write g, args, base);
+            address = toff(g, base);
+            value = toff(g, base + 1);
+        }
+        isa.load(write g, "x10", address, 3);
+        isa.load(write g, "x9", value, 3);
+        isa.pstore(write g, "x10", 0, "x9", 3);
+        return;
+    }
+    if address < 0 {
+        address = toff(g, base);
+        rvalue(compiler, write g, first, address, base + args.count + 1);
+    }
+    isa.load(write g, "x10", address, 3);
+    isa.pload(write g, "x9", "x10", 0, 3);
+    tfst(write g, dst, 3);
+}
+
+fn shift_of(size: int) -> int {
+    var shift = 0;
+    while shift < 4 {
+        if 1 << shift == size {
+            return shift;
+        }
+        shift += 1;
+    }
+    return -1;
+}
+
+pub fn inline_list_at(g: write Tgen, size: int) {
+    let ok = tfresh(write g);
+    let shift = shift_of(size);
+    if g.target.isa == Isa.X64 {
+        tputs(write g, "cmp rsi, qword ptr [rdi+8]\njb " + ok + "\n");
+        tdiestr(write g, "list index out of bounds");
+        tputs(write g, ok + ":\nmov rax, qword ptr [rdi]\n");
+        if shift >= 0 {
+            tputs(write g, "lea rax, [rax+rsi*" + text_number(size) + "]\n");
+        } else {
+            tputs(write g, "imul rsi, rsi, " + text_number(size) + "\nadd rax, rsi\n");
+        }
+        return;
+    }
+    tputs(write g, "ldr x11, [x0, #8]\ncmp x1, x11\nb.lo " + ok + "\n");
+    tdiestr(write g, "list index out of bounds");
+    tputs(write g, ok + ":\nldr x0, [x0]\n");
+    if shift >= 0 {
+        tputs(write g, "add x0, x0, x1, lsl #" + text_number(shift) + "\n");
+    } else {
+        isa.li(write g, "x11", size);
+        tputs(write g, "madd x0, x1, x11, x0\n");
+    }
+}
+
+pub fn cell_address(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, "x10", args, 0, base);
+    if g.target.isa == Isa.X64 {
+        tputs(write g, "lea rax, [rip+tgen_statics]\nlea rax, [rax+r10*8]\n");
+    } else {
+        tputs(write g, "adrp x9, _tgen_statics@PAGE\nadd x9, x9, _tgen_statics@PAGEOFF\n"
+            + "add x9, x9, x10, lsl #3\n");
+    }
+    tfst(write g, dst, 3);
+}
+
+fn bits_text(kind: Intrinsic, cpu: Isa) -> str {
+    if cpu == Isa.X64 {
+        match kind {
+            .F64Bits => {
+                return "movq rax, xmm8\n";
+            },
+            .F64FromBits => {
+                return "movq xmm8, rax\n";
+            },
+            .F32Bits => {
+                return "movd eax, xmm8\n";
+            },
+            _ => {
+                return "movd xmm8, eax\n";
+            },
+        }
+    }
+    match kind {
+        .F64Bits => {
+            return "fmov x9, d16\n";
+        },
+        .F64FromBits => {
+            return "fmov d16, x9\n";
+        },
+        .F32Bits => {
+            return "fmov w9, s16\n";
+        },
+        _ => {
+            return "fmov s16, w9\n";
+        },
+    }
+}
+
+pub fn bits_move(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    ptr_args(compiler, write g, args, base);
+    var from = 3;
+    var to = 3;
+    if kind == Intrinsic.F64Bits {
+        from = 12;
+    } else if kind == Intrinsic.F32Bits {
+        from = 11;
+    } else if kind == Intrinsic.F64FromBits {
+        to = 12;
+    } else {
+        to = 11;
+    }
+    isa.load(write g, "x9", toff(g, base), from);
+    tputs(write g, bits_text(kind, g.target.isa));
+    if kind == Intrinsic.F32Bits {
+        tputs(write g, bits_mask(g.target.isa));
+    }
+    tfst(write g, dst, to);
+}
+
+fn bits_mask(cpu: Isa) -> str {
+    if cpu == Isa.X64 {
+        return "mov eax, eax\n";
+    }
+    return "";
+}

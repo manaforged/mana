@@ -1,0 +1,303 @@
+import mem.{alloc, copy_bytes, find_byte, release_block, set_byte};
+import rt_text.{text_append_raw, text_new};
+
+extern "write" fn c_write(fd: int, address: int, count: int) -> int;
+
+const OUT_BUFFER: int = 0;
+const OUT_LENGTH: int = 1;
+const OUT_LOCK: int = 2;
+const CAPACITY: int = 4096;
+
+fn cell(slot: int) -> int {
+    unsafe {
+        return static_cell(slot);
+    }
+}
+
+fn lock() {
+    unsafe {
+        while atomic_swap(cell(OUT_LOCK), 1) != 0 {}
+    }
+}
+
+fn unlock() {
+    unsafe {
+        atomic_store(cell(OUT_LOCK), 0);
+    }
+}
+
+fn write_fd(fd: int, address: int, count: int) {
+    var done = 0;
+    while done < count {
+        unsafe {
+            let wrote = c_write(fd, address + done, count - done);
+            if wrote <= 0 {
+                return;
+            }
+            done = done + wrote;
+        }
+    }
+}
+
+fn buffer() -> int {
+    unsafe {
+        if word_read(cell(OUT_BUFFER)) == 0 {
+            word_write(cell(OUT_BUFFER), alloc(CAPACITY));
+        }
+        return word_read(cell(OUT_BUFFER));
+    }
+}
+
+fn drain() {
+    unsafe {
+        let count = word_read(cell(OUT_LENGTH));
+        if count > 0 {
+            write_fd(1, buffer(), count);
+            word_write(cell(OUT_LENGTH), 0);
+        }
+    }
+}
+
+@export("tgen_flush")
+pub fn flush_output() {
+    lock();
+    drain();
+    unlock();
+}
+
+@export("tgen_write_out")
+pub unsafe fn write_out(address: int, count: int, err: int) {
+    unsafe {
+        if err != 0 {
+            flush_output();
+            write_fd(2, address, count);
+            return;
+        }
+        lock();
+        unsafe {
+            if word_read(cell(OUT_LENGTH)) + count > CAPACITY {
+                drain();
+            }
+            if count >= CAPACITY {
+                write_fd(1, address, count);
+            } else {
+                let at = word_read(cell(OUT_LENGTH));
+                copy_bytes(buffer() + at, address, count);
+                word_write(cell(OUT_LENGTH), at + count);
+                if find_byte(address, 10, count) != 0 {
+                    drain();
+                }
+            }
+        }
+        unlock();
+    }
+}
+
+fn scratch() -> int {
+    return alloc(48);
+}
+
+fn digits_unsigned(target: int, value: int) -> int {
+    unsafe {
+        var rest = value;
+        var high = 47;
+        if rest == 0 {
+            set_byte(target + high, 48);
+            high -= 1;
+        }
+        while rest != 0 {
+            var quotient = 0;
+            var digit = 0;
+            if rest > 0 {
+                quotient = rest / 10;
+                digit = rest - quotient * 10;
+            } else {
+                quotient = ((rest >> 1) & 9223372036854775807) / 5;
+                digit = rest.wrapping_sub(quotient.wrapping_mul(10));
+            }
+            set_byte(target + high, 48 + digit);
+            high -= 1;
+            rest = quotient;
+        }
+        let count = 47 - high;
+        copy_bytes(target, target + high + 1, count);
+        return count;
+    }
+}
+
+fn digits_signed(target: int, value: int) -> int {
+    unsafe {
+        if value >= 0 {
+            return digits_unsigned(target, value);
+        }
+        set_byte(target, 45);
+        if value == -9223372036854775807 - 1 {
+            return 1 + digits_unsigned(target + 1, value);
+        }
+        return 1 + digits_unsigned(target + 1, 0 - value);
+    }
+}
+
+fn encode_char(target: int, code: int) -> int {
+    unsafe {
+        if code < 128 {
+            set_byte(target, code);
+            return 1;
+        }
+        if code < 2048 {
+            set_byte(target, 192 | (code >> 6));
+            set_byte(target + 1, 128 | (code & 63));
+            return 2;
+        }
+        if code < 65536 {
+            set_byte(target, 224 | (code >> 12));
+            set_byte(target + 1, 128 | ((code >> 6) & 63));
+            set_byte(target + 2, 128 | (code & 63));
+            return 3;
+        }
+        set_byte(target, 240 | (code >> 18));
+        set_byte(target + 1, 128 | ((code >> 12) & 63));
+        set_byte(target + 2, 128 | ((code >> 6) & 63));
+        set_byte(target + 3, 128 | (code & 63));
+        return 4;
+    }
+}
+
+fn boolean_text(target: int, value: int) -> int {
+    unsafe {
+        if value & 1 != 0 {
+            set_byte(target, 116);
+            set_byte(target + 1, 114);
+            set_byte(target + 2, 117);
+            set_byte(target + 3, 101);
+            return 4;
+        }
+        set_byte(target, 102);
+        set_byte(target + 1, 97);
+        set_byte(target + 2, 108);
+        set_byte(target + 3, 115);
+        set_byte(target + 4, 101);
+        return 5;
+    }
+}
+
+fn emit(target: int, count: int, err: int) {
+    unsafe {
+        write_out(target, count, err);
+        release_block(target);
+    }
+}
+
+@export("tgen_put_str")
+fn rt_put_str(text: int, err: int) {
+    unsafe {
+        let count = word_read(text + 8);
+        if count > 0 {
+            write_out(word_read(text), count, err);
+        }
+    }
+}
+
+@export("tgen_put_i64")
+fn rt_put_i64(value: int, err: int) {
+    let target = scratch();
+    emit(target, digits_signed(target, value), err);
+}
+
+@export("tgen_put_u64")
+fn rt_put_u64(value: int, err: int) {
+    let target = scratch();
+    emit(target, digits_unsigned(target, value), err);
+}
+
+@export("tgen_put_char")
+fn rt_put_char(code: int, err: int) {
+    let target = scratch();
+    emit(target, encode_char(target, code), err);
+}
+
+@export("tgen_put_bool")
+fn rt_put_bool(value: int, err: int) {
+    let target = scratch();
+    emit(target, boolean_text(target, value), err);
+}
+
+@export("tgen_put_nl")
+fn rt_put_nl(err: int) {
+    unsafe {
+        let target = scratch();
+        set_byte(target, 10);
+        emit(target, 1, err);
+    }
+}
+
+@export("tgen_put_space")
+fn rt_put_space(err: int) {
+    unsafe {
+        let target = scratch();
+        set_byte(target, 32);
+        emit(target, 1, err);
+    }
+}
+
+fn appended(text: int, target: int, count: int) {
+    unsafe {
+        text_append_raw(text, target, count);
+        release_block(target);
+    }
+}
+
+fn displayed(out: int, target: int, count: int) {
+    unsafe {
+        text_new(out, target, count);
+        release_block(target);
+    }
+}
+
+@export("tgen_append_i64")
+fn rt_append_i64(text: int, value: int) {
+    let target = scratch();
+    appended(text, target, digits_signed(target, value));
+}
+
+@export("tgen_append_u64")
+fn rt_append_u64(text: int, value: int) {
+    let target = scratch();
+    appended(text, target, digits_unsigned(target, value));
+}
+
+@export("tgen_append_char")
+fn rt_append_char(text: int, code: int) {
+    let target = scratch();
+    appended(text, target, encode_char(target, code));
+}
+
+@export("tgen_append_bool")
+fn rt_append_bool(text: int, value: int) {
+    let target = scratch();
+    appended(text, target, boolean_text(target, value));
+}
+
+@export("tgen_display_i64")
+fn rt_display_i64(out: int, value: int) {
+    let target = scratch();
+    displayed(out, target, digits_signed(target, value));
+}
+
+@export("tgen_display_u64")
+fn rt_display_u64(out: int, value: int) {
+    let target = scratch();
+    displayed(out, target, digits_unsigned(target, value));
+}
+
+@export("tgen_display_char")
+fn rt_display_char(out: int, code: int) {
+    let target = scratch();
+    displayed(out, target, encode_char(target, code));
+}
+
+@export("tgen_display_bool")
+fn rt_display_bool(out: int, value: int) {
+    let target = scratch();
+    displayed(out, target, boolean_text(target, value));
+}

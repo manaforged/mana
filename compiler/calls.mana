@@ -6,11 +6,11 @@ import authority.{
 import closures.{fn_mode};
 import deferred_loans.{borrow_deferred};
 import noalloc.{note_alloc};
-import slices.{coerce_sequence};
+import slices.{coerce_sequence, note_list_write, note_slice_source};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import generics.{result_type};
-import intrinsic_kind.{Intrinsic, slicing};
+import intrinsic_kind.{Intrinsic, allocation, slicing};
 import intrinsics.{intrinsic_mode, intrinsic_result};
 import option.{Option};
 import ir.{Operation, append, checked, edges};
@@ -22,7 +22,7 @@ import syntax.{Authority, Range, child, rank};
 import drops.{holds_drop};
 import type_display.{type_name};
 import type_intern.{borrowed_fn};
-import type_model.{never_id};
+import type_model.{Parameter, never_id};
 import types.{types_match, view_type, view_writable};
 import view_types.{holds_view};
 
@@ -74,6 +74,53 @@ fn check_spelling(
     }
 }
 
+pub fn check_unsafe_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
+    if compiler.flow.unsafe > 0 {
+        return;
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    if function.foreign >= 0 {
+        diagnostic("E_UNSAFE", token, "foreign call requires unsafe")?;
+    }
+    let declaration = function.declaration;
+    if declaration >= 0 && list_get(compiler.declarations, declaration).unsafe_fn {
+        diagnostic("E_UNSAFE", token, "unsafe fn call requires unsafe")?;
+    }
+}
+
+pub fn check_noalloc_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
+    if compiler.flow.function < 0
+        || !list_get(compiler.types.functions, compiler.flow.function).noalloc {
+        return;
+    }
+    let callee = list_get(compiler.types.functions, function_id);
+    if !callee.noalloc && !callee.external {
+        diagnostic("E_NOALLOC", token, "a @noalloc function may only call @noalloc callees")?;
+    }
+}
+
+pub fn check_argument_type(
+    compiler: Compiler,
+    parameter: Parameter,
+    arg_type: int,
+    token: Token,
+) ! FrontendError {
+    let want = parameter.type_id;
+    if arg_type == never_id() || types_match(compiler, arg_type, want) {
+        return;
+    }
+    if rank(parameter.mode) < 2 && borrowed_fn(compiler.types, arg_type, want) {
+        return;
+    }
+    let message = "argument '" + spelling(compiler.symbols, parameter.name) + "' expects "
+        + type_name(compiler, want);
+    let wanted_mode = fn_mode(compiler, want);
+    if wanted_mode >= 0 && fn_mode(compiler, arg_type) > wanted_mode {
+        diagnostic("E_AUTHORITY", token, message + ", got " + type_name(compiler, arg_type))?;
+    }
+    diagnostic("E_CALL", token, message)?;
+}
+
 pub fn call(
     compiler: write Compiler,
     function_id: int,
@@ -86,7 +133,7 @@ pub fn call(
     if let .Some(found) = intrinsic {
         kind = found;
     }
-    var want = compiler.expected;
+    let want = compiler.expected;
     var parameters = Range(start = 0, count = 0);
     var result_id = 0;
     var error_id = -1;
@@ -95,14 +142,13 @@ pub fn call(
         parameters = function.params;
         result_id = function.result;
         error_id = function.error;
-        if function.foreign >= 0 && compiler.flow.unsafe <= 0 {
-            diagnostic("E_UNSAFE", token, "foreign call requires unsafe")?;
-        }
+        check_unsafe_callee(compiler, function_id, token)?;
     }
     let base = list_len(compiler.flow.loans);
     var arguments = List[Expr]();
     var checked_arguments = List[int]();
     var deferred = List[Expr]();
+    var first_mode = Authority.Read;
     while list_len(arguments) < nodes.count {
         let index = list_len(arguments);
         var mode = Authority.Read;
@@ -158,6 +204,9 @@ pub fn call(
             && !trivial_type(compiler, value.type_id) {
             diagnostic("E_AUTHORITY", token, "a named value moves with 'own'")?;
         }
+        if index == 0 {
+            first_mode = mode;
+        }
         var stored = value.id;
         if rank(mode) == 2 {
             stored = own_value(write compiler, value, token)?;
@@ -211,25 +260,15 @@ pub fn call(
         }
         loan = loan + 1;
     }
-    if compiler.flow.function >= 0 {
-        let caller = list_get(compiler.types.functions, compiler.flow.function);
-        if caller.noalloc {
-            if function_id >= 0 {
-                let callee = list_get(compiler.types.functions, function_id);
-                if !callee.noalloc && !callee.external {
-                    diagnostic(
-                        "E_NOALLOC",
-                        token,
-                        "a @noalloc function may only call @noalloc callees",
-                    )?;
-                }
-            }
-        }
+    if function_id >= 0 {
+        check_noalloc_callee(compiler, function_id, token)?;
     }
-    if named && (kind == Intrinsic.ListPush || kind == Intrinsic.ListInsert) {
-        note_alloc(write compiler, token, "list growth")?;
-    } else if named && kind == Intrinsic.PtrNew {
-        note_alloc(write compiler, token, "box")?;
+    if named && allocation(kind) != "" {
+        note_alloc(write compiler, token, allocation(kind))?;
+    } else if named && slicing(kind) {
+        note_slice_source(write compiler, list_get(arguments, 0), first_mode, token)?;
+    } else if named && rank(first_mode) == 1 && kind != Intrinsic.ListTake {
+        note_list_write(write compiler, list_get(arguments, 0).type_id, token)?;
     }
     if function_id < 0 {
         compiler.expected = want;
@@ -241,27 +280,9 @@ pub fn call(
         var index = 0;
         while index < parameters.count {
             let parameter = list_get(compiler.types.parameters, parameters.start + index);
-            let arg_type = list_get(arguments, index).type_id;
-            want = parameter.type_id;
-            var same = arg_type == never_id() || types_match(compiler, arg_type, want);
-            if rank(parameter.mode) < 2 && borrowed_fn(compiler.types, arg_type, want) {
-                same = true;
-            }
-            if !same {
-                let message = "argument '"
-                    + spelling(compiler.symbols, parameter.name) + "' expects "
-                    + type_name(compiler, want);
-                let wanted_mode = fn_mode(compiler, want);
-                if wanted_mode >= 0 && fn_mode(compiler, arg_type) > wanted_mode {
-                    let got = type_name(compiler, arg_type);
-                    diagnostic("E_AUTHORITY", token, message + ", got " + got)?;
-                }
-                diagnostic("E_CALL", token, message)?;
-            }
+            check_argument_type(compiler, parameter, list_get(arguments, index).type_id, token)?;
             index = index + 1;
         }
-    }
-    if function_id >= 0 {
     }
     end_loans(write compiler, base);
     result_loans(write compiler, function_id, arguments, token);

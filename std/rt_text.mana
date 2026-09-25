@@ -1,0 +1,253 @@
+import mem.{
+    byte_at, compare_bytes, copy_bytes, grab, last_owner, release_block, retain, set_byte, unique,
+};
+
+fn data(text: int) -> int {
+    unsafe {
+        return word_read(text);
+    }
+}
+
+fn length(text: int) -> int {
+    unsafe {
+        return word_read(text + 8);
+    }
+}
+
+fn capacity(text: int) -> int {
+    unsafe {
+        return word_read(text + 16);
+    }
+}
+
+fn set(text: int, p: int, count: int, cap: int) {
+    unsafe {
+        word_write(text, p);
+        word_write(text + 8, count);
+        word_write(text + 16, cap);
+    }
+}
+
+fn fresh(count: int) -> int {
+    unsafe {
+        let p = grab(count + 1);
+        set_byte(p + count, 0);
+        return p;
+    }
+}
+
+@export("tgen_buf_share")
+fn rt_buf_share(text: int) {
+    unsafe {
+        if data(text) != 0 && capacity(text) > 0 {
+            retain(data(text) - 8);
+        }
+    }
+}
+
+@export("tgen_str_drop")
+fn rt_str_drop(text: int) {
+    unsafe {
+        let p = data(text);
+        if p != 0 && capacity(text) > 0 && last_owner(p - 8) {
+            release_block(p - 8);
+        }
+        set(text, 0, 0, 0);
+    }
+}
+
+@export("tgen_str_new")
+pub unsafe fn text_new(out: int, bytes: int, count: int) {
+    unsafe {
+        let p = fresh(count);
+        copy_bytes(p, bytes, count);
+        set(out, p, count, count + 1);
+    }
+}
+
+@export("tgen_str_concat")
+fn rt_str_concat(out: int, left: int, right: int) {
+    unsafe {
+        let count = length(left) + length(right);
+        let p = fresh(count);
+        copy_bytes(p, data(left), length(left));
+        copy_bytes(p + length(left), data(right), length(right));
+        set(out, p, count, count + 1);
+    }
+}
+
+fn append_bytes(text: int, bytes: int, count: int) {
+    unsafe {
+        let need = length(text) + count;
+        let p = data(text);
+        if capacity(text) > need && p != 0 && unique(p - 8) {
+            copy_bytes(p + length(text), bytes, count);
+            set_byte(p + need, 0);
+            unsafe {
+                word_write(text + 8, need);
+            }
+            return;
+        }
+        var cap = need + 1;
+        if cap < 2 * length(text) {
+            cap = 2 * length(text);
+        }
+        let grown = grab(cap);
+        copy_bytes(grown, p, length(text));
+        copy_bytes(grown + length(text), bytes, count);
+        set_byte(grown + need, 0);
+        rt_str_drop(text);
+        set(text, grown, need, cap);
+    }
+}
+
+@export("tgen_str_append")
+fn rt_str_append(text: int, tail: int) {
+    append_bytes(text, data(tail), length(tail));
+}
+
+@export("tgen_str_cmp")
+fn rt_str_cmp(left: int, right: int) -> int {
+    unsafe {
+        var count = length(left);
+        if length(right) < count {
+            count = length(right);
+        }
+        let order = compare_bytes(data(left), data(right), count);
+        if order < 0 {
+            return -1;
+        }
+        if order > 0 {
+            return 1;
+        }
+        if length(left) < length(right) {
+            return -1;
+        }
+        if length(left) > length(right) {
+            return 1;
+        }
+        return 0;
+    }
+}
+
+@export("tgen_str_eq")
+fn rt_str_eq(left: int, right: int) -> int {
+    unsafe {
+        if length(left) != length(right) {
+            return 0;
+        }
+        if compare_bytes(data(left), data(right), length(left)) == 0 {
+            return 1;
+        }
+        return 0;
+    }
+}
+
+@export("tgen_str_bytes")
+fn rt_str_bytes(text: int) -> int {
+    if data(text) == 0 {
+        return text;
+    }
+    return data(text);
+}
+
+@export("tgen_text_byte")
+fn rt_text_byte(text: int, index: int) -> int {
+    unsafe {
+        if index < 0 || index >= length(text) {
+            panic("text index out of bounds");
+        }
+        return byte_at(data(text) + index);
+    }
+}
+
+@export("tgen_append_raw")
+pub unsafe fn text_append_raw(text: int, bytes: int, count: int) {
+    append_bytes(text, bytes, count);
+}
+
+fn append_byte(text: int, value: int) {
+    unsafe {
+        let need = length(text) + 1;
+        let p = data(text);
+        if capacity(text) > need && p != 0 && unique(p - 8) {
+            set_byte(p + length(text), value);
+            set_byte(p + need, 0);
+            unsafe {
+                word_write(text + 8, need);
+            }
+            return;
+        }
+        let grown = fresh(need);
+        copy_bytes(grown, p, length(text));
+        set_byte(grown + length(text), value);
+        rt_str_drop(text);
+        set(text, grown, need, need + 1);
+    }
+}
+
+@export("tgen_append_quoted")
+fn rt_append_quoted(text: int, tail: int) {
+    append_byte(text, 34);
+    rt_str_append(text, tail);
+    append_byte(text, 34);
+}
+
+fn continuation(p: int, at: int) -> int {
+    unsafe {
+        let byte = byte_at(p + at);
+        if byte & 192 != 128 {
+            return -1;
+        }
+        return byte & 63;
+    }
+}
+
+@export("tgen_utf8_check")
+fn rt_utf8_check(p: int, count: int) -> int {
+    unsafe {
+        var i = 0;
+        while i < count {
+            let lead = byte_at(p + i);
+            if lead < 128 {
+                i += 1;
+                continue;
+            }
+            var need = 0;
+            var code = 0;
+            var least = 0;
+            if lead >= 194 && lead <= 223 {
+                need = 1;
+                code = lead & 31;
+                least = 128;
+            } else if lead >= 224 && lead <= 239 {
+                need = 2;
+                code = lead & 15;
+                least = 2048;
+            } else if lead >= 240 && lead <= 244 {
+                need = 3;
+                code = lead & 7;
+                least = 65536;
+            } else {
+                return i;
+            }
+            if i + need >= count {
+                return i;
+            }
+            var k = 1;
+            while k <= need {
+                let bits = continuation(p, i + k);
+                if bits < 0 {
+                    return i;
+                }
+                code = (code << 6) | bits;
+                k += 1;
+            }
+            if code < least || code > 1114111 || code >= 55296 && code <= 57343 {
+                return i;
+            }
+            i += need + 1;
+        }
+        return -1;
+    }
+}

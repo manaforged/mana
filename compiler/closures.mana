@@ -1,4 +1,5 @@
 import closure_moves.{moved_captures};
+import sendable.{capture_sendable};
 import authority.{
     borrow, merge_moves, own_value, place, require_write, root_local, trivial_type,
 };
@@ -11,7 +12,7 @@ import type_intern.{intern_type};
 import model.{Compiler, Expr, Local, Token, bind, contains, diagnostic, local_index};
 import resolve_types.{resolve_type};
 import statements.{block};
-import noalloc.{note_alloc};
+import noalloc.{check_noalloc, note_alloc};
 import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
 import type_model.{TypeKind, argument, arguments};
@@ -24,12 +25,13 @@ pub fn intern_fn(
     result: int,
     mode: int,
     views: bool,
+    send: bool,
     token: Token,
 ) -> int ! FrontendError {
     let range = arguments(write compiler.types, params);
     return intern_type(
         write compiler.types,
-        own TypeKind.Fn(params = range, result = result, mode = mode, views = views),
+        own TypeKind.Fn(params = range, result = result, mode = mode, views = views, send = send),
         token,
     )?;
 }
@@ -53,7 +55,7 @@ pub fn function_type(
                 index = index + 1;
             }
             let output = resolve_type(write compiler, result, owner, bindings)?;
-            return intern_fn(write compiler, params, output, rank(mode), false, token)?;
+            return intern_fn(write compiler, params, output, rank(mode), false, true, token)?;
         },
         _ => {
             diagnostic("E_TYPE", token, "expected a function type")?;
@@ -65,7 +67,7 @@ pub fn function_type(
 fn expected_param(compiler: Compiler, index: int) -> int {
     if compiler.expected < 0 { return -1; }
     match list_get(compiler.types.values, compiler.expected).kind {
-        .Fn(params = params, result = _, mode = _, views = _) => {
+        .Fn(params = params, result = _, mode = _, views = _, send = _) => {
             if index < params.count {
                 return argument(compiler.types, params, index);
             }
@@ -80,7 +82,7 @@ fn expected_mode(compiler: Compiler) -> int {
         return -1;
     }
     match list_get(compiler.types.values, compiler.expected).kind {
-        .Fn(params = _, result = _, mode = mode, views = _) => {
+        .Fn(params = _, result = _, mode = mode, views = _, send = _) => {
             return mode;
         },
         _ => {
@@ -92,7 +94,7 @@ fn expected_mode(compiler: Compiler) -> int {
 fn expected_result(compiler: Compiler) -> int {
     if compiler.expected < 0 { return 0; }
     match list_get(compiler.types.values, compiler.expected).kind {
-        .Fn(params = _, result = result, mode = _, views = _) => {
+        .Fn(params = _, result = result, mode = _, views = _, send = _) => {
             return result;
         },
         _ => {},
@@ -102,7 +104,7 @@ fn expected_result(compiler: Compiler) -> int {
 
 pub fn fn_mode(compiler: Compiler, type_id: int) -> int {
     match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode = mode, views = _) => {
+        .Fn(params = _, result = _, mode = mode, views = _, send = _) => {
             return mode;
         },
         _ => {},
@@ -254,6 +256,7 @@ pub fn closure_value(
             compiler.flow.locals = saved;
             compiler.flow.frame = saved_frame;
             var views = false;
+            var can_send = true;
             var capture_mode = rank(mode);
             var capture_nodes = List[int]();
             index = 0;
@@ -261,6 +264,9 @@ pub fn closure_value(
                 let slot = list_get(slots, index);
                 let binding = list_get(compiler.flow.locals, slot).binding;
                 let outer = list_get(compiler.bindings, binding);
+                if !capture_sendable(compiler, outer.type_id) {
+                    can_send = false;
+                }
                 if holds_view(compiler, outer.type_id) || rank(outer.mode) != 2 {
                     views = true;
                 }
@@ -301,7 +307,9 @@ pub fn closure_value(
                 index = index + 1;
             }
             merge_moves(write compiler, used);
-            let type_id = intern_fn(write compiler, params, output, capture_mode, views, token)?;
+            let type_id = intern_fn(
+                write compiler, params, output, capture_mode, views, can_send, token,
+            )?;
             if list_len(capture_nodes) > 0 {
                 note_alloc(write compiler, token, "closure environment")?;
             }
@@ -329,11 +337,12 @@ pub fn invoke_fn(
     arguments: Range,
     token: Token,
 ) -> Expr ! FrontendError {
+    check_noalloc(compiler, token)?;
     if !fn_type(compiler, callee.type_id) {
         diagnostic("E_TYPE", token, "value is not callable")?;
     }
     match list_get(compiler.types.values, callee.type_id).kind {
-        .Fn(params = params, result = result, mode = mode, views = _) => {
+        .Fn(params = params, result = result, mode = mode, views = _, send = _) => {
             let root = root_local(compiler, callee.path);
             if mode == 2 && root >= 0 {
                 var local = list_get(compiler.flow.locals, root);

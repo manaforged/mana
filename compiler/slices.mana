@@ -1,10 +1,32 @@
 import intrinsic_kind.{Intrinsic};
 import diagnostics.{FrontendError};
-import ir.{Operation, append, checked, edges};
+import ir.{Operation, append, checked, edges, is_place};
 import model.{Compiler, Expr, Token};
+import noalloc.{note_alloc};
 import sequence_types.{intern_slice, slice_type};
-import syntax.{Authority};
-import types.{element_type, types_match, view_inner};
+import syntax.{Authority, rank};
+import types.{element_type, list_type, types_match, view_inner};
+
+pub fn note_list_write(compiler: write Compiler, type_id: int, token: Token) ! FrontendError {
+    if list_type(compiler, view_inner(compiler, type_id)) {
+        note_alloc(write compiler, token, "list copy on write")?;
+    }
+}
+
+pub fn note_slice_source(
+    compiler: write Compiler,
+    value: Expr,
+    mode: Authority,
+    token: Token,
+) ! FrontendError {
+    if rank(mode) == 1 {
+        note_list_write(write compiler, value.type_id, token)?;
+    }
+    let source = view_inner(compiler, value.type_id);
+    if !is_place(compiler, value.id) && !slice_type(compiler, source) {
+        note_alloc(write compiler, token, "kept temporary")?;
+    }
+}
 
 pub fn coerce_sequence(
     compiler: write Compiler,
@@ -33,6 +55,7 @@ pub fn slice_view(
     mode: Authority,
     token: Token,
 ) -> Expr ! FrontendError {
+    note_slice_source(write compiler, value, mode, token)?;
     let source = view_inner(compiler, value.type_id);
     let slice = intern_slice(write compiler, element_type(compiler, source), token)?;
     let argument = append(
