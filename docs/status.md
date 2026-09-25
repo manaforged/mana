@@ -17,17 +17,17 @@ campaign in `docs/roadmap.md` has landed its first pass.
 | Source model | Interned spellings, file IDs, byte spans | Comments are discarded by the lexer |
 | Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`; `mana fmt` | String literals are not allowed inside an `f` string hole |
 | Semantics | Checked IR; type, declaration, field, and binding IDs | IDs last one compilation |
-| Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()`, `Array[T, N]` (inline, `[v; N]`), `Slice[T]` (view of a list or array range) | No pointers in safe code; `[v; N]` needs a trivial element |
+| Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()`, `Array[T, N]` (inline, `[v; N]`), `Slice[T]` (view of a list or array range) | No pointers in safe code; `[v; N]` needs a trivial element; `unsafe` has `ptr_new`, `ptr_take`, `ptr_ref` for boxed values |
 | Aggregates | Structs, payload enums, tuples, field defaults, exhaustive `match`, `impl` blocks, associated functions (`Type.name()`) | — |
 | Ownership | READ, WRITE, OWN spelled `write`/`own` at call sites; regions on view types; loans; WRITE loans start after the other arguments; matching an owned temporary moves its payload | Extent is lexical; R5 materialization partial |
-| Control flow | `if`/`match` in value position (an arm may be a block that returns), `while`, `for` over lists, ranges, `Map`/`Set`, and any `iter`/`next` type, `for x in write xs`, `for (a, b) in pairs`, `break`, `continue`, `defer` | — |
+| Control flow | `if`/`match` in value position (an arm may be a block, `return`, `break`, or `continue`), one level of nested patterns, `while`, `for` over lists, ranges, `Map`/`Set`, and any `iter`/`next` type, `for x in write xs`, `for (a, b) in pairs`, `break`, `continue`, `defer` | — |
 | Errors | `Result[T, E]` (`-> Result[T, E]` equals `-> T ! E`), `.Ok`/`.Err`, `?`, declared sets, `A | B` unions with shorthand variants and `Display`, `Never`, `Option[T]` | — |
 | Methods | Inherent and trait methods, generic impls, method type parameters (`fn map[U]`), `x[k]` through an `index` method, compound assignment | — |
 | Generics | Bounds `[T: Eq + Hash]`, inference through lists, tuples, results, and function types, `trait`, `impl Trait for Type`, `@derive` | Bodies are checked per instance |
 | Functions | Closures, named functions as values (`map_err(store_error)`), `own fn() moves(x)` consuming captures | Unlisted `Drop` captures cannot be moved out |
 | Modules | One file per module, selected imports, aliases, privacy, implicit scope from `std/prelude.mana` | — |
-| Diagnostics | Codes and spans; `related`, `fix`, and severity (`W_` warns) in human and JSON output; every lex and import error in a file | Checking stops when parsing fails |
-| Inspection | Syntax, IR, types, bindings, signatures, copies; `mana holes` | No query protocol |
+| Diagnostics | Codes and spans; related spans print as `note:`; `fix` and severity (`W_` warns) in human and JSON output; every lex and import error in a file; readable type names; `W_UNUSED` and `W_IMPORT` in user files; a failed `let` does not cascade | Checking stops when parsing fails |
+| Inspection | Syntax, IR, types, bindings, signatures, copies; `mana holes`; `mana allocs` lists allocation sites | No query protocol |
 | Backend | Typed native assembly via `as` + `ld` (arm64, x86-64); layout-sized frames | Heap values use atomic reference counts; runtime leaf is C (`std/tgen_rt.c`, `std/tgen_thread.c`) |
 | Verification | Bootstrap fixpoint, examples, 190 cases under `mana test`, a `check` of every project under `apps/`, mutation proof, and a land gate | No fuzzing |
 
@@ -46,8 +46,17 @@ The bundled library has unprefixed functions in `text`, `fs`, `path`,
 `time` (monotonic `now`, `Duration`, `Instant`), `sys`, `map`, `cli`,
 `json`, `toml`, `log`, `regex`, `compress`, `url`, `http` (client and
 worker-pool server), `crypto` (SHA-256, HMAC-SHA256, random bytes),
-`encoding` (hex, base64), `builder`, `net`, `tls`, `sqlite`, and
-`thread`, over the C leaf in `std/tgen_rt.c`.
+`encoding` (hex, base64), `sha256` (streaming, `sha256_file`),
+`builder`, `net`, `tls`, `sqlite`, `thread` (threads, channels,
+`AtomicInt`), and `sync` (`Mutex`, `RwLock`, `Shared`), over the C leaf
+in `std/tgen_rt.c`. `fs` has `stat` and `walk`.
+
+Measured on the Linux host (Ryzen 9 9950X3D): an uncontended `Mutex`
+lock, add, and unlock is 13.6 ns (C atomics alone 7.8 ns); 4 threads
+doing 1M contended increments each take 208 to 255 ms (glibc
+`pthread_mutex` 147 to 175 ms). `sha256_file` hashes 41 MB/s;
+`sha256sum` with SHA extensions does 2.2 GB/s. Both gaps are codegen:
+every value goes through the frame and every add is overflow checked.
 
 `apps/notes` (a CLI and a JSON HTTP service over SQLite) and
 `apps/logscan` (a threaded regex log counter) are the application

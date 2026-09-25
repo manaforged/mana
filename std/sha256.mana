@@ -1,0 +1,242 @@
+import builder.{builder};
+import drop.{Drop};
+import encoding.{hex};
+import io.{IOError, os_failure};
+import sys.{close, cstr, exit, free, malloc, open, read as sys_read};
+
+const MASK: int = 4294967295;
+
+pub struct Sha256 {
+    memory: Ptr[int];
+    block: Ptr[u8];
+    filled: int;
+    total: int;
+}
+
+fn rounds() -> List[int] {
+    return [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+}
+
+fn initial() -> List[int] {
+    return [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+}
+
+pub fn sha256_new() -> Sha256 {
+    unsafe {
+        let raw = malloc(usize(136 * 8 + 64));
+        if raw == usize(0) {
+            exit(1);
+        }
+        let memory: Ptr[int] = ptr_cast(raw);
+        let start = initial();
+        let table = rounds();
+        var index = 0;
+        while index < 8 {
+            ptr_write(ptr_add(memory, index), start[index]);
+            index += 1;
+        }
+        index = 0;
+        while index < 64 {
+            ptr_write(ptr_add(memory, 8 + index), table[index]);
+            index += 1;
+        }
+        let block: Ptr[u8] = ptr_cast(ptr_add(memory, 136));
+        return Sha256(memory = memory, block = block, filled = 0, total = 0);
+    }
+}
+
+fn load_word(p: Ptr[u8]) -> int {
+    unsafe {
+        return int(ptr_read(p)) << 24
+            | int(ptr_read(ptr_add(p, 1))) << 16
+            | int(ptr_read(ptr_add(p, 2))) << 8
+            | int(ptr_read(ptr_add(p, 3)));
+    }
+}
+
+fn schedule(w: Ptr[int], p: Ptr[u8]) {
+    unsafe {
+        var i = 0;
+        while i < 16 {
+            ptr_write(ptr_add(w, i), load_word(ptr_add(p, i * 4)));
+            i += 1;
+        }
+        while i < 64 {
+            let low = ptr_read(ptr_add(w, i - 15));
+            let high = ptr_read(ptr_add(w, i - 2));
+            let s0 = ((low >> 7 | low << 25) ^ (low >> 18 | low << 14) ^ low >> 3) & MASK;
+            let s1 = ((high >> 17 | high << 15) ^ (high >> 19 | high << 13) ^ high >> 10) & MASK;
+            let sum = ptr_read(ptr_add(w, i - 16)) + s0 + ptr_read(ptr_add(w, i - 7)) + s1;
+            ptr_write(ptr_add(w, i), sum & MASK);
+            i += 1;
+        }
+    }
+}
+
+fn compress(memory: Ptr[int], p: Ptr[u8]) {
+    unsafe {
+        let table = ptr_add(memory, 8);
+        let w = ptr_add(memory, 72);
+        schedule(w, p);
+        var a = ptr_read(memory);
+        var b = ptr_read(ptr_add(memory, 1));
+        var c = ptr_read(ptr_add(memory, 2));
+        var d = ptr_read(ptr_add(memory, 3));
+        var e = ptr_read(ptr_add(memory, 4));
+        var f = ptr_read(ptr_add(memory, 5));
+        var g = ptr_read(ptr_add(memory, 6));
+        var h = ptr_read(ptr_add(memory, 7));
+        var i = 0;
+        while i < 64 {
+            let s1 = ((e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7)) & MASK;
+            let choose = (e & f) ^ ((e ^ MASK) & g);
+            let first = (h + s1 + choose + ptr_read(ptr_add(table, i)) + ptr_read(ptr_add(w, i)))
+                & MASK;
+            let s0 = ((a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10)) & MASK;
+            let second = (s0 + ((a & b) ^ (a & c) ^ (b & c))) & MASK;
+            h = g;
+            g = f;
+            f = e;
+            e = (d + first) & MASK;
+            d = c;
+            c = b;
+            b = a;
+            a = (first + second) & MASK;
+            i += 1;
+        }
+        let words = [a, b, c, d, e, f, g, h];
+        i = 0;
+        while i < 8 {
+            let slot = ptr_add(memory, i);
+            ptr_write(slot, (ptr_read(slot) + words[i]) & MASK);
+            i += 1;
+        }
+    }
+}
+
+impl Sha256 {
+    fn feed(write self, p: Ptr[u8], count: int) {
+        unsafe {
+            self.total += count;
+            var at = 0;
+            while self.filled > 0 && at < count {
+                ptr_write(ptr_add(self.block, self.filled), ptr_read(ptr_add(p, at)));
+                self.filled += 1;
+                at += 1;
+                if self.filled == 64 {
+                    compress(self.memory, self.block);
+                    self.filled = 0;
+                }
+            }
+            while count - at >= 64 {
+                compress(self.memory, ptr_add(p, at));
+                at += 64;
+            }
+            while at < count {
+                ptr_write(ptr_add(self.block, self.filled), ptr_read(ptr_add(p, at)));
+                self.filled += 1;
+                at += 1;
+            }
+        }
+    }
+
+    pub fn update(write self, data: str) {
+        unsafe {
+            self.feed(str_bytes(data), data.len());
+        }
+    }
+
+    pub fn update_bytes(write self, data: Slice[u8]) {
+        unsafe {
+            for byte in data {
+                ptr_write(ptr_add(self.block, self.filled), byte);
+                self.filled += 1;
+                self.total += 1;
+                if self.filled == 64 {
+                    compress(self.memory, self.block);
+                    self.filled = 0;
+                }
+            }
+        }
+    }
+
+    pub fn finish(write self) -> str {
+        let bits = self.total * 8;
+        var tail = builder();
+        tail.push_byte(128);
+        while (self.total + tail.len()) % 64 != 56 {
+            tail.push_byte(0);
+        }
+        var shift = 56;
+        while shift >= 0 {
+            tail.push_byte((bits >> shift) & 255);
+            shift -= 8;
+        }
+        let padding = tail.finish();
+        self.update(padding);
+        var out = builder();
+        var index = 0;
+        while index < 8 {
+            unsafe {
+                let word = ptr_read(ptr_add(self.memory, index));
+                shift = 24;
+                while shift >= 0 {
+                    out.push_byte((word >> shift) & 255);
+                    shift -= 8;
+                }
+            }
+            index += 1;
+        }
+        return out.finish();
+    }
+
+    pub fn finish_hex(write self) -> str {
+        return hex(self.finish());
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(write self) {
+        unsafe {
+            free(ptr_cast(self.memory));
+        }
+    }
+}
+
+pub fn sha256_file(path: str) -> str ! IOError {
+    var hasher = sha256_new();
+    unsafe {
+        let name = cstr(path);
+        let fd = open(name, 0, 0);
+        free(name);
+        if fd < 0 {
+            return .Err(os_failure("open", path));
+        }
+        let chunk: Ptr[u8] = ptr_cast(malloc(usize(65536)));
+        var got = sys_read(fd, chunk, 65536);
+        while got > 0 {
+            hasher.feed(chunk, got);
+            got = sys_read(fd, chunk, 65536);
+        }
+        close(fd);
+        free(chunk);
+        if got < 0 {
+            return .Err(os_failure("read", path));
+        }
+    }
+    return hasher.finish();
+}

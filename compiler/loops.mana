@@ -2,6 +2,7 @@ import diagnostics.{FrontendError};
 import expressions.{expression};
 import for_loop.{binding_name, for_loop, loop_moves};
 import ir.{Operation, append, edges};
+import methods.{drops_from};
 import model.{Block, Compiler, Token, bind, diagnostic};
 import statements.{block};
 import symbols.{intern};
@@ -58,7 +59,7 @@ fn range_for(
         1,
         token,
     );
-    let body = block(write compiler, body_id)?;
+    let body = loop_body(write compiler, body_id, mark, token)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
     }
@@ -135,11 +136,50 @@ pub fn defer_statement(
 
 pub fn break_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
     let id = append(write compiler, own Operation.Break, 0, token);
-    return Block(id = id, returns = true);
+    return leave_loop(write compiler, id, token)?;
 }
 
 pub fn continue_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
     let id = append(write compiler, own Operation.Continue, 0, token);
-    return Block(id = id, returns = true);
+    return leave_loop(write compiler, id, token)?;
+}
+
+fn leave_loop(compiler: write Compiler, jump: int, token: Token) -> Block ! FrontendError {
+    if compiler.flow.loop_base < 0 {
+        return Block(id = jump, returns = true);
+    }
+    let base = compiler.flow.loop_base;
+    let drops = drops_from(write compiler, token, base, -1)?;
+    return Block(id = with_drops(write compiler, drops, jump, token), returns = true);
+}
+
+fn with_drops(compiler: write Compiler, drops: int, last: int, token: Token) -> int {
+    if drops < 0 {
+        return last;
+    }
+    let range = edges(write compiler, [drops, last]);
+    return append(write compiler, own Operation.Block(statements = range), 0, token);
+}
+
+pub fn loop_body(
+    compiler: write Compiler,
+    body_id: int,
+    base: int,
+    token: Token,
+) -> Block ! FrontendError {
+    let saved = compiler.flow.loop_base;
+    compiler.flow.loop_base = base;
+    let body = block(write compiler, body_id)?;
+    compiler.flow.loop_base = saved;
+    if body.returns {
+        return body;
+    }
+    let drops = drops_from(write compiler, token, base, -1)?;
+    if drops < 0 {
+        return body;
+    }
+    let range = edges(write compiler, [body.id, drops]);
+    let id = append(write compiler, own Operation.Block(statements = range), 0, token);
+    return Block(id = id, returns = false);
 }
 

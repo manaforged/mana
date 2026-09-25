@@ -4,6 +4,7 @@ import source.{Span};
 import symbols.{spelling};
 import syntax.{Range};
 import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
+import tgen.{view_ptr};
 import tgen_isa as isa;
 import tgen_show.{show_symbol, showable};
 import tgen_call.{arg_mode, arg_node, release_value, ty_of};
@@ -198,7 +199,13 @@ fn ptr_op(
     dst: int,
     base: int,
 ) -> bool {
-    if name == "ptr_cast" {
+    if name == "ptr_ref" && !view_ptr(compiler, ty) {
+        ptr_args(compiler, write g, args, base);
+        arg_load(compiler, write g, "x10", args, 0, base);
+        isa.copy_in(write g, dst, size_of(g.lay, ty));
+        return true;
+    }
+    if name == "ptr_cast" || name == "ptr_ref" {
         value(compiler, write g, arg_node(compiler, args, 0), dst, base + args.count + 1);
         return true;
     }
@@ -212,12 +219,25 @@ fn ptr_op(
         operand_done(compiler, write g, arg, at);
         return true;
     }
+    if name == "ptr_new" {
+        let arg = arg_node(compiler, args, 0);
+        let size = size_of(g.lay, value_ty(compiler, ty_of(compiler, arg)));
+        let at = toff(g, base);
+        rvalue(compiler, write g, arg, at, base + args.count + 1);
+        isa.li(write g, "x0", size);
+        tcall(write g, "tgen_box_new");
+        isa.result_to(write g, dst, 3);
+        isa.load(write g, "x10", dst, 3);
+        isa.copy_out(write g, at, size);
+        return true;
+    }
     if name == "sys_errno" {
         tcall(write g, "tgen_errno");
         isa.result_to(write g, dst, ty);
         return true;
     }
-    if name != "ptr_add" && name != "ptr_read" && name != "ptr_write" && name != "str_from_bytes" {
+    if name != "ptr_add" && name != "ptr_read" && name != "ptr_write" && name != "str_from_bytes"
+        && name != "ptr_take" {
         return false;
     }
     ptr_args(compiler, write g, args, base);
@@ -228,7 +248,7 @@ fn ptr_op(
         isa.li(write g, "x11", size);
         isa.madd(write g);
         tfst(write g, dst, 3);
-    } else if name == "ptr_read" {
+    } else if name == "ptr_read" || name == "ptr_take" {
         arg_load(compiler, write g, "x10", args, 0, base);
         copy_in(compiler, write g, dst, ty);
     } else if name == "ptr_write" {

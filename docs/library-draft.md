@@ -52,7 +52,7 @@ bare, since a READ parameter is a view normatively.
 | `split` | `(self, separator: str) -> Iterator[ref str]` |
 | `split_whitespace` | `(self) -> Iterator[ref str]` |
 | `lines` | `(self) -> Iterator[ref str]` |
-| `chars` | `(self) -> Iterator[char]` |
+| `chars` | `(self) -> Chars`, an iterator of `char` |
 | `to_int`, `to_float` | `(self) -> Option[int]`, `(self) -> Option[f64]` |
 | `append` | `(write self, suffix: str)` |
 | `quote` | `(self) -> str` |
@@ -61,9 +61,19 @@ Lengths and offsets are bytes; `slice` on a non-boundary offset is a
 runtime failure; `split_whitespace` and `trim` use Unicode `White_Space`;
 `lower` and `upper` are full simple case mapping and allocate; `lines`
 splits on `\n` or `\r\n` with no empty tail; `f` strings and `+` allocate
-once. `char`: `is_digit`, `is_alpha`, `is_whitespace`, `to_str`,
-`code -> u32`.
-`int` and friends: `to_str`, `abs`, `min`, `max`, `checked_add`.
+once.
+
+`char`: `code -> int`, `is_digit`, `is_upper`, `is_lower`, `is_alpha`,
+`is_alphanumeric`, `is_whitespace`, `to_digit -> Option[int]`,
+`to_upper`, `to_lower`, `to_str`. `int(c)` and `char(n)` convert
+between a `char` and its code point. `print('A')` prints `A`.
+
+`int`: `to_str`, `abs`, `min(other)`, `max(other)`. `f64`: `to_str`.
+
+`print` and `eprint` take one or more `Display` values and separate
+them with one space. A user type prints once it has
+`impl Display for T { fn display(self) -> str }`, or `@derive(Display)`
+on an enum.
 
 ## `Option[T]` and `Result[T, E]`
 
@@ -82,7 +92,7 @@ Field updates without partial moves, in `core`:
 value: own V) -> Option[V]`, `at(self, key: K) -> Option[ref V]`,
 `at_mut(write self, key: K) -> Option[write ref V]`,
 `remove(write self, key: K) -> Option[V]`, `contains(self, key: K)
--> bool`, `at_or_insert(write self, key: own K, default: own V) -> write
+-> bool`, `at_or_insert(write self, key: own K, fallback: own V) -> write
 ref V`, `keys`, `values`, `iter -> Iterator[(ref K, ref V)]`, `Map()`
 empty under an expected type, `Map.from(pairs: own List[(K, V)])`. `Set[T: Hash + Eq]`: `len`, `insert`,
 `remove`, `contains`, `iter`, `Set.from`.
@@ -106,10 +116,14 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 | --- | --- |
 | `fs.read` | `(path: str) -> str ! IOError` |
 | `fs.read_bytes` | `(path: str) -> List[u8] ! IOError` |
-| `fs.write` | `(path: str, text: str) ! IOError` |
-| `fs.exists`, `fs.is_file`, `fs.is_dir` | `(path: str) -> bool` |
+| `fs.write`, `fs.append` | `(path: str, text: str) ! IOError` |
+| `fs.exists` | `(path: str) -> bool ! IOError` |
+| `fs.is_file`, `fs.is_dir` | `(path: str) -> bool` |
 | `fs.mkdir`, `fs.remove` | `(path: str) ! IOError` |
-| `fs.list` | `(path: str) -> List[str] ! IOError` |
+| `fs.rename` | `(from: str, to: str) ! IOError` |
+| `fs.list` | `(path: str) -> List[str] ! IOError`, sorted names |
+| `fs.walk` | `(root: str) -> List[str] ! IOError`, sorted file paths |
+| `fs.stat` | `(path: str) -> Metadata ! IOError` |
 | `path.join` | `(base: str, name: str) -> str` |
 | `path.parent`, `path.basename`, `path.extension` | `(value: str) -> ref str` |
 | `process.args` | `() -> List[str]`, element 0 is the program |
@@ -121,6 +135,8 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 | `time.now` | `() -> Instant` |
 | `time.sleep` | `(duration: Duration)` |
 
+`Metadata`: `size`, `is_file`, `is_dir`, `modified` (Unix seconds).
+
 `IOError`: `NotFound(path)`, `PermissionDenied(path)`,
 `InvalidInput(message)`, `Failure(operation, path, code, message)`.
 
@@ -130,6 +146,98 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 `Reader`: `read_line(write self) -> Option[str] ! IOError`,
 `read_all(write self) -> str ! IOError`. `Writer`: `write(write self,
 text: str) ! IOError`, `flush(write self) ! IOError`.
+
+## `json`
+
+| Function | Signature |
+| --- | --- |
+| `json.parse` | `(text: str) -> Json ! JsonError` |
+| `json.parse_limited` | `(text: str, limits: JsonLimits) -> Json ! JsonError` |
+| `json.encode` | `(value: Json) -> str` |
+
+`Json` is `Null`, `Bool(value)`, `Number(value: str)`, `String(value)`,
+`Array(items)`, `Object(fields: Map[str, Json])`. Methods:
+`get(key) -> Option[ref Json]`, `at(index) -> Option[ref Json]`,
+`len() -> int` (array items or object fields), `as_list() ->
+Option[ref List[Json]]`, `keys() -> List[str]`, `as_bool`, `as_int`,
+`as_str`.
+
+## `http`
+
+| Function | Signature |
+| --- | --- |
+| `http.get` | `(url: str) -> Response ! HttpError` |
+| `http.post` | `(url: str, content_type: str, body: str) -> Response ! HttpError` |
+| `http.send` | `(method: str, url: str, headers: Map[str, str], body: str) -> Response ! HttpError` |
+| `http.bind` | `(host: str, port: int) -> Server ! HttpError` |
+| `http.text`, `http.json` | `(status: int, body: str) -> Response` |
+| `http.response` | `(status: int, content_type: str, body: str) -> Response` |
+
+`Server.serve(self, handler: fn(Request) -> Response, settings: Options)
+! HttpError` runs `settings.workers` threads (default 8); `limit` stops
+after that many connections, `timeout_ms` and `max_body` bound each
+request. `Server.port()` returns the bound port.
+
+`Request`: `method`, `path`, `query`, `headers`, `body`;
+`header(name) -> Option[str]`, `param(name) -> Option[str]`,
+`segments() -> List[str]` (`/notes/12/done` gives `notes`, `12`,
+`done`). `Response`: `status`, `headers`, `body`, `header(name)`.
+HTTPS uses `tls`.
+
+## `crypto`, `sha256`, `encoding`
+
+| Function | Signature |
+| --- | --- |
+| `crypto.sha256`, `crypto.sha256_hex` | `(data: str) -> str` |
+| `crypto.hmac_sha256` | `(key: str, data: str) -> str` |
+| `crypto.random_bytes` | `(count: int) -> str ! IOError` |
+| `crypto.random_int` | `(low: int, high: int) -> int ! IOError` |
+| `sha256.sha256_new` | `() -> Sha256` |
+| `sha256.sha256_file` | `(path: str) -> str ! IOError`, streamed in 64 KiB chunks |
+| `encoding.hex`, `encoding.base64` | `(data: str) -> str` |
+| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> Option[str]` |
+
+`Sha256` streams: `update(write self, data: str)`,
+`update_bytes(write self, data: Slice[u8])`, `finish(write self) ->
+str` (32 raw bytes), `finish_hex(write self) -> str`. `str` holds any
+bytes, so binary data travels as `str`.
+
+## `thread` and `sync`
+
+| Function | Signature |
+| --- | --- |
+| `thread.spawn` | `(task: own own fn()) -> Thread` |
+| `thread.join` | `(worker: own Thread)`; `Drop` joins too |
+| `thread.channel` | `[T]() -> Channel[T]` |
+| `thread.atomic` | `(value: int) -> AtomicInt` |
+| `sync.mutex` | `[T](value: own T) -> Mutex[T]` |
+| `sync.rwlock` | `[T](value: own T) -> RwLock[T]` |
+| `sync.shared` | `[T](value: own T) -> Shared[T]` |
+
+`Channel[T]`: `send(own T)`, `recv() -> Option[T]` (`.None` once closed
+and empty), `share()`, `close()`. `AtomicInt`: `load`, `store`, `add`,
+`compare_exchange`.
+
+`Mutex`, `RwLock`, and `Shared` are handles to one heap value with an
+atomic reference count. `share()` returns another handle; the value
+drops with the last handle. `Mutex.lock()` returns a `Guard[T]`;
+`guard.value()` is a `write ref T` that cannot outlive the guard, and the
+guard unlocks when it drops at the end of its block. `RwLock.read()`
+returns a `ReadGuard[T]` with `value() -> ref T`; `RwLock.lock()` returns
+a `WriteGuard[T]`. `Shared.value()` is a `ref T` with no lock. A lock
+call allocates nothing; Linux uses a futex, macOS uses
+`os_unfair_lock`.
+
+```mana
+let hits = sync.mutex(0);
+let worker_hits = hits.share();
+let worker = thread.spawn(own own fn() {
+    var guard = worker_hits.lock();
+    let count = guard.value();
+    count += 1;
+});
+thread.join(own worker);
+```
 
 ## Acceptance bar
 
@@ -151,5 +259,3 @@ The bar for "Python-grade" (concern map, decided 2026-09-20). A module in
 - Whether `Iterator` adaptors take `fn(ref T)` or `fn(T)` for trivial `T`.
 - `sort_by` with a three-way comparator alongside `sort_by_key`.
 - Operator traits (`Add`, `Index`) for user types.
-- `Shared[T]` atomicity: one type with an atomic count, or `Shared` and
-  `SharedAtomic`.

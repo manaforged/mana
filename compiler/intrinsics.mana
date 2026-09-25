@@ -2,6 +2,7 @@ import diagnostics.{FrontendError};
 import model.{Compiler, Expr, Token, diagnostic};
 import syntax.{Authority};
 import text.{text_number};
+import generics.{intern_view};
 import sequence_types.{intern_slice};
 import type_intern.{intern_type};
 import type_model.{TypeKind, never_id, pointer_element};
@@ -24,11 +25,15 @@ pub fn intrinsic_name(symbol: str) -> bool {
 pub fn pointer_intrinsic(symbol: str) -> bool {
     return symbol == "ptr_read" || symbol == "ptr_write" || symbol == "ptr_add"
         || symbol == "ptr_cast" || symbol == "str_bytes"
-        || symbol == "str_from_bytes" || symbol == "sys_errno";
+        || symbol == "str_from_bytes" || symbol == "sys_errno" || box_intrinsic(symbol);
+}
+
+fn box_intrinsic(symbol: str) -> bool {
+    return symbol == "ptr_new" || symbol == "ptr_take" || symbol == "ptr_ref";
 }
 
 pub fn intrinsic_mode(symbol: str, index: int) -> Authority {
-    if (symbol == "list_push" && index == 1)
+    if (symbol == "list_push" && index == 1) || (symbol == "ptr_new" && index == 0)
         || ((symbol == "list_set" || symbol == "list_insert") && index == 2) {
         return Authority.Own;
     }
@@ -195,6 +200,9 @@ fn pointer_result(
             token,
         )?;
     }
+    if box_intrinsic(symbol) {
+        return box_result(write compiler, symbol, arguments, token)?;
+    }
     if symbol == "str_from_bytes" {
         if list_len(arguments) != 2 {
             diagnostic("E_CALL", token, "str_from_bytes expects pointer and length")?;
@@ -258,3 +266,33 @@ fn pointer_result(
 }
 
 
+
+fn box_result(
+    compiler: write Compiler,
+    symbol: str,
+    arguments: List[Expr],
+    token: Token,
+) -> int ! FrontendError {
+    if list_len(arguments) != 1 {
+        diagnostic("E_CALL", token, symbol + " expects one argument")?;
+    }
+    let source = list_get(arguments, 0).type_id;
+    if symbol == "ptr_new" {
+        if view_type(compiler, source) || holds_view(compiler, source) {
+            diagnostic("E_CALL", token, "ptr_new cannot store a view")?;
+        }
+        return intern_type(write compiler.types, own TypeKind.Pointer(element = source), token)?;
+    }
+    let element = pointer_element(compiler.types, source);
+    if element < 0 {
+        diagnostic("E_CALL", token, symbol + " expects a Ptr[T] argument")?;
+    }
+    if symbol == "ptr_take" {
+        return element;
+    }
+    let expected = compiler.expected;
+    if expected >= 0 && view_type(compiler, expected) && view_inner(compiler, expected) == element {
+        return expected;
+    }
+    return intern_view(write compiler, element, true, List[int](), token)?;
+}

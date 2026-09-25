@@ -5,6 +5,8 @@ import render;
 import sqlite;
 import sqlite.{SqliteError};
 import store;
+import sync;
+import sync.{Mutex};
 
 fn problem(status: int, message: str) -> Response {
     return http.json(status, f"{{\"error\":{message.quote()}}}");
@@ -61,9 +63,20 @@ fn complete(path: str, id: int) -> Response ! SqliteError {
     return http.json(200, "{\"done\":true}");
 }
 
-pub fn route(path: str, request: Request) -> Response {
+fn count(hits: Mutex[int]) -> int {
+    var guard = hits.lock();
+    let value = guard.value();
+    value += 1;
+    return value;
+}
+
+pub fn route(path: str, request: Request, hits: Mutex[int]) -> Response {
+    let served = count(hits);
     if request.path == "/health" {
         return http.text(200, "ok");
+    }
+    if request.path == "/stats" {
+        return http.json(200, f"{{\"requests\":{served}}}");
     }
     if request.path == "/notes" && request.method == "GET" {
         return reply(own listing(path, request.param("tag") ?? ""));
@@ -71,9 +84,9 @@ pub fn route(path: str, request: Request) -> Response {
     if request.path == "/notes" && request.method == "POST" {
         return reply(own create(path, request.body));
     }
-    let parts = request.path.split("/").to_list();
-    if parts.len() == 4 && parts[1] == "notes" && parts[3] == "done" && request.method == "POST" {
-        guard .Some(id) = parts[2].to_int() else {
+    let parts = request.segments();
+    if parts.len() == 3 && parts[0] == "notes" && parts[2] == "done" && request.method == "POST" {
+        guard .Some(id) = parts[1].to_int() else {
             return problem(400, "invalid id");
         }
         return reply(own complete(path, id));
@@ -84,6 +97,7 @@ pub fn route(path: str, request: Request) -> Response {
 pub fn serve(path: str, port: int, limit: int) ! HttpError {
     let server = http.bind("127.0.0.1", port)?;
     eprint(f"notes: serving on http://127.0.0.1:{server.port()}");
-    server.serve(fn(request) route(path, request), Options(workers = 4, limit = limit))?;
+    let hits = sync.mutex(0);
+    server.serve(fn(request) route(path, request, hits), Options(workers = 4, limit = limit))?;
     return .Ok;
 }

@@ -1,6 +1,6 @@
 import calls.{call};
-import construct.{enum_value};
-import functions.{specialize};
+import construct.{construct, enum_value, expected_record, record_declaration};
+import generics.{named_type};
 import infer.{call_decl};
 import names.{imported_name, module_alias, resolve_symbol, visible_declaration};
 import diagnostics.{FrontendError};
@@ -51,7 +51,11 @@ pub fn method_invoke(
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
+    let loans = list_len(compiler.flow.loans);
     let value = expression(write compiler, receiver)?;
+    while list_len(compiler.flow.loans) > loans {
+        list_pop(compiler.flow.loans);
+    }
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
@@ -188,6 +192,13 @@ pub fn call_field(
     }
     let target = imported_name(compiler, compiler.flow.scope, alias, field, token)?;
     let empty = Range(start = 0, count = 0);
-    let function_id = specialize(write compiler, target, empty, token, -1)?;
-    return call(write compiler, function_id, -1, token, arguments)?;
+    if record_declaration(compiler, target) {
+        var type_id = expected_record(compiler, target);
+        if type_id < 0 {
+            type_id = named_type(write compiler, target, empty, token)?;
+        }
+        let fields = list_get(compiler.types.values, type_id).fields;
+        return construct(write compiler, type_id, fields, -1, token, arguments)?;
+    }
+    return call_decl(write compiler, target, empty, token, arguments)?;
 }

@@ -32,6 +32,8 @@ checks it.
 | A.6 | Conformance cases for A.2 to A.5 | Next; a separate test-writing unit |
 | A.7 | Keep-alive and TLS in the HTTP server; chunked request bodies | Open |
 | A.8 | Unicode `lower`, `upper`, `trim`, `split_whitespace`, `chars` | Open |
+| A.9 | Ergonomics pass from four cold-read reviews: `fmt` fixes, readable diagnostics, unused warnings, block-scoped `Drop`, nested patterns, `impl Display`, char and int methods, `sync`, streaming SHA-256, `fs.stat`/`walk`, `mana allocs` | Landed |
+| A.10 | Register allocation and unchecked arithmetic in `unsafe` for hot loops (SHA-256 and lock paths) | Open |
 
 ## Decided and landed (2026-09-24)
 
@@ -66,7 +68,8 @@ second per core, debug build at 100k.
 ## Campaign 3: Batteries, remainder
 
 M6 to M8 after Campaign A: the M6 items blocked on the decisions above,
-M7 scoped threads, `Shared`/`Weak`, mutexes, and the async decision, and
+M7 scoped threads, `Weak`, and the async decision (`Shared` and mutexes
+landed in A.9), and
 M8 websocket and sql beyond SQLite.
 
 ## Campaign 4: One toolchain, remainder

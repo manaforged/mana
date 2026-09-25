@@ -295,6 +295,10 @@ Interpolation needs the prefix: `f"{expr}"`. Each expression needs `Display`;
 `{{` and `}}` are literal braces; a plain `"..."` never interpolates. An
 `f` string allocates once.
 
+A `char` literal such as `'A'` takes an integer type where one is
+expected, so `byte == 'A'` compares codes. `int(c)` and `char(n)` convert
+explicitly. A `char` displays as its character.
+
 `int`, sized integers, floats, `bool`, `char`, and `str` implement
 `Display`. `str` implements `Eq`, `Ord`, and `Hash` as real impls in
 `alloc`, not by fiat.
@@ -356,6 +360,23 @@ let port = raw.to_int() ?? 8080;
 if let .Some(word) = words.at(0) { ... }
 ```
 
+An arm value may be `return`, `break`, or `continue`; the arm diverges.
+A pattern binds any number of fields, `.Pair(left = a, right = b)`, and
+nests one level: `.Ok(value = .Some(value = item))` matches only an
+`Ok` holding `Some`. Arms of one outer variant are tried in order, and a
+later plain `.Ok(value = other)` arm catches the rest. A pattern binding
+is read-only unless the match is spelled `match write value`.
+
+```mana
+for line in lines {
+    let port = match parse(line) {
+        .Ok(value = .Some(value = port)) => port,
+        .Ok(value = _) => continue,
+        .Err(error = _) => return .Err(.BadConfig),
+    };
+}
+```
+
 `Option` methods: `is_some`, `is_none`, `unwrap_or(own T)`, `expect(str)`,
 `or_err(own E)`, `map`. There is no `unwrap`. `a ?? b` is `unwrap_or`.
 `guard pattern = expr else { diverge }` binds for the rest of the block.
@@ -375,7 +396,19 @@ first thing a Rust-trained agent reaches for.
 generates the impl from the fields in order. No derive, no equality. A type
 that owns a resource implements `Drop`; `defer { ... }` runs at scope exit.
 Locals and in-flight temporaries drop in reverse creation order on every
-exit, including `?`.
+exit, including `?`. A local drops at the end of the block that declares
+it, so a lock guard in a loop body unlocks on each pass, and `break` and
+`continue` drop the locals of the loop body first.
+
+`@derive(Display)` covers enums. Any type can implement it by hand:
+
+```mana
+impl Display for Point {
+    fn display(self) -> str {
+        return f"({self.x}, {self.y})";
+    }
+}
+```
 
 A user trait's `@derive` is a declaration in Mana: it receives the type's
 field list as data and returns declarations. The compiler runs it, pure,
@@ -394,9 +427,12 @@ of a call through a function-typed parameter are the callee's plus the
 row of the argument (Pillar 4). A trait object declares its effect summary
 on the trait.
 
-An `own fn` may consume captured resources it names in `moves(...)`:
-`thread.spawn(own fn() moves(server) { server.close(); })`. Without the
-clause, moving a captured `Drop` value out is rejected.
+A closure takes its authority from the expected function type, so a
+closure passed where `own fn()` is expected is an `own fn` without the
+second spelling: in `thread.spawn(own fn() { ... })` the `own` is the
+argument's authority. An `own fn` may consume captured resources it names
+in `moves(...)`: `thread.spawn(own fn() moves(server) { server.close(); })`.
+Without the clause, moving a captured `Drop` value out is rejected.
 
 ```mana
 let doubled = numbers.map(fn(n) n * 2).to_list();
@@ -421,7 +457,12 @@ values, space separated, and append a newline. Signatures for `fs`, `path`,
 
 Operators: `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !` with
 short circuit. Compound assignment `+=`, `-=`, `*=`, `/=` on WRITE places.
-`else if`. A `var` binding that is never assigned or written is `W_VAR`.
+``else if`. A `var` binding that is never assigned or written is `W_VAR`.
+An unused `let` binding is `W_UNUSED` and an unused import is
+`W_IMPORT`, both in user files only; a leading `_` silences either.
+`mana allocs` lists every allocation site in user files: copies, string
+`+` and `f` strings, list literals and growth, boxes, and closure
+environments.
 `@noalloc` on a function is part of its signature and a requirement on its
 callees. `@renamed(from = "old")` is written only by a `rename` transaction
 and a call through it is `W_RENAMED`.
