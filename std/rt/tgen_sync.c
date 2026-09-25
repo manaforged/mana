@@ -47,7 +47,7 @@ void *tgen_box_new(int64_t size) {
     return box;
 }
 
-int64_t mana_sync_new(int64_t kind) {
+int64_t tgen_sync_new(int64_t kind) {
     TgenSync *sync = calloc(1, sizeof(TgenSync));
     if (!sync) {
         tgen_die("out of memory");
@@ -60,13 +60,13 @@ int64_t mana_sync_new(int64_t kind) {
     return (int64_t)(intptr_t)sync;
 }
 
-int64_t mana_sync_share(int64_t handle) {
+int64_t tgen_sync_share(int64_t handle) {
     TgenSync *sync = (TgenSync *)(intptr_t)handle;
     __atomic_add_fetch(&sync->refs, 1, __ATOMIC_RELAXED);
     return handle;
 }
 
-int64_t mana_sync_release(int64_t handle) {
+int64_t tgen_sync_release(int64_t handle) {
     TgenSync *sync = (TgenSync *)(intptr_t)handle;
     int64_t left = __atomic_sub_fetch(&sync->refs, 1, __ATOMIC_RELEASE);
     if (left == 0) {
@@ -75,7 +75,7 @@ int64_t mana_sync_release(int64_t handle) {
     return left;
 }
 
-int64_t mana_sync_free(int64_t handle) {
+int64_t tgen_sync_free(int64_t handle) {
     TgenSync *sync = (TgenSync *)(intptr_t)handle;
     if (sync->has_rw) {
         pthread_rwlock_destroy(&sync->rw);
@@ -84,27 +84,27 @@ int64_t mana_sync_free(int64_t handle) {
     return 0;
 }
 
-int64_t mana_mutex_lock(int64_t handle) {
+int64_t tgen_mutex_lock(int64_t handle) {
     tgen_lock(&((TgenSync *)(intptr_t)handle)->lock);
     return 0;
 }
 
-int64_t mana_mutex_unlock(int64_t handle) {
+int64_t tgen_mutex_unlock(int64_t handle) {
     tgen_unlock(&((TgenSync *)(intptr_t)handle)->lock);
     return 0;
 }
 
-int64_t mana_rw_read(int64_t handle) {
+int64_t tgen_rw_read(int64_t handle) {
     pthread_rwlock_rdlock(&((TgenSync *)(intptr_t)handle)->rw);
     return 0;
 }
 
-int64_t mana_rw_write(int64_t handle) {
+int64_t tgen_rw_write(int64_t handle) {
     pthread_rwlock_wrlock(&((TgenSync *)(intptr_t)handle)->rw);
     return 0;
 }
 
-int64_t mana_rw_unlock(int64_t handle) {
+int64_t tgen_rw_unlock(int64_t handle) {
     pthread_rwlock_unlock(&((TgenSync *)(intptr_t)handle)->rw);
     return 0;
 }

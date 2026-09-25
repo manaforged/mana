@@ -123,6 +123,7 @@ warnings and do not fail `check`.
 | `E_NOALLOC` | Allocation under `@noalloc` (U7) | `authority.mana` |
 | `E_IMPL_OVERLAP`, `E_INFER` | Overlapping impls; ambiguous inference (U8) | `generics.mana` |
 | `E_CALL_ONCE` | Second call of an `own fn` (U9) | `calls.mana` |
+| `E_TARGET` | `@link` or `@os` misuse; a call to a foreign fn that `@os` excludes from the build target | `functions.mana`, `tgen_w64.mana` |
 | `W_RENAMED` | Call through a `@renamed` alias (M12) | `names.mana` |
 | `W_VAR` | `var` binding never assigned or written (U4) | `authority.mana` |
 

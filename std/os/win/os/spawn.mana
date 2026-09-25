@@ -1,0 +1,108 @@
+import io.{IOError, os_failure};
+import os.mem.{alloc, fill_bytes, free as release};
+import os.sys.{cstr, free};
+import rt.text.{text_byte, text_len, text_slice};
+
+extern "CreateProcessA" fn win_spawn(
+    app: int,
+    line: Ptr[u8],
+    psa: int,
+    tsa: int,
+    inherit: int,
+    flags: int,
+    env: int,
+    dir: int,
+    si: int,
+    pi: int,
+) -> int;
+extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
+extern "GetExitCodeProcess" fn win_exit_code(handle: int, out: int) -> int;
+extern "TerminateProcess" fn win_kill(handle: int, code: int) -> int;
+extern "CloseHandle" fn win_close(handle: int) -> int;
+
+const EXITED: int = 15;
+
+fn cell(slot: int) -> int {
+    unsafe {
+        return static_cell(slot);
+    }
+}
+
+fn quote(arg: str) -> str {
+    var line = "\"";
+    var i = 0;
+    unsafe {
+        let n = text_len(arg);
+        while i < n {
+            let b = text_byte(arg, i);
+            if b == 34 {
+                line = line + "\\\"";
+            } else {
+                line = line + text_slice(arg, i, i + 1);
+            }
+            i = i + 1;
+        }
+    }
+    return line + "\"";
+}
+
+pub(std) fn spawn_wait(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+    unsafe {
+        let n = list_len(arguments);
+        if n == 0 {
+            return .Err(.InvalidInput(message = "spawn: bad argument count"));
+        }
+        let first = list_get(arguments, 0);
+        if text_len(first) == 0 {
+            return .Err(.InvalidInput(message = "spawn: empty program name"));
+        }
+        if text_len(out) > 0 || text_len(err) > 0 {
+            return .Err(.InvalidInput(message = "spawn: redirect unsupported on windows"));
+        }
+        var line = "";
+        var i = 0;
+        while i < n {
+            if i > 0 {
+                line = line + " ";
+            }
+            line = line + quote(list_get(arguments, i));
+            i = i + 1;
+        }
+        let cmd = cstr(line);
+        let si = alloc(104);
+        fill_bytes(si, 0, 104);
+        let siw: Ptr[u32] = ptr_cast(si);
+        ptr_write(siw, u32(104));
+        let pi = alloc(24);
+        if win_spawn(0, cmd, 0, 0, 0, 0, 0, 0, si, pi) == 0 {
+            let failure = os_failure("spawn", first);
+            free(cmd);
+            release(si);
+            release(pi);
+            return .Err(failure);
+        }
+        free(cmd);
+        release(si);
+        let proc = word_read(pi);
+        var ms = 4294967295;
+        if seconds > 0 {
+            ms = seconds * 1000;
+        }
+        let state = win_wait(proc, ms);
+        var code = 0;
+        if state == 258 {
+            win_kill(proc, 124);
+            code = 124;
+        } else {
+            if win_exit_code(proc, cell(EXITED)) == 0 {
+                code = 255;
+            } else {
+                code = word_read(cell(EXITED)) & 255;
+            }
+        }
+        win_close(proc);
+        win_close(word_read(pi + 8));
+        release(pi);
+        return code;
+    }
+}

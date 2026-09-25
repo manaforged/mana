@@ -1,0 +1,188 @@
+extern "GetProcessHeap" fn process_heap() -> int;
+extern "HeapAlloc" fn heap_alloc(heap: int, flags: int, size: int) -> int;
+extern "HeapReAlloc" fn heap_realloc(heap: int, flags: int, address: int, size: int) -> int;
+@noalloc
+extern "HeapFree" fn heap_free(heap: int, flags: int, address: int) -> int;
+
+pub(std) fn alloc(bytes: int) -> int {
+    unsafe {
+        var size = bytes;
+        if size < 1 {
+            size = 1;
+        }
+        let address = heap_alloc(process_heap(), 0, size);
+        if address == 0 {
+            panic("out of memory");
+        }
+        return address;
+    }
+}
+
+pub(std) unsafe fn realloc(address: int, bytes: int) -> int {
+    unsafe {
+        let moved = heap_realloc(process_heap(), 0, address, bytes);
+        if moved == 0 {
+            panic("out of memory");
+        }
+        return moved;
+    }
+}
+
+pub(std) unsafe fn free(address: int) {
+    unsafe {
+        heap_free(process_heap(), 0, address);
+    }
+}
+
+pub(std) unsafe fn copy_bytes(target: int, source: int, count: int) {
+    unsafe {
+        var i = 0;
+        while i + 8 <= count {
+            word_write(target + i, word_read(source + i));
+            i = i + 8;
+        }
+        while i < count {
+            set_byte(target + i, byte_at(source + i));
+            i = i + 1;
+        }
+    }
+}
+
+pub(std) unsafe fn move_bytes(target: int, source: int, count: int) {
+    unsafe {
+        if target > source && target < source + count {
+            var i = count;
+            while i >= 8 {
+                i = i - 8;
+                word_write(target + i, word_read(source + i));
+            }
+            while i > 0 {
+                i = i - 1;
+                set_byte(target + i, byte_at(source + i));
+            }
+            return;
+        }
+        copy_bytes(target, source, count);
+    }
+}
+
+pub(std) unsafe fn fill_bytes(target: int, value: int, count: int) {
+    unsafe {
+        let wide = (value & 255) * 72340172838076673;
+        var i = 0;
+        while i + 8 <= count {
+            word_write(target + i, wide);
+            i = i + 8;
+        }
+        while i < count {
+            set_byte(target + i, value);
+            i = i + 1;
+        }
+    }
+}
+
+pub(std) unsafe fn compare_bytes(left: int, right: int, count: int) -> int {
+    unsafe {
+        var i = 0;
+        while i < count {
+            let a = byte_at(left + i);
+            let b = byte_at(right + i);
+            if a != b {
+                return a - b;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+pub(std) unsafe fn find_byte(address: int, value: int, count: int) -> int {
+    unsafe {
+        var i = 0;
+        while i < count {
+            if byte_at(address + i) == value {
+                return address + i;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+pub(std) unsafe fn byte_at(address: int) -> int {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(address);
+        return int(ptr_read(bytes));
+    }
+}
+
+pub(std) unsafe fn set_byte(address: int, value: int) {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(address);
+        ptr_write(bytes, u8(value));
+    }
+}
+
+pub(std) unsafe fn load_word(address: int, index: int) -> int {
+    unsafe {
+        return word_read(address + index * 8);
+    }
+}
+
+pub(std) unsafe fn store_word(address: int, index: int, value: int) {
+    unsafe {
+        word_write(address + index * 8, value);
+    }
+}
+
+pub(std) unsafe fn retain(counter: int) -> int {
+    unsafe {
+        return atomic_add(counter, 1);
+    }
+}
+
+pub(std) unsafe fn release(counter: int) -> int {
+    unsafe {
+        return atomic_add(counter, -1);
+    }
+}
+
+pub(std) unsafe fn release_last(counter: int) -> bool {
+    unsafe {
+        let left = release(counter);
+        if left < 0 {
+            panic("reference count underflow");
+        }
+        return left == 0;
+    }
+}
+
+pub(std) unsafe fn is_unique(counter: int) -> bool {
+    unsafe {
+        return atomic_load(counter) == 1;
+    }
+}
+
+pub(std) fn alloc_counted(bytes: int) -> int {
+    if bytes < 0 {
+        panic("negative allocation size");
+    }
+    let block = alloc(8 + bytes);
+    unsafe {
+        store_word(block, 0, 1);
+    }
+    return block + 8;
+}
+
+pub(std) fn header(payload: int) -> int {
+    return payload - 8;
+}
+
+pub(std) unsafe fn invoke(code: int, argument: int) {
+    unsafe {
+        if code != 0 {
+            let target: Ptr[u8] = ptr_cast(argument);
+            ptr_invoke(code, target);
+        }
+    }
+}

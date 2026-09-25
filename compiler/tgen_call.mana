@@ -1,4 +1,5 @@
-import target.{Isa};
+import target.{Isa, Os};
+import tgen_w64.{note_target, target_os_call, win_bytes, win_load, win_spilled};
 import ir.{edge, is_place};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
@@ -62,7 +63,7 @@ pub fn stage(compiler: Compiler, g: write Tgen, args: Range, base: int, inner: i
     return true;
 }
 
-fn float_arg(compiler: Compiler, arg: int) -> bool {
+pub fn float_arg(compiler: Compiler, arg: int) -> bool {
     return arg_mode(compiler, arg) != 1 && float_type(value_ty(compiler, ty_of(compiler, arg)));
 }
 
@@ -88,7 +89,7 @@ pub fn stacked(compiler: Compiler, g: Tgen, args: Range, first: int) -> int {
     return n;
 }
 
-fn stack_value(compiler: Compiler, g: write Tgen, arg: int, at: int) {
+pub fn stack_value(compiler: Compiler, g: write Tgen, arg: int, at: int) {
     let ty = value_ty(compiler, ty_of(compiler, arg));
     let mode = arg_mode(compiler, arg);
     if mode == 1 {
@@ -233,6 +234,9 @@ pub fn call(
         text_intrinsic(compiler, write g, length, args, dst, base, base + args.count, span);
         return;
     }
+    if target_os_call(compiler, write g, f.declaration, dst, repr_ty(compiler, out)) {
+        return;
+    }
     let name = spelling(compiler.symbols, list_get(compiler.declarations, f.declaration).name);
     if !stage(compiler, write g, args, base, base + args.count) {
         return;
@@ -258,6 +262,7 @@ pub fn call(
     if f.external {
         if f.foreign >= 0 {
             sym = spelling(compiler.symbols, f.foreign);
+            note_target(compiler, write g, f.declaration, sym);
         } else {
             sym = "tgen_" + name;
             if sret {
@@ -274,19 +279,27 @@ pub fn call(
             emit_where(compiler, write g, span);
         }
     }
-    let spilled = stacked(compiler, g, args, first);
-    let bytes = (spilled * 8 + 15) / 16 * 16;
+    let win64 = g.target.isa == Isa.X64 && g.target.os == Os.Windows
+        && f.external && f.foreign >= 0;
+    let spilled = if win64 { win_spilled(args, first) }
+        else { stacked(compiler, g, args, first) };
+    let bytes = if win64 { win_bytes(spilled) }
+        else { (spilled * 8 + 15) / 16 * 16 };
     if bytes > 0 {
         asm.stack_reserve(write g, bytes);
     }
-    if !load_args(compiler, write g, args, base, first) {
+    if win64 {
+        win_load(compiler, write g, args, base, first);
+    } else if !load_args(compiler, write g, args, base, first) {
         return;
     }
     if lang_is(compiler, f.declaration, LangItem.ChannelSend) {
         let size = packet_size(compiler, g, args);
         isa.li(write g, "x2", size);
     }
-    if sret && first == 1 {
+    if sret && win64 {
+        isa.addr(write g, "x3", dst);
+    } else if sret && first == 1 {
         isa.addr(write g, "x0", dst);
     } else if sret {
         isa.addr(write g, "x8", dst);

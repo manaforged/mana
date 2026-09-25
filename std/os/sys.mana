@@ -1,5 +1,7 @@
 import rt.io.{flush_output};
 import utf8.{decode_lossy_raw};
+import option.{Option};
+import os.target.{Os, target_os};
 import rt.text.{text_len};
 
 pub fn exit(code: int) -> int {
@@ -28,11 +30,52 @@ pub fn cstr(value: str) -> Ptr[u8] {
     }
 }
 
+@derive(Eq)
+pub(std) enum ErrorClass {
+    NotFound;
+    Denied;
+    NotDir;
+    Exists;
+    Other;
+}
+
+pub(std) fn error_class(code: int) -> ErrorClass {
+    if code == 2 {
+        return .NotFound;
+    }
+    if code == 13 {
+        return .Denied;
+    }
+    if code == 20 {
+        return .NotDir;
+    }
+    if code == 17 {
+        return .Exists;
+    }
+    return .Other;
+}
+
+pub(std) extern fn dir_next(dir: usize) -> usize;
+pub(std) extern fn stat(path: Ptr[u8], out: Ptr[i64]) -> int;
+
 pub fn errno_text(code: int) -> str {
     unsafe {
         let message = strerror(code);
         let p: Ptr[u8] = ptr_cast(message);
         return decode_lossy_raw(p, strlen(p));
+    }
+}
+
+pub(std) fn env_value(name: str) -> Option[str] {
+    unsafe {
+        let c = cstr(name);
+        let found = getenv(c);
+        free(c);
+        if found == usize(0) {
+            return .None;
+        }
+        let p: Ptr[u8] = ptr_cast(found);
+        return .Some(decode_lossy_raw(p, strlen(p)));
     }
 }
 
@@ -103,6 +146,8 @@ pub extern "_exit" fn exit_now(code: int) -> int;
 extern "gettimeofday" fn c_gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int;
 @noalloc
 extern "usleep" fn c_usleep(usecs: int) -> int;
+@noalloc
+extern "clock_gettime" fn c_clock_gettime(clock: int, spec: Ptr[u8]) -> int;
 
 pub fn c_int(value: int) -> int {
     return ((value & 4294967295) ^ 2147483648) - 2147483648;
@@ -219,5 +264,15 @@ pub fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
 pub fn usleep(usecs: int) -> int {
     unsafe {
         return c_int(c_usleep(usecs));
+    }
+}
+
+pub(std) fn monotonic(spec: Ptr[u8]) -> int {
+    var clock = 1;
+    if target_os() == Os.Macos {
+        clock = 6;
+    }
+    unsafe {
+        return c_int(c_clock_gettime(clock, spec));
     }
 }

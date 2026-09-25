@@ -47,14 +47,14 @@ int64_t tgen_thread_spawn(Fn *task) {
     return (int64_t)(intptr_t)thread;
 }
 
-int64_t mana_thread_join(int64_t thread) {
+int64_t tgen_thread_join(int64_t thread) {
     if (pthread_join((pthread_t)(intptr_t)thread, 0) != 0) {
         tgen_die("thread join failed");
     }
     return 0;
 }
 
-int64_t mana_channel_bounded(int64_t capacity) {
+int64_t tgen_channel_bounded(int64_t capacity) {
     TgenChannel *channel = calloc(1, sizeof(TgenChannel));
     if (!channel) {
         tgen_die("out of memory");
@@ -67,22 +67,22 @@ int64_t mana_channel_bounded(int64_t capacity) {
     return (int64_t)(intptr_t)channel;
 }
 
-int64_t mana_channel_new(void) {
-    return mana_channel_bounded(0);
+int64_t tgen_channel_new(void) {
+    return tgen_channel_bounded(0);
 }
 
-int64_t mana_channel_share(int64_t handle) {
+int64_t tgen_channel_share(int64_t handle) {
     TgenChannel *channel = (TgenChannel *)(intptr_t)handle;
     __atomic_add_fetch(&channel->refs, 1, __ATOMIC_SEQ_CST);
     return handle;
 }
 
-int64_t mana_channel_release(int64_t handle) {
+int64_t tgen_channel_release(int64_t handle) {
     TgenChannel *channel = (TgenChannel *)(intptr_t)handle;
     return __atomic_sub_fetch(&channel->refs, 1, __ATOMIC_SEQ_CST);
 }
 
-int64_t mana_channel_close(int64_t handle) {
+int64_t tgen_channel_close(int64_t handle) {
     TgenChannel *channel = (TgenChannel *)(intptr_t)handle;
     pthread_mutex_lock(&channel->lock);
     channel->closed = 1;
@@ -92,7 +92,7 @@ int64_t mana_channel_close(int64_t handle) {
     return 0;
 }
 
-int64_t mana_channel_free(int64_t handle) {
+int64_t tgen_channel_free(int64_t handle) {
     TgenChannel *channel = (TgenChannel *)(intptr_t)handle;
     pthread_mutex_destroy(&channel->lock);
     pthread_cond_destroy(&channel->ready);
@@ -155,7 +155,7 @@ int64_t tgen_channel_recv(int64_t handle, Fn *fill) {
     return 1;
 }
 
-int64_t mana_atomic(int64_t op, int64_t cell, int64_t a, int64_t b) {
+int64_t tgen_atomic_op(int64_t op, int64_t cell, int64_t a, int64_t b) {
     int64_t *p = (int64_t *)(intptr_t)cell;
     switch (op) {
     case 0:

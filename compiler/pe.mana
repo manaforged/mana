@@ -1,4 +1,4 @@
-import asm.{Asm, AsmSym, asm_error};
+import asm.{Asm, AsmSym};
 import asm_enc.{put16, put32, put64};
 import rt.text.{text_byte, text_len};
 
@@ -105,37 +105,36 @@ pub fn find_import(imports: List[PeImport], name: str) -> int {
     return -1;
 }
 
-pub fn collect_imports(
-    g: write Asm, dlls: List[PeDll], imports: write List[PeImport],
-) {
-    var i = 0;
-    while i < list_len(g.relocs) {
-        let rl = list_get(g.relocs, i);
-        let sym = copy(list_get(g.syms, rl.symbol));
-        if sym.line < 0 && find_import(imports, sym.name) < 0 {
-            var dll = -1;
-            var d = 0;
-            while d < list_len(dlls) {
-                var n = 0;
-                let names = list_get(dlls, d).names;
-                while n < list_len(names) {
-                    if list_get(names, n) == sym.name {
-                        dll = d;
-                    }
-                    n = n + 1;
-                }
-                d = d + 1;
-            }
-            if dll < 0 {
-                asm_error(write g, "no import for: " + sym.name);
-            } else {
-                list_push(
-                    imports,
-                    own PeImport(name = copy(sym.name), dll = dll, iat = -1, thunk = -1),
-                );
-            }
+const DEFAULT_LIBRARY: str = "kernel32";
+
+fn library_of(g: Asm, symbol: str) -> str {
+    if let .Some(library) = g.links.at(symbol) {
+        return copy(library);
+    }
+    return DEFAULT_LIBRARY;
+}
+
+fn dll_slot(dlls: write List[PeDll], library: str) -> int {
+    let name = library + ".dll";
+    var d = 0;
+    while d < dlls.len() {
+        if dlls[d].name == name {
+            return d;
         }
-        i = i + 1;
+        d = d + 1;
+    }
+    dlls.push(own PeDll(name = name, names = List[str]()));
+    return dlls.len() - 1;
+}
+
+pub fn collect_imports(g: Asm, dlls: write List[PeDll], imports: write List[PeImport]) {
+    for rl in g.relocs {
+        let sym = list_get(g.syms, rl.symbol);
+        if sym.line < 0 && find_import(imports, sym.name) < 0 {
+            let dll = dll_slot(write dlls, library_of(g, sym.name));
+            dlls[dll].names.push(own copy(sym.name));
+            imports.push(own PeImport(name = copy(sym.name), dll = dll, iat = -1, thunk = -1));
+        }
     }
 }
 
@@ -156,31 +155,6 @@ pub struct Idata {
     pub bytes: List[u8];
     pub iat: int;
     pub iat_size: int;
-}
-
-pub fn dll_names_used(dlls: List[PeDll], imports: List[PeImport]) -> List[PeDll] {
-    var out = List[PeDll]();
-    var d = 0;
-    while d < list_len(dlls) {
-        let dll = list_get(dlls, d);
-        var used = List[str]();
-        var n = 0;
-        while n < list_len(dll.names) {
-            let name = list_get(dll.names, n);
-            if find_import(imports, name) >= 0 {
-                list_push(used, own copy(name));
-            }
-            n = n + 1;
-        }
-        if list_len(used) > 0 {
-            list_push(
-                out,
-                own PeDll(name = copy(dll.name), names = used),
-            );
-        }
-        d = d + 1;
-    }
-    return out;
 }
 
 pub fn build_idata(

@@ -1,8 +1,9 @@
 import io.{IOError, Reader, Writer, code_failure, os_failure, read_fd, utf8_text, write_fd};
-import process.{platform as process_platform};
+import os.target.{Os, target_os};
 import os.sys.{
-    closedir, close as sys_close, creat, cstr, free, malloc, mkdir as sys_mkdir,
-    open as sys_open, opendir, rename as sys_rename, rmdir, strlen, unlink,
+    ErrorClass, closedir, close as sys_close, creat, cstr, dir_next, error_class, free, malloc,
+    mkdir as sys_mkdir, open as sys_open, opendir, rename as sys_rename, rmdir,
+    stat as sys_stat, strlen, unlink,
 };
 import rt.text.{text_byte, text_len, text_slice};
 import utf8.{decode_lossy_raw};
@@ -34,7 +35,7 @@ fn open_file(path: str, flags: int, operation: str) -> File ! IOError {
 }
 
 fn append_flags() -> int {
-    if process_platform() == "macos" {
+    if target_os() == Os.Macos {
         return 1 + 512 + 8;
     }
     return 1 + 64 + 1024;
@@ -194,7 +195,7 @@ pub fn exists(path: str) -> bool ! IOError {
                     return false;
                 },
                 .Os(operation = _, path = _, code = code) => {
-                    if code == 20 {
+                    if error_class(code) == ErrorClass.NotDir {
                         return false;
                     }
                 },
@@ -204,9 +205,6 @@ pub fn exists(path: str) -> bool ! IOError {
         },
     }
 }
-
-extern "tgen_dir_next" fn dir_next(dir: usize) -> usize;
-extern "tgen_stat" fn c_stat(path: Ptr[u8], out: Ptr[i64]) -> int;
 
 pub struct Metadata {
     size: int;
@@ -219,7 +217,7 @@ pub fn stat(path: str) -> Metadata ! IOError {
     unsafe {
         let c = cstr(path);
         let out: Ptr[i64] = ptr_cast(malloc(usize(24)));
-        let code = c_stat(c, out);
+        let code = sys_stat(c, out);
         free(c);
         if code != 0 {
             free(ptr_cast(out));
@@ -294,7 +292,8 @@ pub fn mkdir(path: str) ! IOError {
                 let made = sys_mkdir(c, 511);
                 let code = sys_errno();
                 free(c);
-                if made != 0 && code != 17 && code != 2 {
+                if made != 0 && error_class(code) != ErrorClass.Exists
+                    && error_class(code) != ErrorClass.NotFound {
                     return .Err(code_failure("mkdir", path, code));
                 }
             }

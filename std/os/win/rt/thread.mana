@@ -1,0 +1,286 @@
+import os.mem.{alloc, copy_bytes, fill_bytes, free, invoke, retain};
+import rt.list.{rt_list_push};
+
+extern "CreateThread" fn win_thread(sa: int, stack: int, start: int, param: int, flags: int, tid: int) -> int;
+extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
+extern "CloseHandle" fn win_close(handle: int) -> int;
+extern "AcquireSRWLockExclusive" fn win_lock_exclusive(lock: int);
+extern "AcquireSRWLockShared" fn win_lock_shared(lock: int);
+extern "ReleaseSRWLockExclusive" fn win_unlock_exclusive(lock: int);
+extern "ReleaseSRWLockShared" fn win_unlock_shared(lock: int);
+extern "SleepConditionVariableSRW" fn win_cond_wait(cond: int, lock: int, ms: int, flags: int) -> int;
+extern "WakeConditionVariable" fn win_cond_wake(cond: int);
+extern "WakeAllConditionVariable" fn win_cond_wake_all(cond: int);
+
+extern fn fn_drop(function: int);
+
+const THUNK: int = 16;
+const TID: int = 17;
+
+const REFS: int = 0;
+const LOCK: int = 8;
+const COND: int = 16;
+const HEAD: int = 24;
+const TAIL: int = 32;
+const CLOSED: int = 40;
+const SPACE: int = 48;
+const COUNT: int = 56;
+const CAP: int = 64;
+const MODE: int = 16;
+
+fn cell(slot: int) -> int {
+    unsafe {
+        return static_cell(slot);
+    }
+}
+
+@export("tgen_box_new")
+pub fn win_box_new(size: int) -> int {
+    var bytes = size;
+    if bytes < 8 {
+        bytes = 8;
+    }
+    return alloc(bytes);
+}
+
+@export("tgen_thread_main")
+pub fn win_thread_main(task: int) -> int {
+    unsafe {
+        invoke(word_read(task), word_read(task + 8));
+        fn_drop(task);
+        free(task);
+        return 0;
+    }
+}
+
+@export("tgen_thread_spawn")
+pub fn win_thread_spawn(task: int) -> int {
+    unsafe {
+        let copy = alloc(16);
+        word_write(copy, word_read(task));
+        word_write(copy + 8, word_read(task + 8));
+        word_write(task, 0);
+        word_write(task + 8, 0);
+        let thunk = word_read(cell(THUNK));
+        let h = win_thread(0, 8388608, thunk, copy, 0, cell(TID));
+        if h == 0 {
+            panic("thread spawn failed");
+        }
+        return h;
+    }
+}
+
+@export("tgen_thread_join")
+pub fn win_thread_join(thread: int) -> int {
+    unsafe {
+        win_wait(thread, 0 - 1);
+        win_close(thread);
+        return 0;
+    }
+}
+
+@export("tgen_channel_bounded")
+pub fn win_channel_bounded(capacity: int) -> int {
+    unsafe {
+        let ch = alloc(72);
+        fill_bytes(ch, 0, 72);
+        word_write(ch + REFS, 1);
+        word_write(ch + CAP, capacity);
+        return ch;
+    }
+}
+
+@export("tgen_channel_new")
+pub fn win_channel_new() -> int {
+    return win_channel_bounded(0);
+}
+
+@export("tgen_channel_share")
+pub fn win_channel_share(handle: int) -> int {
+    unsafe {
+        retain(handle + REFS);
+        return handle;
+    }
+}
+
+@export("tgen_channel_release")
+pub fn win_channel_release(handle: int) -> int {
+    unsafe {
+        return atomic_add(handle + REFS, 0 - 1);
+    }
+}
+
+@export("tgen_channel_close")
+pub fn win_channel_close(handle: int) -> int {
+    unsafe {
+        win_lock_exclusive(handle + LOCK);
+        word_write(handle + CLOSED, 1);
+        win_cond_wake_all(handle + COND);
+        win_cond_wake_all(handle + SPACE);
+        win_unlock_exclusive(handle + LOCK);
+        return 0;
+    }
+}
+
+@export("tgen_channel_free")
+pub fn win_channel_free(handle: int) -> int {
+    unsafe {
+        free(handle);
+        return 0;
+    }
+}
+
+@export("tgen_channel_send")
+pub fn win_channel_send(handle: int, packet: int, size: int) {
+    unsafe {
+        let item = alloc(16 + size);
+        word_write(item, 0);
+        word_write(item + 8, size);
+        copy_bytes(item + 16, word_read(packet + 8), size);
+        word_write(word_read(packet + 8) - 8, 0);
+        win_lock_exclusive(handle + LOCK);
+        while word_read(handle + CAP) > 0 && word_read(handle + COUNT) >= word_read(handle + CAP)
+            && word_read(handle + CLOSED) == 0 {
+            win_cond_wait(handle + SPACE, handle + LOCK, 0 - 1, 0);
+        }
+        if word_read(handle + CLOSED) != 0 {
+            win_unlock_exclusive(handle + LOCK);
+            panic("send on a closed channel");
+        }
+        let tail = word_read(handle + TAIL);
+        if tail != 0 {
+            word_write(tail, item);
+        } else {
+            word_write(handle + HEAD, item);
+        }
+        word_write(handle + TAIL, item);
+        word_write(handle + COUNT, word_read(handle + COUNT) + 1);
+        win_cond_wake(handle + COND);
+        win_unlock_exclusive(handle + LOCK);
+    }
+}
+
+@export("tgen_channel_recv")
+pub fn win_channel_recv(handle: int, fill: int) -> int {
+    unsafe {
+        win_lock_exclusive(handle + LOCK);
+        while word_read(handle + HEAD) == 0 && word_read(handle + CLOSED) == 0 {
+            win_cond_wait(handle + COND, handle + LOCK, 0 - 1, 0);
+        }
+        let item = word_read(handle + HEAD);
+        if item == 0 {
+            win_unlock_exclusive(handle + LOCK);
+            return 0;
+        }
+        word_write(handle + HEAD, word_read(item));
+        if word_read(handle + HEAD) == 0 {
+            word_write(handle + TAIL, 0);
+        }
+        word_write(handle + COUNT, word_read(handle + COUNT) - 1);
+        win_cond_wake(handle + SPACE);
+        win_unlock_exclusive(handle + LOCK);
+        let buf = word_read(word_read(fill + 8));
+        rt_list_push(buf, item + 16, word_read(item + 8), 0);
+        free(item);
+        return 1;
+    }
+}
+
+@export("tgen_atomic_op")
+pub fn win_atomic(op: int, target: int, a: int, b: int) -> int {
+    unsafe {
+        if op == 0 {
+            return atomic_load(target);
+        }
+        if op == 1 {
+            atomic_store(target, a);
+            return 0;
+        }
+        if op == 2 {
+            return atomic_add(target, a);
+        }
+        if op == 3 && atomic_cas(target, a, b) == a {
+            return 1;
+        }
+        return 0;
+    }
+}
+
+@export("tgen_sync_new")
+pub fn win_sync_new(kind: int) -> int {
+    unsafe {
+        let s = alloc(32);
+        fill_bytes(s, 0, 32);
+        word_write(s + REFS, 1);
+        return s;
+    }
+}
+
+@export("tgen_sync_share")
+pub fn win_sync_share(handle: int) -> int {
+    unsafe {
+        retain(handle + REFS);
+        return handle;
+    }
+}
+
+@export("tgen_sync_release")
+pub fn win_sync_release(handle: int) -> int {
+    unsafe {
+        return atomic_add(handle + REFS, 0 - 1);
+    }
+}
+
+@export("tgen_sync_free")
+pub fn win_sync_free(handle: int) -> int {
+    unsafe {
+        free(handle);
+        return 0;
+    }
+}
+
+@export("tgen_mutex_lock")
+pub fn win_mutex_lock(handle: int) -> int {
+    unsafe {
+        win_lock_exclusive(handle + LOCK);
+        return 0;
+    }
+}
+
+@export("tgen_mutex_unlock")
+pub fn win_mutex_unlock(handle: int) -> int {
+    unsafe {
+        win_unlock_exclusive(handle + LOCK);
+        return 0;
+    }
+}
+
+@export("tgen_rw_read")
+pub fn win_rw_read(handle: int) -> int {
+    unsafe {
+        win_lock_shared(handle + LOCK);
+        word_write(handle + MODE, 1);
+        return 0;
+    }
+}
+
+@export("tgen_rw_write")
+pub fn win_rw_write(handle: int) -> int {
+    unsafe {
+        win_lock_exclusive(handle + LOCK);
+        word_write(handle + MODE, 2);
+        return 0;
+    }
+}
+
+@export("tgen_rw_unlock")
+pub fn win_rw_unlock(handle: int) -> int {
+    unsafe {
+        if word_read(handle + MODE) == 1 {
+            win_unlock_shared(handle + LOCK);
+        } else {
+            win_unlock_exclusive(handle + LOCK);
+        }
+        return 0;
+    }
+}

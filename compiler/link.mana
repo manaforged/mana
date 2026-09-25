@@ -1,76 +1,66 @@
 import fs.{is_dir, is_file, read_str as fs_read};
+import asm.{new_asm};
+import asm_cmd.{asm_errors};
+import asm_drive.{assemble};
+import pe_link.{write_pe};
+import fs;
 import path.{join as path_join};
 import io.{IOError};
 import process.{
     error as process_error,
     exit as process_exit,
-    platform as process_platform,
     run as process_run,
 };
-import source.{Source};
+import target.{Os, host_target};
 import rt.text.{text_len, text_slice};
 
-struct NativeLibrary {
-    module: str;
-    macos: str;
-    linux: str;
-}
+const HOMEBREW_KEGS: str = "/opt/homebrew/opt";
 
-fn native_libraries() -> List[NativeLibrary] {
-    var rows = List[NativeLibrary]();
-    list_push(
-        rows,
-        own NativeLibrary(module = "sqlite", macos = "-lsqlite3", linux = "-l:libsqlite3.so.0"),
-    );
-    list_push(
-        rows,
-        own NativeLibrary(
-            module = "tls",
-            macos = "-L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto",
-            linux = "-lssl -lcrypto",
-        ),
-    );
-    return rows;
-}
-
-fn imports_file(sources: List[Source], path: str) -> bool {
-    var i = 0;
-    while i < list_len(sources) {
-        if list_get(sources, i).path == path {
-            return true;
-        }
-        i = i + 1;
+fn keg_dir(library: str) -> str ! IOError {
+    if !is_dir(HOMEBREW_KEGS) {
+        return "";
     }
-    return false;
-}
-
-fn push_words(link: write List[str], words: str) {
-    var start = 0;
-    while start < text_len(words) {
-        var end = words.find_from(" ", start) ?? -1;
-        if end < 0 {
-            end = text_len(words);
+    var found = "";
+    for keg in fs.list(HOMEBREW_KEGS)? {
+        let dir = path_join(path_join(HOMEBREW_KEGS, keg), "lib");
+        if is_file(path_join(dir, "lib" + library + ".dylib")) {
+            found = dir;
         }
-        if end > start {
-            list_push(link, own text_slice(words, start, end));
-        }
-        start = end + 1;
     }
+    return found;
 }
 
-fn push_native(link: write List[str], root: str, sources: List[Source], macos: bool) {
-    let rows = native_libraries();
-    var i = 0;
-    while i < list_len(rows) {
-        let module = list_get(rows, i).module + ".mana";
-        if imports_file(sources, path_join(path_join(root, "std"), module)) {
-            if macos {
-                push_words(write link, list_get(rows, i).macos);
-            } else {
-                push_words(write link, list_get(rows, i).linux);
+fn versioned_file(library: str) -> str ! IOError {
+    let stem = "lib" + library + ".so.";
+    for dir in linux_dirs() {
+        if is_dir(dir) {
+            for name in fs.list(dir)? {
+                if name.starts_with(stem) {
+                    return name;
+                }
             }
         }
-        i = i + 1;
+    }
+    return "";
+}
+
+fn library_flags(link: write List[str], libraries: List[str], os: Os) ! IOError {
+    for library in libraries {
+        if os == Os.Macos {
+            let dir = keg_dir(library)?;
+            if dir != "" {
+                link.push(own "-L" + dir);
+            }
+            link.push(own "-l" + library);
+        } else {
+            var names = List[str]();
+            names.push(own "lib" + library + ".so");
+            if linux_dir(names)? == "" && versioned_file(library)? != "" {
+                link.push(own "-l:" + versioned_file(library)?);
+            } else {
+                link.push(own "-l" + library);
+            }
+        }
     }
 }
 
@@ -117,13 +107,14 @@ fn macos_sdk(output: str) -> str ! IOError {
     return text;
 }
 
-fn linux_dir(root: str, names: List[str]) -> str ! IOError {
-    var dirs = List[str]();
-    list_push(dirs, own "/usr/lib/x86_64-linux-gnu");
-    list_push(dirs, own "/lib/x86_64-linux-gnu");
-    list_push(dirs, own "/usr/lib64");
-    list_push(dirs, own "/usr/lib");
-    list_push(dirs, own "/lib64");
+fn linux_dirs() -> List[str] {
+    return [
+        "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib64",
+    ];
+}
+
+fn linux_dir(names: List[str]) -> str ! IOError {
+    let dirs = linux_dirs();
     var i = 0;
     while i < list_len(dirs) {
         let dir = list_get(dirs, i);
@@ -158,12 +149,21 @@ fn dynamic_linker() -> str ! IOError {
     return "/lib64/ld-linux-x86-64.so.2";
 }
 
-pub fn link_native(root: str, output: str, sources: List[Source]) ! IOError {
+pub fn link_windows(output: str) ! IOError {
+    var g = new_asm();
+    assemble(write g, fs_read(output + ".s")?);
+    asm_errors(g)?;
+    let data = write_pe(write g, "mainCRTStartup");
+    asm_errors(g)?;
+    fs.write(output, data)?;
+}
+
+pub fn link_native(root: str, output: str, libraries: List[str]) ! IOError {
     let target = output + ".s";
     let object = output + ".o";
     var assemble = List[str]();
     list_push(assemble, own "as");
-    if process_platform() == "macos" {
+    if host_target().os == Os.Macos {
         list_push(assemble, own "-arch");
         list_push(assemble, own "arm64");
     }
@@ -174,7 +174,7 @@ pub fn link_native(root: str, output: str, sources: List[Source]) ! IOError {
     let runtime = path_join(root, ".mana/build/tgen_rt.o");
     var link = List[str]();
     list_push(link, own "ld");
-    if process_platform() == "macos" {
+    if host_target().os == Os.Macos {
         let sdk = macos_sdk(output)?;
         list_push(link, own "-arch");
         list_push(link, own "arm64");
@@ -182,7 +182,7 @@ pub fn link_native(root: str, output: str, sources: List[Source]) ! IOError {
         list_push(link, own copy(output));
         list_push(link, own copy(object));
         list_push(link, own copy(runtime));
-        push_native(write link, root, sources, true);
+        library_flags(write link, libraries, Os.Macos)?;
         list_push(link, own "-lSystem");
         list_push(link, own "-e");
         list_push(link, own "_main");
@@ -195,7 +195,7 @@ pub fn link_native(root: str, output: str, sources: List[Source]) ! IOError {
     }
     var names = List[str]();
     list_push(names, own "libc.so");
-    let dir = linux_dir(root, names)?;
+    let dir = linux_dir(names)?;
     if text_len(dir) == 0 {
         process_error("link: cannot find libc.so");
         process_exit(1);
@@ -204,7 +204,7 @@ pub fn link_native(root: str, output: str, sources: List[Source]) ! IOError {
     list_push(link, own copy(output));
     list_push(link, own copy(object));
     list_push(link, own copy(runtime));
-    push_native(write link, root, sources, false);
+    library_flags(write link, libraries, Os.Linux)?;
     list_push(link, own "-lc");
     list_push(link, own "-dynamic-linker");
     list_push(link, own dynamic_linker()?);

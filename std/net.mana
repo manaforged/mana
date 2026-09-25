@@ -2,10 +2,10 @@ import os.bytes.{append_raw};
 import io.{IOError, Reader, Writer};
 import os.net.{
     Endpoint, accept as sys_accept, addresses, bind, connect as sys_connect, endpoint_text,
-    listen as sys_listen, local_port, os, poll, prepare, send, set_flag, socket, socket_error,
-    zeroed,
+    listen as sys_listen, local_port, send, set_flag, socket, socket_error, zeroed,
 };
-import os.sys.{c_int, close as sys_close, errno_text, free, read as sys_read};
+import os.socket.{close_socket as sys_close, os, poll_one, prepare, recv as sys_read};
+import os.sys.{c_int, errno_text, free};
 import option.{Option};
 import time.{Duration, deadline_after, millis_until};
 
@@ -103,29 +103,20 @@ fn failure(operation: str) -> NetError {
 
 pub(std) fn wait(fd: int, events: int, end: int, operation: str) ! NetError {
     unsafe {
-        let entry = zeroed(8);
-        let fields: Ptr[i32] = ptr_cast(entry);
-        let flags: Ptr[i16] = ptr_cast(entry);
-        ptr_write(fields, i32(fd));
-        ptr_write(ptr_add(flags, 2), i16(events));
         while true {
             var timeout = -1;
             if end >= 0 {
                 timeout = millis_until(end);
                 if timeout <= 0 {
-                    free(entry);
                     return .Err(.TimedOut(operation = operation));
                 }
             }
-            let ready = c_int(poll(entry, 1, timeout));
+            let ready = poll_one(fd, events, timeout);
             if ready > 0 {
-                free(entry);
                 return .Ok;
             }
             if ready < 0 && sys_errno() != 4 {
-                let error = failure(operation);
-                free(entry);
-                return .Err(error);
+                return .Err(failure(operation));
             }
         }
         return .Ok;
