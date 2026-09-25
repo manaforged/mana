@@ -1,21 +1,54 @@
 import diagnostics.{column_at, line_at};
-import model.{Compiler, contains};
+import model.{AllocSite, Compiler, contains};
 import text.{text_number};
 import type_display.{function_name};
 import warnings.{user_source};
 
+fn callee_kinds(compiler: Compiler) -> List[str] {
+    var kinds = List[str]();
+    while list_len(kinds) < list_len(compiler.types.functions) {
+        list_push(kinds, own "");
+    }
+    for site in compiler.allocs {
+        if site.callee < 0 && site.function >= 0 && list_get(kinds, site.function) == "" {
+            list_set(kinds, site.function, own copy(site.kind));
+        }
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        for site in compiler.allocs {
+            if site.callee >= 0 && site.function >= 0 && list_get(kinds, site.function) == ""
+                && list_get(kinds, site.callee) != "" {
+                list_set(kinds, site.function, own copy(list_get(kinds, site.callee)));
+                changed = true;
+            }
+        }
+    }
+    return kinds;
+}
+
+fn site_line(compiler: Compiler, site: AllocSite, kind: str) -> str {
+    let span = site.token.span;
+    var owner = "";
+    if site.function >= 0 {
+        owner = " in " + function_name(compiler, site.function);
+    }
+    let path = list_get(compiler.sources, span.source).path;
+    return path + ":" + text_number(line_at(compiler.sources, span)) + ":"
+        + text_number(column_at(compiler.sources, span)) + ": " + kind + owner;
+}
+
 pub fn allocs_report(compiler: Compiler) -> str {
+    let kinds = callee_kinds(compiler);
     var lines: List[str] = [];
     for site in compiler.allocs {
-        let span = site.token.span;
-        if user_source(compiler, span.source) {
-            var owner = "";
-            if site.function >= 0 {
-                owner = " in " + function_name(compiler, site.function);
-            }
-            let path = list_get(compiler.sources, span.source).path;
-            let line = path + ":" + text_number(line_at(compiler.sources, span)) + ":"
-                + text_number(column_at(compiler.sources, span)) + ": " + site.kind + owner;
+        var kind = copy(site.kind);
+        if site.callee >= 0 {
+            kind = copy(list_get(kinds, site.callee));
+        }
+        if kind != "" && user_source(compiler, site.token.span.source) {
+            let line = site_line(compiler, site, kind);
             if !contains(lines, line) {
                 lines.push(own line);
             }

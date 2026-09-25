@@ -1,14 +1,14 @@
 import diagnostics.{FrontendError};
 import closures.{function_type};
 import errors.{union_type};
-import generics.{intern_tuple, intern_view, named_type, result_type};
+import builtin_types.{builtin_type, names_builtin};
+import generics.{intern_tuple, intern_view, named_type};
 import model.{Compiler, diagnostic};
-import names.{resolve_symbol, visible_declaration};
+import names.{resolve_symbol};
 import symbols.{spelling};
 import syntax.{Range, child};
-import type_intern.{intern_type};
-import type_model.{never_id, TypeKind, argument, arguments};
-import sequence_types.{intern_slice, resolve_array};
+import type_model.{never_id, argument, arguments};
+import sequence_types.{resolve_array};
 import types.{primitive_id};
 
 pub fn type_arguments(
@@ -45,8 +45,7 @@ pub fn resolve_type(
     match node.kind {
         .Apply(value = value, arguments = nodes) => {
             base = value;
-            if builtin_name(compiler, value) == "Array"
-                && !shadowed(compiler, declaration.scope, value) {
+            if names_builtin(compiler, declaration.scope, value, .Array) {
                 return resolve_array(write compiler, nodes, owner, bindings, token)?;
             }
             values = type_arguments(write compiler, nodes, owner, bindings)?;
@@ -134,55 +133,16 @@ pub fn resolve_type(
                 }
                 index = index + 1;
             }
-            let text = spelling(compiler.symbols, name);
-            let primitive = primitive_id(text);
+            let primitive = primitive_id(spelling(compiler.symbols, name));
             if primitive >= 0 {
                 if values.count > 0 {
                     diagnostic("E_TYPE", token, "scalar type cannot take arguments")?;
                 }
                 return primitive;
             }
-            if text == "List" {
-                if values.count != 1 {
-                    diagnostic("E_TYPE", token, "List requires one type argument")?;
-                }
-                let element = argument(compiler.types, values, 0);
-                if element == 0 {
-                    diagnostic("E_TYPE", token, "invalid list element type")?;
-                }
-                return intern_type(
-                    write compiler.types,
-                    own TypeKind.List(element = element),
-                    token,
-                )?;
-            }
-            if text == "Slice" && !shadowed(compiler, declaration.scope, base) {
-                if values.count != 1 {
-                    diagnostic("E_TYPE", token, "Slice requires one type argument")?;
-                }
-                return intern_slice(write compiler, argument(compiler.types, values, 0), token)?;
-            }
-            if text == "Ptr" {
-                if values.count != 1 {
-                    diagnostic("E_TYPE", token, "Ptr requires one type argument")?;
-                }
-                let element = argument(compiler.types, values, 0);
-                if element == 0 {
-                    diagnostic("E_TYPE", token, "invalid pointer element type")?;
-                }
-                return intern_type(
-                    write compiler.types,
-                    own TypeKind.Pointer(element = element),
-                    token,
-                )?;
-            }
-            if text == "Result" {
-                if values.count != 2 {
-                    diagnostic("E_TYPE", token, "Result requires two type arguments")?;
-                }
-                let value = argument(compiler.types, values, 0);
-                let error = argument(compiler.types, values, 1);
-                return result_type(write compiler, value, error, token)?;
+            let builtin = builtin_type(write compiler, declaration.scope, base, values, token)?;
+            if builtin >= 0 {
+                return builtin;
             }
         },
         _ => {},
@@ -200,48 +160,6 @@ fn trait_body(compiler: Compiler, value: int) -> bool {
             return false;
         },
     }
-}
-
-fn shadowed(compiler: Compiler, scope: int, node: int) -> bool {
-    match list_get(compiler.tree.nodes, node).kind {
-        .Name(symbol = name) => {
-            return visible_declaration(compiler, scope, name) >= 0;
-        },
-        _ => {
-            return false;
-        },
-    }
-}
-
-fn builtin_name(compiler: Compiler, node: int) -> str {
-    match list_get(compiler.tree.nodes, node).kind {
-        .Name(symbol = name) => {
-            return spelling(compiler.symbols, name);
-        },
-        _ => {
-            return "";
-        },
-    }
-}
-
-pub fn builtin_owner(text: str) -> int {
-    let scalar = primitive_id(text);
-    if scalar == 1 || scalar >= 3 && scalar <= 12 || scalar == 15 {
-        return -100 - scalar;
-    }
-    if text == "List" {
-        return -1;
-    }
-    if text == "Array" {
-        return -7;
-    }
-    if text == "Slice" {
-        return -8;
-    }
-    if text == "Result" {
-        return -6;
-    }
-    return 0;
 }
 
 pub fn current_type(compiler: write Compiler, id: int) -> int ! FrontendError {

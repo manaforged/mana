@@ -6,7 +6,7 @@ import parse_closures.{closure};
 import parse_patterns.{pattern_head};
 import parse_strings.{f_string};
 import parse_types.{type_arguments};
-import symbols.{intern, spelling};
+import symbols.{intern};
 import syntax.{Authority, Range, Syntax, add, children, rank};
 import text.{text_byte, text_len};
 
@@ -222,7 +222,7 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
     }
     let text = token_text(compiler.symbols, peek(compiler));
     var value = -1;
-    if eat(write compiler, "!") || eat(write compiler, "-") {
+    if eat(write compiler, "!") || eat(write compiler, "-") || eat(write compiler, "~") {
         let operator = intern(write compiler.symbols, text);
         let operand = parse_expression(write compiler, 50)?;
         value = node(write compiler, own Syntax.Unary(operator = operator, value = operand), token);
@@ -289,6 +289,22 @@ fn bracket_value(compiler: write Compiler, token: int) -> int ! FrontendError {
     return node(write compiler, own Syntax.ListLiteral(elements = values), token);
 }
 
+fn apply_or_index(compiler: write Compiler, value: int, token: int) -> int ! FrontendError {
+    let saved = compiler.position;
+    match own type_arguments(write compiler) {
+        .Ok(value = arguments) => {
+            let kind = Syntax.Apply(value = value, arguments = arguments);
+            return node(write compiler, own kind, token);
+        },
+        .Err(error = _) => {
+            compiler.position = saved;
+        },
+    }
+    let index = parse_expression(write compiler, 0)?;
+    need(write compiler, "]")?;
+    return node(write compiler, own Syntax.Index(value = value, index = index), token);
+}
+
 fn postfix(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     var value = atom(write compiler)?;
@@ -324,28 +340,8 @@ fn postfix(compiler: write Compiler) -> int ! FrontendError {
             if scan < list_len(compiler.tokens) {
                 after = token_text(compiler.symbols, list_get(compiler.tokens, scan));
             }
-            var type_apply = after == "(";
-            if after == "." {
-                match list_get(compiler.tree.nodes, value).kind {
-                    .Name(symbol = name) => {
-                        let label = spelling(compiler.symbols, name);
-                        if text_len(label) > 0 {
-                            let first = text_byte(label, 0);
-                            if first >= 65 && first <= 90 {
-                                type_apply = true;
-                            }
-                        }
-                    },
-                    _ => {},
-                }
-            }
-            if type_apply {
-                let arguments = type_arguments(write compiler)?;
-                value = node(
-                    write compiler,
-                    own Syntax.Apply(value = value, arguments = arguments),
-                    token,
-                );
+            if after == "(" || after == "." {
+                value = apply_or_index(write compiler, value, token)?;
             } else {
                 let index = parse_expression(write compiler, 0)?;
                 need(write compiler, "]")?;

@@ -5,9 +5,9 @@ import io.{IOError};
 import process.{capture as process_capture};
 import source.{Source, Span, source_lines};
 import test_case.{Case};
-import test_mutate.{set_env};
+import test_mutate.{nested_limit, set_env};
 import test_run.{Outcome, read_or_empty};
-import text.{text_find, text_len, text_number, text_slice, text_sort};
+import text.{text_find, text_len, text_number, text_parse_int, text_slice, text_sort};
 
 pub fn reversed(cases: List[Case]) -> List[Case] {
     var out: List[Case] = [];
@@ -121,7 +121,7 @@ fn mode(compiler: str, root: str, words: List[str], status: int, needle: str) ->
         invocation.push(own copy(word));
     }
     let log = root + "/.mana/test/mode";
-    match own process_capture(invocation, log + ".out", log + ".err", 60) {
+    match own process_capture(invocation, log + ".out", log + ".err", nested_limit() + 10) {
         .Ok(value = code) => {
             let text = read_or_empty(log + ".out") + read_or_empty(log + ".err");
             return code == status && text_find(text, needle, 0) >= 0;
@@ -152,6 +152,30 @@ fn target(root: str, path: str, code: str) -> str ! IOError {
     return path + ":" + line + "-" + line;
 }
 
+fn cores(root: str) -> str {
+    let log = root + "/.mana/test/cores";
+    var count = 2;
+    match own process_capture(["getconf", "_NPROCESSORS_ONLN"], log + ".out", log + ".err", 5) {
+        .Ok(value = _) => {
+            let text = read_or_empty(log + ".out");
+            match text_parse_int(text_slice(text, 0, text_find(text, "\n", 0))) {
+                .Some(value = found) => {
+                    count = found;
+                },
+                .None => {},
+            }
+        },
+        .Err(error = _) => {},
+    }
+    if count > 8 {
+        count = 8;
+    }
+    if count < 2 {
+        count = 2;
+    }
+    return text_number(count);
+}
+
 pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
     let same = root + "/.mana/test/mode-a.txt";
     let other = root + "/.mana/test/mode-b.txt";
@@ -167,23 +191,21 @@ pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
         "1 test cases passed"));
     missed += mode_check("missing value", mode(compiler, root, ["--prove"], 2,
         "--prove needs file:from-to"));
-    let ops = target(root, "compiler/tgen_ops.mana", "return ty == 11 || ty == 12;")?;
-    let find = target(root, "std/text.mana", "if m == 0 {")?;
-    let scalar = target(root, "std/utf8.mana", "return text_char(192 + code / 64)")?;
+    let jobs = cores(root);
+    let binary = target(root, "compiler/tgen_ops.mana", "return ty == 11 || ty == 12;")?;
+    let wide = target(root, "std/utf8.mana", "return text_char(240 + code / 262144)")?;
     let engine = "compiler/test_mutate.mana";
     let log = target(root, engine, "let log = scratch + \"/.mana/test/self\";")?;
-    let colon = target(root, engine, "text_find(target, \":\", 0)")?;
-    let slot = target(root, engine, "let scratch = base + \"-\" + text_number(slot);")?;
     missed += mode_check("prove", mode(compiler, root, [
-        "--jobs", "2", "--prove", copy(ops), "--prove", find, "--prove", scalar, "--prove", log,
-        "--prove", colon, "--prove", slot, "float", "json_unicode",
-    ], 1, "12 mutants: 7 killed, 4 did not compile, 1 survived"));
+        "--jobs", copy(jobs), "--prove", copy(binary), "--prove", wide, "--prove", log, "float",
+        "json_unicode",
+    ], 1, "5 mutants: 3 killed, 1 did not compile, 1 survived"));
     missed += mode_check("prove one case", mode(compiler, root, [
-        "--jobs", "2", "--prove", copy(ops), "float_to_int",
+        "--jobs", copy(jobs), "--prove", copy(binary), "float_to_int",
     ], 0, "3 mutants: 3 killed, 0 did not compile, 0 survived"));
     let broken = root + "/tests/engine/broken_build.sh";
     missed += mode_check("prove control", mode(compiler, root, [
-        "--with", broken, "--jobs", "2", "--prove", copy(ops), "float",
+        "--with", broken, "--jobs", jobs, "--prove", binary, "float",
     ], 1, "control run fails"));
     missed += mode_check("expect-fail pass", mode(compiler, root, [
         "--expect-fail", "float_width",

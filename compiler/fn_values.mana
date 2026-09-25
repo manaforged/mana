@@ -1,12 +1,14 @@
-import closures.{closure_value, intern_fn};
+import closures.{closure_value, fn_mode, intern_fn, invoke_fn};
 import diagnostics.{FrontendError};
 import functions.{specialize};
-import model.{Compiler, Expr, Token, diagnostic};
+import expressions.{local_value};
+import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
 import names.{visible_declaration};
 import parser.{node};
 import symbols.{intern};
 import syntax.{Authority, Range, Syntax, children};
 import text.{text_number};
+import types.{fn_type, view_inner, view_type, view_writable};
 
 pub fn function_named(compiler: Compiler, symbol: int) -> int {
     let declaration = visible_declaration(compiler, compiler.flow.scope, symbol);
@@ -50,7 +52,12 @@ pub fn function_value(
         let name = intern(write compiler.symbols, "fn$" + text_number(index));
         let param = node(
             write compiler,
-            own Syntax.Parameter(name = name, type_name = -1, mode = parameter.mode),
+            own Syntax.Parameter(
+                name = name,
+                type_name = -1,
+                mode = parameter.mode,
+                receiver = false,
+            ),
             token_id,
         );
         list_push(params, own param);
@@ -84,4 +91,48 @@ pub fn function_value(
     let value = closure_value(write compiler, closure, token)?;
     compiler.expected = saved;
     return value;
+}
+
+pub fn fn_value_type(compiler: Compiler, type_id: int) -> int {
+    var inner = type_id;
+    if view_type(compiler, type_id) && !view_writable(compiler, type_id) {
+        inner = view_inner(compiler, type_id);
+    }
+    if fn_type(compiler, inner) {
+        return inner;
+    }
+    return -1;
+}
+
+pub fn local_fn(compiler: Compiler, name: int) -> int {
+    let index = local_index(compiler, name);
+    if index < 0 {
+        return -1;
+    }
+    return fn_value_type(compiler, local_binding(compiler, index).type_id);
+}
+
+pub fn call_value(
+    compiler: write Compiler,
+    callee: Expr,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    var target = callee;
+    let callable = fn_value_type(compiler, callee.type_id);
+    if callable >= 0 {
+        target.type_id = callable;
+    }
+    return invoke_fn(write compiler, target, arguments, token)?;
+}
+
+pub fn call_local(
+    compiler: write Compiler,
+    name: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let once = fn_mode(compiler, local_fn(compiler, name)) == 2;
+    let callee = local_value(write compiler, name, token, once)?;
+    return call_value(write compiler, callee, arguments, token)?;
 }

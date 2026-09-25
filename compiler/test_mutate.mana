@@ -11,7 +11,6 @@ import sys.{cstr, free, getenv, getpid, setenv};
 import test_case.{Case};
 import test_run.{run_all, runner};
 import text.{text_find, text_int, text_len, text_number, text_slice, text_starts};
-import time.{now};
 import thread;
 import thread.{Channel, Thread};
 
@@ -157,24 +156,28 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
     return "";
 }
 
-fn control(plan: Plan, scratch: str, jobs: int, engine: bool) -> str {
-    match own prepare(plan.root, scratch) {
-        .Ok => {},
-        .Err(error = error) => {
-            return io_message(error);
-        },
-    }
+fn control(plan: Plan, scratch: str, index: int, engine: bool, jobs: int) -> Verdict {
+    var failing = "";
     match own build(plan, scratch) {
         .Ok(value = status) => {
             if status != 0 {
-                return "the unmutated compiler does not build";
+                failing = "the unmutated compiler does not build";
+            } else {
+                failing = killer(plan, scratch, true, engine, jobs);
             }
         },
         .Err(error = error) => {
-            return io_message(error);
+            failing = io_message(error);
         },
     }
-    return killer(plan, scratch, true, engine, jobs);
+    if failing != "" {
+        return Verdict(index = index, kind = 4, line = failing);
+    }
+    return Verdict(index = index, kind = 5, line = "");
+}
+
+pub fn nested_limit() -> int {
+    return 50;
 }
 
 fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOError {
@@ -245,30 +248,33 @@ pub fn prove(
 ) -> int ! IOError {
     let all = targets_of(root, targets)?;
     let stem = root + "/.mana/test/mutant-" + text_number(process_id());
-    var plan = Plan(root = copy(root), compiler = copy(compiler), cases = copy(cases), limit = 600);
-    let started = now().millis;
+    var limit = 600;
+    if nested() {
+        limit = nested_limit();
+    }
+    let plan = Plan(
+        root = copy(root),
+        compiler = copy(compiler),
+        cases = copy(cases),
+        limit = limit,
+    );
     var engine = false;
     for mutant in all {
         engine = engine || text_starts(mutant.path, "compiler/test_");
     }
-    let failing = control(plan, stem + "-control", jobs, engine);
-    if failing != "" {
-        process_run(["rm", "-rf", stem + "-control"])?;
-        print("control run fails before any mutation: " + failing);
-        return 1;
-    }
-    plan.limit = 30 + (now().millis - started) * 10 / 1000;
     let results = thread.channel[Verdict]();
     let next = thread.atomic(0);
     var workers: List[Thread] = [];
     var worker = 0;
-    while worker < jobs && worker < all.len() {
+    while worker < jobs && worker <= all.len() {
         let mine = copy(plan);
         let base = copy(stem);
         let share = copy(all);
         let sink = results.share();
         let counter = copy(next);
         let slot = worker;
+        let whole = engine;
+        let width = jobs;
         let task = own fn() {
             let scratch = base + "-" + text_number(slot);
             var ready = "";
@@ -279,10 +285,12 @@ pub fn prove(
                 },
             }
             var index = counter.add(1) - 1;
-            while index < share.len() {
+            while index <= share.len() {
                 var result = Verdict(index = index, kind = 3, line = copy(ready));
-                if ready == "" {
-                    result = verdict(mine, scratch, share[index], index);
+                if ready == "" && index == 0 {
+                    result = control(mine, scratch, index, whole, width);
+                } else if ready == "" {
+                    result = verdict(mine, scratch, share[index - 1], index);
                 }
                 sink.send(own result);
                 index = counter.add(1) - 1;
@@ -292,13 +300,13 @@ pub fn prove(
         worker += 1;
     }
     var slots: List[Verdict] = [];
-    while slots.len() < all.len() {
+    while slots.len() <= all.len() {
         let empty = Verdict(index = slots.len(), kind = -1, line = "");
         slots.push(own empty);
     }
     var failure = "";
     var received = 0;
-    while received < all.len() {
+    while received <= all.len() {
         let result = next_verdict(results);
         if slots[result.index].kind != -1 {
             failure = "mutation run failed: mutant " + text_number(result.index) + " judged twice";
@@ -310,6 +318,10 @@ pub fn prove(
         thread.join(own handle);
     }
     process_run(["sh", "-c", "rm -rf \"$0\"-*", stem])?;
+    if slots[0].kind == 4 {
+        print("control run fails before any mutation: " + slots[0].line);
+        return 1;
+    }
     for result in slots {
         if result.kind == -1 {
             failure = "mutation run failed: a mutant was never judged";
@@ -325,6 +337,9 @@ pub fn prove(
     var stillborn = 0;
     var survivors = 0;
     for result in slots {
+        if result.kind == 5 {
+            continue;
+        }
         print(result.line);
         if result.kind == 0 {
             killed += 1;

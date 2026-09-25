@@ -5,7 +5,7 @@ import authority.{
 };
 import closures.{fn_mode};
 import deferred_loans.{borrow_deferred};
-import noalloc.{note_alloc};
+import noalloc.{note_alloc, note_call};
 import slices.{coerce_sequence, note_list_write, note_slice_source};
 import diagnostics.{FrontendError};
 import expressions.{expression};
@@ -19,12 +19,13 @@ import model.{
 };
 import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
-import drops.{holds_drop};
+import drops.{check_noalloc_drop, holds_drop};
 import type_display.{type_name};
 import type_intern.{borrowed_fn};
 import type_model.{Parameter, never_id};
-import types.{types_match, view_type, view_writable};
+import types.{types_match, view_inner, view_writable, write_view_payload};
 import view_types.{holds_view};
+import unsafe_context.{require_unsafe};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
     if arguments.count == 0 { return -1; }
@@ -75,16 +76,13 @@ fn check_spelling(
 }
 
 pub fn check_unsafe_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
-    if compiler.flow.unsafe > 0 {
-        return;
-    }
     let function = list_get(compiler.types.functions, function_id);
     if function.foreign >= 0 {
-        diagnostic("E_UNSAFE", token, "foreign call requires unsafe")?;
+        require_unsafe(compiler, token, "foreign call requires unsafe")?;
     }
     let declaration = function.declaration;
     if declaration >= 0 && list_get(compiler.declarations, declaration).unsafe_fn {
-        diagnostic("E_UNSAFE", token, "unsafe fn call requires unsafe")?;
+        require_unsafe(compiler, token, "unsafe fn call requires unsafe")?;
     }
 }
 
@@ -94,7 +92,7 @@ pub fn check_noalloc_callee(compiler: Compiler, function_id: int, token: Token) 
         return;
     }
     let callee = list_get(compiler.types.functions, function_id);
-    if !callee.noalloc && !callee.external {
+    if !callee.noalloc {
         diagnostic("E_NOALLOC", token, "a @noalloc function may only call @noalloc callees")?;
     }
 }
@@ -216,6 +214,9 @@ pub fn call(
         } else {
             borrow(write compiler, value, mode, token)?;
         }
+        if rank(mode) != 2 && value.path < 0 {
+            check_noalloc_drop(write compiler, value.type_id, token)?;
+        }
         let item = append(
             write compiler,
             own Operation.Argument(value = stored, mode = mode, field = index),
@@ -262,6 +263,7 @@ pub fn call(
     }
     if function_id >= 0 {
         check_noalloc_callee(compiler, function_id, token)?;
+        note_call(write compiler, function_id, token);
     }
     if named && allocation(kind) != "" {
         note_alloc(write compiler, token, allocation(kind))?;
@@ -285,8 +287,8 @@ pub fn call(
         }
     }
     end_loans(write compiler, base);
-    result_loans(write compiler, function_id, arguments, token);
     let source = view_source(compiler, function_id, arguments);
+    result_loans(write compiler, function_id, arguments, source, token);
     let range = edges(write compiler, checked_arguments);
     var operation = Operation.Call(function = function_id, arguments = range);
     if function_id < 0 {
@@ -347,7 +349,7 @@ fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> i
     while index < function.params.count && index < list_len(arguments) {
         let parameter = list_get(compiler.types.parameters, function.params.start + index);
         let path = list_get(arguments, index).path;
-        let named = region_names(compiler, function.result, parameter.name);
+        let named = region_names(compiler, function.region, parameter.name);
         let candidate = rank(parameter.mode) < 2 && !trivial_type(compiler, parameter.type_id);
         if path >= 0 && (named || candidate) {
             return path;
@@ -357,23 +359,31 @@ fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> i
     return -1;
 }
 
-fn result_loans(compiler: write Compiler, function_id: int, arguments: List[Expr], token: Token) {
+fn result_loans(
+    compiler: write Compiler,
+    function_id: int,
+    arguments: List[Expr],
+    source: int,
+    token: Token,
+) {
     if function_id < 0 {
         return;
     }
     let function = list_get(compiler.types.functions, function_id);
-    if !view_type(compiler, function.result) {
+    if function.region < 0 {
         return;
     }
     var mode = Authority.Read;
-    if view_writable(compiler, function.result) {
+    let payload = write_view_payload(compiler, view_inner(compiler, function.region));
+    if view_writable(compiler, function.region) || payload {
         mode = Authority.Write;
     }
     var index = 0;
     while index < function.params.count && index < list_len(arguments) {
         let name = list_get(compiler.types.parameters, function.params.start + index).name;
         let path = list_get(arguments, index).path;
-        if path >= 0 && region_names(compiler, function.result, name) {
+        let carried = path == source && function.region != function.result;
+        if path >= 0 && !carried && region_names(compiler, function.region, name) {
             list_push(
                 compiler.flow.loans,
                 own Loan(path = path, mode = mode, span = token.span, holder = -1),

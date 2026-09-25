@@ -1,73 +1,50 @@
 import bytes.{from_raw};
 import utf8.{lossy};
 import io.{IOError};
+import net;
 import sys.{c_int, cstr, errno_text, exit, free, malloc, strlen};
 import text.{text_byte, text_len};
+import tls_os.{
+    tls_client_method, tls_server_method, ssl_ctx_new, ssl_ctx_free, ssl_ctx_ctrl,
+    ssl_ctx_set_verify, ssl_ctx_default_roots, ssl_ctx_load_roots, ssl_ctx_use_chain,
+    ssl_ctx_use_key, ssl_ctx_check_key, ssl_new, ssl_free, ssl_set_fd, ssl_set1_host, ssl_ctrl,
+    ssl_connect, ssl_accept, ssl_read, ssl_write, ssl_shutdown, ssl_set_quiet_shutdown,
+    ssl_get_error, ssl_get_verify_result, x509_verify_text, err_get_error, err_clear_error,
+    err_error_string, TLS1_2_VERSION, SET_MIN_PROTOCOL, SET_HOST_NAME, VERIFY_PEER, FILETYPE_PEM,
+    ERROR_SSL, ERROR_WANT_READ, ERROR_WANT_WRITE, ERROR_SYSCALL, ERROR_ZERO_RETURN,
+};
 
 pub struct Tls {
     ssl: usize;
     peer: str;
+    fd: int;
+    read_deadline_ms: int;
+    write_deadline_ms: int;
 }
 
-extern "TLS_client_method" fn tls_client_method() -> usize;
-extern "TLS_server_method" fn tls_server_method() -> usize;
-extern "SSL_CTX_new" fn ssl_ctx_new(method: usize) -> usize;
-extern "SSL_CTX_free" fn ssl_ctx_free(context: usize);
-extern "SSL_CTX_ctrl" fn ssl_ctx_ctrl(context: usize, command: int, value: int, data: usize) -> int;
-extern "SSL_CTX_set_verify" fn ssl_ctx_set_verify(context: usize, mode: int, callback: usize);
-extern "SSL_CTX_set_default_verify_paths" fn ssl_ctx_default_roots(context: usize) -> int;
-extern "SSL_CTX_load_verify_locations" fn ssl_ctx_load_roots(
-    context: usize,
-    file: Ptr[u8],
-    directory: usize,
-) -> int;
-extern "SSL_CTX_use_certificate_chain_file" fn ssl_ctx_use_chain(
-    context: usize,
-    file: Ptr[u8],
-) -> int;
-extern "SSL_CTX_use_PrivateKey_file" fn ssl_ctx_use_key(
-    context: usize,
-    file: Ptr[u8],
-    kind: int,
-) -> int;
-extern "SSL_CTX_check_private_key" fn ssl_ctx_check_key(context: usize) -> int;
-extern "SSL_new" fn ssl_new(context: usize) -> usize;
-extern "SSL_free" fn ssl_free(ssl: usize);
-extern "SSL_set_fd" fn ssl_set_fd(ssl: usize, fd: int) -> int;
-extern "SSL_set1_host" fn ssl_set1_host(ssl: usize, host: Ptr[u8]) -> int;
-extern "SSL_ctrl" fn ssl_ctrl(ssl: usize, command: int, value: int, data: Ptr[u8]) -> int;
-extern "SSL_connect" fn ssl_connect(ssl: usize) -> int;
-extern "SSL_accept" fn ssl_accept(ssl: usize) -> int;
-extern "SSL_read" fn ssl_read(ssl: usize, buffer: Ptr[u8], size: int) -> int;
-extern "SSL_write" fn ssl_write(ssl: usize, buffer: Ptr[u8], size: int) -> int;
-extern "SSL_shutdown" fn ssl_shutdown(ssl: usize) -> int;
-extern "SSL_set_quiet_shutdown" fn ssl_set_quiet_shutdown(ssl: usize, mode: int);
-extern "SSL_get_error" fn ssl_get_error(ssl: usize, result: int) -> int;
-extern "SSL_get_verify_result" fn ssl_get_verify_result(ssl: usize) -> int;
-extern "X509_verify_cert_error_string" fn x509_verify_text(code: int) -> usize;
-extern "ERR_get_error" fn err_get_error() -> int;
-extern "ERR_clear_error" fn err_clear_error();
-extern "ERR_error_string_n" fn err_error_string(code: int, buffer: Ptr[u8], size: usize);
+enum Step {
+    Connect;
+    Accept;
+    Read(buffer: Ptr[u8], size: int);
+    Write(buffer: Ptr[u8], size: int);
+    Shutdown;
+}
 
-const TLS1_2_VERSION: int = 771;
-const SET_MIN_PROTOCOL: int = 123;
-const SET_HOST_NAME: int = 55;
-const VERIFY_PEER: int = 1;
-const FILETYPE_PEM: int = 1;
-const ERROR_SSL: int = 1;
-const ERROR_SYSCALL: int = 5;
-const ERROR_ZERO_RETURN: int = 6;
 const CHUNK: int = 1073741824;
 
 pub fn client(fd: int, host: str) -> Tls ! IOError {
-    return connect(fd, host, "")?;
+    return connect(fd, host, "", -1)?;
+}
+
+pub fn client_within(fd: int, host: str, deadline_ms: int) -> Tls ! IOError {
+    return connect(fd, host, "", deadline_ms)?;
 }
 
 pub fn client_with_roots(fd: int, host: str, roots: str) -> Tls ! IOError {
     if text_len(roots) == 0 {
         return .Err(.InvalidInput(message = "tls: empty trust roots path"));
     }
-    return connect(fd, host, roots)?;
+    return connect(fd, host, roots, -1)?;
 }
 
 pub fn server(fd: int, certificate: str, key: str) -> Tls ! IOError {
@@ -89,8 +66,8 @@ pub fn server(fd: int, certificate: str, key: str) -> Tls ! IOError {
             ssl_ctx_free(context);
             return .Err(error);
         }
-        let connection = attach(context, fd, certificate)?;
-        let result = c_int(ssl_accept(connection.ssl));
+        let connection = attach(context, fd, certificate, -1)?;
+        let result = drive(connection, .Accept, "tls handshake")?;
         if result != 1 {
             let error = handshake_error(connection, result);
             return .Err(error);
@@ -113,7 +90,13 @@ pub fn read(connection: Tls, limit: int) -> List[u8] ! IOError {
             exit(1);
         }
         let buffer: Ptr[u8] = ptr_cast(block);
-        let got = c_int(ssl_read(connection.ssl, buffer, size));
+        let got = match own drive(connection, .Read(buffer = buffer, size = size), "tls read") {
+            .Ok(value = result) => result,
+            .Err(error = error) => {
+                free(buffer);
+                return .Err(error);
+            },
+        };
         if got > 0 {
             let data = from_raw(buffer, got);
             free(buffer);
@@ -138,7 +121,8 @@ pub fn write_all(connection: Tls, data: Slice[u8]) ! IOError {
             if size > CHUNK {
                 size = CHUNK;
             }
-            let wrote = c_int(ssl_write(connection.ssl, ptr_add(bytes, done), size));
+            let step = Step.Write(buffer = ptr_add(bytes, done), size = size);
+            let wrote = drive(connection, step, "tls write")?;
             if wrote <= 0 {
                 return .Err(ssl_failure(connection, wrote, "tls write"));
             }
@@ -150,7 +134,7 @@ pub fn write_all(connection: Tls, data: Slice[u8]) ! IOError {
 
 pub fn close(connection: own Tls) ! IOError {
     unsafe {
-        let result = c_int(ssl_shutdown(connection.ssl));
+        let result = drive(connection, .Shutdown, "tls close")?;
         if result < 0 {
             let error = ssl_failure(connection, result, "tls close");
             ssl_free(connection.ssl);
@@ -174,7 +158,7 @@ impl Drop for Tls {
     }
 }
 
-fn connect(fd: int, host: str, roots: str) -> Tls ! IOError {
+fn connect(fd: int, host: str, roots: str, deadline_ms: int) -> Tls ! IOError {
     if !valid_host(host) {
         return .Err(.InvalidInput(message = "tls: invalid host name: " + host));
     }
@@ -194,7 +178,7 @@ fn connect(fd: int, host: str, roots: str) -> Tls ! IOError {
             ssl_ctx_free(context);
             return .Err(error);
         }
-        let connection = attach(context, fd, host)?;
+        let connection = attach(context, fd, host, deadline_ms)?;
         let name = cstr(host);
         var named = c_int(ssl_set1_host(connection.ssl, name)) == 1;
         if named && !ip_literal(host) {
@@ -205,7 +189,7 @@ fn connect(fd: int, host: str, roots: str) -> Tls ! IOError {
             let error = library_error("tls setup", host);
             return .Err(error);
         }
-        let result = c_int(ssl_connect(connection.ssl));
+        let result = drive(connection, .Connect, "tls handshake")?;
         if result != 1 {
             let error = handshake_error(connection, result);
             return .Err(error);
@@ -230,7 +214,7 @@ fn new_context(method: usize, peer: str) -> usize ! IOError {
     }
 }
 
-fn attach(context: usize, fd: int, peer: str) -> Tls ! IOError {
+fn attach(context: usize, fd: int, peer: str, deadline_ms: int) -> Tls ! IOError {
     unsafe {
         let ssl = ssl_new(context);
         ssl_ctx_free(context);
@@ -242,8 +226,63 @@ fn attach(context: usize, fd: int, peer: str) -> Tls ! IOError {
             ssl_free(ssl);
             return .Err(error);
         }
-        return Tls(ssl = ssl, peer = peer);
+        return Tls(
+            ssl = ssl,
+            peer = peer,
+            fd = fd,
+            read_deadline_ms = deadline_ms,
+            write_deadline_ms = deadline_ms,
+        );
     }
+}
+
+fn call(ssl: usize, step: Step) -> int {
+    unsafe {
+        return match step {
+            .Connect => c_int(ssl_connect(ssl)),
+            .Accept => c_int(ssl_accept(ssl)),
+            .Read(buffer = buffer, size = size) => c_int(ssl_read(ssl, buffer, size)),
+            .Write(buffer = buffer, size = size) => c_int(ssl_write(ssl, buffer, size)),
+            .Shutdown => c_int(ssl_shutdown(ssl)),
+        };
+    }
+}
+
+fn drive(connection: Tls, step: Step, operation: str) -> int ! IOError {
+    let read_end = net.until(connection.read_deadline_ms);
+    let write_end = net.until(connection.write_deadline_ms);
+    while true {
+        let result = call(connection.ssl, step);
+        if result > 0 {
+            return result;
+        }
+        var events = 0;
+        var end = read_end;
+        unsafe {
+            let kind = c_int(ssl_get_error(connection.ssl, result));
+            if kind == ERROR_WANT_READ {
+                events = 1;
+            } else if kind == ERROR_WANT_WRITE {
+                events = 4;
+                end = write_end;
+            }
+        }
+        if events == 0 {
+            return result;
+        }
+        match own net.wait(connection.fd, events, end, operation) {
+            .Ok => {},
+            .Err(error = error) => {
+                return .Err(.Failure(
+                    operation = operation,
+                    path = connection.peer,
+                    code = 0,
+                    message = f"{error}",
+                ));
+            },
+        }
+    }
+    return 0;
 }
 
 fn handshake_error(connection: Tls, result: int) -> IOError {

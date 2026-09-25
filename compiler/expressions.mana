@@ -1,8 +1,10 @@
 import authority.{place, trivial_type};
+import builtin_types.{names_builtin};
 import calls.{call};
 import construct.{construct, enum_value, expected_record};
 import declarations.{constant_index, constant_value};
 import diagnostics.{FrontendError, location};
+import drops.{check_temporary_drop};
 import conditions.{conditional_value};
 import errors.{propagate};
 import infer.{call_decl};
@@ -10,13 +12,13 @@ import intrinsic_kind.{intrinsic_of};
 import literals.{
     character_value, format_value, list_value, repeat_value, string_value, tuple_value,
 };
-import fn_values.{function_named, function_value};
+import fn_values.{call_local, call_value, function_named, function_value, local_fn};
 import index_access.{index_value};
 import method_calls.{call_field};
 import matching.{match_value};
 import ir.{Operation, checked};
 import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
-import names.{resolve_symbol};
+import names.{field_access, resolve_symbol, settle_apply};
 import numbers.{number_cast, number_literal};
 import operators.{binary, unary};
 import resolve_types.{current_type, type_arguments, type_binding};
@@ -25,10 +27,10 @@ import symbols.{intern, spelling};
 import syntax.{Range, child, rank};
 import type_display.{type_name};
 import type_model.{char_id, never_id};
-import closures.{closure_value, fn_mode, invoke_fn};
+import closures.{closure_value};
 import generics.{intern_view};
 import types.{
-    enum_type, field_index, fn_type, list_type, numeric_type, primitive_id, record_type, view_inner,
+    enum_type, field_index, list_type, numeric_type, primitive_id, record_type, view_inner,
     view_type,
 };
 import view_types.{holds_view};
@@ -45,11 +47,8 @@ fn invocation(
         },
         .Name(symbol = name) => {
             let text = spelling(compiler.symbols, name);
-            let index = local_index(compiler, name);
-            if index >= 0 && fn_type(compiler, local_binding(compiler, index).type_id) {
-                let once = fn_mode(compiler, local_binding(compiler, index).type_id) == 2;
-                let callee = local_value(write compiler, name, token, once)?;
-                return invoke_fn(write compiler, callee, arguments, token)?;
+            if local_fn(compiler, name) >= 0 {
+                return call_local(write compiler, name, arguments, token)?;
             }
             let intrinsic = intrinsic_of(text);
             if intrinsic.is_some() {
@@ -97,7 +96,11 @@ fn invocation(
                 diagnostic("E_TYPE", token, "invalid constructor for type parameter")?;
             }
         },
-        _ => {},
+        .Apply(value = _, arguments = _) => {},
+        _ => {
+            let callee = expression(write compiler, receiver)?;
+            return call_value(write compiler, callee, arguments, token)?;
+        },
     }
     var base = receiver;
     var values = Range(start = 0, count = 0);
@@ -114,14 +117,7 @@ fn invocation(
         },
         _ => {},
     }
-    var list_constructor = false;
-    match list_get(compiler.tree.nodes, base).kind {
-        .Name(symbol = name) => {
-            list_constructor = spelling(compiler.symbols, name) == "List";
-        },
-        _ => {},
-    }
-    if list_constructor {
+    if names_builtin(compiler, compiler.flow.scope, base, .List) {
         let type_id = current_type(write compiler, receiver)?;
         if arguments.count != 0 {
             diagnostic("E_TYPE", token, "list constructor takes no values")?;
@@ -200,9 +196,8 @@ fn field_value(
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
     var record = value.type_id;
-    if view_type(compiler, record) {
-        record = view_inner(compiler, record);
-    }
+    if view_type(compiler, record) { record = view_inner(compiler, record); }
+    check_temporary_drop(write compiler, value, token)?;
     if !record_type(compiler, record) {
         diagnostic("E_TYPE", token, "type has no fields: " + type_name(compiler, value.type_id))?;
     }
@@ -210,6 +205,7 @@ fn field_value(
     if member_id < 0 {
         diagnostic("E_TYPE", token, "unknown field: " + spelling(compiler.symbols, field))?;
     }
+    field_access(compiler, record, member_id, token)?;
     let member = list_get(compiler.types.fields, member_id);
     var path = -1;
     if value.path >= 0 {
@@ -264,7 +260,6 @@ pub fn local_value(
     return result;
 }
 
-
 pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
     let mark = list_len(compiler.flow.loans);
     var value = expression_value(write compiler, id)?;
@@ -277,6 +272,7 @@ pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
 }
 
 fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
+    settle_apply(write compiler, id);
     let node = list_get(compiler.tree.nodes, id);
     let token = list_get(compiler.tokens, node.token);
     match node.kind {

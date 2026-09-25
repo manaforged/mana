@@ -15,7 +15,7 @@ campaign in `docs/roadmap.md` has landed its first pass.
 | Compiler host | Compiler written in Mana; generated assembly bootstrap per target | Requires `cc` for `std/tgen_rt.c` |
 | Projects | `mana init NAME`; `mana.toml` `[package]` with `name`, `version`, `entry`; `build`, `run`, `check`, `test` with no file argument use the nearest manifest; imports resolve from the importing file, then the entry directory, then `std/` | No dependencies, lockfile, or install |
 | Source model | Interned spellings, file IDs, byte spans | Comments are discarded by the lexer |
-| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`; `mana fmt` | String literals are not allowed inside an `f` string hole |
+| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`; `mana fmt` | — |
 | Semantics | Checked IR; type, declaration, field, and binding IDs | IDs last one compilation |
 | Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()`, `Array[T, N]` (inline, `[v; N]`), `Slice[T]` (view of a list or array range) | No pointers in safe code; `[v; N]` needs a trivial element; `unsafe` has `ptr_new`, `ptr_take`, `ptr_ref` for boxed values |
 | Aggregates | Structs, payload enums, tuples, field defaults, exhaustive `match`, `impl` blocks, associated functions (`Type.name()`) | — |
@@ -96,7 +96,6 @@ corpus. They use only std modules.
   materialization rule in `regions.md` R5 is implemented for `str` only.
 - Branches join move state. Loops reject moves of outer bindings. A view
   loan ends at the holder's last use.
-- A string literal cannot appear inside an `f` string hole.
 - `lower`, `upper`, `trim`, and `split_whitespace` handle ASCII only.
 - The HTTP server closes each connection after one response and does
   not accept chunked request bodies. It serves plain HTTP only.

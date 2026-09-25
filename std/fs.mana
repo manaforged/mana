@@ -1,7 +1,7 @@
 import io.{IOError, code_failure, os_failure};
 import process.{platform as process_platform};
 import sys.{
-    access, closedir, close, creat, cstr, exit, free, lseek, malloc, mkdir as sys_mkdir, open,
+    closedir, close, creat, cstr, exit, free, lseek, malloc, mkdir as sys_mkdir, open,
     opendir, read as sys_read, rename as sys_rename, rmdir, strlen, sys_write, unlink,
 };
 import bytes.{append_raw};
@@ -118,9 +118,9 @@ pub fn append(path: str, contents: str) ! IOError {
 }
 
 pub fn is_file(path: str) -> bool {
-    match exists(path) {
-        .Ok(value = found) => {
-            return found;
+    match stat(path) {
+        .Ok(value = info) => {
+            return info.is_file;
         },
         .Err(error = _) => {
             return false;
@@ -129,15 +129,13 @@ pub fn is_file(path: str) -> bool {
 }
 
 pub fn is_dir(path: str) -> bool {
-    unsafe {
-        let c = cstr(path);
-        let dir = opendir(c);
-        free(c);
-        if dir == usize(0) {
+    match stat(path) {
+        .Ok(value = info) => {
+            return info.is_dir;
+        },
+        .Err(error = _) => {
             return false;
-        }
-        closedir(dir);
-        return true;
+        },
     }
 }
 
@@ -176,23 +174,24 @@ pub fn rename(from: str, to: str) ! IOError {
 }
 
 pub fn exists(path: str) -> bool ! IOError {
-    unsafe {
-        let c = cstr(path);
-        if access(c, 0) != 0 {
-            let code = sys_errno();
-            free(c);
-            if code == 2 || code == 20 {
-                return false;
+    match own stat(path) {
+        .Ok(value = _) => {
+            return true;
+        },
+        .Err(error = error) => {
+            match error {
+                .NotFound(path = _) => {
+                    return false;
+                },
+                .Failure(operation = _, path = _, code = code, message = _) => {
+                    if code == 20 {
+                        return false;
+                    }
+                },
+                _ => {},
             }
-            return .Err(code_failure("stat", path, code));
-        }
-        let dir = opendir(c);
-        free(c);
-        if dir != usize(0) {
-            closedir(dir);
-            return false;
-        }
-        return true;
+            return .Err(error);
+        },
     }
 }
 

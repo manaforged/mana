@@ -1,21 +1,24 @@
 import calls.{call};
+import fn_values.{call_value, fn_value_type};
+import generics.{parameter_bindings};
 import construct.{construct, enum_value, expected_record, record_declaration};
 import generics.{named_type};
 import infer.{call_decl};
-import names.{imported_name, module_alias, resolve_symbol, visible_declaration};
+import names.{imported_name, module_alias, resolve_symbol};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import method_generics.{generic_method};
-import methods.{find_method, generic_method_of, receiver_method, type_owner};
+import methods.{bound_method, find_method, generic_method_of, receiver_method, type_owner};
 import model.{Compiler, Expr, Token, diagnostic, local_index};
 import parser.{node};
-import resolve_types.{builtin_owner, current_type};
+import builtin_types.{builtin_owner};
+import resolve_types.{current_type, resolve_type};
 import symbols.{spelling};
 import syntax.{Authority, Range, Syntax, child, children, rank};
 import type_display.{type_name};
-import type_model.{never_id};
+import type_model.{argument, never_id};
 import sequence_types.{intern_slice};
-import types.{element_type, enum_type, view_inner, view_type};
+import types.{element_type, enum_type, field_index, record_type, view_inner, view_type};
 import view_types.{holds_view};
 
 fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
@@ -74,6 +77,13 @@ pub fn method_invoke(
         }
     }
     if generic_id < 0 {
+        let field = fn_field(compiler, receiver_type, name);
+        if field >= 0 {
+            let access = Syntax.Field(value = receiver, name = name);
+            let place = node(write compiler, own access, token_id);
+            let callee = expression(write compiler, place)?;
+            return call_value(write compiler, callee, arguments, token)?;
+        }
         diagnostic(
             "E_CALL",
             token,
@@ -118,13 +128,76 @@ pub fn method_invoke(
     return result;
 }
 
+fn fn_field(compiler: Compiler, type_id: int, name: int) -> int {
+    if !record_type(compiler, type_id) {
+        return -1;
+    }
+    let field = field_index(compiler, type_id, name);
+    if field < 0 || fn_value_type(compiler, list_get(compiler.types.fields, field).type_id) < 0 {
+        return -1;
+    }
+    return field;
+}
+
+fn applied_head(compiler: Compiler, base: int) -> int {
+    match list_get(compiler.tree.nodes, base).kind {
+        .Apply(value = value, arguments = _) => {
+            return value;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+fn owner_method(
+    compiler: write Compiler,
+    function_id: int,
+    owner_type: int,
+    token: Token,
+) -> int ! FrontendError {
+    let function = list_get(compiler.types.functions, function_id);
+    if function.arguments.count == 0 {
+        return function_id;
+    }
+    let first = argument(compiler.types, function.arguments, 0);
+    match list_get(compiler.types.values, first).kind {
+        .Parameter(declaration = owner, index = _) => {
+            let item = list_get(compiler.declarations, owner).value;
+            match list_get(compiler.tree.nodes, item).kind {
+                .Impl(target = target, trait_name = _, methods = _) => {
+                    let bindings = parameter_bindings(write compiler, owner, token)?;
+                    let pattern = resolve_type(write compiler, target, owner, bindings)?;
+                    let bound = bound_method(
+                        write compiler,
+                        function_id,
+                        pattern,
+                        owner_type,
+                        token,
+                    )?;
+                    if bound != function_id {
+                        return bound;
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
 fn static_method(compiler: Compiler, base: int, field: int) -> int ! FrontendError {
     var owner = -1;
-    match list_get(compiler.tree.nodes, base).kind {
+    var head = applied_head(compiler, base);
+    if head < 0 {
+        head = base;
+    }
+    match list_get(compiler.tree.nodes, head).kind {
         .Name(symbol = name) => {
-            owner = builtin_owner(spelling(compiler.symbols, name));
-            if owner == 0 || visible_declaration(compiler, compiler.flow.scope, name) >= 0 {
-                owner = resolve_symbol(compiler, compiler.flow.scope, base)?;
+            owner = builtin_owner(compiler, compiler.flow.scope, head);
+            if owner == 0 {
+                owner = resolve_symbol(compiler, compiler.flow.scope, head)?;
             }
         },
         _ => {
@@ -137,8 +210,7 @@ fn static_method(compiler: Compiler, base: int, field: int) -> int ! FrontendErr
     }
     let function = list_get(compiler.types.functions, generic_id);
     if function.params.count > 0 {
-        let first = list_get(compiler.types.parameters, function.params.start);
-        if spelling(compiler.symbols, first.name) == "self" {
+        if list_get(compiler.types.parameters, function.params.start).receiver {
             return -1;
         }
     }
@@ -166,6 +238,13 @@ pub fn call_field(
     }
     if alias < 0 {
         let static_id = static_method(compiler, base, field)?;
+        if static_id >= 0 && applied_head(compiler, base) >= 0 {
+            let owner_type = current_type(write compiler, base)?;
+            let function_id = owner_method(write compiler, static_id, owner_type, token)?;
+            if function_id >= 0 {
+                return call(write compiler, function_id, .None, token, arguments)?;
+            }
+        }
         if static_id >= 0 {
             let declaration = list_get(compiler.types.functions, static_id).declaration;
             let empty = Range(start = 0, count = 0);

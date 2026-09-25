@@ -7,8 +7,11 @@ typedef struct TgenItem {
 typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t ready;
+    pthread_cond_t space;
     TgenItem *head;
     TgenItem *tail;
+    int64_t count;
+    int64_t capacity;
     int64_t refs;
     int closed;
 } TgenChannel;
@@ -51,15 +54,21 @@ int64_t mana_thread_join(int64_t thread) {
     return 0;
 }
 
-int64_t mana_channel_new(void) {
+int64_t mana_channel_bounded(int64_t capacity) {
     TgenChannel *channel = calloc(1, sizeof(TgenChannel));
     if (!channel) {
         tgen_die("out of memory");
     }
     pthread_mutex_init(&channel->lock, 0);
     pthread_cond_init(&channel->ready, 0);
+    pthread_cond_init(&channel->space, 0);
+    channel->capacity = capacity;
     channel->refs = 1;
     return (int64_t)(intptr_t)channel;
+}
+
+int64_t mana_channel_new(void) {
+    return mana_channel_bounded(0);
 }
 
 int64_t mana_channel_share(int64_t handle) {
@@ -78,6 +87,7 @@ int64_t mana_channel_close(int64_t handle) {
     pthread_mutex_lock(&channel->lock);
     channel->closed = 1;
     pthread_cond_broadcast(&channel->ready);
+    pthread_cond_broadcast(&channel->space);
     pthread_mutex_unlock(&channel->lock);
     return 0;
 }
@@ -86,6 +96,7 @@ int64_t mana_channel_free(int64_t handle) {
     TgenChannel *channel = (TgenChannel *)(intptr_t)handle;
     pthread_mutex_destroy(&channel->lock);
     pthread_cond_destroy(&channel->ready);
+    pthread_cond_destroy(&channel->space);
     free(channel);
     return 0;
 }
@@ -101,6 +112,10 @@ void tgen_channel_send(int64_t handle, Fn *packet, int64_t size) {
     memcpy(item->bytes, packet->env, (size_t)size);
     ((int64_t *)packet->env)[-1] = 0;
     pthread_mutex_lock(&channel->lock);
+    while (channel->capacity > 0 && channel->count >= channel->capacity
+        && !channel->closed) {
+        pthread_cond_wait(&channel->space, &channel->lock);
+    }
     if (channel->closed) {
         pthread_mutex_unlock(&channel->lock);
         tgen_die("send on a closed channel");
@@ -111,6 +126,7 @@ void tgen_channel_send(int64_t handle, Fn *packet, int64_t size) {
         channel->head = item;
     }
     channel->tail = item;
+    channel->count++;
     pthread_cond_signal(&channel->ready);
     pthread_mutex_unlock(&channel->lock);
 }
@@ -131,6 +147,8 @@ int64_t tgen_channel_recv(int64_t handle, Fn *fill) {
     if (!channel->head) {
         channel->tail = 0;
     }
+    channel->count--;
+    pthread_cond_signal(&channel->space);
     pthread_mutex_unlock(&channel->lock);
     tgen_list_push(*(Buf **)fill->env, item->bytes, item->size, 0);
     free(item);

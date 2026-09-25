@@ -6,6 +6,7 @@ import model.{
     local_binding,
 };
 import origin.{write_hint};
+import return_region.{check_return_region};
 import slice_returns.{check_slice_return, check_slice_write};
 import materialize.{materialize_str, materialize_view};
 import source.{Span};
@@ -198,6 +199,7 @@ pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) 
 }
 
 pub fn region_names(compiler: Compiler, type_id: int, name: int) -> bool {
+    if type_id < 0 { return false; }
     match list_get(compiler.types.values, type_id).kind {
         .View(inner = _, writable = _, sources = sources) => {
             var source = 0;
@@ -340,6 +342,11 @@ pub fn align_return(
     if view_type(compiler, result) || holds_view(compiler, result) {
         check_view_return(compiler, value, result, token)?;
     }
+    if view_type(compiler, result) && view_type(compiler, type_id)
+        && view_inner(compiler, type_id) == view_inner(compiler, result)
+        && (view_writable(compiler, type_id) || !view_writable(compiler, result)) {
+        type_id = result;
+    }
     return type_id;
 }
 
@@ -359,35 +366,17 @@ pub fn check_view_return(
     if value.path < 0 && list_type(compiler, result) && holds_view(compiler, result) {
         diagnostic("E_REGION_ESCAPE", token, "a local is not a region source")?;
     }
+    var region = -1;
+    if compiler.flow.function >= 0 {
+        region = list_get(compiler.types.functions, compiler.flow.function).region;
+    }
+    if region >= 0 && !view_type(compiler, result) {
+        check_return_region(compiler, value.id, region, token)?;
+        return;
+    }
     if !view_type(compiler, result) {
         check_slice_return(compiler, value, result, token)?;
         return;
     }
-    match list_get(compiler.types.values, result).kind {
-        .View(inner = _, writable = _, sources = sources) => {
-            if value.path < 0 {
-                return;
-            }
-            let index = root_local(compiler, value.path);
-            let binding = local_binding(compiler, index);
-            let params = list_get(compiler.types.functions, compiler.flow.function).params.count;
-            if index >= params {
-                diagnostic("E_REGION_ESCAPE", token, "a local is not a region source")?;
-            }
-            if rank(binding.mode) == 2 {
-                diagnostic(
-                    "E_REGION_SOURCE",
-                    token,
-                    "OWN parameter is not a region source",
-                )?;
-            }
-            if sources.count == 0 {
-                diagnostic("E_REGION_SOURCE", token, "view is not static")?;
-            }
-            if !region_names(compiler, result, binding.name) {
-                diagnostic("E_REGION_ESCAPE", token, "returned view escapes its region")?;
-            }
-        },
-        _ => {},
-    }
+    check_return_region(compiler, value.id, result, token)?;
 }

@@ -1,0 +1,349 @@
+import ir.{edge};
+import authority.{region_names, trivial_type};
+import diagnostics.{FrontendError};
+import intrinsic_kind.{Intrinsic, slicing};
+import model.{Compiler, Token, binding_local, contains, diagnostic};
+import sequence_types.{slice_type};
+import syntax.{Range, rank};
+import types.{view_inner, view_type};
+import view_types.{holds_view};
+
+pub fn check_return_region(
+    compiler: Compiler,
+    node: int,
+    result: int,
+    token: Token,
+) ! FrontendError {
+    var seen = List[int]();
+    node_region(compiler, node, result, token, write seen)?;
+}
+
+fn plain(compiler: Compiler, type_id: int) -> bool {
+    return trivial_type(compiler, type_id) && !holds_view(compiler, type_id)
+        && !slice_type(compiler, type_id);
+}
+
+fn escape(token: Token) ! FrontendError {
+    diagnostic("E_REGION_ESCAPE", token, "a local is not a region source")?;
+}
+
+fn each_region(
+    compiler: Compiler,
+    range: Range,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    var index = 0;
+    while index < range.count {
+        node_region(compiler, edge(compiler, range, index), result, token, write seen)?;
+        index = index + 1;
+    }
+}
+
+fn node_region(
+    compiler: Compiler,
+    node: int,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    if node < 0 {
+        return;
+    }
+    let item = list_get(compiler.checked.nodes, node);
+    match item.kind {
+        .String(value = _) => {},
+        .Local(name = name) => {
+            binding_region(compiler, name, result, token, write seen)?;
+        },
+        .Field(value = value, name = _, owned = _) => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+        .Argument(value = value, mode = _, field = _) => {
+            if !fresh_copy(compiler, value) {
+                node_region(compiler, value, result, token, write seen)?;
+            }
+        },
+        .Move(value = value) => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+        .Cast(value = value) => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+        .Propagate(value = value, variant = _, drops = _) => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+        .Evaluate(value = value) => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+        .Coalesce(value = value, fallback = fallback, variant = _, field = _) => {
+            node_region(compiler, value, result, token, write seen)?;
+            node_region(compiler, fallback, result, token, write seen)?;
+        },
+        .If(condition = _, yes = yes, no = no) => {
+            node_region(compiler, yes, result, token, write seen)?;
+            node_region(compiler, no, result, token, write seen)?;
+        },
+        .Conditional(condition = _, yes = yes, no = no) => {
+            node_region(compiler, yes, result, token, write seen)?;
+            node_region(compiler, no, result, token, write seen)?;
+        },
+        .Block(statements = statements) => {
+            if statements.count > 0 {
+                let last = edge(compiler, statements, statements.count - 1);
+                node_region(compiler, last, result, token, write seen)?;
+            }
+        },
+        .Match(value = _, mode = _, arms = arms) => {
+            each_region(compiler, arms, result, token, write seen)?;
+        },
+        .Arm(variant = _, bindings = _, body = body, valued = _) => {
+            node_region(compiler, body, result, token, write seen)?;
+        },
+        .Call(function = function, arguments = arguments) => {
+            call_region(compiler, item.type_id, function, arguments, result, token, write seen)?;
+        },
+        .Intrinsic(kind = kind, arguments = arguments) => {
+            if (kind == Intrinsic.ListGet || slicing(kind)) && arguments.count > 0 {
+                node_region(compiler, edge(compiler, arguments, 0), result, token, write seen)?;
+            } else if !plain(compiler, item.type_id) {
+                owned_region(compiler, item.type_id, arguments, result, token, write seen)?;
+            }
+        },
+        .Construct(variant = _, arguments = arguments) => {
+            owned_region(compiler, item.type_id, arguments, result, token, write seen)?;
+        },
+        _ => {
+            if !plain(compiler, item.type_id) {
+                escape(token)?;
+            }
+        },
+    }
+}
+
+fn fresh_copy(compiler: Compiler, node: int) -> bool {
+    match list_get(compiler.checked.nodes, node).kind {
+        .Copy(value = _) => {
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn owned_region(
+    compiler: Compiler,
+    type_id: int,
+    arguments: Range,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    if plain(compiler, type_id) {
+        return;
+    }
+    if !holds_view(compiler, type_id) && !slice_type(compiler, type_id) {
+        escape(token)?;
+    }
+    each_region(compiler, arguments, result, token, write seen)?;
+}
+
+fn region_param(compiler: Compiler, function: int, index: int) -> bool {
+    let callee = list_get(compiler.types.functions, function);
+    let parameter = list_get(compiler.types.parameters, callee.params.start + index);
+    if callee.region >= 0 {
+        return region_names(compiler, callee.region, parameter.name);
+    }
+    let inner = view_inner(compiler, parameter.type_id);
+    return rank(parameter.mode) < 2
+        && (!trivial_type(compiler, inner) || slice_type(compiler, parameter.type_id));
+}
+
+fn call_region(
+    compiler: Compiler,
+    type_id: int,
+    function: int,
+    arguments: Range,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    if plain(compiler, type_id) {
+        return;
+    }
+    let count = list_get(compiler.types.functions, function).params.count;
+    var sourced = holds_view(compiler, type_id) || slice_type(compiler, type_id);
+    var index = 0;
+    while index < arguments.count && index < count {
+        if region_param(compiler, function, index) {
+            sourced = true;
+            node_region(compiler, edge(compiler, arguments, index), result, token, write seen)?;
+        }
+        index = index + 1;
+    }
+    if !sourced {
+        escape(token)?;
+    }
+}
+
+fn binding_region(
+    compiler: Compiler,
+    binding: int,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    if contains[int](seen, binding) {
+        return;
+    }
+    list_push(seen, own binding);
+    let declared = list_get(compiler.bindings, binding);
+    if plain(compiler, declared.type_id) {
+        return;
+    }
+    let index = binding_local(compiler, binding);
+    let params = list_get(compiler.types.functions, compiler.flow.function).params.count;
+    if index >= 0 && index < params {
+        param_region(compiler, binding, result, token)?;
+        return;
+    }
+    let source = pattern_source(compiler, binding);
+    if source >= 0 {
+        let root = list_get(compiler.places, source).root;
+        binding_region(compiler, root, result, token, write seen)?;
+        return;
+    }
+    let owned = !holds_view(compiler, declared.type_id) && !slice_type(compiler, declared.type_id);
+    var found = owned && loan_region(compiler, binding, result, token, write seen)?;
+    if !found {
+        found = initializer_region(compiler, binding, owned, result, token, write seen)?;
+    }
+    if !found && !owned {
+        found = loan_region(compiler, binding, result, token, write seen)?;
+    }
+    if !found {
+        escape(token)?;
+    }
+}
+
+fn value_region(
+    compiler: Compiler,
+    value: int,
+    owned: bool,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    match list_get(compiler.checked.nodes, value).kind {
+        .String(value = _) => {
+            if owned {
+                escape(token)?;
+            }
+        },
+        _ => {
+            node_region(compiler, value, result, token, write seen)?;
+        },
+    }
+}
+
+fn initializer_region(
+    compiler: Compiler,
+    binding: int,
+    owned: bool,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) -> bool ! FrontendError {
+    var found = false;
+    var node = 0;
+    while node < list_len(compiler.checked.nodes) {
+        match list_get(compiler.checked.nodes, node).kind {
+            .Bind(name = name, value = value) => {
+                if name == binding {
+                    found = true;
+                    value_region(compiler, value, owned, result, token, write seen)?;
+                }
+            },
+            .Assign(target = target, value = value) => {
+                if target_root(compiler, target) == binding {
+                    found = true;
+                    value_region(compiler, value, owned, result, token, write seen)?;
+                }
+            },
+            _ => {},
+        }
+        node = node + 1;
+    }
+    return found;
+}
+
+fn pattern_source(compiler: Compiler, binding: int) -> int {
+    let declared = list_get(compiler.bindings, binding);
+    if rank(declared.mode) == 2 {
+        return -1;
+    }
+    match declared.origin {
+        .Pattern(path = path) => {
+            return path;
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+fn loan_region(
+    compiler: Compiler,
+    binding: int,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) -> bool ! FrontendError {
+    var found = false;
+    var loan = 0;
+    while loan < list_len(compiler.flow.loans) {
+        let held = list_get(compiler.flow.loans, loan);
+        if held.holder == binding && held.path >= 0 {
+            found = true;
+            let root = list_get(compiler.places, held.path).root;
+            binding_region(compiler, root, result, token, write seen)?;
+        }
+        loan = loan + 1;
+    }
+    return found;
+}
+
+fn target_root(compiler: Compiler, node: int) -> int {
+    match list_get(compiler.checked.nodes, node).kind {
+        .Local(name = name) => {
+            return name;
+        },
+        .Field(value = value, name = _, owned = _) => {
+            return target_root(compiler, value);
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+fn param_region(compiler: Compiler, binding: int, result: int, token: Token) ! FrontendError {
+    let declared = list_get(compiler.bindings, binding);
+    if rank(declared.mode) == 2 {
+        diagnostic("E_REGION_SOURCE", token, "OWN parameter is not a region source")?;
+    }
+    if !view_type(compiler, result) {
+        return;
+    }
+    match list_get(compiler.types.values, result).kind {
+        .View(inner = _, writable = _, sources = sources) => {
+            if sources.count == 0 {
+                diagnostic("E_REGION_SOURCE", token, "view is not static")?;
+            }
+        },
+        _ => {},
+    }
+    if !region_names(compiler, result, declared.name) {
+        diagnostic("E_REGION_ESCAPE", token, "returned view escapes its region")?;
+    }
+}

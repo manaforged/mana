@@ -1,6 +1,6 @@
-import drops.{holds_drop};
+import drops.{check_noalloc_drop, holds_drop};
 import ir.{Operation, append, edges};
-import methods.{release_local};
+import scope_drops.{release_local};
 import diagnostics.{FrontendError, record};
 import symbols.{spelling};
 import type_model.{never_id};
@@ -89,7 +89,10 @@ pub fn declaration(
         let bound = append(write compiler, own binding_node, view, token);
         return Block(id = bound, returns = false);
     }
-    let stored = own_value(write compiler, value, token)?;
+    var stored = value.id;
+    if !view_type(compiler, type_id) || !view_type(compiler, value.type_id) {
+        stored = own_value(write compiler, value, token)?;
+    }
     if materializes {
         end_loans(write compiler, base);
     }
@@ -160,7 +163,7 @@ pub fn assignment_value(
     var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
         if !after.moved && rank(local.mode) == 2 && holds_drop(write compiler, target.type_id) {
-            released = release_local(write compiler, after.binding, token);
+            released = release_local(write compiler, after.binding, token)?;
         }
         after.moved = false;
         list_set(compiler.flow.locals, index, own after);
@@ -170,6 +173,8 @@ pub fn assignment_value(
             token,
             "assignment target was moved during evaluation: " + path_name(compiler, target.path),
         )?;
+    } else {
+        check_noalloc_drop(write compiler, target.type_id, token)?;
     }
     let id = append(
         write compiler,
@@ -273,14 +278,6 @@ pub fn collect_uses(compiler: write Compiler, body: int) {
                         deferred,
                         own list_get(compiler.tree.nodes, inner).span,
                     );
-                },
-                .Assign(target = target, value = _) => {
-                    match list_get(compiler.tree.nodes, target).kind {
-                        .Name(symbol = _) => {
-                            list_push(declared, own target);
-                        },
-                        _ => {},
-                    }
                 },
                 .TupleBinding(names = names, value = _) => {
                     gather_names(compiler, names, write declared);

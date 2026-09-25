@@ -6,9 +6,10 @@ import model.{Compiler, Token, diagnostic};
 import resolve_types.{resolve_type};
 import symbols.{spelling};
 import syntax.{Range, child, rank};
-import text.{text_starts};
+import text.{text_len, text_starts};
 import type_model.{Function, Parameter, argument_hash, same_arguments};
-import types.{integer_type, view_type};
+import types.{integer_type, view_inner, view_type};
+import view_types.{holds_view};
 
 fn foreign_scalar(compiler: Compiler, type_id: int) -> bool {
     if type_id == 0 || type_id == 1 || type_id == 12 || type_id == 14 || integer_type(type_id) {
@@ -25,6 +26,86 @@ fn foreign_scalar(compiler: Compiler, type_id: int) -> bool {
 
 fn has_noalloc(compiler: Compiler, declaration: int) -> bool {
     return has_attribute(compiler, declaration, "noalloc");
+}
+
+fn region_holder(compiler: Compiler, type_id: int) -> bool {
+    if view_type(compiler, type_id) || !holds_view(compiler, type_id) {
+        return false;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = _, arguments = _) => {
+            return true;
+        },
+        .Tuple(members = _) => {
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn annotated(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .View(inner = inner, writable = writable, sources = sources) => {
+            return sources.count > 0 && !writable && region_holder(compiler, inner);
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn candidates(compiler: Compiler, params: List[Parameter]) -> List[int] {
+    var names = List[int]();
+    for parameter in params {
+        let owned = rank(parameter.mode) == 2;
+        let inner = view_inner(compiler, parameter.type_id);
+        if !owned && (!trivial_type(compiler, inner) || holds_view(compiler, inner)) {
+            list_push(names, own parameter.name);
+        }
+    }
+    return names;
+}
+
+fn name_list(compiler: Compiler, names: List[int]) -> str {
+    var text = "";
+    for name in names {
+        if text_len(text) > 0 {
+            text = text + ", ";
+        }
+        text = text + spelling(compiler.symbols, name);
+    }
+    return text;
+}
+
+fn result_region(
+    compiler: write Compiler,
+    result: int,
+    params: List[Parameter],
+    token: Token,
+) -> int ! FrontendError {
+    match list_get(compiler.types.values, result).kind {
+        .View(inner = inner, writable = writable, sources = sources) => {
+            if sources.count > 0 {
+                return result;
+            }
+            let names = candidates(compiler, params);
+            return intern_view(write compiler, inner, writable, names, token)?;
+        },
+        _ => {},
+    }
+    if !region_holder(compiler, result) {
+        return -1;
+    }
+    let names = candidates(compiler, params);
+    if list_len(names) > 1 {
+        diagnostic(
+            "E_REGION_SOURCE",
+            token,
+            "the result holds views from " + name_list(compiler, names)
+                + "; name the sources as ref(" + name_list(compiler, names) + ")",
+        )?;
+    }
+    return intern_view(write compiler, result, false, names, token)?;
 }
 
 pub fn specialize(
@@ -49,6 +130,7 @@ pub fn specialize(
     let node = list_get(compiler.tree.nodes, source.value);
     var params = List[Parameter]();
     var result = 0;
+    var region = -1;
     var error = -1;
     var body = -1;
     match node.kind {
@@ -69,7 +151,12 @@ pub fn specialize(
                     child(compiler.tree, parameters, index),
                 );
                 match parameter.kind {
-                    .Parameter(name = name, type_name = type_syntax, mode = mode) => {
+                    .Parameter(
+                        name = name,
+                        type_name = type_syntax,
+                        mode = mode,
+                        receiver = receiver,
+                    ) => {
                         var type_id = self_type;
                         if type_syntax >= 0 {
                             type_id = resolve_type(
@@ -87,7 +174,13 @@ pub fn specialize(
                         let span = list_get(compiler.tokens, parameter.token).span;
                         list_push(
                             params,
-                            own Parameter(name = name, type_id = type_id, span = span, mode = mode),
+                            own Parameter(
+                                name = name,
+                                type_id = type_id,
+                                span = span,
+                                mode = mode,
+                                receiver = receiver,
+                            ),
                         );
                     },
                     _ => {
@@ -110,26 +203,12 @@ pub fn specialize(
             if raw_name {
                 diagnostic("E_NAME", token, "the mana_ prefix is reserved for the runtime")?;
             }
-            if view_type(compiler, result) {
-                match list_get(compiler.types.values, result).kind {
-                    .View(inner = inner, writable = writable, sources = sources) => {
-                        if sources.count == 0 {
-                            var names = List[int]();
-                            var p = 0;
-                            while p < list_len(params) {
-                                let parameter = list_get(params, p);
-                                let owned = rank(parameter.mode) == 2;
-                                let skip = owned || trivial_type(compiler, parameter.type_id);
-                                if !skip {
-                                    list_push(names, own parameter.name);
-                                }
-                                p = p + 1;
-                            }
-                            result = intern_view(write compiler, inner, writable, names, token)?;
-                        }
-                    },
-                    _ => {},
-                }
+            let declared = list_get(compiler.tokens, node.token);
+            region = result_region(write compiler, result, params, declared)?;
+            if annotated(compiler, result) {
+                result = view_inner(compiler, result);
+            } else if view_type(compiler, result) {
+                result = region;
             }
             if error >= 0 {
                 result_type(write compiler, result, error, token)?;
@@ -180,6 +259,7 @@ pub fn specialize(
             arguments = arguments,
             params = range,
             result = result,
+            region = region,
             error = error,
             output = output,
             body = body,

@@ -1,4 +1,4 @@
-import text.{text_append, text_byte, text_char, text_len};
+import text.{text_append, text_char, text_len};
 
 extern "tgen_utf8_check" fn utf8_check(data: Ptr[u8], count: int) -> int;
 
@@ -37,7 +37,7 @@ pub fn lossy(data: Ptr[u8], count: int) -> str {
             }
             text_append(write out, str_from_bytes(rest, bad));
             text_append(write out, text_scalar(65533));
-            at += bad + 1;
+            at += bad + scalar_prefix(ptr_add(rest, bad), count - at - bad).1;
         }
     }
     return out;
@@ -64,45 +64,52 @@ pub fn text_scalar(code: int) -> str {
         + text_char(128 + code % 64);
 }
 
+fn scalar_prefix(data: Ptr[u8], count: int) -> (int, int) {
+    unsafe {
+        let lead = int(ptr_read(data));
+        if lead < 128 {
+            return (1, 1);
+        }
+        var width = 0;
+        var low = 128;
+        var high = 191;
+        if lead >= 194 && lead <= 223 {
+            width = 2;
+        } else if lead >= 224 && lead <= 239 {
+            width = 3;
+            if lead == 224 {
+                low = 160;
+            } else if lead == 237 {
+                high = 159;
+            }
+        } else if lead >= 240 && lead <= 244 {
+            width = 4;
+            if lead == 240 {
+                low = 144;
+            } else if lead == 244 {
+                high = 143;
+            }
+        }
+        var matched = 1;
+        while matched < width && matched < count {
+            let next = int(ptr_read(ptr_add(data, matched)));
+            if next < low || next > high {
+                return (width, matched);
+            }
+            low = 128;
+            high = 191;
+            matched = matched + 1;
+        }
+        return (width, matched);
+    }
+}
+
 pub fn text_scalar_width(value: str, index: int) -> int {
-    let lead = text_byte(value, index);
-    if lead < 128 {
-        return 1;
-    }
-    var width = 0;
-    var low = 128;
-    var high = 191;
-    if lead >= 194 && lead <= 223 {
-        width = 2;
-    } else if lead >= 224 && lead <= 239 {
-        width = 3;
-        if lead == 224 {
-            low = 160;
-        } else if lead == 237 {
-            high = 159;
-        }
-    } else if lead >= 240 && lead <= 244 {
-        width = 4;
-        if lead == 240 {
-            low = 144;
-        } else if lead == 244 {
-            high = 143;
-        }
-    }
-    if width == 0 || index + width > text_len(value) {
-        return 0;
-    }
-    let second = text_byte(value, index + 1);
-    if second < low || second > high {
-        return 0;
-    }
-    var i = 2;
-    while i < width {
-        let next = text_byte(value, index + i);
-        if next < 128 || next > 191 {
+    unsafe {
+        let prefix = scalar_prefix(ptr_add(str_bytes(value), index), text_len(value) - index);
+        if prefix.0 == 0 || prefix.1 != prefix.0 {
             return 0;
         }
-        i = i + 1;
+        return prefix.0;
     }
-    return width;
 }

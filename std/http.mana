@@ -6,6 +6,7 @@ import net;
 import net.{Conn, Listener, NetError};
 import option.{Option};
 import thread;
+import thread.{Channel};
 import tls;
 import tls.{Tls};
 import url;
@@ -24,8 +25,8 @@ enum Reject {
 }
 
 pub struct Request {
-    method: str;
-    path: str;
+    pub method: str;
+    pub path: str;
     query: str;
     headers: Map[str, str];
     body: List[u8];
@@ -38,8 +39,8 @@ pub struct Response {
 }
 
 pub struct Options {
-    workers: int = 8;
-    limit: int = 0;
+    pub workers: int = 8;
+    pub limit: int = 0;
     timeout_ms: int = 30000;
     max_body: int = 16777216;
 }
@@ -218,7 +219,7 @@ pub fn send(
     let message = write_message(f"{method} {target.target()} HTTP/1.1", fields, body);
     var raw: List[u8] = [];
     if target.scheme == "https" {
-        let session = tls.client(conn.fd, target.host).map_err(secure)?;
+        let session = tls.client_within(net.descriptor(conn), target.host, 30000).map_err(secure)?;
         tls.write_all(session, message).map_err(secure)?;
         raw = read_secure(session)?;
     } else {
@@ -326,7 +327,11 @@ impl Server {
     }
 
     pub fn serve(self, handler: fn(Request) -> Response, settings: Options) ! HttpError {
-        let jobs = thread.channel[Conn]();
+        var capacity = settings.workers;
+        if capacity < 1 {
+            capacity = 1;
+        }
+        let jobs = thread.bounded[Conn](capacity);
         var workers: List[thread.Thread] = [];
         var index = 0;
         while index < settings.workers {
@@ -348,15 +353,21 @@ impl Server {
             }));
             index += 1;
         }
-        var served = 0;
-        while settings.limit == 0 || served < settings.limit {
-            let conn = net.accept(self.listener).map_err(network)?;
-            jobs.send(own conn);
-            served += 1;
-        }
+        let outcome = self.dispatch(jobs, settings.limit);
         jobs.close();
         for worker in own workers {
             thread.join(own worker);
+        }
+        outcome?;
+        return .Ok;
+    }
+
+    fn dispatch(self, jobs: Channel[Conn], limit: int) ! HttpError {
+        var served = 0;
+        while limit == 0 || served < limit {
+            let conn = net.accept(self.listener).map_err(network)?;
+            jobs.send(own conn);
+            served += 1;
         }
         return .Ok;
     }

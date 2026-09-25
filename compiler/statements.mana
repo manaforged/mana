@@ -1,4 +1,5 @@
 import ir.{Operation, append, edges};
+import lang_items.{result_variant};
 import diagnostics.{FrontendError, record};
 import symbols.{intern, spelling};
 import text.{text_len, text_slice};
@@ -17,7 +18,8 @@ import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
 import loops.{extra_statement, loop_body};
 import for_loop.{loop_moves};
-import methods.{drops_from, exit_drops};
+import scope_drops.{drops_from, exit_drops};
+import drops.{check_noalloc_drop};
 import index_access.{index_assign};
 import calls.{shorthand_value};
 import conditions.{conditional};
@@ -125,11 +127,9 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                 let returned = list_get(compiler.tree.nodes, value_id).kind;
                 match returned {
                     .Shorthand(name = name_id, arguments = arguments) => {
-                        let result_name = spelling(compiler.symbols, name_id);
-                        if result_name == "Err" || result_name == "Ok" {
-                            if result_name == "Err" {
-                                failed = true;
-                            }
+                        let err = name_id == result_variant(compiler, 1);
+                        if err || name_id == result_variant(compiler, 0) {
+                            failed = err;
                             inner = shorthand_value(compiler, token, arguments)?;
                         }
                     },
@@ -330,6 +330,7 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
         .Evaluate(value = value) => {
             let target = expression(write compiler, value)?;
             if fallible(compiler, target.type_id) { diagnostic("E_TYPE", token, "use ?")?; }
+            check_noalloc_drop(write compiler, target.type_id, token)?;
             let result = append(
                 write compiler,
                 own Operation.Evaluate(value = target.id),

@@ -6,6 +6,7 @@ import functions.{specialize};
 import ir.{Operation, append, checked, edges};
 import authority.{borrow, end_loans, own_value, require_write, trivial_type};
 import model.{Compiler, Expr, Token, diagnostic};
+import noalloc.{note_call};
 import symbols.{spelling};
 import slices.{coerce_sequence};
 import syntax.{Range, child, rank};
@@ -148,13 +149,13 @@ fn identity_function(compiler: Compiler, declaration: int) -> int {
     return -1;
 }
 
-fn infer_slots(
+fn fill_slots(
     compiler: write Compiler,
     declaration: int,
     args: List[Expr],
     expected: int,
     token: Token,
-) -> Range ! FrontendError {
+) -> List[int] ! FrontendError {
     let count = list_get(compiler.declarations, declaration).parameters.count;
     var slots = List[int]();
     var index = 0;
@@ -170,23 +171,44 @@ fn infer_slots(
     index = 0;
     while index < list_len(args) && index < function.params.count {
         let parameter = list_get(compiler.types.parameters, function.params.start + index);
-        unify(
-            write compiler,
-            parameter.type_id,
-            list_get(args, index).type_id,
-            write slots,
-            token,
-        )?;
+        let got = list_get(args, index).type_id;
+        if got >= 0 {
+            unify(write compiler, parameter.type_id, got, write slots, token)?;
+        }
         index = index + 1;
     }
     if expected >= 0 {
         unify(write compiler, function.result, expected, write slots, token)?;
     }
+    return slots;
+}
+
+fn filled(slots: List[int]) -> bool {
+    var index = 0;
+    while index < list_len(slots) {
+        if list_get(slots, index) < 0 {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn infer_slots(
+    compiler: write Compiler,
+    declaration: int,
+    args: List[Expr],
+    expected: int,
+    token: Token,
+) -> Range ! FrontendError {
+    let count = list_get(compiler.declarations, declaration).parameters.count;
+    let slots = fill_slots(write compiler, declaration, args, expected, token)?;
+    var index = 0;
     var values = List[int]();
     index = 0;
     while index < count {
-        let filled = list_get(slots, index);
-        if filled < 0 {
+        let slot = list_get(slots, index);
+        if slot < 0 {
             let params = list_get(compiler.declarations, declaration).parameters;
             let name = child(compiler.tree, params, index);
             diagnostic(
@@ -195,7 +217,7 @@ fn infer_slots(
                 "cannot infer " + spelling(compiler.symbols, name),
             )?;
         }
-        list_push(values, own filled);
+        list_push(values, own slot);
         index = index + 1;
     }
     return arguments(write compiler.types, values);
@@ -210,6 +232,39 @@ fn spelled_mode(compiler: Compiler, node: int) -> int {
             return 0;
         },
     }
+}
+
+fn argument_value(compiler: Compiler, node: int, token: Token) -> int ! FrontendError {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Argument(name = _, value = value, mode = _) => {
+            return value;
+        },
+        _ => {
+            diagnostic("E_CALL", token, "invalid function argument")?;
+        },
+    }
+    return -1;
+}
+
+fn closure_node(compiler: Compiler, node: int) -> bool {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => {
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn parameter_type(compiler: Compiler, function_id: int, index: int) -> int {
+    if function_id < 0 {
+        return -1;
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    if index >= function.params.count {
+        return -1;
+    }
+    return list_get(compiler.types.parameters, function.params.start + index).type_id;
 }
 
 pub fn call_decl(
@@ -227,27 +282,39 @@ pub fn call_decl(
         return call(write compiler, function_id, .None, token, nodes)?;
     }
     var args = List[Expr]();
+    var deferred = false;
     var index = 0;
     while index < nodes.count {
-        let argument = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
-        var value_id = -1;
-        match argument.kind {
-            .Argument(name = _, value = value, mode = _) => {
-                value_id = value;
-            },
-            _ => {
-                diagnostic("E_CALL", token, "invalid function argument")?;
-            },
+        let value_id = argument_value(compiler, child(compiler.tree, nodes, index), token)?;
+        var value = Expr(id = -1, type_id = -1, path = -1, borrowed = false);
+        if closure_node(compiler, value_id) {
+            deferred = true;
+        } else {
+            compiler.expected = -1;
+            value = expression(write compiler, value_id)?;
         }
-        compiler.expected = -1;
-        let value = expression(write compiler, value_id)?;
         list_push(args, own value);
         index = index + 1;
     }
-    var bindings = type_args;
-    if bindings.count == 0 && needed > 0 {
-        bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
+    if deferred {
+        let slots = fill_slots(write compiler, declaration, args, wanted, token)?;
+        var pattern = -1;
+        if filled(slots) {
+            let known = arguments(write compiler.types, slots);
+            pattern = specialize(write compiler, declaration, known, token, -1)?;
+        }
+        index = 0;
+        while index < nodes.count {
+            if list_get(args, index).type_id < 0 {
+                let value_id = argument_value(compiler, child(compiler.tree, nodes, index), token)?;
+                compiler.expected = parameter_type(compiler, pattern, index);
+                let value = expression(write compiler, value_id)?;
+                list_set(args, index, own value);
+            }
+            index = index + 1;
+        }
     }
+    let bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
     let function_id = specialize(write compiler, declaration, bindings, token, -1)?;
     check_bounds(compiler, declaration, bindings, token)?;
     return finish_call(write compiler, function_id, args, nodes, token)?;
@@ -263,6 +330,7 @@ pub fn finish_call(
     let function = list_get(compiler.types.functions, function_id);
     check_unsafe_callee(compiler, function_id, token)?;
     check_noalloc_callee(compiler, function_id, token)?;
+    note_call(write compiler, function_id, token);
     check_send_args(compiler, function.declaration, args, token)?;
     if list_len(args) != function.params.count {
         diagnostic("E_CALL", token, "incorrect argument count")?;
