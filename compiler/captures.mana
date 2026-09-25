@@ -1,5 +1,6 @@
-import model.{Compiler, local_index};
-import syntax.{Range, child};
+import model.{Compiler, Local, Token, fail, local_index};
+import symbols.{spelling};
+import syntax.{Authority, Range, child, rank};
 
 pub fn capture_names(compiler: Compiler, id: int, names: write List[int]) {
     if id < 0 {
@@ -165,4 +166,57 @@ fn walk_range(compiler: Compiler, range: Range, names: write List[int]) {
         capture_names(compiler, child(compiler.tree, range, index), write names);
         index = index + 1;
     }
+}
+
+fn expected_mode(compiler: Compiler) -> int {
+    if compiler.expected < 0 {
+        return -1;
+    }
+    match list_get(compiler.types.values, compiler.expected).kind {
+        .Fn(params = _, result = _, mode = mode, views = _, send = _) => {
+            return mode;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn closure_mode(compiler: Compiler, spelled: Authority) -> Authority {
+    if rank(spelled) > 0 {
+        return spelled;
+    }
+    let expected = expected_mode(compiler);
+    if expected == 2 {
+        return Authority.Own;
+    }
+    if expected == 1 {
+        return Authority.Write;
+    }
+    return spelled;
+}
+
+pub fn capture_rank(before: Local, after: Local) -> int {
+    if after.moved && !before.moved {
+        return 2;
+    }
+    if after.written {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn require_capture(
+    compiler: write Compiler,
+    mode: Authority,
+    used: int,
+    name: int,
+    token: Token,
+) {
+    if used != 1 || rank(mode) >= 1 {
+        return;
+    }
+    let captured = spelling(compiler.symbols, name);
+    let message = "the closure writes captured '" + captured + "'; declare it write fn";
+    fail(write compiler, "E_AUTHORITY", token, message);
 }

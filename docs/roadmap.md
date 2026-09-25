@@ -50,7 +50,7 @@ with no `cc`, `as`, or `ld` on `PATH`.
 
 | Unit | Work | Why here |
 | --- | --- | --- |
-| 1.1 | Port `std/tgen_rt.c` and `std/tgen_thread.c` to Mana over `unsafe` and `Ptr[T]` | Removes the C leaf |
+| 1.1 | Port `std/rt/tgen_rt.c` and `std/rt/tgen_thread.c` to Mana over `unsafe` and `Ptr[T]` | Removes the C leaf |
 | 1.2 | Own `_start`/entry: drop crt1/crti/crtn on Linux; ad-hoc code sign and libSystem load commands on macOS | The entry wrapper already exists |
 | 1.3 | Mach-O and ELF object writer plus own linker | Retires `compiler/link.mana` |
 

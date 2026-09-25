@@ -1,6 +1,7 @@
-import bytes.{append_raw};
-import sys.{calloc, cstr, free, malloc};
-import text.{text_append, text_len};
+import os.bytes.{append_raw};
+import io.{IOError, Writer};
+import os.sys.{calloc, cstr, free, malloc};
+import rt.text.{text_append, text_len};
 
 extern "deflateInit2_" fn z_deflate_init(
     stream: usize,
@@ -119,12 +120,27 @@ fn z_out_left(stream: usize) -> int {
     }
 }
 
-pub struct Compressor {
+pub(std) struct Deflater {
     stream: usize;
-    finished: bool;
 }
 
-fn open_compressor(bits: int) -> Compressor {
+impl Drop for Deflater {
+    fn drop(write self) {
+        unsafe {
+            z_deflate_end(self.stream);
+            z_free(self.stream);
+        }
+    }
+}
+
+pub struct Compressor[W] {
+    zlib: Deflater;
+    finished: bool;
+    pending: List[u8] = [];
+    out: W;
+}
+
+fn open_compressor[W: Writer](bits: int, out: own W) -> Compressor[W] {
     unsafe {
         let stream = z_alloc();
         let version = cstr("1");
@@ -134,20 +150,20 @@ fn open_compressor(bits: int) -> Compressor {
             z_free(stream);
             panic("compress: deflate init failed");
         }
-        return Compressor(stream = stream, finished = false);
+        return Compressor(zlib = Deflater(stream = stream), finished = false, out = out);
     }
 }
 
-impl Compressor {
-    pub fn deflate() -> Compressor {
-        return open_compressor(15);
+impl[W: Writer] Compressor[W] {
+    pub fn deflate(out: own W) -> Compressor[W] {
+        return open_compressor(15, own out);
     }
 
-    pub fn gzip() -> Compressor {
-        return open_compressor(31);
+    pub fn gzip(out: own W) -> Compressor[W] {
+        return open_compressor(31, own out);
     }
 
-    pub fn push(write self, data: Slice[u8], finish: bool, out: write List[u8]) ! CompressError {
+    fn pump(write self, data: Slice[u8], finish: bool) ! CompressError {
         unsafe {
             if self.finished {
                 return .Err(.Stream(code = -1));
@@ -156,7 +172,8 @@ impl Compressor {
             if finish {
                 flush = 4;
             }
-            z_set_in(self.stream, slice_ptr(data), data.len());
+            let stream = self.zlib.stream;
+            z_set_in(stream, slice_ptr(data), data.len());
             let raw = malloc(usize(Z_CHUNK));
             if raw == usize(0) {
                 panic("out of memory");
@@ -164,11 +181,11 @@ impl Compressor {
             let buf: Ptr[u8] = ptr_cast(raw);
             var live = true;
             while live {
-                z_set_out(self.stream, buf, Z_CHUNK);
-                let code = z_deflate(self.stream, flush);
-                let made = Z_CHUNK - z_out_left(self.stream);
+                z_set_out(stream, buf, Z_CHUNK);
+                let code = z_deflate(stream, flush);
+                let made = Z_CHUNK - z_out_left(stream);
                 if made > 0 {
-                    append_raw(write out, buf, made);
+                    append_raw(write self.pending, buf, made);
                 }
                 if code == 1 {
                     self.finished = true;
@@ -176,7 +193,7 @@ impl Compressor {
                 } else if code != 0 {
                     free(buf);
                     return .Err(.Stream(code = code));
-                } else if !finish && z_in_left(self.stream) == 0 {
+                } else if !finish && z_in_left(stream) == 0 {
                     live = false;
                 }
             }
@@ -185,20 +202,31 @@ impl Compressor {
         }
     }
 
-    pub fn close(write self) {
-        unsafe {
-            if self.stream != usize(0) {
-                z_deflate_end(self.stream);
-                z_free(self.stream);
-                self.stream = usize(0);
-            }
-        }
+    fn drain(write self) ! IOError {
+        self.out.write_all(self.pending)?;
+        self.pending.clear();
+        return .Ok;
+    }
+
+    pub fn finish(own self) -> W ! IOError {
+        let empty: List[u8] = [];
+        self.pump(empty, true)?;
+        self.drain()?;
+        return self.out;
     }
 }
 
-impl Drop for Compressor {
-    fn drop(write self) {
-        self.close();
+impl[W: Writer] Writer for Compressor[W] {
+    fn write(write self, data: Slice[u8]) -> int ! IOError {
+        self.pump(data, false)?;
+        self.drain()?;
+        return data.len();
+    }
+
+    fn flush(write self) ! IOError {
+        self.drain()?;
+        self.out.flush()?;
+        return .Ok;
     }
 }
 
@@ -207,24 +235,25 @@ pub struct Decompressor {
     limit: int;
     produced: int;
     ended: bool;
-}
-
-pub fn decompressor(limit: int) -> Decompressor {
-    unsafe {
-        let stream = z_alloc();
-        let version = cstr("1");
-        let code = z_inflate_init(stream, 47, version, Z_STREAM_SIZE);
-        free(version);
-        if code != 0 {
-            z_free(stream);
-            panic("compress: inflate init failed");
-        }
-        return Decompressor(stream = stream, limit = limit, produced = 0, ended = false);
-    }
+    out: List[u8] = [];
 }
 
 impl Decompressor {
-    pub fn push(write self, data: Slice[u8], out: write List[u8]) ! CompressError {
+    pub fn new(limit: int) -> Decompressor {
+        unsafe {
+            let stream = z_alloc();
+            let version = cstr("1");
+            let code = z_inflate_init(stream, 47, version, Z_STREAM_SIZE);
+            free(version);
+            if code != 0 {
+                z_free(stream);
+                panic("compress: inflate init failed");
+            }
+            return Decompressor(stream = stream, limit = limit, produced = 0, ended = false);
+        }
+    }
+
+    fn run(write self, data: Slice[u8]) ! CompressError {
         unsafe {
             if self.ended {
                 return .Ok;
@@ -246,7 +275,7 @@ impl Decompressor {
                         free(buf);
                         return .Err(.Limit(limit = self.limit));
                     }
-                    append_raw(write out, buf, made);
+                    append_raw(write self.out, buf, made);
                 }
                 if code == 1 {
                     self.ended = true;
@@ -265,6 +294,12 @@ impl Decompressor {
         }
     }
 
+    pub fn finish(write self) -> List[u8] {
+        let out = copy(self.out);
+        self.out.clear();
+        return out;
+    }
+
     pub fn close(write self) {
         unsafe {
             if self.stream != usize(0) {
@@ -276,34 +311,40 @@ impl Decompressor {
     }
 }
 
+impl Writer for Decompressor {
+    fn write(write self, data: Slice[u8]) -> int ! IOError {
+        self.run(data)?;
+        return data.len();
+    }
+}
+
 impl Drop for Decompressor {
     fn drop(write self) {
         self.close();
     }
 }
 
+fn compress_all(bits: int, data: Slice[u8]) -> List[u8] ! CompressError {
+    let sink: List[u8] = [];
+    var c = open_compressor(bits, own sink);
+    c.pump(data, true)?;
+    return c.pending;
+}
+
 pub fn deflate(data: Slice[u8]) -> List[u8] ! CompressError {
-    var c = Compressor.deflate();
-    var out: List[u8] = [];
-    c.push(data, true, write out)?;
-    c.close();
-    return out;
+    return compress_all(15, data)?;
 }
 
 pub fn inflate(data: Slice[u8], limit: int) -> List[u8] ! CompressError {
-    var d = decompressor(limit);
-    var out: List[u8] = [];
-    d.push(data, write out)?;
+    var d = Decompressor.new(limit);
+    d.run(data)?;
+    let out = d.finish();
     d.close();
     return out;
 }
 
 pub fn gzip_encode(data: Slice[u8]) -> List[u8] ! CompressError {
-    var c = Compressor.gzip();
-    var out: List[u8] = [];
-    c.push(data, true, write out)?;
-    c.close();
-    return out;
+    return compress_all(31, data)?;
 }
 
 pub fn gzip_decode(data: Slice[u8], limit: int) -> List[u8] ! CompressError {

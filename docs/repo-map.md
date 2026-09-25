@@ -11,7 +11,10 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | `mana` | POSIX shell launcher: `bootstrap`, `snapshot`, `check-style`, `verify`; everything else forwards to the built compiler |
 | `mana.mana` | Compiler entry point; imports every `compiler/` module |
 | `compiler/*.mana` | The compiler, one operation per file, at most 400 lines each |
-| `std/*.mana` | Bundled library modules; `std/prelude.mana` defines the implicit scope |
+| `std/*.mana` | Bundled library modules, one singular domain name each; `std/prelude.mana` defines the implicit scope |
+| `std/<module>/*.mana` | Private submodules of `std/<module>.mana` (`json/parse`, `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`) |
+| `std/os/*.mana` | OS and FFI bindings (`sys`, `net`, `tls`, `sqlite`, `mem`, `bytes`) |
+| `std/rt/*.mana`, `std/rt/tgen_*.c` | Runtime support (`io`, `list`, `str`, `text`, `float_parse`, `float_print`, `sort`, `bignum`) and the C runtime leaf |
 | `apps/<name>/` | Application corpus, one `mana.toml` project each; `verify` checks every one |
 | `bootstrap/mana-<os>-<arch>.s` | Generated assembly snapshot per target; never edited by hand; exempt from style limits |
 | `examples/*.mana` | Runnable programs `verify` executes |
@@ -37,7 +40,7 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Numbers and operators | `numbers.mana`, `operators.mana` |
 | Checked representation | `ir.mana`; native output in `tgen*.mana`, linking in `link.mana` |
 | Diagnostics and inspection | `diagnostics.mana`, `inspection.mana`, `inspect_*.mana` |
-| Runtime and OS bridge | `std/tgen_rt.c`, `std/tgen_thread.c`, `std/*.mana` |
+| Runtime and OS bridge | `std/rt/tgen_rt.c`, `std/rt/tgen_thread.c`, `std/os/*.mana`, `std/rt/*.mana` |
 | Repeatable proof | `mana test` (`compiler/test_*.mana`), `tests/verify.sh` |
 
 New behavior extends the owner. Do not add a second parser, checker, type
@@ -88,7 +91,7 @@ instructions.
 
 ## New syntax lands in two steps
 
-The checked-in bootstrap must parse `compiler/*.mana` and `std/*.mana`. A
+The checked-in bootstrap must parse `compiler/*.mana` and `std/**/*.mana`. A
 new form is implemented in old syntax first, verified, and snapshotted; then
 the compiler, library, examples, and cases migrate to the new form,
 verified, and snapshotted again. Two snapshots, two commits.

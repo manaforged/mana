@@ -2,17 +2,58 @@ import intrinsic_kind.{Intrinsic};
 import diagnostics.{FrontendError};
 import drops.{check_noalloc_drop, holds_drop};
 import ir.{Operation, append, edges};
-import model.{Block, Compiler, Token};
+import field_moves.{moved_slot};
+import model.{Block, Compiler, Local, Token};
 import syntax.{Authority, rank};
 
-pub fn release_local(
+fn release_local(
     compiler: write Compiler,
     binding: int,
     token: Token,
 ) -> int ! FrontendError {
     let type_id = list_get(compiler.bindings, binding).type_id;
-    check_noalloc_drop(write compiler, type_id, token)?;
     let place = append(write compiler, own Operation.Local(name = binding), type_id, token);
+    return release_place(write compiler, place, type_id, token)?;
+}
+
+pub fn release_owned(compiler: write Compiler, local: Local, token: Token) -> int ! FrontendError {
+    if local.moved_fields == 0 {
+        return release_local(write compiler, local.binding, token)?;
+    }
+    let type_id = list_get(compiler.bindings, local.binding).type_id;
+    let fields = list_get(compiler.types.values, type_id).fields;
+    var statements = List[int]();
+    var slot = 0;
+    while slot < fields.count {
+        let member = list_get(compiler.types.fields, fields.start + slot);
+        if !moved_slot(local.moved_fields, slot) && holds_drop(write compiler, member.type_id) {
+            let local_op = Operation.Local(name = local.binding);
+            let root = append(write compiler, own local_op, type_id, token);
+            let field = append(
+                write compiler,
+                own Operation.Field(value = root, name = fields.start + slot, owned = false),
+                member.type_id,
+                token,
+            );
+            let released = release_place(write compiler, field, member.type_id, token)?;
+            list_push(statements, own released);
+        }
+        slot = slot + 1;
+    }
+    if list_len(statements) == 0 {
+        return -1;
+    }
+    let range = edges(write compiler, statements);
+    return append(write compiler, own Operation.Block(statements = range), 0, token);
+}
+
+fn release_place(
+    compiler: write Compiler,
+    place: int,
+    type_id: int,
+    token: Token,
+) -> int ! FrontendError {
+    check_noalloc_drop(write compiler, type_id, token)?;
     let arg = append(
         write compiler,
         own Operation.Argument(value = place, mode = Authority.Write, field = 0),
@@ -49,8 +90,8 @@ pub fn drops_from(
         let binding = list_get(compiler.bindings, local.binding);
         if index != skip && rank(binding.mode) == 2 && !local.moved
             && holds_drop(write compiler, binding.type_id) {
-            let released = release_local(write compiler, local.binding, token)?;
-            list_push(statements, own released);
+            let released = release_owned(write compiler, local, token)?;
+            if released >= 0 { list_push(statements, own released); }
         }
         index = index - 1;
     }

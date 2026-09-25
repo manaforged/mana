@@ -1,0 +1,80 @@
+import diagnostics.{FrontendError};
+import intrinsic_kind.{Intrinsic, slicing};
+import generics.{intern_view};
+import model.{Compiler, Expr, Token, binding_local};
+import return_region.{check_return_region};
+import sequence_types.{slice_type};
+import syntax.{rank};
+import types.{view_inner};
+import view_types.{holds_view, owned_source};
+
+pub fn check_call_stores(
+    compiler: write Compiler,
+    targets: List[Expr],
+    values: List[Expr],
+    token: Token,
+) ! FrontendError {
+    for target in targets {
+        for value in values {
+            check_view_store(write compiler, target, value, token)?;
+        }
+    }
+}
+
+pub fn check_view_store(
+    compiler: write Compiler,
+    target: Expr,
+    value: Expr,
+    token: Token,
+) ! FrontendError {
+    if target.path < 0 || compiler.flow.function < 0 || !holds_view(compiler, value.type_id)
+        || !holds_view(compiler, target.type_id) {
+        return;
+    }
+    let root = list_get(compiler.places, target.path).root;
+    let index = binding_local(compiler, root);
+    let function = list_get(compiler.types.functions, compiler.flow.function);
+    let binding = list_get(compiler.bindings, root);
+    if index < 0 || index >= function.params.count || rank(binding.mode) != 1 {
+        return;
+    }
+    var names = List[int]();
+    list_push(names, own binding.name);
+    var position = 0;
+    while position < function.params.count {
+        let parameter = list_get(compiler.types.parameters, function.params.start + position);
+        if owned_source(compiler, parameter.mode, parameter.type_id) {
+            list_push(names, own parameter.name);
+        }
+        position = position + 1;
+    }
+    let inner = view_inner(compiler, value.type_id);
+    let region = intern_view(write compiler, inner, false, names, token)?;
+    check_return_region(compiler, value.id, region, token)?;
+}
+
+pub fn fresh_value(compiler: Compiler, value: int) -> bool {
+    let item = list_get(compiler.checked.nodes, value);
+    if holds_view(compiler, item.type_id) || slice_type(compiler, item.type_id) {
+        return false;
+    }
+    match item.kind {
+        .String(value = _) => {
+            return true;
+        },
+        .Call(function = _, arguments = _) => {
+            return true;
+        },
+        .Invoke(value = _, arguments = _) => {
+            return true;
+        },
+        .Construct(variant = _, arguments = _) => {
+            return true;
+        },
+        .Intrinsic(kind = kind, arguments = _) => {
+            return kind != Intrinsic.ListGet && !slicing(kind);
+        },
+        _ => {},
+    }
+    return false;
+}

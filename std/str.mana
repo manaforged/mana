@@ -1,54 +1,26 @@
-import bytes.{append};
+import os.bytes.{append};
+import os.sys.{exit, free, malloc, memcpy, realloc};
+import utf8.{decode_lossy_raw};
 import option.{Option};
-import text.{
-    SplitWords, split_words, text_append, text_byte, text_char, text_find, text_float,
-    text_float_valid, text_len, text_parse_int, text_quote, text_replace, text_slice,
+import rt.text.{
+    text_append, text_byte, text_char, text_find, text_float, text_float_valid, text_len,
+    text_parse_int, text_quote, text_replace, text_slice,
 };
 
 pub struct Lines {
-    text: str;
+    text: ref str;
     pos: int;
 }
 
-impl Lines {
-    pub fn to_list(write self) -> List[str] {
-        var out: List[str] = [];
-        var more = true;
-        while more {
-            match self.next() {
-                .Some(value = line) => {
-                    list_push(out, own copy(line));
-                },
-                .None => {
-                    more = false;
-                },
-            }
-        }
-        return out;
-    }
+pub struct Split {
+    text: ref str;
+    pos: int;
+    sep: ref str;
 }
 
 pub struct Chars {
-    text: str;
+    text: ref str;
     pos: int;
-}
-
-impl Chars {
-    pub fn to_list(write self) -> List[char] {
-        var out: List[char] = [];
-        var more = true;
-        while more {
-            match self.next() {
-                .Some(value = found) => {
-                    list_push(out, found);
-                },
-                .None => {
-                    more = false;
-                },
-            }
-        }
-        return out;
-    }
 }
 
 fn space(byte: int) -> bool {
@@ -176,12 +148,12 @@ impl str {
         return ascii_shift(self, 97, 122, -32);
     }
 
-    pub fn split(self, separator: str) -> SplitWords {
-        return split_words(self, separator);
+    pub fn split(self, separator: str) -> ref(self, separator) Split {
+        return Split(text = self, pos = 0, sep = separator);
     }
 
-    pub fn split_whitespace(self) -> SplitWords {
-        return split_words(self, "");
+    pub fn split_whitespace(self) -> Split {
+        return Split(text = self, pos = 0, sep = "");
     }
 
     pub fn split_once(self, separator: str) -> Option[(str, str)] {
@@ -236,8 +208,8 @@ impl str {
     }
 }
 
-impl Iterator[str] for Lines {
-    fn next(write self) -> Option[str] {
+impl Iterator[ref str] for Lines {
+    fn next(write self) -> Option[ref str] {
         let n = text_len(self.text);
         if self.pos >= n {
             return .None;
@@ -284,5 +256,137 @@ impl Iterator[char] for Chars {
         }
         self.pos = self.pos + width;
         return .Some(char(code));
+    }
+}
+
+impl Iterator[ref str] for Split {
+    fn next(write self) -> Option[ref str] {
+        var i = self.pos;
+        let n = text_len(self.text);
+        if text_len(self.sep) == 0 {
+            while i < n && space(text_byte(self.text, i)) {
+                i = i + 1;
+            }
+            if i >= n {
+                self.pos = i;
+                return .None;
+            }
+            let start = i;
+            while i < n && !space(text_byte(self.text, i)) {
+                i = i + 1;
+            }
+            self.pos = i;
+            return .Some(text_slice(self.text, start, i));
+        }
+        if i >= n {
+            return .None;
+        }
+        let found = text_find(self.text, self.sep, i);
+        if found < 0 {
+            let word = text_slice(self.text, i, n);
+            self.pos = n;
+            return .Some(word);
+        }
+        let word = text_slice(self.text, i, found);
+        self.pos = found + text_len(self.sep);
+        return .Some(word);
+    }
+}
+
+pub struct Builder {
+    data: usize;
+    len: int;
+    cap: int;
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        return Builder(data = usize(0), len = 0, cap = 0);
+    }
+
+    fn reserve(write self, extra: int) {
+        if self.len + extra <= self.cap {
+            return;
+        }
+        var cap = self.cap * 2;
+        if cap < 64 {
+            cap = 64;
+        }
+        while cap < self.len + extra {
+            cap = cap * 2;
+        }
+        unsafe {
+            var grown = usize(0);
+            if self.data == usize(0) {
+                grown = malloc(usize(cap));
+            } else {
+                let old: Ptr[u8] = ptr_cast(self.data);
+                grown = realloc(old, usize(cap));
+            }
+            if grown == usize(0) {
+                exit(1);
+            }
+            self.data = grown;
+        }
+        self.cap = cap;
+    }
+
+    fn put(write self, bytes: Ptr[u8], n: int) {
+        if n == 0 {
+            return;
+        }
+        self.reserve(n);
+        unsafe {
+            let base: Ptr[u8] = ptr_cast(self.data);
+            memcpy(ptr_add(base, self.len), bytes, usize(n));
+        }
+        self.len = self.len + n;
+    }
+
+    pub fn push(write self, text: str) {
+        unsafe {
+            self.put(str_bytes(text), text.len());
+        }
+    }
+
+    pub fn push_byte(write self, byte: int) {
+        self.reserve(1);
+        unsafe {
+            let base: Ptr[u8] = ptr_cast(self.data);
+            ptr_write(ptr_add(base, self.len), u8(byte));
+        }
+        self.len = self.len + 1;
+    }
+
+    pub fn len(self) -> int {
+        return self.len;
+    }
+
+    pub fn finish(self) -> str {
+        if self.len == 0 {
+            return "";
+        }
+        unsafe {
+            let base: Ptr[u8] = ptr_cast(self.data);
+            return decode_lossy_raw(base, self.len);
+        }
+    }
+}
+
+pub(std) fn put_slice(builder: write Builder, data: Slice[u8]) {
+    unsafe {
+        builder.put(slice_ptr(data), data.len());
+    }
+}
+
+impl Drop for Builder {
+    fn drop(write self) {
+        if self.data != usize(0) {
+            unsafe {
+                let base: Ptr[u8] = ptr_cast(self.data);
+                free(base);
+            }
+            self.data = usize(0);
+        }
     }
 }

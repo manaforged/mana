@@ -1,12 +1,13 @@
-import bytes.{from_raw};
+import os.bytes.{append_raw};
+import io.{IOError, Reader, Writer};
 import utf8.{decode_lossy_raw};
 import net;
 import net.{Conn, NetError};
 import option.{Option};
-import sys.{c_int, cstr, exit, free, malloc, strlen};
-import text.{text_byte, text_len};
+import os.sys.{c_int, cstr, exit, free, malloc, strlen};
+import rt.text.{text_byte, text_len};
 import time.{Duration, deadline_after};
-import tls_os.{
+import os.tls.{
     tls_client_method, tls_server_method, ssl_ctx_new, ssl_ctx_free, ssl_ctx_ctrl,
     ssl_ctx_set_verify, ssl_ctx_default_roots, ssl_ctx_load_roots, ssl_ctx_use_chain,
     ssl_ctx_use_key, ssl_ctx_check_key, ssl_new, ssl_free, ssl_set_fd, ssl_set1_host, ssl_ctrl,
@@ -75,63 +76,69 @@ pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError {
     }
 }
 
+fn receive(session: Tls, buffer: write List[u8], limit: int) -> int ! NetError {
+    if limit <= 0 {
+        return .Err(.Tls(operation = "tls read", message = "limit must be positive"));
+    }
+    var size = limit;
+    if size > CHUNK {
+        size = CHUNK;
+    }
+    unsafe {
+        let block = malloc(usize(size));
+        if block == usize(0) {
+            exit(1);
+        }
+        let chunk: Ptr[u8] = ptr_cast(block);
+        let got = match own drive(session, .Read(buffer = chunk, size = size), "tls read") {
+            .Ok(value = result) => result,
+            .Err(error = error) => {
+                free(chunk);
+                return .Err(error);
+            },
+        };
+        if got > 0 {
+            append_raw(write buffer, chunk, got);
+            free(chunk);
+            return got;
+        }
+        free(chunk);
+        if c_int(ssl_get_error(session.ssl, got)) == ERROR_ZERO_RETURN {
+            err_clear_error();
+            return 0;
+        }
+        return .Err(ssl_failure(session, got, "tls read"));
+    }
+}
+
+fn transmit(session: Tls, data: Slice[u8]) -> int ! NetError {
+    var size = data.len();
+    if size > CHUNK {
+        size = CHUNK;
+    }
+    unsafe {
+        let step = Step.Write(buffer = slice_ptr(data), size = size);
+        let wrote = drive(session, step, "tls write")?;
+        if wrote <= 0 {
+            return .Err(ssl_failure(session, wrote, "tls write"));
+        }
+        return wrote;
+    }
+}
+
+impl Reader for Tls {
+    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
+        return receive(self, write buffer, max)?;
+    }
+}
+
+impl Writer for Tls {
+    fn write(write self, data: Slice[u8]) -> int ! IOError {
+        return transmit(self, data)?;
+    }
+}
+
 impl Tls {
-    pub fn read(self, limit: int) -> List[u8] ! NetError {
-        if limit <= 0 {
-            return .Err(.Tls(operation = "tls read", message = "limit must be positive"));
-        }
-        var size = limit;
-        if size > CHUNK {
-            size = CHUNK;
-        }
-        unsafe {
-            let block = malloc(usize(size));
-            if block == usize(0) {
-                exit(1);
-            }
-            let buffer: Ptr[u8] = ptr_cast(block);
-            let got = match own drive(self, .Read(buffer = buffer, size = size), "tls read") {
-                .Ok(value = result) => result,
-                .Err(error = error) => {
-                    free(buffer);
-                    return .Err(error);
-                },
-            };
-            if got > 0 {
-                let data = from_raw(buffer, got);
-                free(buffer);
-                return data;
-            }
-            free(buffer);
-            if c_int(ssl_get_error(self.ssl, got)) == ERROR_ZERO_RETURN {
-                err_clear_error();
-                return [];
-            }
-            return .Err(ssl_failure(self, got, "tls read"));
-        }
-    }
-
-    pub fn write_all(self, data: Slice[u8]) ! NetError {
-        unsafe {
-            let n = data.len();
-            let bytes = slice_ptr(data);
-            var done = 0;
-            while done < n {
-                var size = n - done;
-                if size > CHUNK {
-                    size = CHUNK;
-                }
-                let step = Step.Write(buffer = ptr_add(bytes, done), size = size);
-                let wrote = drive(self, step, "tls write")?;
-                if wrote <= 0 {
-                    return .Err(ssl_failure(self, wrote, "tls write"));
-                }
-                done = done + wrote;
-            }
-            return .Ok;
-        }
-    }
-
     pub fn close(own self) ! NetError {
         unsafe {
             let result = drive(self, .Shutdown, "tls close")?;

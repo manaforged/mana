@@ -50,7 +50,7 @@ diagnostics are named in `docs/reviews/2026-09-19-u10-diagnostics.md`.
 
 | Command | Effect |
 | --- | --- |
-| `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` and `std/tgen_rt.c` into `.mana/build/mana` |
+| `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` and `std/rt/tgen_rt.c` into `.mana/build/mana` |
 | `./mana init NAME` | Create a project: `mana.toml`, `src/`, `tests/accept/` |
 | `./mana build file.mana -o out` | Build a program; with no file, build the nearest `mana.toml` entry |
 | `./mana run file.mana [-- args]` | Build and run; with no file, run the project entry |
@@ -77,7 +77,7 @@ fn enqueue(user: own User) { queue.push(own user); }
 ## Limits
 
 `mana build` and `mana run` emit native assembly and link with `as` + `ld`;
-`cc` is used only for the C runtime leaf (`std/tgen_rt.c`) and the checked-in
+`cc` is used only for the C runtime leaf (`std/rt/tgen_rt.c`) and the checked-in
 assembly snapshot. No profiler, no workspace process, no persistent ids, no
 `mana diff`.
 

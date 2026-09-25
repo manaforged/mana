@@ -1,6 +1,6 @@
 # Implementation plan: land the locked surface
 
-2026-09-23: the typed backend (`compiler/tgen*.mana`, `std/tgen_rt.c`) replaced
+2026-09-23: the typed backend (`compiler/tgen*.mana`, `std/rt/tgen_rt.c`) replaced
 the boxed `Val` backend (`compiler/aot*.mana`, `std/runtime.c`). Mentions of the
 boxed backend on this page are history. `docs/status.md` and
 `docs/repo-map.md` describe the current tree.

@@ -29,16 +29,22 @@ Owners: pillars 1 and 3, surface sections 5, 6, and 8, roadmap M2.
 
 **R1. Sources.** A view's region names only READ, WRITE, or `ref` parameters
 of the enclosing function, or `static`. An OWN parameter, a local, or a
-temporary is never a source. A view derived from a local is live only
-inside that function and cannot be returned.
+temporary is never a source. One exception follows R8: an OWN parameter
+of a view-holding type carries the regions of the views it holds, so it
+is a source for a result that stores it. A view derived from a local is
+live only inside that function and cannot be returned.
 
 **R2. Elision.** A signature `-> ref T` or `-> write ref T` with exactly one
-candidate parameter (non-trivial READ, WRITE, or view-typed) derives from
-it. With none, the region is `static`. With more than one, the signature
+candidate parameter (non-trivial READ, WRITE, or view-typed, or an OWN
+parameter of a view-holding type) derives from it. With none, the region is `static`. With more than one, the signature
 names the source: `-> ref(a) str`, `-> ref(a, b) str`. A local's region is
 inferred from its initializer and uses; only a signature spells one. A body
 that returns a view outside the declared region fails with
-`E_REGION_ESCAPE`.
+`E_REGION_ESCAPE`. A region named on a generic enum result (`Option`,
+`Result`, a union), or only on OWN parameters, applies to the views the
+result holds; an instance that holds none returns an owned value. A
+region named on a non-generic enum result makes the result a view of
+that enum.
 
 **R3. `write ref`.** Derives only from a WRITE parameter or a `write ref`
 parameter. It holds a WRITE loan; at most one may be live on overlapping
@@ -49,6 +55,10 @@ loan on every argument path named by the signature's region, from the call
 until the result's last use. A temporary result holds its loan for the whole
 enclosing expression. A loan that overlaps a WRITE or OWN argument or
 receiver of any call in that expression fails with `E_LOAN_CONFLICT`.
+A call through a `fn` value derives its result region from its arguments
+and from the views the `fn` value captures. A WRITE receiver that is a
+view-holding temporary writes the temporary, not its source; the source
+keeps a READ loan.
 
 **R5. Storage.** A view may be bound to a local, passed as a READ argument,
 returned within its region, or stored into another view-typed value whose

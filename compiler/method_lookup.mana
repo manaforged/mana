@@ -1,0 +1,187 @@
+import diagnostics.{FrontendError};
+import model.{Compiler, Method, Token, diagnostic};
+import names.{implicit_name, visible_declaration};
+import symbols.{spelling};
+import syntax.{child};
+import traits.{resolve_trait};
+
+enum Reach {
+    Inherent;
+    Bound;
+    Visible;
+}
+
+pub fn method_candidates(compiler: Compiler, owner: int, name: int, via: int) -> List[Method] {
+    var found = List[Method]();
+    for method in compiler.methods {
+        if method.owner == owner && method.name == name
+            && (via < 0 || method.trait_declaration == via) {
+            found.push(copy(method));
+        }
+    }
+    return found;
+}
+
+pub fn is_trait(compiler: Compiler, declaration: int) -> bool {
+    if declaration < 0 {
+        return false;
+    }
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .TraitBody(methods = _) => {
+            return true;
+        },
+        _ => {},
+    }
+    return false;
+}
+
+pub fn named_trait(compiler: Compiler, node: int) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol = symbol) => {
+            var found = visible_declaration(compiler, compiler.flow.scope, symbol);
+            if found < 0 {
+                found = implicit_name(compiler, symbol);
+            }
+            if is_trait(compiler, found) {
+                return found;
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+fn bound_trait(compiler: Compiler, trait_id: int) -> bool ! FrontendError {
+    if compiler.flow.function < 0 {
+        return false;
+    }
+    let declaration = list_get(compiler.types.functions, compiler.flow.function).declaration;
+    let item = list_get(compiler.declarations, declaration);
+    var index = 0;
+    while index < item.bounds.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, item.bounds, index)).kind {
+            .Bound(name = _, traits = traits) => {
+                var position = 0;
+                while position < traits.count {
+                    let node = child(compiler.tree, traits, position);
+                    let resolved = resolve_trait(compiler, item.scope, node)?;
+                    if resolved == trait_id {
+                        return true;
+                    }
+                    position = position + 1;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn visible_trait(compiler: Compiler, trait_id: int) -> bool {
+    let item = list_get(compiler.declarations, trait_id);
+    let scope = compiler.flow.scope;
+    return item.scope == scope || visible_declaration(compiler, scope, item.name) == trait_id
+        || implicit_name(compiler, item.name) == trait_id;
+}
+
+fn reaches(compiler: Compiler, method: Method, reach: Reach) -> bool ! FrontendError {
+    match reach {
+        .Inherent => {
+            return method.trait_declaration < 0;
+        },
+        .Bound => {
+            if method.trait_declaration < 0 {
+                return false;
+            }
+            let bound = bound_trait(compiler, method.trait_declaration)?;
+            return bound;
+        },
+        .Visible => {
+            return method.trait_declaration >= 0
+                && visible_trait(compiler, method.trait_declaration);
+        },
+    }
+}
+
+fn narrowed(compiler: Compiler, found: List[Method], reach: Reach) -> List[Method] ! FrontendError {
+    var kept = List[Method]();
+    for method in found {
+        let reached = reaches(compiler, method, reach)?;
+        if reached {
+            kept.push(copy(method));
+        }
+    }
+    return kept;
+}
+
+fn trait_list(compiler: Compiler, found: List[Method]) -> str {
+    var text = "";
+    for method in found {
+        if text.len() > 0 {
+            text = text + " and ";
+        }
+        text = text + trait_label(compiler, method.trait_declaration);
+    }
+    return text;
+}
+
+fn trait_label(compiler: Compiler, trait_id: int) -> str {
+    if trait_id < 0 {
+        return "an inherent impl";
+    }
+    return spelling(compiler.symbols, list_get(compiler.declarations, trait_id).name);
+}
+
+pub fn choose_method(
+    compiler: Compiler,
+    found: List[Method],
+    receiver: str,
+    token: Token,
+) -> int ! FrontendError {
+    if found.len() == 0 {
+        return -1;
+    }
+    if found.len() == 1 {
+        return found[0].function;
+    }
+    for reach in [Reach.Inherent, Reach.Bound, Reach.Visible] {
+        let kept = narrowed(compiler, found, reach)?;
+        if kept.len() == 1 {
+            return kept[0].function;
+        }
+        if kept.len() > 1 {
+            ambiguous(compiler, kept, receiver, token)?;
+        }
+    }
+    ambiguous(compiler, found, receiver, token)?;
+    return -1;
+}
+
+fn ambiguous(
+    compiler: Compiler,
+    found: List[Method],
+    receiver: str,
+    token: Token,
+) ! FrontendError {
+    let name = spelling(compiler.symbols, found[0].name);
+    let first = trait_label(compiler, found[found.len() - 1].trait_declaration);
+    diagnostic(
+        "E_CALL",
+        token,
+        "method " + name + " on " + receiver + " is ambiguous: " + trait_list(compiler, found)
+            + " both provide it; call " + first + "." + name + "(value, ...) to choose one",
+    )?;
+}
+
+pub fn resolve_method(
+    compiler: Compiler,
+    owner: int,
+    name: int,
+    via: int,
+    receiver: str,
+    token: Token,
+) -> int ! FrontendError {
+    let found = method_candidates(compiler, owner, name, via);
+    return choose_method(compiler, found, receiver, token)?;
+}

@@ -7,6 +7,7 @@ import diagnostics.{FrontendError, location};
 import drops.{check_temporary_drop};
 import conditions.{conditional_value};
 import errors.{propagate};
+import field_moves.{field_base, field_place, whole_local};
 import infer.{call_decl};
 import intrinsic_kind.{intrinsic_of};
 import literals.{
@@ -14,11 +15,11 @@ import literals.{
 };
 import fn_values.{call_local, call_value, function_named, function_value, local_fn};
 import index_access.{index_value};
-import method_calls.{call_field};
+import method_calls.{call_field, typed_method};
 import matching.{match_value};
 import ir.{Operation, checked};
 import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
-import names.{field_access, resolve_symbol, settle_apply};
+import names.{field_access, method_head, resolve_symbol, settle_apply};
 import numbers.{number_cast, number_literal};
 import operators.{binary, unary};
 import resolve_types.{current_type, type_arguments, type_binding};
@@ -114,6 +115,9 @@ fn invocation(
                 function.declaration,
                 function.arguments,
             )?;
+            if method_head(compiler, value) {
+                return typed_method(write compiler, value, values, arguments, token)?;
+            }
         },
         _ => {},
     }
@@ -194,7 +198,7 @@ fn field_value(
         },
         _ => {},
     }
-    let value = expression(write compiler, receiver)?;
+    let value = field_base(write compiler, receiver)?;
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
@@ -212,8 +216,7 @@ fn field_value(
     let member = list_get(compiler.types.fields, member_id);
     var path = -1;
     if value.path >= 0 {
-        let root_binding = list_get(compiler.places, value.path).root;
-        path = place(write compiler, root_binding, value.path, member_id);
+        path = field_place(write compiler, value.path, member_id, token)?;
     }
     var field_type = member.type_id;
     if view_type(compiler, value.type_id)
@@ -291,7 +294,7 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
                     return function_value(write compiler, declaration, symbol, token, node.token)?;
                 }
             }
-            return local_value(write compiler, symbol, token, false)?;
+            return whole_local(write compiler, symbol, token)?;
         },
         .Number(symbol = symbol) => {
             let raw = spelling(compiler.symbols, symbol);

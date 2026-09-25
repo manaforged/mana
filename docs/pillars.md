@@ -325,7 +325,7 @@ is introduced, is explicit and takes OWN of what it keeps.
 ## Not yet
 
 Earned with evidence, not scheduled: unrestricted macros, compiler
-plugins, build scripts, tracing GC, partial OWN, detached futures,
+plugins, build scripts, tracing GC, detached futures,
 statement-level merge, a distributed swarm server, effect syntax in
 ordinary source, type-level programming, ABI stability.
 

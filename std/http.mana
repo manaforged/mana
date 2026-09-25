@@ -1,6 +1,6 @@
-import bytes.{append};
-import http_wire.{chunked, content_length, decode_chunked, head_end, parse_head, reason};
-import http_wire.{write_message};
+import http.wire.{chunked, content_length, decode_chunked, head_end, parse_head, reason};
+import http.wire.{write_message};
+import io.{IOError, Reader};
 import net;
 import net.{Conn, Listener, NetError};
 import option.{Option};
@@ -79,6 +79,19 @@ impl From[NetError] for HttpError {
     }
 }
 
+impl From[IOError] for HttpError {
+    fn from(value: own IOError) -> HttpError {
+        match value {
+            .Net(error = error) => {
+                return .Net(error = copy(error));
+            },
+            _ => {
+                return .Protocol(message = value.display());
+            },
+        }
+    }
+}
+
 impl From[UrlError] for HttpError {
     fn from(value: own UrlError) -> HttpError {
         return .Url(error = value);
@@ -89,23 +102,6 @@ fn one(name: str, value: str) -> Map[str, str] {
     var headers: Map[str, str] = Map();
     headers.insert(own copy(name), own copy(value));
     return headers;
-}
-
-pub fn response(status: int, content_type: str, body: str) -> Response {
-    return binary(status, content_type, body.bytes());
-}
-
-pub fn binary(status: int, content_type: str, body: Slice[u8]) -> Response {
-    let headers = one("content-type", content_type);
-    return Response(status = status, headers = headers, body = body.to_list());
-}
-
-pub fn text(status: int, body: str) -> Response {
-    return response(status, "text/plain; charset=utf-8", body);
-}
-
-pub fn json(status: int, body: str) -> Response {
-    return response(status, "application/json", body);
 }
 
 fn lookup(headers: Map[str, str], name: str) -> Option[str] {
@@ -140,6 +136,23 @@ impl Request {
 }
 
 impl Response {
+    pub fn new(status: int, content_type: str, body: str) -> Response {
+        return Response.bytes(status, content_type, body.bytes());
+    }
+
+    pub fn bytes(status: int, content_type: str, body: Slice[u8]) -> Response {
+        let headers = one("content-type", content_type);
+        return Response(status = status, headers = headers, body = body.to_list());
+    }
+
+    pub fn plain(status: int, body: str) -> Response {
+        return Response.new(status, "text/plain; charset=utf-8", body);
+    }
+
+    pub fn json(status: int, body: str) -> Response {
+        return Response.new(status, "application/json", body);
+    }
+
     pub fn header(self, name: str) -> Option[str] {
         return lookup(self.headers, name);
     }
@@ -149,28 +162,12 @@ impl Response {
     }
 }
 
-fn read_plain(conn: write Conn, max_body: int) -> List[u8] ! HttpError {
+fn read_body[R: Reader](source: write R, max_body: int) -> List[u8] ! HttpError {
     var out: List[u8] = [];
-    var chunk = conn.read(65536)?;
-    while chunk.len() > 0 {
-        append(write out, chunk);
+    while source.read(write out, 65536)? > 0 {
         if out.len() > max_body {
             return .Err(.Protocol(message = "response too large"));
         }
-        chunk = conn.read(65536)?;
-    }
-    return out;
-}
-
-fn read_secure(session: Tls, max_body: int) -> List[u8] ! HttpError {
-    var out: List[u8] = [];
-    var chunk = session.read(65536)?;
-    while chunk.len() > 0 {
-        append(write out, chunk);
-        if out.len() > max_body {
-            return .Err(.Protocol(message = "response too large"));
-        }
-        chunk = session.read(65536)?;
     }
     return out;
 }
@@ -243,12 +240,12 @@ pub fn send(
     var raw: List[u8] = [];
     if target.scheme == "https" {
         let secure = TlsConfig(roots = copy(config.roots), timeout = .Some(copy(config.timeout)));
-        let session = tls.connect(own conn, target.host, secure)?;
+        var session = tls.connect(own conn, target.host, secure)?;
         session.write_all(message)?;
-        raw = read_secure(session, config.max_body)?;
+        raw = read_body(write session, config.max_body)?;
     } else {
         conn.write_all(message)?;
-        raw = read_plain(write conn, config.max_body)?;
+        raw = read_body(write conn, config.max_body)?;
     }
     return parse_response(raw)?;
 }
@@ -267,11 +264,10 @@ fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
     var data: List[u8] = [];
     var end = -1;
     while end < 0 {
-        let chunk = conn.read(65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if chunk.len() == 0 {
+        let got = conn.read(write data, 65536).map_err(fn(e) Reject.Status(code = 400))?;
+        if got == 0 {
             return .Err(.Status(code = 400));
         }
-        append(write data, chunk);
         end = head_end(data);
         if end < 0 && data.len() > MAX_HEAD {
             return .Err(.Status(code = 431));
@@ -299,11 +295,10 @@ fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
     }
     var body = data.slice(end, data.len()).to_list();
     while length >= 0 && body.len() < length {
-        let chunk = conn.read(65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if chunk.len() == 0 {
+        let got = conn.read(write body, 65536).map_err(fn(e) Reject.Status(code = 400))?;
+        if got == 0 {
             return .Err(.Status(code = 400));
         }
-        append(write body, chunk);
     }
     if length >= 0 {
         body = body.slice(0, length).to_list();
@@ -330,7 +325,7 @@ fn handle(conn: own Conn, handler: fn(Request) -> Response, settings: ServerConf
     let reply = match read_request(write stream, settings.max_body) {
         .Ok(value = request) => handler(request),
         .Err(error = rejected) => match rejected {
-            .Status(code = code) => text(code, reason(code)),
+            .Status(code = code) => Response.plain(code, reason(code)),
         },
     };
     let first = f"HTTP/1.1 {reply.status} {reason(reply.status)}";
@@ -355,7 +350,7 @@ impl Server {
         if capacity < 1 {
             capacity = 1;
         }
-        let jobs = thread.bounded[Conn](capacity);
+        let jobs = Channel[Conn].bounded(capacity);
         var workers: List[thread.Thread] = [];
         var index = 0;
         while index < settings.workers {
@@ -380,7 +375,7 @@ impl Server {
         let outcome = self.dispatch(jobs, settings.limit);
         jobs.close();
         for worker in own workers {
-            worker.join();
+            own worker.join();
         }
         outcome?;
         return .Ok;

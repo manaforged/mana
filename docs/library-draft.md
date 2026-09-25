@@ -23,7 +23,8 @@ Each error type lives in its public module: `json.JsonError`
 `Duplicate(line, key)`), `url.UrlError` (`Invalid(text, message)`),
 `regex.RegexError` (`BadPattern(offset, message)`),
 `compress.CompressError` (`Limit(limit)`, `Data(code)`, `Stream(code)`),
-and `utf8.Utf8Error` (`Invalid(offset)`). Parser errors render
+`encoding.EncodingError` (`Invalid(offset)`), and `utf8.Utf8Error`
+(`Invalid(offset)`). Parser errors render
 `json 3:7: expected ':'` and `toml line 2: duplicate key name`; the
 others render `operation: reason`, for example
 `compile regex at offset 4: unclosed group` and
@@ -32,8 +33,15 @@ others render `operation: reason`, for example
 `cli.parse(spec) -> CliArgs` prints help or the error and exits.
 `cli.try_parse(spec) -> CliArgs ! CliError` and
 `cli.try_parse_args(spec, arguments)` return the error instead.
+`CliParser.new()` starts the parser that `@derive(Command)` fills.
 `CliError`: `Help`, `Unknown(option)`, `Unexpected(argument)`,
 `MissingValue(option)`, `BadValue(option, value)`.
+`CliArgs.value(name) -> Option[str]`; a declared default fills the value,
+so `.None` means the option has no default and was not given.
+
+A missing value is `Option`, a failure with a cause is `Result`, and a
+broken precondition panics. No public function returns `-1` or `""` for
+absent. Keyed and indexed lookup is `at`.
 
 ## `List[T]`
 
@@ -46,19 +54,25 @@ others render `operation: reason`, for example
 | `remove` | `(write self, index: int) -> T` |
 | `at` | `(self, index: int) -> Option[ref T]` |
 | `at_mut` | `(write self, index: int) -> Option[write ref T]` |
-| `position` | `(self, test: fn(T) -> bool) -> Option[int]` |
 | `contains` | `[T: Eq] (self, value: T) -> bool` |
 | `sort` | `[T: Ord] (write self)` |
 | `sort_by_key` | `[K: Ord] (write self, key: fn(T) -> K)` |
-| `iter`, `enumerate` | `(self) -> Iterator[ref T]`, `(self) -> Iterator[(int, ref T)]` |
+| `sort_by` | `(write self, compare: fn(T, T) -> Ordering)` |
+| `iter` | `(self) -> SliceIter[T]`, an `Iterator[ref T]` that does not copy the list |
 | `clear` | `(write self)` |
 | `take` | `(write self) -> List[T]`, leaves the list empty |
 | `with_capacity`, `reserve`, `capacity` | `(count: int) -> List[T]`, `(write self, count: int)`, `(self) -> int` |
 
-`map`, `filter`, `to_list`, `count`, `any`, `all`, `fold` live on
-`Iterator` and are lazy except the collectors. `Iterator` is
-`next(write self) -> Option[T]`. `Drop` is `drop(write self)`, compiler
-known. Both need unit 8. A READ parameter of generic type `T` is spelled
+`Iterator` is `next(write self) -> Option[T]`; an impl supplies only
+`next`. The trait provides the rest once. The lazy adaptors `map(f)`,
+`filter(keep)`, `enumerate()`, `take(count)`, and `zip(other)` take
+`own self` and an `own` function; an adaptor holds the region of the
+iterator it consumes. The consumers `to_list`, `count`, `fold(initial,
+f)`, `any(test)`, `all(test)`, `find(test) -> ref(self) Option[T]`,
+`position(test)`, and `join(separator)` take `write self`. A consumer
+works on a temporary: `xs.iter().count()` needs no `var`. `to_list`
+into a `List[str]` result copies each `ref str` element. `Drop` is
+`drop(write self)`, compiler known. Both need unit 8. A READ parameter of generic type `T` is spelled
 bare, since a READ parameter is a view normatively.
 
 ## `str` and `char`
@@ -73,9 +87,9 @@ bare, since a READ parameter is a view normatively.
 | `replace` | `(self, before: str, after: str) -> str` |
 | `trim` | `(self) -> ref str` |
 | `lower`, `upper` | `(self) -> str` |
-| `split` | `(self, separator: str) -> Iterator[ref str]` |
-| `split_whitespace` | `(self) -> Iterator[ref str]` |
-| `lines` | `(self) -> Iterator[ref str]` |
+| `split` | `(self, separator: str) -> ref(self, separator) Split`, an iterator of `ref str` |
+| `split_whitespace` | `(self) -> Split` |
+| `lines` | `(self) -> Lines`, an iterator of `ref str` |
 | `chars` | `(self) -> Chars`, an iterator of `char` |
 | `to_int`, `to_float` | `(self) -> Option[int]`, `(self) -> Option[f64]` |
 | `append` | `(write self, suffix: str)` |
@@ -117,47 +131,50 @@ value: own V) -> Option[V]`, `at(self, key: K) -> Option[ref V]`,
 `at_mut(write self, key: K) -> Option[write ref V]`,
 `remove(write self, key: K) -> Option[V]`, `contains(self, key: K)
 -> bool`, `at_or_insert(write self, key: own K, fallback: own V) -> write
-ref V`, `keys`, `values`, `iter -> Iterator[(ref K, ref V)]`, `Map()`
+ref V`, `keys -> SliceIter[K]`, `values -> SliceIter[V]`, `iter -> Iterator[(ref K, ref V)]`, `Map()`
 empty under an expected type, `Map.from(pairs: own List[(K, V)])`. `Set[T: Hash + Eq]`: `len`, `insert`,
-`remove`, `contains`, `iter`, `Set.from`.
+`remove`, `contains`, `iter -> SliceIter[T]`, `Set.from`.
 
 ## `Array` and `Slice`
 
 `Array[T, N]`: `len`, `[i]`, `slice`, `iter`, and every `Slice` method
 through conversion. `Slice[T]`: `len`, `is_empty`, `[i]`, `first`,
-`last`, `iter`, `contains`, `position`, `sort`, `reverse`, `swap`
-(write), `slice`, `to_list`. `List[T]` converts to `Slice[T]`, so these
+`last`, `iter`, `contains`, `sort`, `sort_by_key`, `sort_by`, `reverse`,
+`swap` (write), `slice`, `to_list`. `List[T]` converts to `Slice[T]`, so these
 are the one definition for all three.
 
 There is no `Buffer[T]`. Capacity lives on `List`.
 
 ## `fs`, `path`, `process`, `io`, `time`
 
-One IO surface (Pillar 9): each signature below is the only one. `Reader`,
-`Writer`, `Duration`, and `Instant` need traits and land after unit 8.
+One IO surface (Pillar 9): each signature below is the only one. Bytes are
+the default; the `_str` suffix marks the UTF-8 form.
 
 | Function | Signature |
 | --- | --- |
-| `fs.read` | `(path: str) -> str ! IOError`; a file that is not UTF-8 is `InvalidInput` |
-| `fs.read_bytes` | `(path: str) -> List[u8] ! IOError` |
-| `fs.write_bytes` | `(path: str, data: Slice[u8]) ! IOError` |
-| `fs.write`, `fs.append` | `(path: str, text: str) ! IOError` |
+| `fs.read` | `(path: str) -> List[u8] ! IOError` |
+| `fs.read_str` | `(path: str) -> str ! IOError`; a file that is not UTF-8 is `InvalidInput` |
+| `fs.write`, `fs.append` | `(path: str, data: Slice[u8]) ! IOError` |
+| `fs.write_str`, `fs.append_str` | `(path: str, text: str) ! IOError` |
+| `fs.open` | `(path: str) -> File ! IOError`, read only |
+| `fs.create` | `(path: str) -> File ! IOError`, creates or truncates |
 | `fs.exists` | `(path: str) -> bool ! IOError` |
-| `fs.is_file`, `fs.is_dir` | `(path: str) -> bool` |
+| `fs.is_file`, `fs.is_dir` | `(path: str) -> bool`; `false` on any error |
 | `fs.mkdir`, `fs.remove` | `(path: str) ! IOError` |
 | `fs.rename` | `(from: str, to: str) ! IOError` |
 | `fs.list` | `(path: str) -> List[str] ! IOError`, sorted names |
 | `fs.walk` | `(root: str) -> List[str] ! IOError`, sorted file paths |
 | `fs.stat` | `(path: str) -> Metadata ! IOError` |
 | `path.join` | `(base: str, name: str) -> str` |
-| `path.parent`, `path.basename`, `path.extension` | `(value: str) -> ref str` |
+| `path.parent`, `path.basename`, `path.stem`, `path.extension` | `(value: str) -> Option[ref str]`; `.None` when the component is absent, and `parent("/")` is `.None` |
 | `process.args` | `() -> List[str]`, element 0 is the program |
 | `process.run` | `(command: List[str]) -> int ! IOError` |
 | `process.capture` | `(command: List[str], out: str, err: str, timeout: Option[Duration]) -> int ! IOError` |
 | `process.exit` | `(code: int) -> Never` |
 | `process.env` | `(name: str) -> Option[str]` |
 | `process.cwd`, `process.platform`, `process.sysroot` | `() -> str` |
-| `io.stdin`, `io.stdout`, `io.stderr` | `() -> Reader`, `() -> Writer` |
+| `io.stdin`, `io.stdout`, `io.stderr` | `() -> Stdin`, `() -> Stdout`, `() -> Stderr` |
+| `io.copy_stream` | `[R: Reader, W: Writer](reader: write R, writer: write W) -> int ! IOError` |
 | `time.now` | `() -> Instant` |
 | `time.sleep` | `(duration: Duration)` |
 | `time.system_now` | `() -> SystemTime` |
@@ -165,7 +182,9 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 `Metadata`: `size`, `is_file`, `is_dir`, `modified` (Unix seconds).
 
 `IOError`: `NotFound(path)`, `PermissionDenied(path)`,
-`InvalidInput(message)`, `Os(operation, path, code)`.
+`InvalidInput(message)`, `Os(operation, path, code)`, `Net(NetError)`,
+`Compress(CompressError)`. `IOError` implements `From[NetError]` and
+`From[CompressError]`.
 
 No public signature carries a time quantity as `int`. A span is
 `Duration`, a monotonic point is `Instant`, a wall-clock point is
@@ -176,9 +195,32 @@ named `timeout` is relative to the call.
 `as_seconds`. `Instant`: `elapsed(self) -> Duration`. `SystemTime`:
 `unix_millis`, `unix_seconds`.
 
-`Reader`: `read_line(write self) -> Option[str] ! IOError`,
-`read_all(write self) -> str ! IOError`. `Writer`: `write(write self,
-text: str) ! IOError`, `flush(write self) ! IOError`.
+`Reader` and `Writer` are traits. Each byte stream implements the
+required method; the trait provides the rest once.
+
+| Trait | Method | Signature |
+| --- | --- | --- |
+| `Reader` | `read` (required) | `(write self, buffer: write List[u8], max: int) -> int ! IOError`; appends up to `max` bytes, `0` at end of stream |
+| `Reader` | `read_all` | `(write self) -> List[u8] ! IOError` |
+| `Reader` | `read_to_str` | `(write self) -> str ! IOError` |
+| `Reader` | `read_line` | `(write self) -> Option[str] ! IOError`; strips `\n` and `\r\n` |
+| `Writer` | `write` (required) | `(write self, data: Slice[u8]) -> int ! IOError`; may write part of `data` |
+| `Writer` | `write_all` | `(write self, data: Slice[u8]) ! IOError` |
+| `Writer` | `write_str` | `(write self, text: str) ! IOError` |
+| `Writer` | `flush` | `(write self) ! IOError` |
+
+`Reader`: `Stdin`, `fs.File`, `net.Conn`, `tls.Tls`. `Writer`: `Stdout`,
+`Stderr`, `fs.File`, `net.Conn`, `tls.Tls`, `crypto.Sha256`,
+`str.Builder`, `List[u8]`, `compress.Compressor`, `compress.Decompressor`. A
+function over any stream takes a bound: `fn f[R: Reader](source: write
+R)`. `File` closes on drop; `close(own self) ! IOError` reports the
+close error. `Builder.new()` makes an empty builder. `Compressor.deflate(out:
+own W)` and `Compressor.gzip(out: own W)` wrap any `Writer` and take input
+through `Writer`; each `write` passes the compressed bytes to `out`.
+`own c.finish() -> W ! IOError` ends the stream and returns `out`.
+`Decompressor.finish(write self) -> List[u8]` returns the output so far.
+`Decompressor.new(limit: int)` makes a decompressor; a negative `limit`
+means no limit.
 
 ## `json`
 
@@ -190,9 +232,11 @@ text: str) ! IOError`, `flush(write self) ! IOError`.
 
 `Json` is `Null`, `Bool(value)`, `Number(value: str)`, `String(value)`,
 `Array(items)`, `Object(fields: Map[str, Json])`. Methods:
-`get(key) -> Option[ref Json]`, `at(index) -> Option[ref Json]`,
+`at(key) -> Option[ref Json]` with a `str` key for objects or an `int`
+index for arrays (`json.JsonKey`), `j[key]` with the same keys through
+`Index` (panics when the value is absent),
 `len() -> int` (array items or object fields), `as_list() ->
-Option[ref List[Json]]`, `keys() -> List[str]`, `as_bool`, `as_int`,
+Option[ref List[Json]]`, `keys() -> Option[SliceIter[str]]` (`None` unless an object), `as_bool`, `as_int`,
 `as_str`.
 
 ## `http`
@@ -203,9 +247,9 @@ Option[ref List[Json]]`, `keys() -> List[str]`, `as_bool`, `as_int`,
 | `http.post` | `(url: str, content_type: str, body: str) -> Response ! HttpError` |
 | `http.send` | `(method: str, url: str, headers: Map[str, str], body: Slice[u8], config: ClientConfig) -> Response ! HttpError` |
 | `http.bind` | `(host: str, port: int) -> Server ! HttpError` |
-| `http.text`, `http.json` | `(status: int, body: str) -> Response` |
-| `http.response` | `(status: int, content_type: str, body: str) -> Response` |
-| `http.binary` | `(status: int, content_type: str, body: Slice[u8]) -> Response` |
+| `Response.plain`, `Response.json` | `(status: int, body: str) -> Response` |
+| `Response.new` | `(status: int, content_type: str, body: str) -> Response` |
+| `Response.bytes` | `(status: int, content_type: str, body: Slice[u8]) -> Response` |
 
 `Server.serve(self, handler: fn(Request) -> Response, settings:
 ServerConfig) ! HttpError` runs `settings.workers` threads (default 8);
@@ -249,16 +293,16 @@ an OS or engine handle.
 | `sqlite.open` | `(path: str) -> Db ! SqliteError` |
 
 `Listener`: `port() -> int`, `accept() -> Conn ! NetError`,
-`close(own self) ! NetError`. `Conn`: `read(write self, max: int) ->
-List[u8] ! NetError` (empty at end of stream), `write_all(write self,
-data: Slice[u8]) ! NetError`, `set_read_timeout(write self, timeout: Option[Duration])`,
+`close(own self) ! NetError`. `Conn` implements `Reader` and `Writer`;
+a network failure is `IOError.Net`. `Conn` also has
+`set_read_timeout(write self, timeout: Option[Duration])`,
 `set_write_timeout(write self, timeout: Option[Duration])`, `close(own self) ! NetError`.
 
 `Tls` owns the `Conn` it wraps and closes it. `TlsConfig`: `roots: str`
 (a PEM file; empty uses the system roots), `timeout: Option[Duration]`
-(default `.None`). `TlsServerConfig`: `certificate`, `key`, `timeout`. Methods:
-`read(limit: int) -> List[u8] ! NetError`, `write_all(data: Slice[u8])
-! NetError`, `close(own self) ! NetError` (sends `close_notify`).
+(default `.None`). `TlsServerConfig`: `certificate`, `key`, `timeout`. `Tls`
+implements `Reader` and `Writer` and has `close(own self) ! NetError`
+(sends `close_notify`).
 
 `Db`: `exec(sql) ! SqliteError`, `prepare(sql) -> Stmt ! SqliteError`
 (one statement), `changes() -> int`, `last_insert_rowid() -> int`,
@@ -278,7 +322,7 @@ while stmt.step()? {
 }
 ```
 
-## `crypto`, `sha256`, `encoding`
+## `crypto`, `encoding`
 
 | Function | Signature |
 | --- | --- |
@@ -287,12 +331,12 @@ while stmt.step()? {
 | `crypto.hmac_sha256` | `(key: Slice[u8], data: Slice[u8]) -> List[u8]` |
 | `crypto.random_bytes` | `(count: int) -> List[u8] ! IOError` |
 | `crypto.random_int` | `(low: int, high: int) -> int ! IOError` |
-| `sha256.sha256_new` | `() -> Sha256` |
-| `sha256.sha256_file` | `(path: str) -> List[u8] ! IOError`, streamed in 64 KiB chunks |
+| `Sha256.new`, `Sha256.portable` | `() -> Sha256` |
+| `crypto.sha256_file` | `(path: str) -> List[u8] ! IOError`, streamed in 64 KiB chunks |
 | `encoding.hex`, `encoding.base64` | `(data: Slice[u8]) -> str` |
-| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> Option[List[u8]]` |
+| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> List[u8] ! EncodingError` |
 
-`Sha256` streams: `update(write self, data: Slice[u8])`,
+`Sha256` implements `Writer` and streams: `update(write self, data: Slice[u8])`,
 `finish(write self) -> List[u8]` (32 bytes), `finish_hex(write self) ->
 str`. Hash text as `crypto.sha256_hex(text.bytes())`.
 
@@ -302,22 +346,24 @@ str`. Hash text as `crypto.sha256_hex(text.bytes())`.
 `Slice[u8]` views. `text.bytes()` is a `Slice[u8]` view of a string with
 no copy, `text.to_bytes()` copies it. `utf8.decode(data)` returns
 `str ! Utf8Error` (`Invalid(offset)`), and `utf8.decode_lossy(data)`
-replaces each invalid sequence with U+FFFD. `bytes.append(write list,
-data)` appends a slice. `Conn.read`, `Tls.read`, `compress.*`, and the
-digests return `List[u8]`; `Conn.write_all` and `Tls.write_all` take
+replaces each invalid sequence with U+FFFD. `os.bytes.append(write list,
+data)` appends a slice. `Reader.read` appends to a `List[u8]`;
+`compress.*` and the digests return `List[u8]`; `Writer.write` takes
 `Slice[u8]`. Text from the system (arguments, environment, directory
-names, standard input, SQLite text) is decoded lossily at the boundary.
+names, SQLite text) is decoded lossily at the boundary. The `_str`
+reader methods reject bytes that are not UTF-8 with `InvalidInput`.
 
 ## `thread` and `sync`
 
 | Function | Signature |
 | --- | --- |
 | `thread.spawn` | `(task: own own fn()) -> Thread` |
-| `thread.channel` | `[T]() -> Channel[T]` |
-| `thread.atomic` | `(value: int) -> AtomicInt` |
-| `sync.mutex` | `[T](value: own T) -> Mutex[T]` |
-| `sync.rwlock` | `[T](value: own T) -> RwLock[T]` |
-| `sync.shared` | `[T](value: own T) -> Shared[T]` |
+| `Channel.new` | `() -> Channel[T]` |
+| `Channel.bounded` | `(capacity: int) -> Channel[T]` |
+| `AtomicInt.new` | `(value: int) -> AtomicInt` |
+| `Mutex.new` | `(value: own T) -> Mutex[T]` |
+| `RwLock.new` | `(value: own T) -> RwLock[T]` |
+| `Shared.new` | `(value: own T) -> Shared[T]` |
 
 `spawn` is `@send` and the constructors below require `T: Send`
 (spec section 13); `Guard`, `ReadGuard`, and `WriteGuard` are
@@ -337,7 +383,7 @@ call allocates nothing; Linux uses a futex, macOS uses
 `os_unfair_lock`.
 
 ```mana
-let hits = sync.mutex(0);
+let hits = Mutex.new(0);
 let worker_hits = hits.share();
 let worker = thread.spawn(own own fn() {
     var guard = worker_hits.lock();
@@ -365,5 +411,4 @@ The bar for "Python-grade" (concern map, decided 2026-09-20). A module in
 ## Open
 
 - Whether `Iterator` adaptors take `fn(ref T)` or `fn(T)` for trivial `T`.
-- `sort_by` with a three-way comparator alongside `sort_by_key`.
 - Operator traits (`Add`, `Index`) for user types.

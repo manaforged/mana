@@ -1,4 +1,5 @@
 import sendable.{check_send_args};
+import bound_slots.{bound_slots};
 import calls.{call, check_argument_type, check_noalloc_callee, check_unsafe_callee};
 import diagnostics.{FrontendError};
 import expressions.{expression};
@@ -14,6 +15,7 @@ import syntax.{Range, child, rank};
 import type_model.{argument, arguments, pointer_element};
 import types.{element_type, list_type, types_match, view_inner};
 import traits.{check_bounds};
+import view_types.{region_result};
 
 pub fn unify(
     compiler: write Compiler,
@@ -191,7 +193,9 @@ fn infer_slots(
     token: Token,
 ) -> Range ! FrontendError {
     let count = list_get(compiler.declarations, declaration).parameters.count;
-    let slots = fill_slots(write compiler, declaration, args, expected, token)?;
+    var slots = fill_slots(write compiler, declaration, args, expected, token)?;
+    let identity = list_get(compiler.types.functions, identity_function(compiler, declaration));
+    bound_slots(write compiler, declaration, identity.arguments, write slots, token)?;
     var index = 0;
     var values = List[int]();
     index = 0;
@@ -229,10 +233,13 @@ fn argument_value(compiler: Compiler, node: int, token: Token) -> int ! Frontend
     return -1;
 }
 
-fn closure_node(compiler: Compiler, node: int) -> bool {
+fn deferred_node(compiler: Compiler, node: int) -> bool {
     match list_get(compiler.tree.nodes, node).kind {
         .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => {
             return true;
+        },
+        .ListLiteral(elements = elements) => {
+            return elements.count == 0;
         },
         _ => {},
     }
@@ -270,7 +277,7 @@ pub fn call_decl(
     while index < nodes.count {
         let value_id = argument_value(compiler, child(compiler.tree, nodes, index), token)?;
         var value = Expr(id = -1, type_id = -1, path = -1, borrowed = false);
-        if closure_node(compiler, value_id) {
+        if deferred_node(compiler, value_id) {
             deferred = true;
         } else {
             compiler.expected = -1;
@@ -340,7 +347,7 @@ pub fn finish_call(
             )?;
         }
         if rank(parameter.mode) == 2 && spelled != 2 && value.path >= 0
-            && !trivial_type(compiler, parameter.type_id) {
+            && !trivial_type(compiler, parameter.type_id) && !region_result(compiler, value) {
             diagnostic(
                 "E_AUTHORITY",
                 token,

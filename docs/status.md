@@ -12,7 +12,7 @@ campaign in `docs/roadmap.md` has landed its first pass.
 
 | Area | Implemented | Main limitation |
 | --- | --- | --- |
-| Compiler host | Compiler written in Mana; generated assembly bootstrap per target | Requires `cc` for `std/tgen_rt.c` |
+| Compiler host | Compiler written in Mana; generated assembly bootstrap per target | Requires `cc` for `std/rt/tgen_rt.c` |
 | Projects | `mana init NAME`; `mana.toml` `[package]` with `name`, `version`, `entry`; `build`, `run`, `check`, `test` with no file argument use the nearest manifest; imports resolve from the importing file, then the entry directory, then `std/` | No dependencies, lockfile, or install |
 | Source model | Interned spellings, file IDs, byte spans | Comments are discarded by the lexer |
 | Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`; `mana fmt` | — |
@@ -28,7 +28,7 @@ campaign in `docs/roadmap.md` has landed its first pass.
 | Modules | One file per module, selected imports, aliases, privacy, implicit scope from `std/prelude.mana` | — |
 | Diagnostics | Codes and spans; related spans print as `note:`; `fix` and severity (`W_` warns) in human and JSON output; every lex and import error in a file; readable type names; `W_UNUSED` and `W_IMPORT` in user files; a failed `let` does not cascade | Checking stops when parsing fails |
 | Inspection | Syntax, IR, types, bindings, signatures, copies; `mana holes`; `mana allocs` lists allocation sites | No query protocol |
-| Backend | Typed native assembly via `as` + `ld` (arm64, x86-64); layout-sized frames | Heap values use atomic reference counts; runtime leaf is C (`std/tgen_rt.c`, `std/tgen_thread.c`) |
+| Backend | Typed native assembly via `as` + `ld` (arm64, x86-64); layout-sized frames | Heap values use atomic reference counts; runtime leaf is C (`std/rt/tgen_rt.c`, `std/rt/tgen_thread.c`) |
 | Verification | Bootstrap fixpoint, examples, 190 cases under `mana test`, a `check` of every project under `apps/`, mutation proof, and a land gate | No fuzzing |
 
 The implicit scope comes from `std/prelude.mana`: `List`, `Map`, `Set`,
@@ -49,7 +49,7 @@ worker-pool server), `crypto` (SHA-256, HMAC-SHA256, random bytes),
 `encoding` (hex, base64), `sha256` (streaming, `sha256_file`),
 `builder`, `net`, `tls`, `sqlite`, `thread` (threads, channels,
 `AtomicInt`), and `sync` (`Mutex`, `RwLock`, `Shared`), over the C leaf
-in `std/tgen_rt.c`. `fs` has `stat` and `walk`.
+in `std/rt/tgen_rt.c`. `fs` has `stat` and `walk`.
 
 `mana bench` builds and runs `bench/`. Best of three on 2026-09-25:
 

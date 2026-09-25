@@ -1,6 +1,7 @@
 import drops.{check_noalloc_drop, holds_drop};
 import ir.{Operation, append, edges};
-import scope_drops.{release_local};
+import scope_drops.{release_owned};
+import view_stores.{check_view_store};
 import diagnostics.{FrontendError, record};
 import symbols.{spelling};
 import type_model.{never_id};
@@ -160,14 +161,16 @@ pub fn assignment_value(
                 + ", got " + type_name(compiler, value.type_id),
         )?;
     }
+    check_view_store(write compiler, target, value, token)?;
     let stored = own_value(write compiler, value, token)?;
     var after = list_get(compiler.flow.locals, index);
     var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
         if !after.moved && rank(local.mode) == 2 && holds_drop(write compiler, target.type_id) {
-            released = release_local(write compiler, after.binding, token)?;
+            released = release_owned(write compiler, after, token)?;
         }
         after.moved = false;
+        after.moved_fields = 0;
         list_set(compiler.flow.locals, index, own after);
     } else if after.moved {
         diagnostic(
@@ -336,6 +339,15 @@ fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
         index = index + 1;
     }
     return false;
+}
+
+pub fn scope_holder(compiler: Compiler, holder: int, since: int) -> bool {
+    let index = binding_local(compiler, holder);
+    if index < 0 {
+        return false;
+    }
+    let local = list_get(compiler.flow.locals, index);
+    return since >= local.loans_from && !local.moved;
 }
 
 pub fn live_holder(

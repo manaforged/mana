@@ -6,10 +6,10 @@ import model.{Compiler, Token, diagnostic};
 import resolve_types.{resolve_type};
 import symbols.{spelling};
 import syntax.{Range, child, rank};
-import text.{text_len};
-import type_model.{Function, Parameter, argument_hash, same_arguments};
-import types.{integer_type, view_inner, view_type};
-import view_types.{holds_view};
+import rt.text.{text_len};
+import type_model.{Function, Parameter, argument, argument_hash, same_arguments};
+import types.{enum_type, integer_type, view_inner, view_type};
+import view_types.{holds_view, owned_source};
 import scalars.{is_bool, is_char, is_scalar};
 
 fn foreign_scalar(compiler: Compiler, type_id: int) -> bool {
@@ -46,14 +46,44 @@ fn region_holder(compiler: Compiler, type_id: int) -> bool {
     return false;
 }
 
-fn annotated(compiler: Compiler, type_id: int) -> bool {
+fn annotated(compiler: Compiler, type_id: int, params: List[Parameter]) -> bool {
     match list_get(compiler.types.values, type_id).kind {
         .View(inner = inner, writable = writable, sources = sources) => {
-            return sources.count > 0 && !writable && region_holder(compiler, inner);
+            return sources.count > 0 && !writable
+                && (region_holder(compiler, inner) || generic_enum(compiler, inner)
+                    || owned_sources(compiler, sources, params));
         },
         _ => {},
     }
     return false;
+}
+
+fn generic_enum(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration = _, arguments = arguments) => {
+            return arguments.count > 0 && enum_type(compiler, type_id);
+        },
+        _ => {},
+    }
+    return enum_type(compiler, type_id);
+}
+
+fn owned_sources(compiler: Compiler, sources: Range, params: List[Parameter]) -> bool {
+    var index = 0;
+    while index < sources.count {
+        let name = argument(compiler.types, sources, index);
+        var owned = false;
+        for parameter in params {
+            if parameter.name == name && rank(parameter.mode) == 2 {
+                owned = true;
+            }
+        }
+        if !owned {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
 }
 
 fn candidates(compiler: Compiler, params: List[Parameter]) -> List[int] {
@@ -61,7 +91,8 @@ fn candidates(compiler: Compiler, params: List[Parameter]) -> List[int] {
     for parameter in params {
         let owned = rank(parameter.mode) == 2;
         let inner = view_inner(compiler, parameter.type_id);
-        if !owned && (!trivial_type(compiler, inner) || holds_view(compiler, inner)) {
+        let viewed = !trivial_type(compiler, inner) || holds_view(compiler, inner);
+        if !owned && viewed || owned_source(compiler, parameter.mode, parameter.type_id) {
             list_push(names, own parameter.name);
         }
     }
@@ -90,7 +121,7 @@ fn result_region(
             if sources.count > 0 {
                 return result;
             }
-            let names = candidates(compiler, params);
+            let names = elided_sources(compiler, params, token)?;
             return intern_view(write compiler, inner, writable, names, token)?;
         },
         _ => {},
@@ -98,6 +129,15 @@ fn result_region(
     if !region_holder(compiler, result) {
         return -1;
     }
+    let names = elided_sources(compiler, params, token)?;
+    return intern_view(write compiler, result, false, names, token)?;
+}
+
+fn elided_sources(
+    compiler: Compiler,
+    params: List[Parameter],
+    token: Token,
+) -> List[int] ! FrontendError {
     let names = candidates(compiler, params);
     if list_len(names) > 1 {
         diagnostic(
@@ -107,7 +147,7 @@ fn result_region(
                 + "; name the sources as ref(" + name_list(compiler, names) + ")",
         )?;
     }
-    return intern_view(write compiler, result, false, names, token)?;
+    return names;
 }
 
 pub fn specialize(
@@ -207,7 +247,7 @@ pub fn specialize(
             }
             let declared = list_get(compiler.tokens, node.token);
             region = result_region(write compiler, result, params, declared)?;
-            if annotated(compiler, result) {
+            if annotated(compiler, result, params) {
                 result = view_inner(compiler, result);
             } else if view_type(compiler, result) {
                 result = region;

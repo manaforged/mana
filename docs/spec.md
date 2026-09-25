@@ -102,9 +102,12 @@ queue.push(build_user());
 
 Trivial arguments pass bare. A `write` or `own` parameter is a `var`
 binding inside the function. OWN reduces to WRITE reduces to READ, never
-the reverse. `own` applies to a whole value: moving a field out of its
-owner is `E_MOVE_FIELD`; use `copy(x.f)` or edit in place. A `let` of a
-field or element instead binds a read view of it (`str` materializes).
+the reverse. A direct field may move out of an OWN local or parameter:
+the value is then partially moved, the field and the whole value cannot
+be used again, and only the remaining fields drop. Moving a field out of
+a READ or WRITE place, or out of a type with its own `Drop`, is
+`E_MOVE_FIELD`; use `copy(x.f)` or edit in place. A `let` of a field or
+element instead binds a read view of it (`str` materializes).
 
 Methods are functions in an `impl` block; the first parameter is `self`
 with a spelled authority. Method call form is canonical.
@@ -151,10 +154,14 @@ A view is a value whose type contains `ref`: `ref str`, `write ref Task`,
 set of source paths fixed by the signature, never by the body.
 
 - A view's source is a READ, WRITE, or view parameter of the enclosing
-  function, or `static`. A view derived from a local cannot be
-  returned.
+  function, an OWN parameter of a view-holding type, or `static`. A view
+  derived from a local cannot be returned.
 - `-> ref T` with one candidate parameter derives from it; with several,
-  the signature names them: `-> ref(a, b) str`.
+  the signature names them: `-> ref(a, b) str`. A region named on an
+  enum result, or only on OWN parameters, applies to the views the
+  result holds; an instance that holds none returns an owned value.
+- A call through a `fn` value derives its result region from its
+  arguments and its captures.
 - A live view holds a loan on its sources: READ for `ref`, WRITE for
   `write ref`. Loans conflict exactly like argument authority: at most
   one WRITE on overlapping paths, no READ overlapping a WRITE.
@@ -235,11 +242,18 @@ name in that module.
 
 A `trait` declares method signatures. `impl Trait for Type` defines
 every method of the trait with exactly the declared signature, and a
-type has at most one impl of a trait. A trait is identified by the
+type has at most one impl of a trait per list of trait arguments, so
+`Index[str, V]` and `Index[int, V]` may both exist; the key's type picks
+one. A trait is identified by the
 module that declares it: two traits with the same name in different
 modules are different traits, and implementing one does not satisfy a
 bound on the other. A bound `[T: Trait]` accepts only types that
-implement that trait.
+implement that trait. A bound may apply a generic trait, `[J:
+Iterator[U]]`; a call infers `U` from the impl of that trait for `J`.
+When several methods of a type share a name, a call takes the inherent
+method, else the one from a trait in the enclosing function's bounds,
+else the one from a trait visible at the call; a remaining tie is
+`E_CALL`. `Trait.method(value, ...)` calls the method of a named trait.
 
 `Send` is compiler-known and has no impls. A type is `Send` unless it is
 a view or a slice, is declared `@not_send`, or contains a part that is

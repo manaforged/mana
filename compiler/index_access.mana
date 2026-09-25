@@ -2,24 +2,18 @@ import calls.{call};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import ir.{Operation, append};
-import methods.{find_method, receiver_method, type_owner};
-import model.{Compiler, Expr, Token, diagnostic};
+import method_lookup.{choose_method, method_candidates};
+import methods.{receiver_method, type_owner};
+import synth.{lowered};
+import model.{Compiler, Expr, Method, Token, diagnostic};
 import intrinsic_kind.{Intrinsic};
-import lang_items.{LangItem};
+import lang_items.{LangItem, lang_decl};
 import protocols.{protocol_method};
-import syntax.{Authority, Syntax, children};
-import parser.{node};
+import syntax.{Authority, children};
+import receivers.{receiver_argument};
 import type_display.{type_name};
 import type_model.{never_id};
 import types.{sequence_type, view_inner, view_type, view_writable};
-
-fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
-    return node(
-        write compiler,
-        own Syntax.Argument(name = -1, value = value, mode = mode),
-        token,
-    );
-}
 
 pub fn index_value(
     compiler: write Compiler,
@@ -64,25 +58,67 @@ fn method_index(
 ) -> Expr ! FrontendError {
     let owner = type_owner(compiler, container);
     let index_name = protocol_method(compiler, LangItem.Index, container)?;
-    var generic_id = -1;
-    if index_name >= 0 {
-        generic_id = find_method(compiler, owner, index_name);
+    let via = lang_decl(compiler, LangItem.Index);
+    let found = method_candidates(compiler, owner, index_name, via);
+    var key = index;
+    var function_id = -1;
+    if found.len() > 1 {
+        let expected = compiler.expected;
+        compiler.expected = -1;
+        let lowered_key = expression(write compiler, index)?;
+        compiler.expected = expected;
+        key = lowered(write compiler, lowered_key, token_id);
+        let keyed = keyed_methods(write compiler, found, container, lowered_key.type_id, token)?;
+        let shown = type_name(compiler, container);
+        function_id = choose_method(compiler, keyed, shown, token)?;
+    } else if found.len() == 1 {
+        function_id = receiver_method(write compiler, found[0].function, container, token)?;
     }
-    if generic_id < 0 {
+    if function_id < 0 {
         diagnostic(
             "E_TYPE",
             token,
             "indexing requires a list or an index method, got " + type_name(compiler, container),
         )?;
     }
-    let function_id = receiver_method(write compiler, generic_id, container, token)?;
     var nodes = List[int]();
     list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Read, token_id));
-    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
+    list_push(nodes, own receiver_argument(write compiler, key, Authority.Read, token_id));
     let range = children(write compiler.tree, nodes);
     var result = call(write compiler, function_id, .None, token, range)?;
     result.path = value.path;
     return result;
+}
+
+fn keyed_methods(
+    compiler: write Compiler,
+    found: List[Method],
+    container: int,
+    key_type: int,
+    token: Token,
+) -> List[Method] ! FrontendError {
+    var kept = List[Method]();
+    for method in found {
+        let function_id = receiver_method(write compiler, method.function, container, token)?;
+        if argument_type(compiler, function_id, 1) == key_type {
+            var chosen = copy(method);
+            chosen.function = function_id;
+            kept.push(own chosen);
+        }
+    }
+    return kept;
+}
+
+fn argument_type(compiler: Compiler, function_id: int, position: int) -> int {
+    let params = list_get(compiler.types.functions, function_id).params;
+    if position >= params.count {
+        return -1;
+    }
+    let type_id = list_get(compiler.types.parameters, params.start + position).type_id;
+    if view_type(compiler, type_id) {
+        return view_inner(compiler, type_id);
+    }
+    return type_id;
 }
 
 pub fn index_assign(

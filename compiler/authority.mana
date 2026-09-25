@@ -1,5 +1,7 @@
-import bindings.{live_holder};
+import bindings.{live_holder, scope_holder};
+import drops.{holds_drop};
 import diagnostics.{FrontendError};
+import field_moves.{move_field};
 import ir.{Operation, append};
 import scalars.{is_str};
 import model.{
@@ -9,13 +11,13 @@ import model.{
 import origin.{write_hint};
 import return_region.{check_return_region};
 import slice_returns.{check_slice_return, check_slice_write};
-import materialize.{materialize_str, materialize_view};
+import materialize.{materialize_list, materialize_str, materialize_view, text_list};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Authority, rank};
 import type_model.{argument};
 import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
-import view_types.{holds_view};
+import view_types.{holds_view, region_result};
 
 pub fn place(compiler: write Compiler, root: int, parent: int, field: int) -> int {
     let id = list_len(compiler.places);
@@ -132,19 +134,22 @@ pub fn borrow(
     mode: Authority,
     token: Token,
 ) ! FrontendError {
-    check_access(compiler, value, mode, token)?;
+    var granted = mode;
+    if region_result(compiler, value) {
+        granted = Authority.Read;
+    }
+    check_access(compiler, value, granted, token)?;
     if value.path >= 0 {
         list_push(
             compiler.flow.loans,
-            own Loan(path = value.path, mode = mode, span = token.span, holder = -1),
+            own Loan(path = value.path, mode = granted, span = token.span, holder = -1),
         );
     }
 }
 
 pub fn live_loan(compiler: Compiler, loan: Loan, at: int) -> bool {
-    return loan.holder < 0 || live_holder(
-        compiler, loan.holder, loan.span.start, at, list_len(compiler.flow.loans),
-    );
+    return loan.holder < 0 || loan.scoped && scope_holder(compiler, loan.holder, loan.span.start)
+        || live_holder(compiler, loan.holder, loan.span.start, at, list_len(compiler.flow.loans));
 }
 
 pub fn end_loans(compiler: write Compiler, base: int) {
@@ -187,6 +192,7 @@ pub fn set_loan(compiler: write Compiler, binding: int, path: int) {
 
 pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) {
     let type_id = list_get(compiler.bindings, binding).type_id;
+    let scoped = holds_drop(write compiler, type_id);
     if should_loan(compiler, type_id, path) {
         var mode = Authority.Read;
         if view_writable(compiler, type_id) || write_view_payload(compiler, type_id) {
@@ -194,7 +200,7 @@ pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) 
         }
         list_push(
             compiler.flow.loans,
-            own Loan(path = path, mode = mode, span = span, holder = binding),
+            own Loan(path = path, mode = mode, span = span, holder = binding, scoped = scoped),
         );
     }
 }
@@ -216,6 +222,10 @@ pub fn region_names(compiler: Compiler, type_id: int, name: int) -> bool {
 
 pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
     check_slice_write(compiler, value, token)?;
+    if region_result(compiler, value) {
+        check_access(compiler, value, Authority.Read, token)?;
+        return;
+    }
     let index = root_local(compiler, value.path);
     if index < 0 {
         if value.path < 0 && !value.borrowed {
@@ -251,7 +261,7 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
         && !trivial_type(compiler, view_inner(compiler, value.type_id)) {
         return materialize_view(write compiler, value, token)?;
     }
-    if trivial_type(compiler, value.type_id) {
+    if trivial_type(compiler, value.type_id) || region_result(compiler, value) {
         check_access(compiler, value, Authority.Read, token)?;
         return value.id;
     }
@@ -274,11 +284,7 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
         return value.id;
     }
     if list_get(compiler.places, value.path).parent >= 0 && !list_view(compiler, value.path) {
-        diagnostic(
-            "E_MOVE_FIELD",
-            token,
-            "cannot move a field; use copy(...) or move the whole value",
-        )?;
+        return move_field(write compiler, value, token)?;
     }
     if value.borrowed {
         if is_str(value.type_id) { return materialize_str(write compiler, value, token)?; }
@@ -306,6 +312,7 @@ pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
     while index < list_len(branch) {
         var local = list_get(compiler.flow.locals, index);
         if list_get(branch, index).moved { local.moved = true; }
+        local.moved_fields = local.moved_fields | list_get(branch, index).moved_fields;
         if list_get(branch, index).written { local.written = true; }
         if list_get(branch, index).loans_from < local.loans_from {
             local.loans_from = list_get(branch, index).loans_from;
@@ -337,7 +344,8 @@ pub fn align_return(
     if view_type(compiler, type_id) && view_inner(compiler, type_id) == result {
         type_id = result;
     }
-    if view_type(compiler, result) && view_inner(compiler, result) == value.type_id {
+    if view_type(compiler, result) && view_inner(compiler, result) == value.type_id
+        || text_list(compiler, type_id, result) {
         type_id = result;
     }
     if view_type(compiler, result) || holds_view(compiler, result) {
@@ -354,6 +362,10 @@ pub fn align_return(
 pub fn return_store(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
     if view_type(compiler, compiler.flow.result) {
         return value.id;
+    }
+    let result = compiler.flow.result;
+    if text_list(compiler, value.type_id, result) {
+        return materialize_list(write compiler, value, result, token)?;
     }
     return own_value(write compiler, value, token)?;
 }

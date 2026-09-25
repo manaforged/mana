@@ -1,23 +1,26 @@
 import utf8.{decode_lossy};
 import net;
+import io.{IOError};
 import net.{Listener, NetError};
 import process;
-import sys.{exit_now, fork, waitpid};
+import os.sys.{exit_now, fork, waitpid};
 import tls;
 import time.{Duration};
 import tls.{TlsConfig, TlsServerConfig};
 
-fn serve(listener: Listener, fixture: str) ! NetError {
+fn serve(listener: Listener, fixture: str) ! IOError {
     let conn = listener.accept()?;
     let config = TlsServerConfig(certificate = fixture + ".pem", key = fixture + ".key");
-    let connection = tls.accept(own conn, config)?;
-    let request = connection.read(64)?;
+    var connection = tls.accept(own conn, config)?;
+    var request: List[u8] = [];
+    connection.read(write request, 64)?;
     connection.write_all(("pong to " + decode_lossy(request)).bytes())?;
-    let rest = connection.read(64)?;
-    if rest.len() != 0 {
-        return .Err(.Tls(operation = "serve", message = "expected close_notify"));
+    var rest: List[u8] = [];
+    if connection.read(write rest, 64)? != 0 {
+        let error = NetError.Tls(operation = "serve", message = "expected close_notify");
+        return .Err(IOError.Net(error = error));
     }
-    connection.close()?;
+    own connection.close()?;
     return .Ok;
 }
 
@@ -45,14 +48,16 @@ fn finish(pid: int) {
     }
 }
 
-fn handshake(fixture: str) ! NetError {
+fn handshake(fixture: str) ! IOError {
     let listener = net.listen("127.0.0.1", 0)?;
     let pid = start_server(listener, fixture);
     let conn = net.connect("127.0.0.1", listener.port(), .Some(Duration.millis(2000)))?;
-    let connection = tls.connect(own conn, "localhost", TlsConfig(roots = fixture + ".pem"))?;
+    var connection = tls.connect(own conn, "localhost", TlsConfig(roots = fixture + ".pem"))?;
     connection.write_all("ping".bytes())?;
-    print("handshake: " + decode_lossy(connection.read(64)?));
-    connection.close()?;
+    var reply: List[u8] = [];
+    connection.read(write reply, 64)?;
+    print("handshake: " + decode_lossy(reply));
+    own connection.close()?;
     finish(pid);
     return .Ok;
 }
@@ -73,7 +78,7 @@ fn mismatch(fixture: str) ! NetError {
     return .Ok;
 }
 
-fn main() ! NetError {
+fn main() ! IOError {
     let fixture = process.sysroot() + "/tests/accept/tls_localhost";
     handshake(fixture)?;
     mismatch(fixture)?;

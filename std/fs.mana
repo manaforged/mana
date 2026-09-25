@@ -1,119 +1,129 @@
-import io.{IOError, code_failure, os_failure};
+import io.{IOError, Reader, Writer, code_failure, os_failure, read_fd, utf8_text, write_fd};
 import process.{platform as process_platform};
-import sys.{
-    closedir, close, creat, cstr, exit, free, lseek, malloc, mkdir as sys_mkdir, open,
-    opendir, read as sys_read, rename as sys_rename, rmdir, strlen, sys_write, unlink,
+import os.sys.{
+    closedir, close as sys_close, creat, cstr, free, malloc, mkdir as sys_mkdir,
+    open as sys_open, opendir, rename as sys_rename, rmdir, strlen, unlink,
 };
-import bytes.{append_raw};
-import text.{text_byte, text_len, text_slice, text_sort};
-import utf8.{decode, decode_lossy_raw};
+import rt.text.{text_byte, text_len, text_slice};
+import utf8.{decode_lossy_raw};
 
-fn read_all(path: str) -> List[u8] ! IOError {
-    var data: List[u8] = [];
-    unsafe {
-        let c = cstr(path);
-        let fd = open(c, 0, 0);
-        if fd < 0 {
-            let failure = os_failure("read", path);
-            free(c);
-            return .Err(failure);
-        }
-        free(c);
-        let size = lseek(fd, 0, 2);
-        var chunk = 65536;
-        if size > 0 && lseek(fd, 0, 0) == 0 {
-            chunk = size + 1;
-        }
-        let buf = malloc(usize(chunk));
-        if buf == usize(0) {
-            exit(1);
-        }
-        let p: Ptr[u8] = ptr_cast(buf);
-        var got = sys_read(fd, p, chunk);
-        while got > 0 {
-            append_raw(write data, p, got);
-            got = sys_read(fd, p, chunk);
-        }
-        free(p);
-        close(fd);
-        if got < 0 {
-            return .Err(os_failure("read", path));
-        }
-    }
-    return data;
+pub struct File {
+    fd: int;
+    path: str;
 }
 
-pub fn read(path: str) -> str ! IOError {
-    let data = read_all(path)?;
-    match decode(data) {
-        .Ok(value = text) => {
-            return text;
-        },
-        .Err(error = _) => {
-            let message = path + " is not UTF-8 text; use fs.read_bytes";
-            return .Err(IOError.InvalidInput(message = message));
-        },
-    }
-}
-
-pub fn read_bytes(path: str) -> List[u8] ! IOError {
-    return read_all(path)?;
-}
-
-fn write_raw(path: str, b: Ptr[u8], n: int, flags: int) ! IOError {
+fn open_file(path: str, flags: int, operation: str) -> File ! IOError {
     unsafe {
         let c = cstr(path);
         var fd = -1;
         if flags == 0 {
+            fd = sys_open(c, 0, 0);
+        } else if flags < 0 {
             fd = creat(c, 420);
         } else {
-            fd = open(c, flags, 420);
+            fd = sys_open(c, flags, 420);
         }
         if fd < 0 {
-            let failure = os_failure("write", path);
+            let failure = os_failure(operation, path);
             free(c);
             return .Err(failure);
         }
         free(c);
-        var done = 0;
-        var bad = false;
-        while !bad && done < n {
-            let wrote = sys_write(fd, ptr_add(b, done), n - done);
-            bad = wrote < 0;
-            if wrote > 0 {
-                done = done + wrote;
+        return File(fd = fd, path = copy(path));
+    }
+}
+
+fn append_flags() -> int {
+    if process_platform() == "macos" {
+        return 1 + 512 + 8;
+    }
+    return 1 + 64 + 1024;
+}
+
+pub fn open(path: str) -> File ! IOError {
+    return open_file(path, 0, "open")?;
+}
+
+pub fn create(path: str) -> File ! IOError {
+    return open_file(path, -1, "create")?;
+}
+
+impl File {
+    pub fn close(own self) ! IOError {
+        let fd = self.fd;
+        self.fd = -1;
+        unsafe {
+            if sys_close(fd) != 0 {
+                return .Err(os_failure("close", self.path));
             }
-        }
-        if close(fd) != 0 {
-            bad = true;
-        }
-        if bad {
-            return .Err(os_failure("write", path));
         }
         return .Ok;
     }
 }
 
-pub fn write(path: str, contents: str) ! IOError {
-    write_bytes(path, contents.bytes())?;
+impl Reader for File {
+    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
+        return read_fd(self.fd, write buffer, max, self.path)?;
+    }
+}
+
+impl Writer for File {
+    fn write(write self, data: Slice[u8]) -> int ! IOError {
+        return write_fd(self.fd, data, self.path)?;
+    }
+}
+
+impl Drop for File {
+    fn drop(write self) {
+        if self.fd >= 0 {
+            unsafe {
+                sys_close(self.fd);
+            }
+            self.fd = -1;
+        }
+    }
+}
+
+pub fn read(path: str) -> List[u8] ! IOError {
+    var file = open(path)?;
+    return file.read_all()?;
+}
+
+pub fn read_str(path: str) -> str ! IOError {
+    let data = read(path)?;
+    return utf8_text(data, path)?;
+}
+
+fn write_file(path: str, data: Slice[u8], flags: int) ! IOError {
+    var file = open_file(path, flags, "write")?;
+    file.write_all(data)?;
+    let fd = file.fd;
+    file.fd = -1;
+    unsafe {
+        if sys_close(fd) != 0 {
+            return .Err(os_failure("write", path));
+        }
+    }
     return .Ok;
 }
 
-pub fn write_bytes(path: str, data: Slice[u8]) ! IOError {
-    unsafe {
-        write_raw(path, slice_ptr(data), data.len(), 0)?;
-    }
+pub fn write(path: str, data: Slice[u8]) ! IOError {
+    write_file(path, data, -1)?;
     return .Ok;
 }
 
-pub fn append(path: str, contents: str) ! IOError {
-    var flags = 1 + 64 + 1024;
-    if process_platform() == "macos" {
-        flags = 1 + 512 + 8;
-    }
-    unsafe {
-        write_raw(path, str_bytes(contents), text_len(contents), flags)?;
-    }
+pub fn write_str(path: str, text: str) ! IOError {
+    write_file(path, text.bytes(), -1)?;
+    return .Ok;
+}
+
+pub fn append(path: str, data: Slice[u8]) ! IOError {
+    write_file(path, data, append_flags())?;
+    return .Ok;
+}
+
+pub fn append_str(path: str, text: str) ! IOError {
+    write_file(path, text.bytes(), append_flags())?;
     return .Ok;
 }
 
@@ -241,7 +251,7 @@ pub fn walk(root: str) -> List[str] ! IOError {
             }
         }
     }
-    text_sort(write found);
+    found.sort();
     return found;
 }
 
@@ -267,7 +277,7 @@ pub fn list(path: str) -> List[str] ! IOError {
         }
         closedir(dir);
     }
-    text_sort(write names);
+    names.sort();
     return names;
 }
 

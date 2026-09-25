@@ -1,14 +1,14 @@
 import fs;
-import fs.{mkdir as fs_mkdir, read as fs_read};
+import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import utf8.{decode_lossy};
 import path.{parent as path_parent};
 import io.{IOError};
 import process.{capture as process_capture};
 import test_case.{Case, Expect, digest, format_expect, parse_expect};
-import text.{text_len, text_slice};
+import rt.text.{text_len, text_slice};
 import thread;
 import time.{Duration};
-import thread.{Channel, Thread};
+import thread.{AtomicInt, Channel, Thread};
 
 pub struct Outcome {
     pub name: str;
@@ -35,7 +35,7 @@ fn failed(case: Case, detail: str) -> Outcome {
 }
 
 pub fn read_or_empty(path: str) -> str {
-    match own fs.read_bytes(path) {
+    match own fs.read(path) {
         .Ok(value = data) => {
             return decode_lossy(data);
         },
@@ -156,7 +156,9 @@ fn invocation(tool: Runner, kind: str, source: str, binary: str) -> List[str] {
 
 fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IOError {
     let binary = tool.out + "/" + case.name;
-    fs_mkdir(path_parent(binary))?;
+    if let .Some(dir) = path_parent(binary) {
+        fs_mkdir(dir)?;
+    }
     let kind = expected.kind;
     if kind != "run" && kind != "fail" && kind != "reject" && kind != "diag" && kind != "holes" {
         return .Err(IOError.InvalidInput(message = "unknown case kind: " + kind));
@@ -241,8 +243,8 @@ fn next_outcome(results: Channel[Outcome]) -> Outcome {
 }
 
 pub fn run_all(cases: List[Case], tool: Runner, root: str, jobs: int) -> List[Outcome] {
-    let results = thread.channel[Outcome]();
-    let next = thread.atomic(0);
+    let results = Channel[Outcome].new();
+    let next = AtomicInt.new(0);
     var workers: List[Thread] = [];
     var worker = 0;
     while worker < jobs && worker < cases.len() {
@@ -266,7 +268,7 @@ pub fn run_all(cases: List[Case], tool: Runner, root: str, jobs: int) -> List[Ou
         outcomes.push(own next_outcome(results));
     }
     for handle in own workers {
-        handle.join();
+        own handle.join();
     }
     return outcomes;
 }

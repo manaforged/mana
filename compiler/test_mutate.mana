@@ -1,19 +1,19 @@
 import diagnostics.{line_at};
 import fs;
-import fs.{mkdir as fs_mkdir, read as fs_read};
+import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import io.{IOError};
 import lexer.{lex_source};
 import model.{Token};
 import process.{capture as process_capture, run as process_run};
 import source.{Source, source_lines};
 import symbols.{spelling, symbols};
-import sys.{cstr, free, getenv, getpid, setenv};
+import os.sys.{cstr, free, getenv, getpid, setenv};
 import test_case.{Case};
 import test_run.{run_all, runner};
-import text.{text_len, text_slice};
+import rt.text.{text_len, text_slice};
 import thread;
 import time.{Duration};
-import thread.{Channel, Thread};
+import thread.{AtomicInt, Channel, Thread};
 
 struct Mutant {
     path: str;
@@ -187,7 +187,7 @@ fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOEr
     let original = fs_read(plan.root + "/" + mutant.path)?;
     let changed = text_slice(original, 0, mutant.offset) + mutant.after
         + text_slice(original, mutant.offset + text_len(mutant.before), text_len(original));
-    fs.write(scratch + "/" + mutant.path, changed)?;
+    fs.write_str(scratch + "/" + mutant.path, changed)?;
     let status = build(plan, scratch)?;
     let site = mutant.path + ":" + mutant.line.to_str() + ": " + mutant.before + " -> "
         + mutant.after;
@@ -196,7 +196,7 @@ fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOEr
         let engine = mutant.path.starts_with("compiler/test_");
         by = killer(plan, scratch, !engine, engine, 4);
     }
-    fs.write(scratch + "/" + mutant.path, original)?;
+    fs.write_str(scratch + "/" + mutant.path, original)?;
     if status != 0 {
         return Verdict(index = index, kind = 1, line = "did not compile: " + site);
     }
@@ -265,8 +265,8 @@ pub fn prove(
     for mutant in all {
         engine = engine || mutant.path.starts_with("compiler/test_");
     }
-    let results = thread.channel[Verdict]();
-    let next = thread.atomic(0);
+    let results = Channel[Verdict].new();
+    let next = AtomicInt.new(0);
     var workers: List[Thread] = [];
     var worker = 0;
     while worker < jobs && worker <= all.len() {
@@ -318,7 +318,7 @@ pub fn prove(
         received += 1;
     }
     for handle in own workers {
-        handle.join();
+        own handle.join();
     }
     process_run(["sh", "-c", "rm -rf \"$0\"-*", stem])?;
     if slots[0].kind == 4 {

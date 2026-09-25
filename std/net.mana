@@ -1,10 +1,11 @@
-import bytes.{from_raw};
-import net_os.{
+import os.bytes.{append_raw};
+import io.{IOError, Reader, Writer};
+import os.net.{
     Endpoint, accept as sys_accept, addresses, bind, connect as sys_connect, endpoint_text,
     listen as sys_listen, local_port, os, poll, prepare, send, set_flag, socket, socket_error,
     zeroed,
 };
-import sys.{c_int, close as sys_close, errno_text, free, read as sys_read};
+import os.sys.{c_int, close as sys_close, errno_text, free, read as sys_read};
 import option.{Option};
 import time.{Duration, deadline_after, millis_until};
 
@@ -291,69 +292,74 @@ impl Listener {
     }
 }
 
+fn receive(conn: Conn, buffer: write List[u8], max: int) -> int ! NetError {
+    if max <= 0 {
+        panic("read size must be positive");
+    }
+    if conn.fd < 0 {
+        return .Err(.Closed(operation = "read"));
+    }
+    let end = deadline_after(conn.read_timeout);
+    unsafe {
+        let buf = zeroed(max);
+        while true {
+            let got = c_int(sys_read(conn.fd, buf, max));
+            if got >= 0 {
+                append_raw(write buffer, buf, got);
+                free(buf);
+                return got;
+            }
+            let code = sys_errno();
+            if code == os().again {
+                let waited = wait(conn.fd, 1, end, "read");
+                if waited.is_err() {
+                    free(buf);
+                }
+                waited?;
+            } else if code != 4 {
+                free(buf);
+                return .Err(classify("read", code));
+            }
+        }
+    }
+    return 0;
+}
+
+fn transmit(conn: Conn, data: Slice[u8]) -> int ! NetError {
+    if conn.fd < 0 {
+        return .Err(.Closed(operation = "write"));
+    }
+    let end = deadline_after(conn.write_timeout);
+    unsafe {
+        while true {
+            let sent = c_int(send(conn.fd, slice_ptr(data), data.len(), os().send_flags));
+            if sent >= 0 {
+                return sent;
+            }
+            let code = sys_errno();
+            if code == os().again {
+                wait(conn.fd, 4, end, "write")?;
+            } else if code != 4 {
+                return .Err(classify("write", code));
+            }
+        }
+    }
+    return 0;
+}
+
+impl Reader for Conn {
+    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
+        return receive(self, write buffer, max)?;
+    }
+}
+
+impl Writer for Conn {
+    fn write(write self, data: Slice[u8]) -> int ! IOError {
+        return transmit(self, data)?;
+    }
+}
+
 impl Conn {
-    pub fn read(write self, max: int) -> List[u8] ! NetError {
-        if max <= 0 {
-            panic("read size must be positive");
-        }
-        if self.fd < 0 {
-            return .Err(.Closed(operation = "read"));
-        }
-        let end = deadline_after(self.read_timeout);
-        unsafe {
-            let buf = zeroed(max);
-            while true {
-                let got = c_int(sys_read(self.fd, buf, max));
-                if got >= 0 {
-                    let data = from_raw(buf, got);
-                    free(buf);
-                    return data;
-                }
-                let code = sys_errno();
-                if code == os().again {
-                    match own wait(self.fd, 1, end, "read") {
-                        .Ok => {},
-                        .Err(error = error) => {
-                            free(buf);
-                            return .Err(error);
-                        },
-                    }
-                } else if code != 4 {
-                    free(buf);
-                    return .Err(classify("read", code));
-                }
-            }
-        }
-        return [];
-    }
-
-    pub fn write_all(write self, data: Slice[u8]) ! NetError {
-        if self.fd < 0 {
-            return .Err(.Closed(operation = "write"));
-        }
-        let system = os();
-        let end = deadline_after(self.write_timeout);
-        let n = data.len();
-        var done = 0;
-        unsafe {
-            let bytes = slice_ptr(data);
-            while done < n {
-                let sent = c_int(send(self.fd, ptr_add(bytes, done), n - done, system.send_flags));
-                if sent >= 0 {
-                    done = done + sent;
-                } else {
-                    let code = sys_errno();
-                    if code == system.again {
-                        wait(self.fd, 4, end, "write")?;
-                    } else if code != 4 {
-                        return .Err(classify("write", code));
-                    }
-                }
-            }
-        }
-        return .Ok;
-    }
-
     pub fn set_read_timeout(write self, timeout: Option[Duration]) {
         self.read_timeout = timeout;
     }
@@ -385,7 +391,7 @@ fn release(fd: int) ! NetError {
 
 pub fn resolve(host: str) -> List[str] ! NetError {
     let found = lookup(host, "", 0)?;
-    var out = List[str]();
+    var out: List[str] = [];
     for endpoint in found {
         out.push(own endpoint_text(endpoint));
     }

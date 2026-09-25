@@ -6,7 +6,8 @@ import model.{Compiler, Token, binding_local, contains, diagnostic};
 import sequence_types.{slice_type};
 import syntax.{Range, rank};
 import types.{view_inner, view_type};
-import view_types.{holds_view};
+import view_types.{holds_view, owned_source};
+import view_stores.{fresh_value};
 
 pub fn check_return_region(
     compiler: Compiler,
@@ -114,12 +115,33 @@ fn node_region(
         .Construct(variant = _, arguments = arguments) => {
             owned_region(compiler, item.type_id, arguments, result, token, write seen)?;
         },
+        .Invoke(value = value, arguments = arguments) => {
+            invoke_region(compiler, item.type_id, value, arguments, result, token, write seen)?;
+        },
         _ => {
             if !plain(compiler, item.type_id) {
                 escape(token)?;
             }
         },
     }
+}
+
+fn invoke_region(
+    compiler: Compiler,
+    type_id: int,
+    callee: int,
+    arguments: Range,
+    result: int,
+    token: Token,
+    seen: write List[int],
+) ! FrontendError {
+    if !holds_view(compiler, type_id) && !slice_type(compiler, type_id) {
+        return;
+    }
+    if holds_view(compiler, list_get(compiler.checked.nodes, callee).type_id) {
+        node_region(compiler, callee, result, token, write seen)?;
+    }
+    each_region(compiler, arguments, result, token, write seen)?;
 }
 
 fn fresh_copy(compiler: Compiler, node: int) -> bool {
@@ -146,18 +168,29 @@ fn owned_region(
     if !holds_view(compiler, type_id) && !slice_type(compiler, type_id) {
         escape(token)?;
     }
-    each_region(compiler, arguments, result, token, write seen)?;
+    var index = 0;
+    while index < arguments.count {
+        let value = edge(compiler, arguments, index);
+        let held = list_get(compiler.checked.nodes, value).type_id;
+        if holds_view(compiler, held) || slice_type(compiler, held) {
+            node_region(compiler, value, result, token, write seen)?;
+        }
+        index = index + 1;
+    }
 }
 
 fn region_param(compiler: Compiler, function: int, index: int) -> bool {
     let callee = list_get(compiler.types.functions, function);
     let parameter = list_get(compiler.types.parameters, callee.params.start + index);
+    let owned = owned_source(compiler, parameter.mode, parameter.type_id);
     if callee.region >= 0 {
-        return region_names(compiler, callee.region, parameter.name);
+        return region_names(compiler, callee.region, parameter.name)
+            && (rank(parameter.mode) < 2 || owned);
     }
     let inner = view_inner(compiler, parameter.type_id);
     return rank(parameter.mode) < 2
-        && (!trivial_type(compiler, inner) || slice_type(compiler, parameter.type_id));
+        && (!trivial_type(compiler, inner) || slice_type(compiler, parameter.type_id))
+        || owned;
 }
 
 fn call_region(
@@ -235,16 +268,10 @@ fn value_region(
     token: Token,
     seen: write List[int],
 ) ! FrontendError {
-    match list_get(compiler.checked.nodes, value).kind {
-        .String(value = _) => {
-            if owned {
-                escape(token)?;
-            }
-        },
-        _ => {
-            node_region(compiler, value, result, token, write seen)?;
-        },
+    if owned && fresh_value(compiler, value) {
+        escape(token)?;
     }
+    node_region(compiler, value, result, token, write seen)?;
 }
 
 fn initializer_region(
@@ -329,7 +356,7 @@ fn target_root(compiler: Compiler, node: int) -> int {
 
 fn param_region(compiler: Compiler, binding: int, result: int, token: Token) ! FrontendError {
     let declared = list_get(compiler.bindings, binding);
-    if rank(declared.mode) == 2 {
+    if rank(declared.mode) == 2 && !holds_view(compiler, declared.type_id) {
         diagnostic("E_REGION_SOURCE", token, "OWN parameter is not a region source")?;
     }
     if !view_type(compiler, result) {

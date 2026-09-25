@@ -6,7 +6,7 @@ Not pushed. Earlier handoffs are in Git history.
 ## State of the tree
 
 - Compiler: 118 files, about 25.7k lines of Mana. std: 44 modules, about
-  8.2k lines. C runtime leaf: about 1.1k lines (`std/tgen_*.c`).
+  8.2k lines. C runtime leaf: about 1.1k lines (`std/rt/tgen_*.c`).
 - `./mana verify` passes on macOS arm64 and Linux x86-64: 190 cases, the
   bootstrap fixpoint, and the native stage fixpoint.
 - `docs/status.md` has measured speed; `docs/roadmap.md` has A.1 to A.12.

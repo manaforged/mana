@@ -24,7 +24,8 @@ import type_display.{type_name};
 import type_intern.{borrowed_fn};
 import type_model.{Parameter, never_id};
 import types.{types_match, view_inner, view_writable, write_view_payload};
-import view_types.{holds_view};
+import view_types.{holds_view, owned_source, region_result};
+import view_stores.{check_call_stores};
 import unsafe_context.{require_unsafe};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
@@ -146,6 +147,7 @@ pub fn call(
     var arguments = List[Expr]();
     var checked_arguments = List[int]();
     var deferred = List[Expr]();
+    var owned = List[Expr]();
     var first_mode = Authority.Read;
     while list_len(arguments) < nodes.count {
         let index = list_len(arguments);
@@ -192,14 +194,14 @@ pub fn call(
         value = coerce_sequence(write compiler, value, parameter_type, mode, token)?;
         if declared {
             let trivial = trivial_type(compiler, parameter_type);
-            let temporary = value.path < 0;
+            let temporary = value.path < 0 || region_result(compiler, value);
             check_spelling(compiler, spelled, mode, parameter_name, trivial, temporary, token)?;
         } else if spelled == 1 && kind == Intrinsic.ListGet && index == 0 {
             mode = Authority.Write;
         } else if spelled != 0 && spelled != rank(mode) {
             diagnostic("E_CALL", token, "OWN arguments require 'own'; WRITE stays bare")?;
         } else if rank(mode) == 2 && spelled != 2 && value.path >= 0
-            && !trivial_type(compiler, value.type_id) {
+            && !trivial_type(compiler, value.type_id) && !region_result(compiler, value) {
             diagnostic("E_AUTHORITY", token, "a named value moves with 'own'")?;
         }
         if index == 0 {
@@ -208,6 +210,7 @@ pub fn call(
         var stored = value.id;
         if rank(mode) == 2 {
             stored = own_value(write compiler, value, token)?;
+            list_push(owned, own value);
         } else if rank(mode) == 1 {
             require_write(write compiler, value, token)?;
             list_push(deferred, own value);
@@ -233,6 +236,7 @@ pub fn call(
     for held in deferred {
         borrow_deferred(write compiler, held, token)?;
     }
+    check_call_stores(write compiler, deferred, owned, token)?;
     var loan = 0;
     while loan < list_len(arguments) {
         let argument = list_get(arguments, loan);
@@ -350,7 +354,8 @@ fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> i
         let parameter = list_get(compiler.types.parameters, function.params.start + index);
         let path = list_get(arguments, index).path;
         let named = region_names(compiler, function.region, parameter.name);
-        let candidate = rank(parameter.mode) < 2 && !trivial_type(compiler, parameter.type_id);
+        let candidate = rank(parameter.mode) < 2 && !trivial_type(compiler, parameter.type_id)
+            || owned_source(compiler, parameter.mode, parameter.type_id);
         if path >= 0 && (named || candidate) {
             return path;
         }
