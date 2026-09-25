@@ -1,4 +1,5 @@
 import builder.{builder};
+import bytes.{append};
 import option.{Option};
 
 pub struct Head {
@@ -6,12 +7,15 @@ pub struct Head {
     headers: Map[str, str];
 }
 
-pub fn head_end(data: str) -> int {
-    let found = data.find("\r\n\r\n") ?? -1;
-    if found < 0 {
-        return -1;
+pub fn head_end(data: Slice[u8]) -> int {
+    var at = 0;
+    while at + 3 < data.len() {
+        if data[at] == 13 && data[at + 1] == 10 && data[at + 2] == 13 && data[at + 3] == 10 {
+            return at + 4;
+        }
+        at += 1;
     }
-    return found + 4;
+    return -1;
 }
 
 pub fn parse_head(text: str) -> Option[Head] {
@@ -73,31 +77,42 @@ fn hex_digit(byte: int) -> int {
     return -1;
 }
 
-pub fn decode_chunked(body: str) -> Option[str] {
-    var out = builder();
+fn line_end(body: Slice[u8], from: int) -> int {
+    var at = from;
+    while at + 1 < body.len() {
+        if body[at] == 13 && body[at + 1] == 10 {
+            return at;
+        }
+        at += 1;
+    }
+    return -1;
+}
+
+pub fn decode_chunked(body: Slice[u8]) -> Option[List[u8]] {
+    var out: List[u8] = [];
     var at = 0;
     while at < body.len() {
-        let line_end = body.find_from("\r\n", at) ?? -1;
-        if line_end < 0 {
+        let end = line_end(body, at);
+        if end < 0 {
             return .None;
         }
         var size = 0;
         var index = at;
-        while index < line_end && hex_digit(body.byte(index)) >= 0 {
-            size = size * 16 + hex_digit(body.byte(index));
+        while index < end && hex_digit(int(body[index])) >= 0 {
+            size = size * 16 + hex_digit(int(body[index]));
             index += 1;
         }
         if index == at {
             return .None;
         }
         if size == 0 {
-            return .Some(out.finish());
+            return .Some(out);
         }
-        let start = line_end + 2;
+        let start = end + 2;
         if start + size > body.len() {
             return .None;
         }
-        out.push(body.slice(start, start + size));
+        append(write out, body.slice(start, start + size));
         at = start + size + 2;
     }
     return .None;
@@ -133,19 +148,21 @@ pub fn reason(status: int) -> str {
     return "Status";
 }
 
-pub fn write_message(first: str, headers: Map[str, str], body: str) -> str {
-    var out = builder();
-    out.push(first);
-    out.push("\r\n");
+pub fn write_message(first: str, headers: Map[str, str], body: Slice[u8]) -> List[u8] {
+    var head = builder();
+    head.push(first);
+    head.push("\r\n");
     for (name, value) in headers {
         if name != "content-length" && name != "connection" {
-            out.push(name);
-            out.push(": ");
-            out.push(value);
-            out.push("\r\n");
+            head.push(name);
+            head.push(": ");
+            head.push(value);
+            head.push("\r\n");
         }
     }
-    out.push(f"content-length: {body.len()}\r\nconnection: close\r\n\r\n");
-    out.push(body);
-    return out.finish();
+    head.push(f"content-length: {body.len()}\r\nconnection: close\r\n\r\n");
+    var out: List[u8] = [];
+    append(write out, head.finish().bytes());
+    append(write out, body);
+    return out;
 }

@@ -1,4 +1,4 @@
-import builder.{builder};
+import bytes.{append};
 import io.{IOError};
 import http_wire.{chunked, content_length, decode_chunked, head_end, parse_head, reason};
 import http_wire.{write_message};
@@ -9,6 +9,7 @@ import thread;
 import tls;
 import tls.{Tls};
 import url;
+import utf8.{decode, decode_lossy};
 
 @derive(Display)
 pub enum HttpError {
@@ -27,13 +28,13 @@ pub struct Request {
     path: str;
     query: str;
     headers: Map[str, str];
-    body: str;
+    body: List[u8];
 }
 
 pub struct Response {
     status: int;
     headers: Map[str, str];
-    body: str;
+    body: List[u8];
 }
 
 pub struct Options {
@@ -65,7 +66,12 @@ fn one(name: str, value: str) -> Map[str, str] {
 }
 
 pub fn response(status: int, content_type: str, body: str) -> Response {
-    return Response(status = status, headers = one("content-type", content_type), body = body);
+    return binary(status, content_type, body.bytes());
+}
+
+pub fn binary(status: int, content_type: str, body: Slice[u8]) -> Response {
+    let headers = one("content-type", content_type);
+    return Response(status = status, headers = headers, body = body.to_list());
 }
 
 pub fn text(status: int, body: str) -> Response {
@@ -96,6 +102,10 @@ impl Request {
         return url.query_value(self.query, name);
     }
 
+    pub fn text(self) -> str {
+        return decode_lossy(self.body);
+    }
+
     pub fn segments(self) -> List[str] {
         var parts: List[str] = [];
         for part in self.path.split("/").to_list() {
@@ -111,40 +121,58 @@ impl Response {
     pub fn header(self, name: str) -> Option[str] {
         return lookup(self.headers, name);
     }
+
+    pub fn text(self) -> str {
+        return decode_lossy(self.body);
+    }
 }
 
-fn read_plain(conn: write Conn) -> str ! HttpError {
-    var out = builder();
+fn read_plain(conn: write Conn) -> List[u8] ! HttpError {
+    var out: List[u8] = [];
     var chunk = net.read(write conn, 65536).map_err(network)?;
-    while chunk != "" {
-        out.push(chunk);
+    while chunk.len() > 0 {
+        append(write out, chunk);
         if out.len() > MAX_RESPONSE {
             return .Err(.Protocol(message = "response too large"));
         }
         chunk = net.read(write conn, 65536).map_err(network)?;
     }
-    return out.finish();
+    return out;
 }
 
-fn read_secure(session: Tls) -> str ! HttpError {
-    var out = builder();
+fn read_secure(session: Tls) -> List[u8] ! HttpError {
+    var out: List[u8] = [];
     var chunk = tls.read(session, 65536).map_err(secure)?;
-    while chunk != "" {
-        out.push(chunk);
+    while chunk.len() > 0 {
+        append(write out, chunk);
         if out.len() > MAX_RESPONSE {
             return .Err(.Protocol(message = "response too large"));
         }
         chunk = tls.read(session, 65536).map_err(secure)?;
     }
-    return out.finish();
+    return out;
 }
 
-fn parse_response(raw: str) -> Response ! HttpError {
+fn head_text(raw: Slice[u8], end: int) -> Option[str] {
+    match decode(raw.slice(0, end - 4)) {
+        .Ok(value = text) => {
+            return .Some(text);
+        },
+        .Err(error = _) => {
+            return .None;
+        },
+    }
+}
+
+fn parse_response(raw: List[u8]) -> Response ! HttpError {
     let end = head_end(raw);
     if end < 0 {
         return .Err(.Protocol(message = "incomplete response head"));
     }
-    guard .Some(head) = parse_head(raw.slice(0, end - 4)) else {
+    guard .Some(text) = head_text(raw, end) else {
+        return .Err(.Protocol(message = "response head is not UTF-8"));
+    }
+    guard .Some(head) = parse_head(text) else {
         return .Err(.Protocol(message = "invalid response head"));
     }
     let words = head.first.split_whitespace().to_list();
@@ -154,7 +182,7 @@ fn parse_response(raw: str) -> Response ! HttpError {
     guard .Some(status) = words[1].to_int() else {
         return .Err(.Protocol(message = "invalid status code"));
     }
-    var body = raw.slice(end, raw.len());
+    var body = raw.slice(end, raw.len()).to_list();
     if chunked(head.headers) {
         guard .Some(decoded) = decode_chunked(body) else {
             return .Err(.Protocol(message = "invalid chunked body"));
@@ -163,13 +191,18 @@ fn parse_response(raw: str) -> Response ! HttpError {
     } else {
         let length = content_length(head.headers);
         if length >= 0 && length < body.len() {
-            body = body.slice(0, length);
+            body = body.slice(0, length).to_list();
         }
     }
     return Response(status = status, headers = copy(head.headers), body = body);
 }
 
-pub fn send(method: str, address: str, headers: Map[str, str], body: str) -> Response ! HttpError {
+pub fn send(
+    method: str,
+    address: str,
+    headers: Map[str, str],
+    body: Slice[u8],
+) -> Response ! HttpError {
     let target = url.parse(address).map_err(fn(e) HttpError.Address(message = f"{e}"))?;
     if target.scheme != "http" && target.scheme != "https" {
         return .Err(.Address(message = "unsupported scheme: " + target.scheme));
@@ -183,7 +216,7 @@ pub fn send(method: str, address: str, headers: Map[str, str], body: str) -> Res
         fields.insert(own "user-agent", own "mana");
     }
     let message = write_message(f"{method} {target.target()} HTTP/1.1", fields, body);
-    var raw = "";
+    var raw: List[u8] = [];
     if target.scheme == "https" {
         let session = tls.client(conn.fd, target.host).map_err(secure)?;
         tls.write_all(session, message).map_err(secure)?;
@@ -197,28 +230,32 @@ pub fn send(method: str, address: str, headers: Map[str, str], body: str) -> Res
 
 pub fn get(address: str) -> Response ! HttpError {
     let headers: Map[str, str] = Map();
-    return send("GET", address, headers, "")?;
+    let empty: List[u8] = [];
+    return send("GET", address, headers, empty)?;
 }
 
 pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError {
-    return send("POST", address, one("content-type", content_type), body)?;
+    return send("POST", address, one("content-type", content_type), body.bytes())?;
 }
 
 fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
-    var data = "";
+    var data: List[u8] = [];
     var end = -1;
     while end < 0 {
         let chunk = net.read(write conn, 65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if chunk == "" {
+        if chunk.len() == 0 {
             return .Err(.Status(code = 400));
         }
-        data += chunk;
+        append(write data, chunk);
         end = head_end(data);
         if end < 0 && data.len() > MAX_HEAD {
             return .Err(.Status(code = 431));
         }
     }
-    guard .Some(head) = parse_head(data.slice(0, end - 4)) else {
+    guard .Some(text) = head_text(data, end) else {
+        return .Err(.Status(code = 400));
+    }
+    guard .Some(head) = parse_head(text) else {
         return .Err(.Status(code = 400));
     }
     let words = head.first.split_whitespace().to_list();
@@ -235,16 +272,16 @@ fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
     if length > max_body {
         return .Err(.Status(code = 413));
     }
-    var body = data.slice(end, data.len());
+    var body = data.slice(end, data.len()).to_list();
     while length >= 0 && body.len() < length {
         let chunk = net.read(write conn, 65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if chunk == "" {
+        if chunk.len() == 0 {
             return .Err(.Status(code = 400));
         }
-        body += chunk;
+        append(write body, chunk);
     }
     if length >= 0 {
-        body = body.slice(0, length);
+        body = body.slice(0, length).to_list();
     }
     var path = copy(words[1]);
     var query = "";

@@ -2,12 +2,12 @@ import bindings.{live_holder};
 import diagnostics.{FrontendError};
 import ir.{Operation, append};
 import model.{
-    Compiler, CopyFact, Expr, Loan, Local, Place, Token, diagnostic, diagnostic_related,
+    Compiler, Expr, Loan, Local, Place, Token, diagnostic, diagnostic_related,
     local_binding,
 };
 import origin.{write_hint};
 import slice_returns.{check_slice_return};
-import noalloc.{note_alloc};
+import materialize.{materialize_str, materialize_view};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Authority, rank};
@@ -230,27 +230,16 @@ pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! Fron
     mark_written(write compiler, value.path);
 }
 
-fn materialize_str(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
-    check_access(compiler, value, Authority.Read, token)?;
-    list_push(
-        compiler.copies,
-        own CopyFact(
-            function = compiler.flow.function,
-            type_id = 2,
-            token = token,
-            may_allocate = true,
-        ),
-    );
-    note_alloc(write compiler, token, "string copy")?;
-    return append(write compiler, own Operation.Copy(value = value.id), 2, token);
-}
-
 pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
     if view_type(compiler, value.type_id) && view_inner(compiler, value.type_id) == 2 {
         return materialize_str(write compiler, value, token)?;
     }
     if view_writable(compiler, value.type_id) {
         return value.id;
+    }
+    if view_type(compiler, value.type_id)
+        && !trivial_type(compiler, view_inner(compiler, value.type_id)) {
+        return materialize_view(write compiler, value, token)?;
     }
     if trivial_type(compiler, value.type_id) {
         check_access(compiler, value, Authority.Read, token)?;

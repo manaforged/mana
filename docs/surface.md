@@ -118,18 +118,21 @@ Rules every Mana program follows:
 
 ## 1. Authority is spelled at every call
 
-`own` and `write` appear on every non-trivial argument passed to an OWN or
-WRITE parameter, whether the argument is a place or a temporary. A trivial
-value (`numbers.push(42)`, `names.push(user.name)` for a view) passes bare.
+`write` appears on every argument passed to a WRITE parameter. `own`
+appears on every non-trivial place passed to an OWN parameter, because it
+ends that binding's life. A temporary (a literal, an `f` string, a call
+result) can only move, so it passes bare; `own` on it is allowed. A
+trivial value (`numbers.push(42)`, `names.push(user.name)` for a view)
+passes bare.
 The spelling follows the parameter's instantiated type: `push` on a
 `List[str]` takes `own`, even for a view argument that materializes; `push`
 on a `List[ref str]` is bare. A WRITE receiver is bare; an OWN receiver takes
 `own` before the place.
 
 ```mana
-words.push(own "batteries");
+words.push("batteries");
 words.push(own name);
-queue.push(own build_user());
+queue.push(build_user());
 rename(write user);
 let taken = words.take();
 ```
@@ -143,8 +146,9 @@ owner is rejected. Pass `copy(user.name)`, or edit the field in place with
 `a = b;` already moves. An `own` receiver inside the right-hand call is
 unaffected.
 
-Rejected: `own` on places only. Three spellings for one parameter cost every
-cold reader a classification. Rejected: bare WRITE arguments. The doctrine
+Rejected: `own` on temporaries. It carried no information, because a
+temporary has no later use to warn about, and it was the most frequent
+complaint from cold readers. Rejected: bare WRITE arguments. The doctrine
 that the next line's authority is visible applies to WRITE more often than
 to OWN.
 
@@ -281,7 +285,11 @@ outer binding inside a loop body stays rejected until liveness lands.
 
 ## 7. Strings and characters
 
-`str` is UTF-8. `char` is a Unicode scalar. Indexing and lengths are in
+`str` is always valid UTF-8: every way to build one from outside bytes
+checks it, strictly (`utf8.decode`, `fs.read`) or by replacing invalid
+sequences with U+FFFD (`utf8.decode_lossy`, system text). Binary data is
+`List[u8]`, and `text.bytes()` views a string's bytes as `Slice[u8]`.
+`char` is a Unicode scalar. Indexing and lengths are in
 bytes. `slice` on a non-boundary offset is a runtime failure. `chars()` is
 a lazy `Iterator[char]`. `split_whitespace` and `trim` use Unicode
 `White_Space`; `lower` and `upper` are full simple case mapping,
@@ -331,6 +339,15 @@ words.push(own line.slice(0, 5));
 user.name = name.trim();
 return words[0];
 ```
+
+A `let` of a field or element binds a read view of that place, not a
+move: `let first = users[0];` reads `first.name` without copying, and
+`users` cannot change while `first` is still used. Storing or returning
+the view (`saved.push(own first)`) materializes it with a recorded copy;
+a view of a type that holds a `Drop` value cannot be stored. `var` from a
+field or element still needs `copy(...)`, and `let y = x;` of a whole
+local still moves. A `str` projection materializes as before, so a string
+read from a field does not hold its owner.
 
 `ref T` carries a region from the signature, never from a body. The rules,
 elision, `write ref`, and the corpus are on the regions page.
@@ -439,6 +456,12 @@ let doubled = numbers.map(fn(n) n * 2).to_list();
 words.sort_by_key(fn(word) word.len());
 let task = own fn() { run(own config); };
 ```
+
+Threads: only `Send` values cross. `thread.spawn` is `@send`, so each
+value its closure captures must be `Send`; `thread.channel[T]`,
+`sync.mutex`, `sync.rwlock`, and `sync.shared` require `T: Send`. Views
+and lock guards are not `Send`: a guard unlocks on the thread that
+locked. A type holding a single-thread resource declares `@not_send`.
 
 ## 12. Modules and the implicit scope
 

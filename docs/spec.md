@@ -30,7 +30,8 @@ Statements, struct fields, enum variants, and module declarations end
 with `;`. A statement that ends in a block (`if`, `for`, `while`,
 `match`, `guard`, `defer`) needs no `;`. Blocks use braces. A line
 comment starts with `//`. Comments are notes, not documentation;
-`example` declarations are the documentation. Source is UTF-8. Names
+`example` declarations are the documentation. Source is UTF-8, and a
+`str` value is always valid UTF-8; binary data is `List[u8]`. Names
 that start with `mana_` are reserved for the runtime.
 
 ## 3. Bindings and assignment
@@ -88,18 +89,22 @@ fn rename(user: write User, name: str) { ... }
 fn enqueue(user: own User) { ... }
 ```
 
-A parameter is READ unless spelled `write` or `own`. The call spells the
-same word on every non-trivial argument, temporary or place:
+A parameter is READ unless spelled `write` or `own`. The call spells
+`write` on every WRITE argument and `own` on every non-trivial place
+passed to an OWN parameter. A temporary can only move, so it passes
+bare:
 
 ```mana
 rename(write user, "new");
-queue.push(own build_user());
+queue.push(own user);
+queue.push(build_user());
 ```
 
 Trivial arguments pass bare. A `write` or `own` parameter is a `var`
 binding inside the function. OWN reduces to WRITE reduces to READ, never
 the reverse. `own` applies to a whole value: moving a field out of its
-owner is `E_MOVE_FIELD`; use `copy(x.f)` or edit in place.
+owner is `E_MOVE_FIELD`; use `copy(x.f)` or edit in place. A `let` of a
+field or element instead binds a read view of it (`str` materializes).
 
 Methods are functions in an `impl` block; the first parameter is `self`
 with a spelled authority. Method call form is canonical.
@@ -211,7 +216,9 @@ library entry point must have one.
 ## 11. Attributes and small syntax
 
 `@derive`, `@noalloc` (a signature budget and a requirement on callees),
-`@renamed` (workspace-written alias; calls are `W_RENAMED`). Operators:
+`@renamed` (workspace-written alias; calls are `W_RENAMED`), `@send` (a
+function whose arguments move to another thread), `@not_send` (a type
+that stays on its thread). Operators:
 `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !` (short circuit),
 `+= -= *= /=` on WRITE places. Interpolation is `f"{expr}"`, each
 expression `Display`, `{{`/`}}` literal. `'a'` is `char`, or `u8` under
@@ -233,6 +240,15 @@ module that declares it: two traits with the same name in different
 modules are different traits, and implementing one does not satisfy a
 bound on the other. A bound `[T: Trait]` accepts only types that
 implement that trait.
+
+`Send` is compiler-known and has no impls. A type is `Send` unless it is
+a view or a slice, is declared `@not_send`, or contains a part that is
+not `Send`; `Ptr[T]` is `Send`, and unsafe code that shares one is
+responsible for it. A function value is `Send` when it captures no
+views. `[T: Send]` bounds a thread boundary. A call to an `@send`
+function requires every argument to be `Send` and, for a closure
+written at the call, every capture (`E_SEND`). A closure held in a
+binding before the call is checked by its type only.
 
 ## v1 limits
 

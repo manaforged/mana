@@ -69,6 +69,16 @@ void tgen_list_reserve(Buf *l, int64_t count, int64_t size, Each share) {
     l->cap = cap;
 }
 
+int64_t tgen_list_extend_raw(Buf *l, const void *data, int64_t count) {
+    if (count <= 0) {
+        return 0;
+    }
+    tgen_list_reserve(l, count, 1, 0);
+    memcpy(l->p + l->len, data, (size_t)count);
+    l->len += count;
+    return 0;
+}
+
 void tgen_list_take(Buf *out, Buf *l) {
     *out = *l;
     l->p = 0;

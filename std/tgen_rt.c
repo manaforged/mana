@@ -440,6 +440,49 @@ int64_t tgen_errno(void) {
     return errno;
 }
 
+int64_t tgen_utf8_check(const unsigned char *p, int64_t len) {
+    int64_t i = 0;
+    while (i < len) {
+        unsigned char c = p[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        int64_t need;
+        uint32_t code;
+        uint32_t least;
+        if (c >= 0xC2 && c <= 0xDF) {
+            need = 1;
+            code = c & 0x1F;
+            least = 0x80;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            need = 2;
+            code = c & 0x0F;
+            least = 0x800;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            need = 3;
+            code = c & 0x07;
+            least = 0x10000;
+        } else {
+            return i;
+        }
+        if (i + need >= len) {
+            return i;
+        }
+        for (int64_t k = 1; k <= need; k++) {
+            if ((p[i + k] & 0xC0) != 0x80) {
+                return i;
+            }
+            code = (code << 6) | (p[i + k] & 0x3F);
+        }
+        if (code < least || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+            return i;
+        }
+        i += need + 1;
+    }
+    return -1;
+}
+
 int64_t tgen_stat(const char *path, int64_t *out) {
     struct stat info;
     if (stat(path, &info) != 0) {

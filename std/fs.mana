@@ -4,30 +4,12 @@ import sys.{
     access, closedir, close, creat, cstr, exit, free, lseek, malloc, mkdir as sys_mkdir, open,
     opendir, read as sys_read, rename as sys_rename, rmdir, strlen, sys_write, unlink,
 };
+import bytes.{append_raw};
 import text.{text_byte, text_len, text_slice, text_sort};
+import utf8.{decode, lossy};
 
-fn chunks(fd: int, path: str) -> str ! IOError {
-    var text = "";
-    unsafe {
-        let buf = malloc(usize(65536));
-        if buf == usize(0) {
-            exit(1);
-        }
-        let p: Ptr[u8] = ptr_cast(buf);
-        var got = sys_read(fd, p, 65536);
-        while got > 0 {
-            text = text + str_from_bytes(p, got);
-            got = sys_read(fd, p, 65536);
-        }
-        free(p);
-        if got < 0 {
-            return .Err(os_failure("read", path));
-        }
-    }
-    return text;
-}
-
-pub fn read(path: str) -> str ! IOError {
+fn read_all(path: str) -> List[u8] ! IOError {
+    var data: List[u8] = [];
     unsafe {
         let c = cstr(path);
         let fd = open(c, 0, 0);
@@ -38,36 +20,47 @@ pub fn read(path: str) -> str ! IOError {
         }
         free(c);
         let size = lseek(fd, 0, 2);
-        if size <= 0 || lseek(fd, 0, 0) != 0 {
-            let streamed = chunks(fd, path);
-            close(fd);
-            return streamed?;
+        var chunk = 65536;
+        if size > 0 && lseek(fd, 0, 0) == 0 {
+            chunk = size + 1;
         }
-        let buf = malloc(usize(size));
+        let buf = malloc(usize(chunk));
         if buf == usize(0) {
             exit(1);
         }
         let p: Ptr[u8] = ptr_cast(buf);
-        var done = 0;
-        var got = 1;
-        while done < size && got > 0 {
-            got = sys_read(fd, ptr_add(p, done), size - done);
-            if got > 0 {
-                done = done + got;
-            }
+        var got = sys_read(fd, p, chunk);
+        while got > 0 {
+            append_raw(write data, p, got);
+            got = sys_read(fd, p, chunk);
         }
+        free(p);
         close(fd);
         if got < 0 {
-            free(p);
             return .Err(os_failure("read", path));
         }
-        let text = str_from_bytes(p, done);
-        free(p);
-        return text;
+    }
+    return data;
+}
+
+pub fn read(path: str) -> str ! IOError {
+    let data = read_all(path)?;
+    match decode(data) {
+        .Ok(value = text) => {
+            return text;
+        },
+        .Err(error = _) => {
+            let message = path + " is not UTF-8 text; use fs.read_bytes";
+            return .Err(IOError.InvalidInput(message = message));
+        },
     }
 }
 
-fn write_mode(path: str, contents: str, flags: int) ! IOError {
+pub fn read_bytes(path: str) -> List[u8] ! IOError {
+    return read_all(path)?;
+}
+
+fn write_raw(path: str, b: Ptr[u8], n: int, flags: int) ! IOError {
     unsafe {
         let c = cstr(path);
         var fd = -1;
@@ -82,8 +75,6 @@ fn write_mode(path: str, contents: str, flags: int) ! IOError {
             return .Err(failure);
         }
         free(c);
-        let n = text_len(contents);
-        let b = str_bytes(contents);
         var done = 0;
         var bad = false;
         while !bad && done < n {
@@ -104,7 +95,14 @@ fn write_mode(path: str, contents: str, flags: int) ! IOError {
 }
 
 pub fn write(path: str, contents: str) ! IOError {
-    write_mode(path, contents, 0)?;
+    write_bytes(path, contents.bytes())?;
+    return .Ok;
+}
+
+pub fn write_bytes(path: str, data: Slice[u8]) ! IOError {
+    unsafe {
+        write_raw(path, slice_ptr(data), data.len(), 0)?;
+    }
     return .Ok;
 }
 
@@ -113,19 +111,10 @@ pub fn append(path: str, contents: str) ! IOError {
     if process_platform() == "macos" {
         flags = 1 + 512 + 8;
     }
-    write_mode(path, contents, flags)?;
-    return .Ok;
-}
-
-pub fn read_bytes(path: str) -> List[u8] ! IOError {
-    let text = read(path)?;
-    var bytes: List[u8] = [];
-    var index = 0;
-    while index < text.len() {
-        bytes.push(u8(text.byte(index)));
-        index += 1;
+    unsafe {
+        write_raw(path, str_bytes(contents), text_len(contents), flags)?;
     }
-    return bytes;
+    return .Ok;
 }
 
 pub fn is_file(path: str) -> bool {
@@ -271,7 +260,7 @@ pub fn list(path: str) -> List[str] ! IOError {
         var entry = dir_next(dir);
         while entry != usize(0) {
             let p: Ptr[u8] = ptr_cast(entry);
-            let name = str_from_bytes(p, strlen(p));
+            let name = lossy(p, strlen(p));
             if name != "." && name != ".." {
                 names.push(own name);
             }

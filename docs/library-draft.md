@@ -114,8 +114,9 @@ One IO surface (Pillar 9): each signature below is the only one. `Reader`,
 
 | Function | Signature |
 | --- | --- |
-| `fs.read` | `(path: str) -> str ! IOError` |
+| `fs.read` | `(path: str) -> str ! IOError`; a file that is not UTF-8 is `InvalidInput` |
 | `fs.read_bytes` | `(path: str) -> List[u8] ! IOError` |
+| `fs.write_bytes` | `(path: str, data: Slice[u8]) ! IOError` |
 | `fs.write`, `fs.append` | `(path: str, text: str) ! IOError` |
 | `fs.exists` | `(path: str) -> bool ! IOError` |
 | `fs.is_file`, `fs.is_dir` | `(path: str) -> bool` |
@@ -168,39 +169,54 @@ Option[ref List[Json]]`, `keys() -> List[str]`, `as_bool`, `as_int`,
 | --- | --- |
 | `http.get` | `(url: str) -> Response ! HttpError` |
 | `http.post` | `(url: str, content_type: str, body: str) -> Response ! HttpError` |
-| `http.send` | `(method: str, url: str, headers: Map[str, str], body: str) -> Response ! HttpError` |
+| `http.send` | `(method: str, url: str, headers: Map[str, str], body: Slice[u8]) -> Response ! HttpError` |
 | `http.bind` | `(host: str, port: int) -> Server ! HttpError` |
 | `http.text`, `http.json` | `(status: int, body: str) -> Response` |
 | `http.response` | `(status: int, content_type: str, body: str) -> Response` |
+| `http.binary` | `(status: int, content_type: str, body: Slice[u8]) -> Response` |
 
 `Server.serve(self, handler: fn(Request) -> Response, settings: Options)
 ! HttpError` runs `settings.workers` threads (default 8); `limit` stops
 after that many connections, `timeout_ms` and `max_body` bound each
 request. `Server.port()` returns the bound port.
 
-`Request`: `method`, `path`, `query`, `headers`, `body`;
+`Request`: `method`, `path`, `query`, `headers`, `body: List[u8]`;
+`text() -> str` (invalid UTF-8 becomes U+FFFD),
 `header(name) -> Option[str]`, `param(name) -> Option[str]`,
 `segments() -> List[str]` (`/notes/12/done` gives `notes`, `12`,
-`done`). `Response`: `status`, `headers`, `body`, `header(name)`.
+`done`). `Response`: `status`, `headers`, `body: List[u8]`, `text()`,
+`header(name)`. The head of a message must be UTF-8.
 HTTPS uses `tls`.
 
 ## `crypto`, `sha256`, `encoding`
 
 | Function | Signature |
 | --- | --- |
-| `crypto.sha256`, `crypto.sha256_hex` | `(data: str) -> str` |
-| `crypto.hmac_sha256` | `(key: str, data: str) -> str` |
-| `crypto.random_bytes` | `(count: int) -> str ! IOError` |
+| `crypto.sha256` | `(data: Slice[u8]) -> List[u8]` |
+| `crypto.sha256_hex` | `(data: Slice[u8]) -> str` |
+| `crypto.hmac_sha256` | `(key: Slice[u8], data: Slice[u8]) -> List[u8]` |
+| `crypto.random_bytes` | `(count: int) -> List[u8] ! IOError` |
 | `crypto.random_int` | `(low: int, high: int) -> int ! IOError` |
 | `sha256.sha256_new` | `() -> Sha256` |
-| `sha256.sha256_file` | `(path: str) -> str ! IOError`, streamed in 64 KiB chunks |
-| `encoding.hex`, `encoding.base64` | `(data: str) -> str` |
-| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> Option[str]` |
+| `sha256.sha256_file` | `(path: str) -> List[u8] ! IOError`, streamed in 64 KiB chunks |
+| `encoding.hex`, `encoding.base64` | `(data: Slice[u8]) -> str` |
+| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> Option[List[u8]]` |
 
-`Sha256` streams: `update(write self, data: str)`,
-`update_bytes(write self, data: Slice[u8])`, `finish(write self) ->
-str` (32 raw bytes), `finish_hex(write self) -> str`. `str` holds any
-bytes, so binary data travels as `str`.
+`Sha256` streams: `update(write self, data: Slice[u8])`,
+`finish(write self) -> List[u8]` (32 bytes), `finish_hex(write self) ->
+str`. Hash text as `crypto.sha256_hex(text.bytes())`.
+
+## Text and bytes
+
+`str` is always valid UTF-8. Binary data is `List[u8]`, read through
+`Slice[u8]` views. `text.bytes()` is a `Slice[u8]` view of a string with
+no copy, `text.to_bytes()` copies it. `utf8.decode(data)` returns
+`str ! Utf8Error` (`Invalid(offset)`), and `utf8.decode_lossy(data)`
+replaces each invalid sequence with U+FFFD. `bytes.append(write list,
+data)` appends a slice. `net.read`, `tls.read`, `compress.*`, and the
+digests return `List[u8]`; `net.write_all` and `tls.write_all` take
+`Slice[u8]`. Text from the system (arguments, environment, directory
+names, standard input, SQLite text) is decoded lossily at the boundary.
 
 ## `thread` and `sync`
 
@@ -214,7 +230,9 @@ bytes, so binary data travels as `str`.
 | `sync.rwlock` | `[T](value: own T) -> RwLock[T]` |
 | `sync.shared` | `[T](value: own T) -> Shared[T]` |
 
-`Channel[T]`: `send(own T)`, `recv() -> Option[T]` (`.None` once closed
+`spawn` is `@send` and the constructors below require `T: Send`
+(spec section 13); `Guard`, `ReadGuard`, and `WriteGuard` are
+`@not_send`. `Channel[T]`: `send(own T)`, `recv() -> Option[T]` (`.None` once closed
 and empty), `share()`, `close()`. `AtomicInt`: `load`, `store`, `add`,
 `compare_exchange`.
 

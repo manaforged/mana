@@ -1,3 +1,4 @@
+import sendable.{check_send_args};
 import authority.{
     borrow, end_loans, own_value, paths_overlap, place,
     region_names, require_write, trivial_type,
@@ -45,6 +46,7 @@ fn check_spelling(
     mode: Authority,
     parameter: int,
     trivial: bool,
+    temporary: bool,
     token: Token,
 ) ! FrontendError {
     if rank(mode) == 0 {
@@ -60,7 +62,7 @@ fn check_spelling(
         }
         return;
     }
-    if trivial {
+    if trivial || temporary {
         return;
     }
     if spelled != 2 {
@@ -136,11 +138,15 @@ pub fn call(
         value = coerce_sequence(write compiler, value, parameter_type, mode, token)?;
         if declared {
             let trivial = trivial_type(compiler, parameter_type);
-            check_spelling(compiler, spelled, mode, parameter_name, trivial, token)?;
+            let temporary = value.path < 0;
+            check_spelling(compiler, spelled, mode, parameter_name, trivial, temporary, token)?;
         } else if spelled == 1 && symbol == "list_get" && index == 0 {
             mode = Authority.Write;
         } else if spelled != 0 && spelled != rank(mode) {
             diagnostic("E_CALL", token, "OWN arguments require 'own'; WRITE stays bare")?;
+        } else if rank(mode) == 2 && spelled != 2 && value.path >= 0
+            && !trivial_type(compiler, value.type_id) {
+            diagnostic("E_AUTHORITY", token, "a named value moves with 'own'")?;
         }
         var stored = value.id;
         if rank(mode) == 2 {
@@ -159,6 +165,10 @@ pub fn call(
         );
         list_push(checked_arguments, own item);
         list_push(arguments, own value);
+    }
+    if function_id >= 0 {
+        let declaration = list_get(compiler.types.functions, function_id).declaration;
+        check_send_args(compiler, declaration, arguments, token)?;
     }
     for held in deferred {
         borrow_deferred(write compiler, held, token)?;

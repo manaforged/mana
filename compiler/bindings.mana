@@ -7,9 +7,10 @@ import type_model.{never_id};
 import syntax.{Authority, Range, child, rank};
 import source.{Span};
 import authority.{
-    check_access, end_loans, hold_path, list_view, mark_written, own_value, path_name, root_local,
-    set_loan,
+    borrow, check_access, end_loans, hold_path, list_view, mark_written, own_value, path_name,
+    root_local, set_loan, trivial_type,
 };
+import generics.{intern_view};
 import expressions.{expression};
 import model.{
     Block, Compiler, Expr, NameUse, Token, bind, binding_local, contains, diagnostic, fail,
@@ -75,6 +76,16 @@ pub fn declaration(
         let failed_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
         set_origin(write compiler, failed_id, Origin.Let);
         return Block(id = -1, returns = false);
+    }
+    if !mutable && hint < 0 && projection(compiler, value) {
+        let view = intern_view(write compiler, value.type_id, false, List[int](), token)?;
+        borrow(write compiler, value, Authority.Read, token)?;
+        let viewer = bind(write compiler, binding, view, false, Authority.Read, token);
+        set_origin(write compiler, viewer, Origin.Let);
+        set_loan(write compiler, viewer, value.path);
+        let binding_node = Operation.Bind(name = viewer, value = value.id);
+        let bound = append(write compiler, own binding_node, view, token);
+        return Block(id = bound, returns = false);
     }
     let stored = own_value(write compiler, value, token)?;
     if materializes {
@@ -214,7 +225,7 @@ fn hold_loans(compiler: write Compiler, binding: int, base: int) {
 }
 
 fn within(outer: Span, inner: Span) -> bool {
-    return inner.start >= outer.start && inner.end <= outer.end;
+    return inner.source == outer.source && inner.start >= outer.start && inner.end <= outer.end;
 }
 
 fn gather_names(compiler: Compiler, range: Range, declared: write List[int]) {
@@ -361,4 +372,11 @@ pub fn live_holder(
         scan = scan + 1;
     }
     return false;
+}
+
+fn projection(compiler: Compiler, value: Expr) -> bool {
+    return value.path >= 0
+        && (list_get(compiler.places, value.path).parent >= 0 || value.borrowed)
+        && value.type_id != 2 && !trivial_type(compiler, value.type_id)
+        && !view_type(compiler, value.type_id);
 }

@@ -1,3 +1,5 @@
+import bytes.{from_raw};
+import utf8.{lossy};
 import net_os.{
     Endpoint, accept as sys_accept, bind, connect as sys_connect, endpoint_text, endpoints,
     freeaddrinfo, gai_strerror, getaddrinfo, listen as sys_listen, local_port, os, poll, prepare,
@@ -137,7 +139,7 @@ fn lookup(host: str, service: str, flags: int) -> List[Endpoint] ! NetError {
         }
         if code != 0 {
             let text: Ptr[u8] = ptr_cast(gai_strerror(code));
-            return .Err(.Dns(host = host, message = str_from_bytes(text, strlen(text))));
+            return .Err(.Dns(host = host, message = lossy(text, strlen(text))));
         }
         let found = endpoints(list);
         freeaddrinfo(ptr_cast(list));
@@ -163,8 +165,8 @@ fn open_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
 fn dial(endpoint: Endpoint, end: int, operation: str) -> int ! NetError {
     let fd = open_endpoint(endpoint, operation)?;
     unsafe {
-        let address = str_bytes(endpoint.address);
-        let length = text_len(endpoint.address);
+        let address = slice_ptr(slice_of(endpoint.address));
+        let length = endpoint.address.len();
         if c_int(sys_connect(fd, address, length)) == 0 {
             return fd;
         }
@@ -222,8 +224,8 @@ pub fn connect(host: str, port: int, deadline_ms: int) -> Conn ! NetError {
 fn bind_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
     let fd = open_endpoint(endpoint, operation)?;
     unsafe {
-        let address = str_bytes(endpoint.address);
-        let length = text_len(endpoint.address);
+        let address = slice_ptr(slice_of(endpoint.address));
+        let length = endpoint.address.len();
         let system = os();
         if set_flag(
             fd,
@@ -281,7 +283,7 @@ pub fn accept(listener: Listener) -> Conn ! NetError {
     return .Err(.Closed(operation = "accept"));
 }
 
-pub fn read(conn: write Conn, max: int) -> str ! NetError {
+pub fn read(conn: write Conn, max: int) -> List[u8] ! NetError {
     if max <= 0 {
         panic("read size must be positive");
     }
@@ -294,7 +296,7 @@ pub fn read(conn: write Conn, max: int) -> str ! NetError {
         while true {
             let got = c_int(sys_read(conn.fd, buf, max));
             if got >= 0 {
-                let data = str_from_bytes(buf, got);
+                let data = from_raw(buf, got);
                 free(buf);
                 return data;
             }
@@ -314,19 +316,19 @@ pub fn read(conn: write Conn, max: int) -> str ! NetError {
         }
         free(buf);
     }
-    return "";
+    return [];
 }
 
-pub fn write_all(conn: write Conn, data: str) ! NetError {
+pub fn write_all(conn: write Conn, data: Slice[u8]) ! NetError {
     if conn.fd < 0 {
         return .Err(.Closed(operation = "write"));
     }
     let system = os();
     let end = until(conn.write_deadline_ms);
-    let n = text_len(data);
+    let n = data.len();
     var done = 0;
     unsafe {
-        let bytes = str_bytes(data);
+        let bytes = slice_ptr(data);
         while done < n {
             let sent = c_int(send(conn.fd, ptr_add(bytes, done), n - done, system.send_flags));
             if sent >= 0 {
