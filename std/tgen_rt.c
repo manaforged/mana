@@ -44,6 +44,34 @@ void tgen_put_i64(int64_t value, int64_t err) {
     fprintf(stream(err), "%lld", (long long)value);
 }
 
+static int encode_char(char *b, int64_t code) {
+    if (code < 0x80) {
+        b[0] = (char)code;
+        return 1;
+    }
+    if (code < 0x800) {
+        b[0] = (char)(0xC0 | (code >> 6));
+        b[1] = (char)(0x80 | (code & 63));
+        return 2;
+    }
+    if (code < 0x10000) {
+        b[0] = (char)(0xE0 | (code >> 12));
+        b[1] = (char)(0x80 | ((code >> 6) & 63));
+        b[2] = (char)(0x80 | (code & 63));
+        return 3;
+    }
+    b[0] = (char)(0xF0 | (code >> 18));
+    b[1] = (char)(0x80 | ((code >> 12) & 63));
+    b[2] = (char)(0x80 | ((code >> 6) & 63));
+    b[3] = (char)(0x80 | (code & 63));
+    return 4;
+}
+
+void tgen_put_char(int64_t code, int64_t err) {
+    char b[4];
+    fwrite(b, 1, (size_t)encode_char(b, code), stream(err));
+}
+
 void tgen_put_u64(uint64_t value, int64_t err) {
     fprintf(stream(err), "%llu", (unsigned long long)value);
 }
@@ -76,6 +104,10 @@ void tgen_put_bool(int64_t value, int64_t err) {
 
 void tgen_put_nl(int64_t err) {
     fputc('\n', stream(err));
+}
+
+void tgen_put_space(int64_t err) {
+    fputc(' ', stream(err));
 }
 
 typedef struct {
@@ -226,6 +258,11 @@ void tgen_append_i64(Buf *s, int64_t x) {
     tgen_append_raw(s, b, snprintf(b, sizeof b, "%lld", (long long)x));
 }
 
+void tgen_append_char(Buf *s, int64_t code) {
+    char b[4];
+    tgen_append_raw(s, b, encode_char(b, code));
+}
+
 void tgen_append_u64(Buf *s, uint64_t x) {
     char b[32];
     tgen_append_raw(s, b, snprintf(b, sizeof b, "%llu", (unsigned long long)x));
@@ -258,6 +295,12 @@ void tgen_main_error(Buf *s) {
 void tgen_display_i64(Buf *out, int64_t x) {
     char b[32];
     snprintf(b, sizeof b, "%lld", (long long)x);
+    display_text(out, b);
+}
+
+void tgen_display_char(Buf *out, int64_t code) {
+    char b[8];
+    b[encode_char(b, code)] = 0;
     display_text(out, b);
 }
 
@@ -364,6 +407,7 @@ extern void tgen_entry(void);
 
 #ifdef __APPLE__
 int main(int argc, char **argv) {
+    setvbuf(stdout, 0, _IOLBF, 0);
     tgen_argc = argc;
     tgen_argv = argv;
     tgen_entry();
@@ -372,6 +416,7 @@ int main(int argc, char **argv) {
 }
 #else
 void tgen_start(int argc, char **argv) {
+    setvbuf(stdout, 0, _IOLBF, 0);
     tgen_argc = argc;
     tgen_argv = argv;
     tgen_entry();

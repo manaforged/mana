@@ -1,9 +1,10 @@
 import authority.{
-    borrow, check_access, check_noalloc, end_loans, own_value, paths_overlap, place,
+    borrow, end_loans, own_value, paths_overlap, place,
     region_names, require_write, trivial_type,
 };
 import closures.{fn_mode};
 import deferred_loans.{borrow_deferred};
+import noalloc.{check_noalloc};
 import slices.{coerce_sequence};
 import diagnostics.{FrontendError};
 import expressions.{expression};
@@ -11,16 +12,15 @@ import generics.{result_type};
 import intrinsics.{intrinsic_mode, intrinsic_result};
 import ir.{Operation, append, checked, edges};
 import model.{
-    Compiler, CopyFact, Expr, Loan, Token, contains, diagnostic, diagnostic_related,
+    Compiler, CopyFact, Expr, Loan, Token, diagnostic, diagnostic_related,
 };
 import symbols.{spelling};
 import syntax.{Authority, Range, child, rank};
-import drops.{drop_trait};
-import traits.{satisfies};
+import drops.{holds_drop};
 import type_display.{type_name};
 import type_intern.{borrowed_fn};
 import type_model.{never_id};
-import types.{holds_view, types_match, variant_index, view_inner, view_type, view_writable};
+import types.{types_match, view_type, view_writable};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
     if arguments.count == 0 { return -1; }
@@ -127,6 +127,9 @@ pub fn call(
         compiler.expected = parameter_type;
         if !declared {
             compiler.expected = -1;
+        }
+        if rank(mode) == 1 {
+            compiler.expected = -2;
         }
         var value = expression(write compiler, value_id)?;
         compiler.expected = -1;
@@ -246,9 +249,13 @@ pub fn call(
         kind = Operation.Intrinsic(name = intrinsic, arguments = range);
     }
     if symbol == "copy" {
-        let trait_id = drop_trait(write compiler);
-        if trait_id >= 0 && satisfies(compiler, trait_id, result_id)? {
-            diagnostic("E_TYPE", token, "copy requires Copy; a Drop type cannot be copied")?;
+        if holds_drop(write compiler, result_id) {
+            diagnostic(
+                "E_TYPE",
+                token,
+                "copy cannot duplicate " + type_name(compiler, result_id)
+                    + "; it holds a Drop value",
+            )?;
         }
         kind = Operation.Copy(value = list_get(arguments, 0).id);
         let may_allocate = !trivial_type(compiler, result_id);

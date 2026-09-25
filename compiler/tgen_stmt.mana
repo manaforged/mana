@@ -5,7 +5,7 @@ import symbols.{spelling};
 import syntax.{rank};
 import tgen.{
     Tgen, bslot, emit_where, repr_ty, scalar_ty, tbrz, tcall, tdiestr, teplabel, tfresh, tjump,
-    tlabel, toff, tputs, tunimpl, view_ptr,
+    tlabel, toff, tunimpl, view_ptr,
 };
 import tgen_isa as isa;
 import tgen_expr.{
@@ -128,6 +128,39 @@ fn chain_addr(compiler: Compiler, g: write Tgen, t: int, slot: int) {
     }
 }
 
+fn unwrap_argument(compiler: Compiler, id: int) -> int {
+    match list_get(compiler.checked.nodes, id).kind {
+        .Argument(value = v, mode = _, field = _) => {
+            return unwrap_argument(compiler, v);
+        },
+        _ => {
+            return id;
+        },
+    }
+}
+
+pub fn computed_write(compiler: Compiler, arg: int) -> bool {
+    let root = root_of(compiler, unwrap_argument(compiler, arg));
+    return view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id)
+        || write_get(compiler, root);
+}
+
+pub fn write_address(compiler: Compiler, g: write Tgen, arg: int, at: int, base: int) -> bool {
+    if !computed_write(compiler, arg) {
+        return false;
+    }
+    let target = unwrap_argument(compiler, arg);
+    let root = root_of(compiler, target);
+    if view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id) {
+        value(compiler, write g, root, at, base);
+    } else {
+        get_addr(compiler, write g, root, at, base);
+    }
+    chain_addr(compiler, write g, target, at);
+    isa.store(write g, at, "x10", 3);
+    return true;
+}
+
 fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) -> bool {
     let root = root_of(compiler, t);
     let depth = root_depth(compiler, t);
@@ -245,17 +278,25 @@ fn block(compiler: Compiler, g: write Tgen, id: int, base: int) {
     }
 }
 
-fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, base: int) {
+fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, step: int, base: int) {
     let top = tfresh(write g);
     let out = tfresh(write g);
+    var next = copy(top);
+    if step >= 0 {
+        next = tfresh(write g);
+    }
     let flag = toff(g, base);
     list_push(g.loops, own list_len(g.defers));
     list_push(g.breaks, own copy(out));
-    list_push(g.continues, own copy(top));
+    list_push(g.continues, own copy(next));
     tlabel(write g, top);
     value(compiler, write g, c, flag, base + 1);
     tbrz(write g, flag, out);
     stmt(compiler, write g, body, base + 1);
+    if step >= 0 {
+        tlabel(write g, next);
+        stmt(compiler, write g, step, base + 1);
+    }
     tjump(write g, top);
     tlabel(write g, out);
     list_pop(g.loops);
@@ -308,8 +349,8 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
             stmt(compiler, write g, n, base + 1);
             tlabel(write g, done);
         },
-        .While(condition = c, body = body) => {
-            while_loop(compiler, write g, c, body, base);
+        .While(condition = c, body = body, step = step) => {
+            while_loop(compiler, write g, c, body, step, base);
         },
         .Break => {
             let from = loop_from(g);

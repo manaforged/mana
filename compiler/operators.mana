@@ -49,6 +49,41 @@ pub fn precedence(operator: str) -> int {
     return -1;
 }
 
+fn present_variant(compiler: Compiler, type_id: int) -> int {
+    let variants = list_get(compiler.types.values, type_id).variants;
+    if variants.count != 2 {
+        return -1;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Result(value = _, error = _) => {
+            if list_get(compiler.types.variants, variants.start).fields.count == 1 {
+                return 0;
+            }
+            return -1;
+        },
+        _ => {},
+    }
+    let first = list_get(compiler.types.variants, variants.start).fields.count;
+    let second = list_get(compiler.types.variants, variants.start + 1).fields.count;
+    if first == 0 && second == 1 {
+        return 1;
+    }
+    if first == 1 && second == 0 {
+        return 0;
+    }
+    return -1;
+}
+
+fn option_payload(compiler: Compiler, type_id: int) -> int {
+    let variant = present_variant(compiler, type_id);
+    if variant < 0 {
+        return -1;
+    }
+    let variants = list_get(compiler.types.values, type_id).variants;
+    let fields = list_get(compiler.types.variants, variants.start + variant).fields;
+    return view_inner(compiler, list_get(compiler.types.fields, fields.start).type_id);
+}
+
 pub fn binary(
     compiler: write Compiler,
     lhs: int,
@@ -59,7 +94,16 @@ pub fn binary(
     let left = expression(write compiler, lhs)?;
     let base = list_len(compiler.flow.loans);
     borrow(write compiler, left, Authority.Read, operator)?;
+    let saved = compiler.expected;
+    compiler.expected = -1;
+    if numeric_type(view_inner(compiler, left.type_id)) {
+        compiler.expected = view_inner(compiler, left.type_id);
+    }
+    if operator_text == "??" {
+        compiler.expected = option_payload(compiler, left.type_id);
+    }
     let right = expression(write compiler, rhs)?;
+    compiler.expected = saved;
     borrow(write compiler, right, Authority.Read, operator)?;
     end_loans(write compiler, base);
     if left.type_id == never_id() || right.type_id == never_id() {
@@ -84,21 +128,13 @@ pub fn binary(
     } else {
         type_id = left_ty;
         if operator_text == "??" {
+            let variant_index = present_variant(compiler, left.type_id);
+            if variant_index < 0 {
+                diagnostic("E_TYPE", operator, "?? needs an Option or a Result with a value")?;
+            }
             let variants = list_get(compiler.types.values, left.type_id).variants;
-            var variant_index = -1;
-            var payload = -1;
-            var index = 0;
-            while index < variants.count {
-                let variant = list_get(compiler.types.variants, variants.start + index);
-                if variant.fields.count == 1 {
-                    variant_index = index;
-                    payload = variant.fields.start;
-                }
-                index = index + 1;
-            }
-            if variant_index < 0 || variants.count != 2 {
-                diagnostic("E_TYPE", operator, "?? needs an Option value")?;
-            }
+            let payload = list_get(compiler.types.variants, variants.start + variant_index)
+                .fields.start;
             let field = list_get(compiler.types.fields, payload);
             var result_type = field.type_id;
             if view_inner(compiler, field.type_id) == right_ty

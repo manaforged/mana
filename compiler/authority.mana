@@ -5,12 +5,14 @@ import model.{
     Compiler, CopyFact, Expr, Loan, Local, Place, Token, diagnostic, diagnostic_related,
     local_binding,
 };
+import origin.{write_hint};
 import slice_returns.{check_slice_return};
+import noalloc.{check_noalloc};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Authority, rank};
 import type_model.{argument};
-import types.{element_type, holds_view, list_type, view_inner, view_type};
+import types.{element_type, holds_view, list_type, view_inner, view_type, view_writable};
 
 pub fn place(compiler: write Compiler, root: int, parent: int, field: int) -> int {
     let id = list_len(compiler.places);
@@ -93,14 +95,6 @@ pub fn list_view(compiler: Compiler, path: int) -> bool {
         current = value.parent;
     }
     return false;
-}
-
-pub fn check_noalloc(compiler: Compiler, token: Token) ! FrontendError {
-    if compiler.flow.function < 0 { return; }
-    let function = list_get(compiler.types.functions, compiler.flow.function);
-    if function.noalloc {
-        diagnostic("E_NOALLOC", token, "allocation is not allowed under @noalloc")?;
-    }
 }
 
 pub fn check_access(
@@ -222,7 +216,7 @@ pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! Fron
     if !binding.mutable || rank(binding.mode) == 0 {
         var message = "cannot grant WRITE to '"
             + path_name(compiler, value.path) + "'";
-        if !binding.mutable { message = message + "; declare it with 'var'"; }
+        message = message + write_hint(compiler, index);
         diagnostic("E_AUTHORITY", token, message)?;
     }
     if list_get(compiler.flow.locals, index).moved {
@@ -253,6 +247,9 @@ fn materialize_str(compiler: write Compiler, value: Expr, token: Token) -> int !
 pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
     if view_type(compiler, value.type_id) && view_inner(compiler, value.type_id) == 2 {
         return materialize_str(write compiler, value, token)?;
+    }
+    if view_writable(compiler, value.type_id) {
+        return value.id;
     }
     if trivial_type(compiler, value.type_id) {
         check_access(compiler, value, Authority.Read, token)?;

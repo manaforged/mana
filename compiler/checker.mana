@@ -1,15 +1,18 @@
-import declarations.{constant_index, constant_value, declaration_token, declarations};
+import displays.{resolve_displays};
+import declarations.{declaration_token, declarations};
 import diagnostics.{Diagnostic, FrontendError, record};
 import ir.{CheckedFunction};
 import layouts.{layout_order};
 import drops.{holds_drop};
 import methods.{fall_off_drops, resolve_drops};
 import model.{Compiler, Loan, Local, Token, bind, diagnostic, local_binding, warn};
+import poison.{error_since};
+import warnings.{unused_imports, unused_lets};
 import parse_declarations.{parse_declarations};
 import statements.{block};
 import symbols.{spelling};
-import syntax.{Authority, Range, Syntax, child, rank};
-import text.{text_len, text_starts};
+import syntax.{Range, Syntax, child, rank};
+import text.{text_len};
 import source.{Span};
 import type_display.{function_name};
 import type_model.{argument, never_id};
@@ -37,6 +40,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     compiler.flow.loans = List[Loan]();
     let parameters = Range(start = list_len(compiler.bindings), count = function.params.count);
     let first_diagnostic = list_len(compiler.diagnostics);
+    let first_binding = list_len(compiler.bindings);
     parameter_index = 0;
     while parameter_index < function.params.count {
         let parameter = list_get(
@@ -81,6 +85,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     );
     if !error_since(compiler, first_diagnostic) {
         unused_var(write compiler, function.params.count);
+        unused_lets(write compiler, first_binding);
     }
 }
 
@@ -281,17 +286,6 @@ fn has_error(compiler: Compiler) -> bool {
     return error_since(compiler, 0);
 }
 
-fn error_since(compiler: Compiler, start: int) -> bool {
-    var index = start;
-    while index < list_len(compiler.diagnostics) {
-        if text_starts(list_get(compiler.diagnostics, index).code, "E_") {
-            return true;
-        }
-        index = index + 1;
-    }
-    return false;
-}
-
 pub fn check(compiler: write Compiler) {
     parse_declarations(write compiler);
     if list_len(compiler.diagnostics) > 0 {
@@ -314,6 +308,12 @@ pub fn check(compiler: write Compiler) {
                 record(write compiler.diagnostics, own error);
             },
         }
+        match own resolve_displays(write compiler, token) {
+            .Ok => {},
+            .Err(error = error) => {
+                record(write compiler.diagnostics, own error);
+            },
+        }
         if index >= list_len(compiler.types.functions) {
             break;
         }
@@ -325,6 +325,7 @@ pub fn check(compiler: write Compiler) {
         }
         index = index + 1;
     }
+    unused_imports(write compiler);
     if has_error(compiler) {
         return;
     }

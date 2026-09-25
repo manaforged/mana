@@ -3,18 +3,18 @@ import diagnostics.{FrontendError, record};
 import symbols.{intern, spelling};
 import text.{text_len, text_slice};
 import type_model.{never_id};
-import syntax.{Authority, child, rank};
-import authority.{align_return, check_access, list_view, mark_written, merge_moves, merge_written};
-import authority.{end_loans, own_value, path_name, return_store, root_local, set_loan};
+import parser.{node};
+import syntax.{Syntax, child};
+import authority.{align_return, merge_moves};
+import authority.{end_loans, own_value, return_store, root_local};
 import errors.{fallible, member_variant};
 import expressions.{expression, local_value};
 import matching.{match_statement};
 import patterns.{guard_statement, if_let_statement};
-import model.{Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding, local_index};
+import model.{Block, Compiler, Expr, Token, diagnostic, fail, local_index};
 import model.{node_token};
 import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
-import resolve_types.{current_type};
 import loops.{extra_statement};
 import for_loop.{loop_moves};
 import methods.{exit_drops};
@@ -222,7 +222,7 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             merge_moves(write compiler, after_condition);
             let result = append(
                 write compiler,
-                own Operation.While(condition = condition.id, body = body.id),
+                own Operation.While(condition = condition.id, body = body.id, step = -1),
                 0,
                 token,
             );
@@ -264,6 +264,22 @@ fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                         )?;
                     }
                     target = local_value(write compiler, symbol, token, true)?;
+                },
+                .Index(value = receiver, index = index) => {
+                    let full_text = spelling(compiler.symbols, operator);
+                    let plain = text_slice(full_text, 0, text_len(full_text) - 1);
+                    let op = intern(write compiler.symbols, plain);
+                    let op_token = list_len(compiler.tokens);
+                    list_push(compiler.tokens, own Token(symbol = op, span = token.span));
+                    let combined_node = node(
+                        write compiler,
+                        own Syntax.Binary(operator = op, left = target_id, right = value_id),
+                        op_token,
+                    );
+                    let assigned = index_assign(
+                        write compiler, receiver, index, combined_node, token, target_node.token,
+                    )?;
+                    return Block(id = assigned.id, returns = false);
                 },
                 _ => {
                     target = expression(write compiler, target_id)?;

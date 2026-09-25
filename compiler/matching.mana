@@ -5,7 +5,10 @@ import diagnostics.{FrontendError};
 import conditions.{branch_value};
 import expressions.{expression};
 import ir.{Operation, append, edges};
-import model.{Block, Compiler, Expr, Token, bind, contains, diagnostic, local_index, node_token};
+import model.{Block, Compiler, Expr, Origin, Token, bind, contains, diagnostic, local_index};
+import model.{node_token};
+import origin.{set_origin};
+import nested_patterns.{flatten_arms};
 import resolve_types.{current_type};
 import statements.{block};
 import symbols.{find, spelling};
@@ -57,7 +60,10 @@ pub fn match_bindings(
     while pattern_index < patterns.count {
         let pattern = list_get(compiler.tree.nodes, child(compiler.tree, patterns, pattern_index));
         match pattern.kind {
-            .Pattern(field = name, binding = name_id) => {
+            .Pattern(field = name, binding = name_id, nested = nested) => {
+                if nested >= 0 {
+                    diagnostic("E_UNSUPPORTED", token, "nested patterns work in match arms only")?;
+                }
                 var wanted = name;
                 if wanted < 0 && variant.fields.count == 1 {
                     wanted = list_get(compiler.types.fields, variant.fields.start).name;
@@ -90,14 +96,19 @@ pub fn match_bindings(
                         diagnostic("E_MATCH", token, "pattern binding already exists")?;
                     }
                     let location = list_get(compiler.tokens, pattern.token + 2);
+                    var binding_mode = mode;
+                    if view_writable(compiler, field.type_id) {
+                        binding_mode = Authority.Write;
+                    }
                     let binding = bind(
                         write compiler,
                         name_id,
                         field.type_id,
-                        rank(mode) == 1,
-                        mode,
+                        rank(binding_mode) == 1,
+                        binding_mode,
                         location,
                     );
+                    set_origin(write compiler, binding, Origin.Pattern);
                     set_loan(write compiler, binding, path);
                     let item = append(
                         write compiler,
@@ -132,9 +143,10 @@ fn matching(
     token: Token,
     value_id: int,
     requested: Authority,
-    arms: Range,
+    written_arms: Range,
     valued: bool,
 ) -> MatchResult ! FrontendError {
+    let arms = flatten_arms(write compiler, written_arms)?;
     var value = expression(write compiler, value_id)?;
     var mode = requested;
     if rank(mode) == 0 && temporary(compiler, value) {

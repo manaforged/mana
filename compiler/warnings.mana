@@ -1,0 +1,78 @@
+import model.{Compiler, Token, warn};
+import source.{Span};
+import symbols.{spelling};
+import text.{text_starts};
+
+fn user_source(compiler: Compiler, source: int) -> bool {
+    if source < 0 {
+        return false;
+    }
+    let path = list_get(compiler.sources, source).path;
+    return !text_starts(path, compiler.sysroot + "/std/");
+}
+
+fn quiet_name(compiler: Compiler, name: int) -> bool {
+    return text_starts(spelling(compiler.symbols, name), "_");
+}
+
+fn named_elsewhere(compiler: Compiler, name: int, at: Span) -> bool {
+    var index = 0;
+    while index < list_len(compiler.tokens) {
+        let token = list_get(compiler.tokens, index);
+        if token.symbol == name && token.span.source == at.source && token.span.start != at.start {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn unused_imports(compiler: write Compiler) {
+    var scope = 0;
+    while scope < list_len(compiler.modules) {
+        let imports = copy(list_get(compiler.modules, scope).imports);
+        for imported in imports {
+            let span = imported.span;
+            if user_source(compiler, span.source)
+                && !quiet_name(compiler, imported.name)
+                && !named_elsewhere(compiler, imported.name, span) {
+                let token = Token(symbol = imported.name, span = span);
+                let name = copy(spelling(compiler.symbols, imported.name));
+                warn(write compiler, "W_IMPORT", token, "unused import: " + name);
+            }
+        }
+        scope = scope + 1;
+    }
+}
+
+fn used_after(compiler: Compiler, name: int, at: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.flow.uses) {
+        let use = list_get(compiler.flow.uses, index);
+        if use.name == name && use.at > at {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn unused_lets(compiler: write Compiler, first: int) {
+    var index = first;
+    while index < list_len(compiler.bindings) {
+        let binding = copy(list_get(compiler.bindings, index));
+        let wanted = match binding.origin {
+            .Let => true,
+            .Pattern => false,
+            .Other => false,
+        };
+        if wanted
+            && user_source(compiler, binding.token.span.source)
+            && !quiet_name(compiler, binding.name)
+            && !used_after(compiler, binding.name, binding.token.span.start) {
+            let name = copy(spelling(compiler.symbols, binding.name));
+            warn(write compiler, "W_UNUSED", binding.token, "unused binding: " + name);
+        }
+        index = index + 1;
+    }
+}

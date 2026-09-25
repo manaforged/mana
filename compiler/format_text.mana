@@ -1,161 +1,6 @@
+import format_space.{closer, opener, render};
 import operators.{precedence};
-import text.{text_append, text_byte, text_len, text_starts};
-
-fn spaced_operator(text: str) -> bool {
-    return text == "="
-        || text == "=="
-        || text == "!="
-        || text == "<"
-        || text == ">"
-        || text == "<="
-        || text == ">="
-        || text == "+"
-        || text == "*"
-        || text == "/"
-        || text == "%"
-        || text == "+="
-        || text == "-="
-        || text == "*="
-        || text == "/="
-        || text == "&&"
-        || text == "||"
-        || text == "??"
-        || text == "|"
-        || text == "&"
-        || text == "^"
-        || text == "<<"
-        || text == ">>"
-        || text == "=>"
-        || text == "->";
-}
-
-fn paren_word(text: str) -> bool {
-    return text == "if"
-        || text == "while"
-        || text == "for"
-        || text == "match"
-        || text == "return"
-        || text == "throw"
-        || text == "guard";
-}
-
-fn atom(text: str) -> bool {
-    if text_len(text) == 0 {
-        return false;
-    }
-    let byte = text_byte(text, 0);
-    return (byte >= 65 && byte <= 90)
-        || (byte >= 97 && byte <= 122)
-        || (byte >= 48 && byte <= 57)
-        || byte == 95
-        || byte == 34
-        || byte == 39;
-}
-
-fn keyword(text: str) -> bool {
-    return text == "return"
-        || text == "else"
-        || text == "in"
-        || text == "let"
-        || text == "var"
-        || text == "mut"
-        || text == "own"
-        || text == "write"
-        || text == "ref"
-        || text == "throw"
-        || text == "import"
-        || text == "as"
-        || text == "pub"
-        || text == "extern"
-        || text == "fn"
-        || text == "if"
-        || text == "while"
-        || text == "for"
-        || text == "match"
-        || text == "guard"
-        || text == "defer"
-        || text == "unsafe"
-        || text == "break"
-        || text == "continue"
-        || text == "todo"
-        || text == "struct"
-        || text == "enum"
-        || text == "impl"
-        || text == "trait"
-        || text == "const"
-        || text == "example";
-}
-
-fn value_end(text: str) -> bool {
-    return (atom(text) && !keyword(text))
-        || text == ")"
-        || text == "]"
-        || text == "?"
-        || text == "}";
-}
-
-fn tight_after(text: str) -> bool {
-    return text == "(" || text == "[" || text == "." || text == "@";
-}
-
-fn spacing(before: str, prev: str, cur: str) -> bool {
-    if cur == ")"
-        || cur == "]"
-        || cur == ","
-        || cur == ";"
-        || cur == "."
-        || cur == ":"
-        || cur == "?" {
-        return false;
-    }
-    if tight_after(prev) {
-        return false;
-    }
-    if prev == "{" && cur == "}" {
-        return false;
-    }
-    if cur == ".." || prev == ".." {
-        return false;
-    }
-    if prev == "!" || prev == "-" {
-        return value_end(before);
-    }
-    if cur == "-" {
-        return true;
-    }
-    if spaced_operator(cur) || spaced_operator(prev) {
-        return true;
-    }
-    if cur == "{" {
-        return prev != "." && prev != "(" && prev != "[";
-    }
-    if cur == "(" {
-        return paren_word(prev);
-    }
-    if cur == "[" {
-        return !value_end(prev) || prev == "return" || prev == "in" || prev == "else";
-    }
-    return true;
-}
-
-fn render(texts: List[str]) -> str {
-    var out = "";
-    var index = 0;
-    while index < list_len(texts) {
-        if index > 0 {
-            var before = "";
-            if index > 1 {
-                before = list_get(texts, index - 2);
-            }
-            if spacing(before, list_get(texts, index - 1), list_get(texts, index)) {
-                text_append(write out, " ");
-            }
-        }
-        text_append(write out, list_get(texts, index));
-        index = index + 1;
-    }
-    return out;
-}
+import text.{text_append, text_len, text_starts};
 
 fn has_comment(texts: List[str]) -> bool {
     var index = 0;
@@ -186,14 +31,6 @@ fn indentation(indent: int) -> str {
         index = index + 1;
     }
     return out;
-}
-
-fn opener(text: str) -> bool {
-    return text == "(" || text == "[" || text == "{";
-}
-
-fn closer(text: str) -> bool {
-    return text == ")" || text == "]" || text == "}";
 }
 
 fn comma_group(texts: List[str], open: int, close: int) -> bool {
@@ -280,7 +117,81 @@ fn split_operators(texts: List[str], depths: List[int]) -> List[int] {
     return List[int]();
 }
 
+fn without_trailing_commas(texts: List[str]) -> List[str] {
+    var out = List[str]();
+    var index = 0;
+    while index < list_len(texts) {
+        let text = list_get(texts, index);
+        let last = index + 1 < list_len(texts) && closer(list_get(texts, index + 1));
+        if text != "," || !last {
+            list_push(out, own copy(text));
+        }
+        index = index + 1;
+    }
+    return out;
+}
+
+fn group_opener(texts: List[str], index: int) -> bool {
+    let text = list_get(texts, index);
+    if text == "(" || text == "[" {
+        return true;
+    }
+    return text == "{" && index > 0 && list_get(texts, index - 1) == ".";
+}
+
+fn packable(texts: List[str], open: int, close: int) -> bool {
+    let import_group = list_get(texts, open) == "{";
+    var width = 0;
+    var index = open + 1;
+    while index < close {
+        let text = list_get(texts, index);
+        if opener(text) || closer(text) || text_starts(text, "//") {
+            return false;
+        }
+        if text == "," {
+            width = 0;
+        } else {
+            width = width + 1;
+            if width > 1 && !import_group {
+                return false;
+            }
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn emit_packed(out: write str, indent: int, texts: List[str]) {
+    var line = "";
+    var group = 0;
+    var index = 0;
+    while index < list_len(texts) {
+        let last = index + 1 == list_len(texts);
+        if list_get(texts, index) == "," || last {
+            let item = render(slice(texts, group, index + 1));
+            if line == "" {
+                line = item;
+            } else if indent * 4 + text_len(line) + 1 + text_len(item) <= 100 {
+                line = line + " " + item;
+            } else {
+                text_append(write out, indentation(indent) + line + "\n");
+                line = item;
+            }
+            group = index + 1;
+        }
+        index = index + 1;
+    }
+    if line != "" {
+        text_append(write out, indentation(indent) + line + "\n");
+    }
+}
+
 fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
+    let compact = render(without_trailing_commas(texts));
+    if indent * 4 + text_len(compact) <= 100 && !has_comment(texts) {
+        text_append(write out, indentation(indent) + compact + "\n");
+        return;
+    }
     let line = render(texts);
     if indent * 4 + text_len(line) <= 100
         || list_len(texts) < 4
@@ -293,7 +204,7 @@ fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
     var index = 0;
     while index < list_len(texts) && open < 0 {
         let text = list_get(texts, index);
-        if text == "(" || text == "[" {
+        if group_opener(texts, index) {
             let stop = matching_close(texts, index);
             if stop > 0 && comma_group(texts, index, stop) {
                 open = index;
@@ -301,6 +212,12 @@ fn emit_wrapped(out: write str, indent: int, texts: List[str]) {
             }
         }
         index = index + 1;
+    }
+    if open >= 0 && packable(texts, open, close) {
+        emit_wrapped(write out, indent, slice(texts, 0, open + 1));
+        emit_packed(write out, indent + 1, slice(texts, open + 1, close));
+        emit_wrapped(write out, indent, slice(texts, close, list_len(texts)));
+        return;
     }
     if open >= 0 {
         emit_wrapped(write out, indent, slice(texts, 0, open + 1));

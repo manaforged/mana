@@ -2,7 +2,7 @@ import diagnostics.{FrontendError};
 import functions.{specialize};
 import generics.{parameter_bindings};
 import ir.{Operation, append, edges};
-import model.{Block, Compiler, Method, Token, diagnostic};
+import model.{Block, Compiler, Method, Token};
 import resolve_types.{resolve_type};
 import symbols.{intern};
 import syntax.{Authority, Range, child, children, rank};
@@ -20,7 +20,7 @@ pub fn type_owner(compiler: Compiler, type_id: int) -> int {
         return -3;
     }
     if numeric_type(type_id) || type_id == 1 {
-        return -4;
+        return -100 - type_id;
     }
     match list_get(compiler.types.values, type_id).kind {
         .List(element = _) => {
@@ -208,9 +208,29 @@ fn extend_bindings(
     return arguments(write compiler.types, values);
 }
 
+fn record_trait_impls(compiler: write Compiler, total: int) ! FrontendError {
+    var index = 0;
+    while index < total {
+        let declaration = list_get(compiler.declarations, index);
+        match list_get(compiler.tree.nodes, declaration.value).kind {
+            .Impl(target = target, trait_name = trait_name, methods = _) => {
+                if trait_name >= 0 {
+                    let token = item_token(compiler, index);
+                    let impl_bindings = parameter_bindings(write compiler, index, token)?;
+                    let target_type = resolve_type(write compiler, target, index, impl_bindings)?;
+                    record_impl(write compiler, trait_name, target_type, index, token)?;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
 pub fn register_impls(compiler: write Compiler) ! FrontendError {
     var index = 0;
     let total = list_len(compiler.declarations);
+    record_trait_impls(write compiler, total)?;
     while index < total {
         let declaration = list_get(compiler.declarations, index);
         let node = list_get(compiler.tree.nodes, declaration.value);
@@ -220,9 +240,6 @@ pub fn register_impls(compiler: write Compiler) ! FrontendError {
                 let impl_bindings = parameter_bindings(write compiler, index, token)?;
                 let target_type = resolve_type(write compiler, target, index, impl_bindings)?;
                 let owner = type_owner(compiler, target_type);
-                if trait_name >= 0 {
-                    record_impl(write compiler, trait_name, target_type, index, token)?;
-                }
                 var method_index = 0;
                 while method_index < methods.count {
                     let item = list_get(

@@ -305,9 +305,10 @@ and the allocation would hide in the plain form.
 
 ## 8. Copies and views
 
-Assignment moves. `copy(value)` is explicit for every non-trivial value that
-implements `Copy`; a trivial type is one whose `Copy` impl is implicit; a
-resource handle has none. Storage is the compiler's choice where semantics
+Assignment moves. `copy(value)` is explicit for every non-trivial value; a
+trivial value copies without it. `copy` works on any type that holds no
+`Drop` value, at any depth, and is rejected otherwise: a resource handle,
+or a struct or list that contains one, cannot be duplicated. Storage is the compiler's choice where semantics
 permit, and every allocation and copy is a recorded fact. The one exception is the
 view-to-owned rule from the pillars, narrowed to strings: a `ref str`
 entering `str` storage materializes without `copy`, as a recorded
