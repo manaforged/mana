@@ -1,0 +1,141 @@
+pub const LENGTH_CODES: int = 29;
+pub const DISTANCE_CODES: int = 30;
+pub const LITERAL_SYMBOLS: int = 286;
+pub const END_OF_BLOCK: int = 256;
+pub const MIN_MATCH: int = 3;
+pub const MAX_MATCH: int = 258;
+pub const WINDOW: int = 32768;
+pub const MAX_BITS: int = 15;
+pub const MAX_LENGTH_BITS: int = 7;
+pub const GZIP_ID1: int = 0x1f;
+pub const GZIP_ID2: int = 0x8b;
+pub const DEFLATE_METHOD: int = 8;
+pub const ZLIB_WINDOW_INFO: int = 7;
+pub const ZLIB_CHECK: int = 31;
+pub const ZLIB_DICTIONARY: int = 0x20;
+pub const GZIP_HEADER_CRC: int = 0x02;
+pub const GZIP_EXTRA: int = 0x04;
+pub const GZIP_NAME: int = 0x08;
+pub const GZIP_COMMENT: int = 0x10;
+pub const GZIP_RESERVED: int = 0xe0;
+pub const GZIP_UNKNOWN_OS: int = 255;
+pub const MASK32: int = 4294967295;
+
+pub enum Wrapper {
+    Zlib;
+    Gzip;
+}
+
+pub struct CodeTables {
+    pub length_base: List[int];
+    pub length_extra: List[int];
+    pub distance_base: List[int];
+    pub distance_extra: List[int];
+    pub length_code: List[int];
+    pub distance_code: List[int];
+}
+
+pub fn code_length_order() -> List[int] {
+    return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+}
+
+pub fn fixed_literal_lengths() -> List[int] {
+    var lengths = List[int].with_capacity(288);
+    var symbol = 0;
+    while symbol < 288 {
+        if symbol < 144 {
+            lengths.push(8);
+        } else if symbol < 256 {
+            lengths.push(9);
+        } else if symbol < 280 {
+            lengths.push(7);
+        } else {
+            lengths.push(8);
+        }
+        symbol += 1;
+    }
+    return lengths;
+}
+
+pub fn fixed_distance_lengths() -> List[int] {
+    return filled(DISTANCE_CODES, 5);
+}
+
+pub fn filled(count: int, value: int) -> List[int] {
+    var out = List[int].with_capacity(count);
+    var i = 0;
+    while i < count {
+        out.push(value);
+        i += 1;
+    }
+    return out;
+}
+
+fn length_extra_bits(code: int) -> int {
+    if code < 8 || code == LENGTH_CODES - 1 {
+        return 0;
+    }
+    return (code - 4) / 4;
+}
+
+fn distance_extra_bits(code: int) -> int {
+    if code < 2 {
+        return 0;
+    }
+    return (code - 2) / 2;
+}
+
+pub fn code_tables() -> CodeTables {
+    var length_base: List[int] = [];
+    var length_extra: List[int] = [];
+    var length_code = filled(MAX_MATCH + 1, 0);
+    var base = MIN_MATCH;
+    var code = 0;
+    while code < LENGTH_CODES {
+        let extra = length_extra_bits(code);
+        if code == LENGTH_CODES - 1 {
+            base = MAX_MATCH;
+        }
+        length_base.push(base);
+        length_extra.push(extra);
+        var length = base;
+        while length < base + (1 << extra) && length <= MAX_MATCH {
+            length_code[length] = code;
+            length += 1;
+        }
+        base = base + (1 << extra);
+        code += 1;
+    }
+    var distance_base: List[int] = [];
+    var distance_extra: List[int] = [];
+    var distance_code = filled(512, 0);
+    base = 1;
+    code = 0;
+    while code < DISTANCE_CODES {
+        let extra = distance_extra_bits(code);
+        distance_base.push(base);
+        distance_extra.push(extra);
+        var distance = base;
+        while distance < base + (1 << extra) {
+            distance_code[distance_slot(distance)] = code;
+            distance += 1;
+        }
+        base = base + (1 << extra);
+        code += 1;
+    }
+    return CodeTables(
+        length_base = length_base,
+        length_extra = length_extra,
+        distance_base = distance_base,
+        distance_extra = distance_extra,
+        length_code = length_code,
+        distance_code = distance_code,
+    );
+}
+
+pub fn distance_slot(distance: int) -> int {
+    if distance <= 256 {
+        return distance - 1;
+    }
+    return 256 + ((distance - 1) >> 7);
+}

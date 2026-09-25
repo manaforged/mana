@@ -1,0 +1,203 @@
+import asm.{Asm, asm_error};
+import asm_enc.{emit_rm, put, rex_rm};
+import asm_ops.{O_MEM, O_REG, Op};
+
+fn sse_op(
+    g: write Asm, out: write List[u8], i: int, pre: int, mid: int, code: int,
+    reg: Op, rm: Op, w: bool,
+) {
+    if pre != 0 {
+        put(write out, pre);
+    }
+    rex_rm(write out, w, reg.reg, rm);
+    put(write out, 15);
+    if mid != 0 {
+        put(write out, mid);
+    }
+    put(write out, code);
+    emit_rm(write g, write out, i, rm, reg.reg);
+}
+
+fn scalar_code(mne: str) -> int {
+    let names = [
+        "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss",
+        "divsd", "sqrtss", "sqrtsd", "minss", "minsd", "maxss", "maxsd",
+    ];
+    let pres = [
+        243, 242, 243, 242, 243, 242, 243, 242, 243, 242, 243, 242,
+        243, 242,
+    ];
+    let codes = [
+        88, 88, 92, 92, 89, 89, 94, 94, 81, 81, 93, 93, 95, 95,
+    ];
+    var k = 0;
+    while k < list_len(names) {
+        if list_get(names, k) == mne {
+            return list_get(pres, k) * 256 + list_get(codes, k);
+        }
+        k = k + 1;
+    }
+    return -1;
+}
+
+fn enc_imm3(
+    g: write Asm, out: write List[u8], i: int, pre: int, mid: int, code: int,
+    ops: List[Op],
+) {
+    sse_op(
+        write g, write out, i, pre, mid, code,
+        copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+    );
+    put(write out, copy(list_get(ops, 2)).num);
+}
+
+pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
+    let sc = scalar_code(mne);
+    if sc >= 0 {
+        if list_len(ops) == 2 {
+            sse_op(
+                write g, write out, i, sc >> 8, 0, sc & 255,
+                copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+            );
+        } else {
+            asm_error(write g, "arity: " + mne);
+        }
+        return true;
+    }
+    if mne == "ucomiss" || mne == "ucomisd" || mne == "comiss" || mne == "comisd" {
+        let pre = if mne == "ucomisd" || mne == "comisd" { 102 } else { 0 };
+        let code = if mne == "ucomiss" || mne == "ucomisd" { 46 } else { 47 };
+        sse_op(
+            write g, write out, i, pre, 0, code,
+            copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+        );
+        return true;
+    }
+    if mne == "cvtss2sd" || mne == "cvtsd2ss" || mne == "cvtss2si"
+        || mne == "cvtsd2si" || mne == "cvttss2si" || mne == "cvttsd2si" {
+        let sd = mne == "cvtsd2ss" || mne == "cvtsd2si" || mne == "cvttsd2si";
+        var code = 90;
+        if mne.starts_with("cvtt") {
+            code = 44;
+        } else if mne.starts_with("cvts") && (mne == "cvtss2si" || mne == "cvtsd2si") {
+            code = 45;
+        }
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        sse_op(
+            write g, write out, i, if sd { 242 } else { 243 }, 0, code,
+            a, b, a.size == 8 && code != 90,
+        );
+        return true;
+    }
+    if mne == "cvtsi2ss" || mne == "cvtsi2sd" {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        sse_op(
+            write g, write out, i, if mne == "cvtsi2sd" { 242 } else { 243 },
+            0, 42, a, b, b.size == 8,
+        );
+        return true;
+    }
+    if mne == "movsd" || mne == "movss" {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        let pre = if mne == "movsd" { 242 } else { 243 };
+        if b.kind == O_MEM || b.kind == O_REG {
+            if a.kind == O_MEM {
+                sse_op(write g, write out, i, pre, 0, 17, b, a, false);
+            } else {
+                sse_op(write g, write out, i, pre, 0, 16, a, b, false);
+            }
+        }
+        return true;
+    }
+    if mne == "movdqa" || mne == "movdqu" {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        let pre = if mne == "movdqa" { 102 } else { 243 };
+        if a.kind == O_MEM {
+            sse_op(write g, write out, i, pre, 0, 127, b, a, false);
+        } else {
+            sse_op(write g, write out, i, pre, 0, 111, a, b, false);
+        }
+        return true;
+    }
+    if mne == "movq" {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if a.vec {
+            sse_op(write g, write out, i, 102, 0, 110, a, b, b.size == 8);
+        } else {
+            sse_op(write g, write out, i, 102, 0, 126, b, a, a.size == 8);
+        }
+        return true;
+    }
+    if mne == "movd" {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if a.vec {
+            sse_op(write g, write out, i, 102, 0, 110, a, b, false);
+        } else {
+            sse_op(write g, write out, i, 102, 0, 126, b, a, false);
+        }
+        return true;
+    }
+    if mne == "pxor" || mne == "paddd" || mne == "punpckldq"
+        || mne == "punpckhdq" {
+        var code = 239;
+        if mne == "paddd" {
+            code = 254;
+        } else if mne == "punpckldq" {
+            code = 98;
+        } else if mne == "punpckhdq" {
+            code = 106;
+        }
+        sse_op(
+            write g, write out, i, 102, 0, code,
+            copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+        );
+        return true;
+    }
+    if mne == "pshufb" {
+        sse_op(
+            write g, write out, i, 102, 56, 0,
+            copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+        );
+        return true;
+    }
+    if mne == "pshufd" {
+        enc_imm3(write g, write out, i, 102, 0, 112, ops);
+        return true;
+    }
+    if mne == "palignr" {
+        enc_imm3(write g, write out, i, 102, 58, 15, ops);
+        return true;
+    }
+    if mne == "pblendw" {
+        enc_imm3(write g, write out, i, 102, 58, 14, ops);
+        return true;
+    }
+    if mne == "shufps" {
+        enc_imm3(write g, write out, i, 0, 0, 198, ops);
+        return true;
+    }
+    if mne == "shufpd" {
+        enc_imm3(write g, write out, i, 102, 0, 198, ops);
+        return true;
+    }
+    if mne == "sha256rnds2" || mne == "sha256msg1" || mne == "sha256msg2" {
+        var code = 203;
+        if mne == "sha256msg1" {
+            code = 204;
+        } else if mne == "sha256msg2" {
+            code = 205;
+        }
+        sse_op(
+            write g, write out, i, 0, 56, code,
+            copy(list_get(ops, 0)), copy(list_get(ops, 1)), false,
+        );
+        return true;
+    }
+    return false;
+}

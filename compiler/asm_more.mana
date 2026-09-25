@@ -1,0 +1,387 @@
+import asm.{Asm, asm_error};
+import asm_enc.{cc_code, emit_rm, fits8, put, put16, put32, rex_rm};
+import asm_ops.{O_IMM, O_REG, Op};
+
+fn unary_code(mne: str) -> int {
+    let names = ["inc", "dec", "not", "neg", "mul", "imul", "div", "idiv"];
+    var i = 0;
+    while i < list_len(names) {
+        if list_get(names, i) == mne {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn enc_one(g: write Asm, out: write List[u8], i: int, a: Op, regf: int) {
+    if a.size == 2 {
+        put(write out, 102);
+    }
+    rex_rm(write out, a.size == 8, regf, a);
+    put(write out, if a.size == 1 { 254 } else { 255 });
+    emit_rm(write g, write out, i, a, regf);
+}
+
+fn enc_f7(g: write Asm, out: write List[u8], i: int, a: Op, regf: int) {
+    if a.size == 2 {
+        put(write out, 102);
+    }
+    rex_rm(write out, a.size == 8, regf, a);
+    put(write out, if a.size == 1 { 246 } else { 247 });
+    emit_rm(write g, write out, i, a, regf);
+}
+
+fn shift_code(mne: str) -> int {
+    let names = [
+        "rol", "ror", "rcl", "rcr", "shl", "shr", "sal", "sar",
+    ];
+    var i = 0;
+    while i < list_len(names) {
+        if list_get(names, i) == mne {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn enc_shift(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
+    let code = shift_code(mne);
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    if a.size == 2 {
+        put(write out, 102);
+    }
+    if b.kind == O_IMM {
+        if b.num == 1 {
+            rex_rm(write out, a.size == 8, code, a);
+            put(write out, if a.size == 1 { 208 } else { 209 });
+            emit_rm(write g, write out, i, a, code);
+            return;
+        }
+        rex_rm(write out, a.size == 8, code, a);
+        put(write out, if a.size == 1 { 192 } else { 193 });
+        emit_rm(write g, write out, i, a, code);
+        put(write out, b.num);
+        return;
+    }
+    rex_rm(write out, a.size == 8, code, a);
+    put(write out, if a.size == 1 { 210 } else { 211 });
+    emit_rm(write g, write out, i, a, code);
+}
+
+fn bt_of(mne: str) -> int {
+    let names = ["bt", "bts", "btr", "btc"];
+    var i = 0;
+    while i < list_len(names) {
+        if list_get(names, i) == mne {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn enc_bt(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
+    let code = bt_of(mne);
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    let w = a.size == 8;
+    if b.kind == O_IMM {
+        rex_rm(write out, w, code + 4, a);
+        put(write out, 15);
+        put(write out, 186);
+        emit_rm(write g, write out, i, a, code + 4);
+        put(write out, b.num);
+        return;
+    }
+    rex_rm(write out, w, b.reg, a);
+    put(write out, 15);
+    put(write out, 163 + code * 8);
+    emit_rm(write g, write out, i, a, b.reg);
+}
+
+fn enc_fix(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
+    if mne == "nop" {
+        put(write out, 144);
+        return true;
+    }
+    if mne == "ret" {
+        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == O_IMM {
+            put(write out, 194);
+            put16(write out, copy(list_get(ops, 0)).num);
+        } else {
+            put(write out, 195);
+        }
+        return true;
+    }
+    if mne == "leave" {
+        put(write out, 201);
+        return true;
+    }
+    if mne == "int3" {
+        put(write out, 204);
+        return true;
+    }
+    if mne == "cqo" {
+        put(write out, 72);
+        put(write out, 153);
+        return true;
+    }
+    if mne == "cdq" {
+        put(write out, 153);
+        return true;
+    }
+    if mne == "cwd" {
+        put(write out, 102);
+        put(write out, 153);
+        return true;
+    }
+    if mne == "cbw" {
+        put(write out, 102);
+        put(write out, 152);
+        return true;
+    }
+    if mne == "cwde" {
+        put(write out, 152);
+        return true;
+    }
+    if mne == "cdqe" {
+        put(write out, 72);
+        put(write out, 152);
+        return true;
+    }
+    if mne == "syscall" {
+        put(write out, 15);
+        put(write out, 5);
+        return true;
+    }
+    if mne == "cpuid" {
+        put(write out, 15);
+        put(write out, 162);
+        return true;
+    }
+    if mne == "ud2" {
+        put(write out, 15);
+        put(write out, 11);
+        return true;
+    }
+    if mne == "pause" {
+        put(write out, 243);
+        put(write out, 144);
+        return true;
+    }
+    if mne == "mfence" {
+        put(write out, 15);
+        put(write out, 174);
+        put(write out, 240);
+        return true;
+    }
+    if mne == "lfence" {
+        put(write out, 15);
+        put(write out, 174);
+        put(write out, 232);
+        return true;
+    }
+    if mne == "sfence" {
+        put(write out, 15);
+        put(write out, 174);
+        put(write out, 248);
+        return true;
+    }
+    if mne == "clc" {
+        put(write out, 248);
+        return true;
+    }
+    if mne == "stc" {
+        put(write out, 249);
+        return true;
+    }
+    if mne == "cld" {
+        put(write out, 252);
+        return true;
+    }
+    if mne == "std" {
+        put(write out, 253);
+        return true;
+    }
+    if mne == "cmc" {
+        put(write out, 245);
+        return true;
+    }
+    if mne == "hlt" {
+        put(write out, 244);
+        return true;
+    }
+    return false;
+}
+
+fn enc_movx(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    var code = 0;
+    if mne == "movsxd" {
+        rex_rm(write out, true, a.reg, b);
+        put(write out, 99);
+        emit_rm(write g, write out, i, b, a.reg);
+        return;
+    }
+    let sx = mne == "movsx";
+    if b.size == 1 {
+        code = if sx { 190 } else { 182 };
+    } else {
+        code = if sx { 191 } else { 183 };
+    }
+    if a.size == 2 {
+        put(write out, 102);
+    }
+    rex_rm(write out, a.size == 8, a.reg, b);
+    put(write out, 15);
+    put(write out, code);
+    emit_rm(write g, write out, i, b, a.reg);
+}
+
+pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
+    if enc_fix(write g, write out, i, mne, ops) {
+        return true;
+    }
+    if mne == "push" {
+        if list_len(ops) != 1 {
+            asm_error(write g, "arity: push");
+            return true;
+        }
+        let a = copy(list_get(ops, 0));
+        if a.kind == O_IMM {
+            if fits8(a.num) {
+                put(write out, 106);
+                put(write out, a.num);
+            } else {
+                put(write out, 104);
+                put32(write out, a.num);
+            }
+            return true;
+        }
+        if a.kind == O_REG {
+            rex_rm(write out, false, 0, a);
+            put(write out, 80 + (a.reg & 7));
+            return true;
+        }
+        rex_rm(write out, false, 6, a);
+        put(write out, 255);
+        emit_rm(write g, write out, i, a, 6);
+        return true;
+    }
+    if mne == "pop" {
+        let a = copy(list_get(ops, 0));
+        if a.kind == O_REG {
+            rex_rm(write out, false, 0, a);
+            put(write out, 88 + (a.reg & 7));
+            return true;
+        }
+        rex_rm(write out, false, 0, a);
+        put(write out, 143);
+        emit_rm(write g, write out, i, a, 0);
+        return true;
+    }
+    if list_len(ops) == 1 {
+        let uno = unary_code(mne);
+        if uno >= 0 {
+            let a = copy(list_get(ops, 0));
+            if uno >= 2 {
+                enc_f7(write g, write out, i, a, uno);
+            } else {
+                enc_one(write g, write out, i, a, uno);
+            }
+            return true;
+        }
+    }
+    if mne == "imul" && list_len(ops) == 2 {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if b.kind == O_IMM {
+            asm_error(write g, "operands: imul");
+            return true;
+        }
+        if a.size == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, a.size == 8, a.reg, b);
+        put(write out, 15);
+        put(write out, 175);
+        emit_rm(write g, write out, i, b, a.reg);
+        return true;
+    }
+    if mne == "imul" && list_len(ops) == 3 {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        let c = copy(list_get(ops, 2));
+        if a.size == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, a.size == 8, a.reg, b);
+        if fits8(c.num) {
+            put(write out, 107);
+        } else {
+            put(write out, 105);
+        }
+        emit_rm(write g, write out, i, b, a.reg);
+        if fits8(c.num) {
+            put(write out, c.num);
+        } else if a.size == 2 {
+            put16(write out, c.num);
+        } else {
+            put32(write out, c.num);
+        }
+        return true;
+    }
+    if list_len(ops) == 2 && shift_code(mne) >= 0 {
+        enc_shift(write g, write out, i, mne, ops);
+        return true;
+    }
+    if list_len(ops) == 2 && bt_of(mne) >= 0 {
+        enc_bt(write g, write out, i, mne, ops);
+        return true;
+    }
+    if list_len(ops) == 1 && cc_code(mne) >= 0 && mne.starts_with("set") {
+        let a = copy(list_get(ops, 0));
+        rex_rm(write out, false, 0, a);
+        put(write out, 15);
+        put(write out, 144 + cc_code(mne));
+        emit_rm(write g, write out, i, a, 0);
+        return true;
+    }
+    if mne == "xchg" && list_len(ops) == 2 {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if a.kind == O_REG && b.kind == O_REG && (a.reg == 0 || b.reg == 0)
+            && a.size == 8 {
+            let other = if a.reg == 0 { b.reg } else { a.reg };
+            put(write out, if other >= 8 { 73 } else { 72 });
+            put(write out, 144 + (other & 7));
+            return true;
+        }
+        rex_rm(write out, b.size == 8, b.reg, a);
+        put(write out, if b.size == 1 { 134 } else { 135 });
+        emit_rm(write g, write out, i, a, b.reg);
+        return true;
+    }
+    if (mne == "xadd" || mne == "cmpxchg") && list_len(ops) == 2 {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        rex_rm(write out, b.size == 8, b.reg, a);
+        put(write out, 15);
+        if mne == "xadd" {
+            put(write out, if b.size == 1 { 192 } else { 193 });
+        } else {
+            put(write out, if b.size == 1 { 176 } else { 177 });
+        }
+        emit_rm(write g, write out, i, a, b.reg);
+        return true;
+    }
+    if (mne == "movzx" || mne == "movsx" || mne == "movsxd") && list_len(ops) == 2 {
+        enc_movx(write g, write out, i, mne, ops);
+        return true;
+    }
+    return false;
+}

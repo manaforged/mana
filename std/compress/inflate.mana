@@ -1,0 +1,269 @@
+import compress.bit_reader.{BitReader, Stop};
+import compress.checksum.{adler32_update, crc32_table, crc32_update};
+import compress.codes.{
+    CodeTables,
+    DEFLATE_METHOD,
+    GZIP_COMMENT,
+    GZIP_EXTRA,
+    GZIP_HEADER_CRC,
+    GZIP_ID1,
+    GZIP_ID2,
+    GZIP_NAME,
+    GZIP_RESERVED,
+    MASK32,
+    WINDOW,
+    Wrapper,
+    ZLIB_CHECK,
+    ZLIB_DICTIONARY,
+    ZLIB_WINDOW_INFO,
+    code_tables,
+    fixed_distance_lengths,
+    fixed_literal_lengths,
+};
+import compress.huffman.{build_decoder};
+import compress.inflate_block.{Codes, Output, inflate_block};
+
+const KEEP_WINDOWS: int = 4;
+
+pub enum Stage {
+    Header;
+    Blocks;
+    Trailer;
+    Done;
+}
+
+pub struct Inflater {
+    reader: BitReader;
+    out: Output;
+    stage: Stage;
+    wrapper: Wrapper;
+    fixed: Codes;
+    tables: CodeTables;
+    crc_table: List[int];
+    check: int;
+    emitted: int;
+}
+
+fn fixed_codes() -> Codes {
+    let literal = fixed_literal_lengths();
+    let distance = fixed_distance_lengths();
+    return Codes(
+        literal = build_decoder(literal.slice(0, literal.len())),
+        distance = build_decoder(distance.slice(0, distance.len())),
+    );
+}
+
+fn truncate(list: write List[u8], count: int) {
+    while list.len() > count {
+        list.pop();
+    }
+}
+
+impl Inflater {
+    pub fn new(limit: int) -> Inflater {
+        return Inflater(
+            reader = BitReader(),
+            out = Output(limit = limit),
+            stage = .Header,
+            wrapper = .Zlib,
+            fixed = fixed_codes(),
+            tables = code_tables(),
+            crc_table = crc32_table(),
+            check = 0,
+            emitted = 0,
+        );
+    }
+
+    pub fn ended(self) -> bool {
+        match self.stage {
+            .Done => {
+                return true;
+            },
+            _ => {
+                return false;
+            },
+        }
+    }
+
+    pub fn write(write self, data: Slice[u8], sink: write List[u8]) ! Stop {
+        self.reader.feed(data);
+        var live = !self.ended();
+        while live {
+            let mark = self.reader.bit;
+            let kept = self.out.hist.len();
+            match self.step() {
+                .Ok => {
+                    live = !self.ended();
+                },
+                .Err(stop) => {
+                    match stop {
+                        .Need => {
+                            self.reader.bit = mark;
+                            truncate(write self.out.hist, kept);
+                            live = false;
+                        },
+                        _ => {
+                            return .Err(stop);
+                        },
+                    }
+                },
+            }
+        }
+        self.deliver(write sink);
+        self.reader.compact();
+        return .Ok;
+    }
+
+    fn deliver(write self, sink: write List[u8]) {
+        let end = self.out.hist.len();
+        sink.extend(self.out.hist.slice(self.emitted, end).to_list());
+        self.emitted = end;
+        if end > KEEP_WINDOWS * WINDOW {
+            let drop = end - WINDOW;
+            self.out.hist = self.out.hist.slice(drop, end).to_list();
+            self.out.trimmed = self.out.trimmed + drop;
+            self.emitted = self.emitted - drop;
+        }
+    }
+
+    fn step(write self) ! Stop {
+        let stage = copy(self.stage);
+        match stage {
+            .Header => {
+                self.header()?;
+                self.stage = .Blocks;
+            },
+            .Blocks => {
+                let start = self.out.hist.len();
+                let last = inflate_block(
+                    write self.reader,
+                    write self.out,
+                    self.fixed,
+                    self.tables,
+                )?;
+                self.update_check(start);
+                if last {
+                    self.stage = .Trailer;
+                }
+            },
+            .Trailer => {
+                self.trailer()?;
+                self.stage = .Done;
+            },
+            .Done => {},
+        }
+        return .Ok;
+    }
+
+    fn update_check(write self, start: int) {
+        let fresh = self.out.hist.slice(start, self.out.hist.len());
+        match self.wrapper {
+            .Zlib => {
+                self.check = adler32_update(self.check, fresh);
+            },
+            .Gzip => {
+                self.check = crc32_update(self.crc_table, self.check, fresh);
+            },
+        }
+    }
+
+    fn header(write self) ! Stop {
+        let start = self.reader.bit >> 3;
+        let first = self.reader.byte()?;
+        let second = self.reader.byte()?;
+        if first == GZIP_ID1 && second == GZIP_ID2 {
+            self.wrapper = .Gzip;
+            self.check = 0;
+            return self.gzip_header(start)?;
+        }
+        self.wrapper = .Zlib;
+        self.check = 1;
+        if (first & 15) != DEFLATE_METHOD
+            || (first >> 4) > ZLIB_WINDOW_INFO
+            || (first * 256 + second) % ZLIB_CHECK != 0 {
+            return .Err(.Corrupt);
+        }
+        if (second & ZLIB_DICTIONARY) != 0 {
+            return .Err(.Dictionary);
+        }
+        return .Ok;
+    }
+
+    fn skip_bytes(write self, count: int) ! Stop {
+        if self.reader.available() < count * 8 {
+            return .Err(.Need);
+        }
+        self.reader.skip(count * 8);
+        return .Ok;
+    }
+
+    fn skip_text(write self) ! Stop {
+        while self.reader.byte()? != 0 {}
+        return .Ok;
+    }
+
+    fn gzip_header(write self, start: int) ! Stop {
+        let method = self.reader.byte()?;
+        let flags = self.reader.byte()?;
+        if method != DEFLATE_METHOD || (flags & GZIP_RESERVED) != 0 {
+            return .Err(.Corrupt);
+        }
+        self.skip_bytes(6)?;
+        if (flags & GZIP_EXTRA) != 0 {
+            let size = self.reader.take(16)?;
+            self.skip_bytes(size)?;
+        }
+        if (flags & GZIP_NAME) != 0 {
+            self.skip_text()?;
+        }
+        if (flags & GZIP_COMMENT) != 0 {
+            self.skip_text()?;
+        }
+        if (flags & GZIP_HEADER_CRC) != 0 {
+            let end = self.reader.bit >> 3;
+            let expected = self.reader.take(16)?;
+            let header = self.reader.data.slice(start, end);
+            if (crc32_update(self.crc_table, 0, header) & 65535) != expected {
+                return .Err(.Corrupt);
+            }
+        }
+        return .Ok;
+    }
+
+    fn word(write self, big_endian: bool) -> int ! Stop {
+        var value = 0;
+        var i = 0;
+        while i < 4 {
+            let byte = self.reader.byte()?;
+            if big_endian {
+                value = (value << 8) | byte;
+            } else {
+                value = value | (byte << (8 * i));
+            }
+            i += 1;
+        }
+        return value;
+    }
+
+    fn trailer(write self) ! Stop {
+        self.reader.align();
+        let wrapper = copy(self.wrapper);
+        match wrapper {
+            .Zlib => {
+                if self.word(true)? != self.check {
+                    return .Err(.Corrupt);
+                }
+            },
+            .Gzip => {
+                if self.word(false)? != self.check {
+                    return .Err(.Corrupt);
+                }
+                let size = (self.out.trimmed + self.out.hist.len()) & MASK32;
+                if self.word(false)? != size {
+                    return .Err(.Corrupt);
+                }
+            },
+        }
+        return .Ok;
+    }
+}

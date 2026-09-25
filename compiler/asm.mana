@@ -1,0 +1,306 @@
+import asm_ops.{skip_space};
+import map.{Map};
+import rt.text.{text_byte, text_len, text_slice};
+
+pub const REL32: int = 0;
+pub const ABS64: int = 1;
+pub const ABS32: int = 4;
+pub const IAT32: int = 2;
+pub const PLT32: int = 3;
+
+pub struct AsmSym {
+    pub name: str;
+    pub section: int;
+    pub offset: int;
+    pub global: bool;
+    pub line: int;
+}
+
+pub struct AsmReloc {
+    pub section: int;
+    pub offset: int;
+    pub kind: int;
+    pub symbol: int;
+    pub addend: int;
+}
+
+pub struct AsmSection {
+    pub name: str;
+    pub bytes: List[u8];
+    pub size: int;
+    pub align: int;
+    pub exec: bool;
+    pub bss: bool;
+    pub discard: bool;
+}
+
+pub struct AsmLine {
+    pub sec: int;
+    pub kind: int;
+    pub mne: str;
+    pub tail: str;
+    pub wide: bool;
+    pub size: int;
+    pub off: int;
+}
+
+pub struct Asm {
+    pub win: bool;
+    pub secs: List[AsmSection];
+    pub syms: List[AsmSym];
+    pub relocs: List[AsmReloc];
+    pub symat: Map[str, int];
+    pub global_pending: List[str];
+    pub lines: List[AsmLine];
+    pub cur: int;
+    pub numline: List[int];
+    pub numnum: List[int];
+    pub numsec: List[int];
+    pub errors: List[str];
+}
+
+pub fn new_asm() -> Asm {
+    return Asm(
+        win = false, secs = List[AsmSection](), syms = List[AsmSym](),
+        relocs = List[AsmReloc](), symat = Map(),
+        global_pending = List[str](), lines = List[AsmLine](), cur = 0,
+        numline = List[int](), numnum = List[int](), numsec = List[int](),
+        errors = List[str](),
+    );
+}
+
+pub fn asm_error(g: write Asm, message: str) {
+    list_push(g.errors, own message);
+}
+
+pub fn section_named(g: write Asm, name: str) -> int {
+    var i = 0;
+    while i < list_len(g.secs) {
+        if list_get(g.secs, i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    list_push(
+        g.secs,
+        own AsmSection(
+            name = copy(name),
+            bytes = List[u8](),
+            size = 0,
+            align = 0,
+            exec = name == ".text",
+            bss = name == ".bss",
+            discard = name == ".note.GNU-stack",
+        ),
+    );
+    return i;
+}
+
+pub fn sym_index(g: write Asm, name: str) -> int {
+    match own g.symat.at(name) {
+        .Some(value = found) => {
+            return found;
+        },
+        .None => {},
+    }
+    list_push(
+        g.syms,
+        own AsmSym(
+            name = copy(name),
+            section = -1,
+            offset = 0,
+            global = false,
+            line = -1,
+        ),
+    );
+    let index = list_len(g.syms) - 1;
+    g.symat.insert(own copy(name), own index);
+    return index;
+}
+
+pub fn sym_defined(g: Asm, name: str) -> bool {
+    match own g.symat.at(name) {
+        .Some(value = index) => {
+            return list_get(g.syms, copy(index)).line >= 0;
+        },
+        .None => {
+            return false;
+        },
+    }
+}
+
+fn define_label(g: write Asm, name: str, line: int) {
+    if text_len(name) == 0 {
+        return;
+    }
+    if text_len(name) == 1 && text_byte(name, 0) >= 48 && text_byte(name, 0) <= 57 {
+        list_push(g.numline, own line);
+        list_push(g.numnum, own text_byte(name, 0) - 48);
+        list_push(g.numsec, own g.cur);
+        return;
+    }
+    let index = sym_index(write g, copy(name));
+    if list_get(g.syms, index).line >= 0 {
+        asm_error(write g, "duplicate label: " + name);
+        return;
+    }
+    g.syms[index].line = line;
+    g.syms[index].section = list_get(g.lines, line).sec;
+    var i = 0;
+    while i < list_len(g.global_pending) {
+        if list_get(g.global_pending, i) == name {
+            g.syms[index].global = true;
+        }
+        i = i + 1;
+    }
+}
+
+fn parse_line(g: write Asm, raw: str) {
+    var at = skip_space(raw, 0);
+    let end = text_len(raw);
+    var labels = List[str]();
+    var content = "";
+    var scanning = true;
+    while scanning && at < end {
+        var stop = at;
+        while stop < end {
+            let b = text_byte(raw, stop);
+            if b == 58 {
+                break;
+            }
+            if !(b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57
+                || b == 95 || b == 46 || b == 36) {
+                break;
+            }
+            stop = stop + 1;
+        }
+        if stop < end && text_byte(raw, stop) == 58 && stop > at {
+            list_push(labels, own text_slice(raw, at, stop));
+            at = skip_space(raw, stop + 1);
+        } else {
+            scanning = false;
+        }
+    }
+    if at < end {
+        content = text_slice(raw, at, end);
+    }
+    var kind = 0;
+    var mne = "";
+    var tail = "";
+    if text_len(content) > 0 {
+        var split = 0;
+        while split < text_len(content) && text_byte(content, split) > 32 {
+            split = split + 1;
+        }
+        mne = copy(text_slice(content, 0, split));
+        tail = text_slice(content, skip_space(content, split), text_len(content));
+        if mne.starts_with(".") {
+            kind = 2;
+        } else {
+            kind = 1;
+        }
+    }
+    if kind == 2 && mne == ".section" {
+        var take = 0;
+        while take < text_len(tail) {
+            let b = text_byte(tail, take);
+            if b == 32 || b == 44 {
+                break;
+            }
+            take = take + 1;
+        }
+        g.cur = section_named(write g, text_slice(tail, 0, take));
+        kind = 0;
+    } else if kind == 2 && mne == ".text" {
+        g.cur = section_named(write g, ".text");
+        kind = 0;
+    } else if kind == 2 && mne == ".data" {
+        g.cur = section_named(write g, ".data");
+        kind = 0;
+    } else if kind == 2 && mne == ".bss" {
+        g.cur = section_named(write g, ".bss");
+        kind = 0;
+    } else if kind == 2 && mne == ".globl" {
+        let index = sym_index(write g, copy(tail));
+        g.syms[index].global = true;
+        list_push(g.global_pending, own copy(tail));
+        kind = 0;
+    } else if kind == 2 && mne == ".intel_syntax" {
+        kind = 0;
+    }
+    let index = list_len(g.lines);
+    list_push(
+        g.lines,
+        own AsmLine(
+            sec = g.cur,
+            kind = kind,
+            mne = mne,
+            tail = tail,
+            wide = false,
+            size = 0,
+            off = 0,
+        ),
+    );
+    var l = 0;
+    while l < list_len(labels) {
+        define_label(write g, list_get(labels, l), index);
+        l = l + 1;
+    }
+}
+
+pub fn parse_lines(g: write Asm, source: str) {
+    g.cur = section_named(write g, ".text");
+    var at = 0;
+    let end = text_len(source);
+    while at < end {
+        var stop = source.find_from("\n", at) ?? -1;
+        if stop < 0 {
+            stop = end;
+        }
+        parse_line(write g, text_slice(source, at, stop));
+        at = stop + 1;
+    }
+}
+
+fn num_target(g: Asm, num: int, forward: bool, line: int) -> int {
+    var found = -1;
+    var i = 0;
+    while i < list_len(g.numline) {
+        if list_get(g.numnum, i) == num
+            && list_get(g.numsec, i) == list_get(g.lines, line).sec {
+            let at = list_get(g.numline, i);
+            if forward && at > line {
+                return at;
+            }
+            if !forward && at < line {
+                found = at;
+            }
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+pub fn label_offset(g: Asm, name: str, line: int) -> int {
+    let n = text_len(name);
+    if n == 2 && text_byte(name, 0) >= 48 && text_byte(name, 0) <= 57 {
+        let forward = text_byte(name, 1) == 102;
+        let at = num_target(g, text_byte(name, 0) - 48, forward, line);
+        if at < 0 {
+            return -1;
+        }
+        return list_get(g.lines, at).off;
+    }
+    match own g.symat.at(name) {
+        .Some(value = index) => {
+            let sym = list_get(g.syms, copy(index));
+            if sym.line < 0 {
+                return -1;
+            }
+            return list_get(g.lines, sym.line).off;
+        },
+        .None => {
+            return -1;
+        },
+    }
+}

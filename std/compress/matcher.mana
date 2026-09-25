@@ -1,0 +1,217 @@
+import os.bytes.{append};
+import compress.codes.{CodeTables, MAX_MATCH, MIN_MATCH, WINDOW, filled};
+import compress.deflate_block.{Symbols};
+import compress.levels.{Level};
+
+const HASH_BITS: int = 15;
+const HASH_SHIFT: int = 5;
+const TOO_FAR: int = 4096;
+const BLOCK_SYMBOLS: int = 16384;
+const TRIM_WINDOWS: int = 2;
+
+pub struct Matcher {
+    pub window: List[u8] = [];
+    pub base: int = 0;
+    pub pos: int = 0;
+    pub block_start: int = 0;
+    pub covered: int = 0;
+    head: List[int] = filled(1 << HASH_BITS, -1);
+    prev: List[int] = filled(WINDOW, -1);
+    pending: bool = false;
+    prev_length: int = MIN_MATCH - 1;
+    prev_distance: int = 0;
+}
+
+impl Matcher {
+    pub fn feed(write self, data: Slice[u8]) {
+        append(write self.window, data);
+    }
+
+    pub fn end(self) -> int {
+        return self.base + self.window.len();
+    }
+
+    pub fn block(self) -> Slice[u8] {
+        return self.window.slice(self.block_start - self.base, self.covered - self.base);
+    }
+
+    pub fn trim(write self) {
+        let keep = self.block_start.min(self.pos - WINDOW - 1);
+        let drop = keep - self.base;
+        if drop < TRIM_WINDOWS * WINDOW {
+            return;
+        }
+        self.window = self.window.slice(drop, self.window.len()).to_list();
+        self.base = self.base + drop;
+    }
+
+    fn byte_at(self, at: int) -> int {
+        return int(self.window[at - self.base]);
+    }
+
+    fn insert(write self, at: int) -> int {
+        if at + MIN_MATCH > self.end() {
+            return -1;
+        }
+        let i = at - self.base;
+        let hash = ((int(self.window[i]) << (2 * HASH_SHIFT))
+            ^ (int(self.window[i + 1]) << HASH_SHIFT)
+            ^ int(self.window[i + 2])) & ((1 << HASH_BITS) - 1);
+        let old = self.head[hash];
+        self.prev[at & (WINDOW - 1)] = old;
+        self.head[hash] = at;
+        return old;
+    }
+
+    fn insert_range(write self, start: int, stop: int) {
+        var at = start;
+        while at < stop {
+            self.insert(at);
+            at += 1;
+        }
+    }
+
+    fn longest(self, at: int, first: int, floor: int, level: Level) -> (int, int) {
+        let limit = (self.end() - at).min(MAX_MATCH);
+        var best = floor;
+        var distance = 0;
+        if best >= limit {
+            return (0, 0);
+        }
+        var chain = level.chain;
+        if floor >= level.good {
+            chain = chain >> 2;
+        }
+        let nice = level.nice.min(limit);
+        let p = at - self.base;
+        var candidate = first;
+        while candidate >= 0 && at - candidate <= WINDOW && chain > 0 {
+            let c = candidate - self.base;
+            if self.window[c + best] == self.window[p + best] && self.window[c] == self.window[p] {
+                var n = 1;
+                while n < limit && self.window[c + n] == self.window[p + n] {
+                    n += 1;
+                }
+                if n > best {
+                    best = n;
+                    distance = at - candidate;
+                    if n >= nice {
+                        return (best, distance);
+                    }
+                }
+            }
+            let next = self.prev[candidate & (WINDOW - 1)];
+            if next >= candidate {
+                return (best, distance);
+            }
+            candidate = next;
+            chain -= 1;
+        }
+        return (best, distance);
+    }
+
+    fn literal(write self, symbols: write Symbols, at: int) {
+        symbols.literal(self.byte_at(at));
+        self.covered = at + 1;
+    }
+
+    fn reference(
+        write self,
+        symbols: write Symbols,
+        at: int,
+        length: int,
+        distance: int,
+        tables: CodeTables,
+    ) {
+        symbols.back_reference(length, distance, tables);
+        self.covered = at + length;
+    }
+
+    fn found(write self, at: int, floor: int, level: Level) -> (int, int) {
+        let first = self.insert(at);
+        if first < 0 || (level.deferred && floor >= level.lazy) {
+            return (MIN_MATCH - 1, 0);
+        }
+        let result = self.longest(at, first, floor, level);
+        if result.1 == 0 || (result.0 == MIN_MATCH && result.1 > TOO_FAR) {
+            return (MIN_MATCH - 1, 0);
+        }
+        return result;
+    }
+
+    pub fn greedy(
+        write self,
+        symbols: write Symbols,
+        stop: int,
+        level: Level,
+        tables: CodeTables,
+    ) {
+        while self.pos < stop && symbols.count() < BLOCK_SYMBOLS {
+            let at = self.pos;
+            let result = self.found(at, MIN_MATCH - 1, level);
+            if result.0 >= MIN_MATCH {
+                self.reference(write symbols, at, result.0, result.1, tables);
+                if result.0 <= level.lazy {
+                    self.insert_range(at + 1, at + result.0);
+                }
+                self.pos = at + result.0;
+            } else {
+                self.literal(write symbols, at);
+                self.pos = at + 1;
+            }
+        }
+    }
+
+    pub fn lazy(
+        write self,
+        symbols: write Symbols,
+        stop: int,
+        level: Level,
+        tables: CodeTables,
+    ) {
+        while self.pos < stop && symbols.count() < BLOCK_SYMBOLS {
+            let at = self.pos;
+            let floor = self.prev_length;
+            let result = self.found(at, floor, level);
+            if floor >= MIN_MATCH && result.0 <= floor {
+                let start = at - 1;
+                let distance = self.prev_distance;
+                self.reference(write symbols, start, floor, distance, tables);
+                self.insert_range(at + 1, start + floor);
+                self.pos = start + floor;
+                self.pending = false;
+                self.prev_length = MIN_MATCH - 1;
+            } else {
+                if self.pending {
+                    self.literal(write symbols, at - 1);
+                }
+                self.pending = true;
+                self.prev_length = result.0;
+                self.prev_distance = result.1;
+                self.pos = at + 1;
+            }
+        }
+    }
+
+    pub fn settle(write self, symbols: write Symbols, tables: CodeTables) {
+        if !self.pending {
+            return;
+        }
+        let at = self.pos - 1;
+        let length = self.prev_length;
+        let distance = self.prev_distance;
+        if length >= MIN_MATCH {
+            self.reference(write symbols, at, length, distance, tables);
+            self.pos = at + length;
+        } else {
+            self.literal(write symbols, at);
+        }
+        self.pending = false;
+        self.prev_length = MIN_MATCH - 1;
+    }
+
+    pub fn skip_to_end(write self) {
+        self.pos = self.end();
+        self.covered = self.pos;
+    }
+}

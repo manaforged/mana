@@ -1,0 +1,303 @@
+import compress.bit_writer.{BitWriter};
+import compress.codes.{
+    CodeTables,
+    DISTANCE_CODES,
+    END_OF_BLOCK,
+    LITERAL_SYMBOLS,
+    MAX_BITS,
+    MAX_LENGTH_BITS,
+    code_length_order,
+    distance_slot,
+    filled,
+    fixed_distance_lengths,
+    fixed_literal_lengths,
+};
+import compress.huffman.{canonical_codes, limited_lengths};
+
+const STORED_MAX: int = 65535;
+const VALUE_BITS: int = 9;
+const VALUE_MASK: int = 511;
+const RUN_BITS: int = 5;
+
+pub struct Symbols {
+    pub items: List[int] = [];
+    literal_freq: List[int] = filled(LITERAL_SYMBOLS, 0);
+    distance_freq: List[int] = filled(DISTANCE_CODES, 0);
+    extra_bits: int = 0;
+}
+
+struct Tree {
+    lengths: List[int];
+    codes: List[int];
+}
+
+struct Header {
+    runs: List[int];
+    code_lengths: Tree;
+    literals: int;
+    distances: int;
+    order_count: int;
+    bits: int;
+}
+
+impl Symbols {
+    pub fn literal(write self, byte: int) {
+        self.items.push(byte);
+        self.literal_freq[byte] = self.literal_freq[byte] + 1;
+    }
+
+    pub fn back_reference(write self, length: int, distance: int, tables: CodeTables) {
+        self.items.push((distance << VALUE_BITS) | length);
+        let length_code = tables.length_code[length];
+        let distance_code = tables.distance_code[distance_slot(distance)];
+        self.literal_freq[END_OF_BLOCK + 1 + length_code] =
+            self.literal_freq[END_OF_BLOCK + 1 + length_code] + 1;
+        self.distance_freq[distance_code] = self.distance_freq[distance_code] + 1;
+        self.extra_bits = self.extra_bits
+            + tables.length_extra[length_code]
+            + tables.distance_extra[distance_code];
+    }
+
+    pub fn count(self) -> int {
+        return self.items.len();
+    }
+}
+
+fn tree(lengths: own List[int]) -> Tree {
+    let codes = canonical_codes(lengths);
+    return Tree(lengths = lengths, codes = codes);
+}
+
+fn used_count(lengths: List[int], minimum: int) -> int {
+    var count = lengths.len();
+    while count > minimum && lengths[count - 1] == 0 {
+        count -= 1;
+    }
+    return count;
+}
+
+fn push_run(runs: write List[int], freqs: write List[int], symbol: int, extra: int) {
+    runs.push(symbol | (extra << RUN_BITS));
+    freqs[symbol] = freqs[symbol] + 1;
+}
+
+fn run_length(sequence: List[int], freqs: write List[int]) -> List[int] {
+    var runs: List[int] = [];
+    var i = 0;
+    while i < sequence.len() {
+        let value = sequence[i];
+        var run = 1;
+        while i + run < sequence.len() && sequence[i + run] == value {
+            run += 1;
+        }
+        i = i + run;
+        if value == 0 {
+            while run >= 11 {
+                let part = run.min(138);
+                push_run(write runs, write freqs, 18, part - 11);
+                run = run - part;
+            }
+            if run >= 3 {
+                push_run(write runs, write freqs, 17, run - 3);
+                run = 0;
+            }
+        } else {
+            push_run(write runs, write freqs, value, 0);
+            run -= 1;
+            while run >= 3 {
+                let part = run.min(6);
+                push_run(write runs, write freqs, 16, part - 3);
+                run = run - part;
+            }
+        }
+        while run > 0 {
+            push_run(write runs, write freqs, value, 0);
+            run -= 1;
+        }
+    }
+    return runs;
+}
+
+fn run_extra_bits(symbol: int) -> int {
+    if symbol == 16 {
+        return 2;
+    }
+    if symbol == 17 {
+        return 3;
+    }
+    if symbol == 18 {
+        return 7;
+    }
+    return 0;
+}
+
+fn ensure_two(freqs: write List[int]) {
+    var used = 0;
+    for freq in freqs {
+        if freq > 0 {
+            used += 1;
+        }
+    }
+    var symbol = 0;
+    while used < 2 && symbol < freqs.len() {
+        if freqs[symbol] == 0 {
+            freqs[symbol] = 1;
+            used += 1;
+        }
+        symbol += 1;
+    }
+}
+
+fn dynamic_header(literal: Tree, distance: Tree) -> Header {
+    let literals = used_count(literal.lengths, END_OF_BLOCK + 1);
+    let distances = used_count(distance.lengths, 1);
+    var sequence = literal.lengths.slice(0, literals).to_list();
+    sequence.extend(distance.lengths.slice(0, distances).to_list());
+    let order = code_length_order();
+    var freqs = filled(order.len(), 0);
+    let runs = run_length(sequence, write freqs);
+    ensure_two(write freqs);
+    let code_lengths = tree(own limited_lengths(freqs, MAX_LENGTH_BITS));
+    var order_count = order.len();
+    while order_count > 4 && code_lengths.lengths[order[order_count - 1]] == 0 {
+        order_count -= 1;
+    }
+    var bits = 14 + 3 * order_count;
+    for run in runs {
+        let symbol = run & ((1 << RUN_BITS) - 1);
+        bits = bits + code_lengths.lengths[symbol] + run_extra_bits(symbol);
+    }
+    return Header(
+        runs = runs,
+        code_lengths = code_lengths,
+        literals = literals,
+        distances = distances,
+        order_count = order_count,
+        bits = bits,
+    );
+}
+
+fn data_bits(symbols: Symbols, literal: Tree, distance: Tree) -> int {
+    var bits = symbols.extra_bits;
+    var i = 0;
+    while i < LITERAL_SYMBOLS {
+        bits = bits + symbols.literal_freq[i] * literal.lengths[i];
+        i += 1;
+    }
+    i = 0;
+    while i < DISTANCE_CODES {
+        bits = bits + symbols.distance_freq[i] * distance.lengths[i];
+        i += 1;
+    }
+    return bits;
+}
+
+fn write_header(writer: write BitWriter, header: Header) {
+    writer.put(header.literals - END_OF_BLOCK - 1, 5);
+    writer.put(header.distances - 1, 5);
+    writer.put(header.order_count - 4, 4);
+    let order = code_length_order();
+    var i = 0;
+    while i < header.order_count {
+        writer.put(header.code_lengths.lengths[order[i]], 3);
+        i += 1;
+    }
+    for run in header.runs {
+        let symbol = run & ((1 << RUN_BITS) - 1);
+        let tree = header.code_lengths;
+        writer.put(tree.codes[symbol], tree.lengths[symbol]);
+        writer.put(run >> RUN_BITS, run_extra_bits(symbol));
+    }
+}
+
+fn write_symbols(
+    writer: write BitWriter,
+    symbols: Symbols,
+    literal: Tree,
+    distance: Tree,
+    tables: CodeTables,
+) {
+    for item in symbols.items {
+        let value = item & VALUE_MASK;
+        let back = item >> VALUE_BITS;
+        if back == 0 {
+            writer.put(literal.codes[value], literal.lengths[value]);
+        } else {
+            let length_code = tables.length_code[value];
+            let symbol = END_OF_BLOCK + 1 + length_code;
+            writer.put(literal.codes[symbol], literal.lengths[symbol]);
+            writer.put(value - tables.length_base[length_code], tables.length_extra[length_code]);
+            let slot = tables.distance_code[distance_slot(back)];
+            writer.put(distance.codes[slot], distance.lengths[slot]);
+            writer.put(back - tables.distance_base[slot], tables.distance_extra[slot]);
+        }
+    }
+    writer.put(literal.codes[END_OF_BLOCK], literal.lengths[END_OF_BLOCK]);
+}
+
+pub fn write_stored(writer: write BitWriter, raw: Slice[u8], last: bool) {
+    var start = 0;
+    while true {
+        let end = (start + STORED_MAX).min(raw.len());
+        var header = 0;
+        if last && end == raw.len() {
+            header = 1;
+        }
+        writer.put(header, 3);
+        writer.align();
+        let length = end - start;
+        writer.put(length, 16);
+        writer.put(length ^ STORED_MAX, 16);
+        var i = start;
+        while i < end {
+            writer.byte(int(raw[i]));
+            i += 1;
+        }
+        start = end;
+        if start >= raw.len() {
+            return;
+        }
+    }
+}
+
+fn stored_bits(size: int) -> int {
+    let chunks = ((size + STORED_MAX - 1) / STORED_MAX).max(1);
+    return size * 8 + chunks * 40;
+}
+
+pub fn write_block(
+    writer: write BitWriter,
+    symbols: write Symbols,
+    raw: Slice[u8],
+    last: bool,
+    tables: CodeTables,
+) {
+    symbols.literal_freq[END_OF_BLOCK] = 1;
+    var distance_freq = copy(symbols.distance_freq);
+    ensure_two(write distance_freq);
+    let literal = tree(own limited_lengths(symbols.literal_freq, MAX_BITS));
+    let distance = tree(own limited_lengths(distance_freq, MAX_BITS));
+    let header = dynamic_header(literal, distance);
+    let fixed_literal = tree(own fixed_literal_lengths());
+    let fixed_distance = tree(own fixed_distance_lengths());
+    let dynamic_cost = header.bits + data_bits(symbols, literal, distance);
+    let fixed_cost = data_bits(symbols, fixed_literal, fixed_distance);
+    var bit_last = 0;
+    if last {
+        bit_last = 1;
+    }
+    if stored_bits(raw.len()) <= dynamic_cost.min(fixed_cost) {
+        write_stored(write writer, raw, last);
+    } else if fixed_cost <= dynamic_cost {
+        writer.put(bit_last | 2, 3);
+        write_symbols(write writer, symbols, fixed_literal, fixed_distance, tables);
+    } else {
+        writer.put(bit_last | 4, 3);
+        write_header(write writer, header);
+        write_symbols(write writer, symbols, literal, distance, tables);
+    }
+    symbols.items = [];
+    symbols.literal_freq = filled(LITERAL_SYMBOLS, 0);
+    symbols.distance_freq = filled(DISTANCE_CODES, 0);
+    symbols.extra_bits = 0;
+}
