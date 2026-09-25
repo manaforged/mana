@@ -1,10 +1,10 @@
+import intrinsic_kind.{Intrinsic};
 import diagnostics.{FrontendError};
 import functions.{specialize};
 import generics.{parameter_bindings};
 import ir.{Operation, append, edges};
 import model.{Block, Compiler, Method, Token};
 import resolve_types.{resolve_type};
-import symbols.{intern};
 import syntax.{Authority, Range, child, children, rank};
 import drops.{drop_trait, drops_type, holds_drop, seal_drops, trait_method};
 import traits.{record_impl};
@@ -216,9 +216,9 @@ fn record_trait_impls(compiler: write Compiler, total: int) ! FrontendError {
             .Impl(target = target, trait_name = trait_name, methods = _) => {
                 if trait_name >= 0 {
                     let token = item_token(compiler, index);
-                    let impl_bindings = parameter_bindings(write compiler, index, token)?;
-                    let target_type = resolve_type(write compiler, target, index, impl_bindings)?;
-                    record_impl(write compiler, trait_name, target_type, index, token)?;
+                    let bound = parameter_bindings(write compiler, index, token)?;
+                    let target_type = resolve_type(write compiler, target, index, bound)?;
+                    record_impl(write compiler, trait_name, target_type, index, bound, token)?;
                 }
             },
             _ => {},
@@ -264,16 +264,6 @@ pub fn register_impls(compiler: write Compiler) ! FrontendError {
                                 bounds,
                             );
                             var bindings = impl_bindings;
-                            match list_get(compiler.types.values, target_type).kind {
-                                .List(element = element) => {
-                                    if bindings.count == 0 {
-                                        var values = List[int]();
-                                        list_push(values, own element);
-                                        bindings = arguments(write compiler.types, values);
-                                    }
-                                },
-                                _ => {},
-                            }
                             if parameters.count > 0 {
                                 bindings = extend_bindings(write compiler, bindings, id, token)?;
                             }
@@ -318,10 +308,9 @@ pub fn release_local(compiler: write Compiler, binding: int, token: Token) -> in
     var args = List[int]();
     list_push(args, own arg);
     let call_args = edges(write compiler, args);
-    let name = intern(write compiler.symbols, "mana_release");
     let call_id = append(
         write compiler,
-        own Operation.Intrinsic(name = name, arguments = call_args),
+        own Operation.Intrinsic(kind = Intrinsic.Release, arguments = call_args),
         0,
         token,
     );
@@ -379,15 +368,14 @@ pub fn fall_off_drops(
 }
 
 pub fn resolve_drops(compiler: write Compiler, token: Token) ! FrontendError {
-    let trait_id = drop_trait(write compiler);
-    let name = intern(write compiler.symbols, "drop");
+    let trait_id = drop_trait(compiler);
     while list_len(compiler.drop_fns) < list_len(compiler.types.values) {
         let type_id = list_len(compiler.drop_fns);
         list_push(compiler.drop_fns, own -1);
         let info = list_get(compiler.types.values, type_id);
         if trait_id >= 0 && !info.trivial && concrete(compiler, type_id)
             && drops_type(write compiler, type_id) {
-            let generic = trait_method(write compiler, trait_id, type_id, name)?;
+            let generic = trait_method(write compiler, trait_id, type_id)?;
             if generic >= 0 {
                 let function = receiver_method(write compiler, generic, type_id, token)?;
                 list_set(compiler.drop_fns, type_id, own function);

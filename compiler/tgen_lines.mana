@@ -1,3 +1,4 @@
+import target.{Isa};
 import text.{text_byte, text_ends, text_find, text_len, text_number, text_slice, text_starts};
 
 pub struct Access {
@@ -42,8 +43,8 @@ pub fn digits(line: str, at: int) -> int {
     return value;
 }
 
-fn wide(reg: str, arch: int) -> bool {
-    if arch == 0 {
+fn wide(reg: str, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
         return text_len(reg) >= 2 && text_byte(reg, 0) == 120 && digits(reg, 1) >= 0;
     }
     return reg == "rax" || reg == "rbx" || reg == "rcx" || reg == "rdx" || reg == "rsi"
@@ -61,13 +62,13 @@ fn slot_form(text: str, prefix: str) -> int {
     return off;
 }
 
-fn access(line: str, arch: int) -> Access {
+fn access(line: str, cpu: Isa) -> Access {
     let none = Access(kind = 0, off = -1, reg = "");
     if text_len(line) < 8 {
         return none;
     }
     let op = text_slice(line, 0, 4);
-    if (arch == 0 && op != "ldr " && op != "str ") || (arch == 1 && op != "mov ") {
+    if (cpu == Isa.Arm64 && op != "ldr " && op != "str ") || (cpu == Isa.X64 && op != "mov ") {
         return none;
     }
     let comma = text_find(line, ", ", 4);
@@ -76,10 +77,10 @@ fn access(line: str, arch: int) -> Access {
     }
     let left = text_slice(line, 4, comma);
     let right = text_slice(line, comma + 2, text_len(line));
-    if arch == 0 {
+    if cpu == Isa.Arm64 {
         let off = slot_form(right, "[x20, #");
         let store = op == "str ";
-        if off < 0 || !(wide(left, 0) || (store && left == "xzr")) {
+        if off < 0 || !(wide(left, Isa.Arm64) || (store && left == "xzr")) {
             return none;
         }
         if store {
@@ -87,7 +88,7 @@ fn access(line: str, arch: int) -> Access {
         }
         return Access(kind = 1, off = off, reg = left);
     }
-    if wide(left, 1) {
+    if wide(left, Isa.X64) {
         var off = slot_form(right, "qword ptr [r15+");
         if off < 0 {
             off = slot_form(right, "[r15+");
@@ -96,7 +97,7 @@ fn access(line: str, arch: int) -> Access {
             return Access(kind = 1, off = off, reg = left);
         }
     }
-    if wide(right, 1) {
+    if wide(right, Isa.X64) {
         var off = slot_form(left, "qword ptr [r15+");
         if off < 0 {
             off = slot_form(left, "[r15+");
@@ -118,8 +119,8 @@ fn count(line: str, needle: str) -> int {
     return found;
 }
 
-fn fixed_base(line: str, arch: int) -> bool {
-    if arch == 0 {
+fn fixed_base(line: str, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
         return line == "mov x20, sp" || line == "stp x20, x21, [sp, #-16]!"
             || line == "ldp x20, x21, [sp], #16";
     }
@@ -197,11 +198,11 @@ fn merges(lines: List[str]) -> List[bool] {
     return result;
 }
 
-pub fn parse(body: str, arch: int) -> Parsed {
+pub fn parse(body: str, cpu: Isa) -> Parsed {
     let lines = split_lines(body);
     var base = "[r15+";
     var name = "r15";
-    if arch == 0 {
+    if cpu == Isa.Arm64 {
         base = "x20, #";
         name = "x20";
     }
@@ -213,7 +214,7 @@ pub fn parse(body: str, arch: int) -> Parsed {
         var off = -1;
         var taken = false;
         let hits = count(line, base);
-        if hits > 1 || (count(line, name) != hits && !fixed_base(line, arch)) {
+        if hits > 1 || (count(line, name) != hits && !fixed_base(line, cpu)) {
             known = false;
         }
         if hits == 1 {
@@ -221,7 +222,7 @@ pub fn parse(body: str, arch: int) -> Parsed {
             if off < 0 {
                 known = false;
             }
-            if arch == 0 {
+            if cpu == Isa.Arm64 {
                 taken = text_starts(line, "add ");
             } else {
                 taken = text_starts(line, "lea ");
@@ -230,7 +231,7 @@ pub fn parse(body: str, arch: int) -> Parsed {
         refs.push(off);
         address.push(taken);
         if off >= 0 && !taken {
-            found.push(own access(line, arch));
+            found.push(own access(line, cpu));
         } else {
             found.push(own Access(kind = 0, off = -1, reg = ""));
         }

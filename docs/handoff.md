@@ -33,29 +33,78 @@ Not pushed. Earlier handoffs are in Git history.
      `Slice[u8]` views. `utf8.decode` is strict, `utf8.decode_lossy`
      substitutes U+FFFD, `text.bytes()` views a string's bytes.
 
+## Landed on 2026-09-25, second session
+
+1. **Slice writes.** A slice-typed place grants WRITE only as a WRITE
+   parameter (`check_slice_write` in `compiler/slice_returns.mana`, called
+   from `require_write`). `var b = s.bytes(); b.swap(...)` and
+   `h.data.swap(...)` fail with `E_AUTHORITY`.
+2. **`From` on `?`.** Traits take one type parameter; trait signatures use
+   `Self`. `std/prelude.mana` declares `trait From[E] { fn from(value: own
+   E) -> Self; }`. When `?` meets an error outside the declared set, it
+   finds the one `From` impl whose argument is that error and whose target
+   is the declared set or a member of it, and rewrites to a checked
+   `match` (`compiler/error_from.mana`, internal syntax `Lowered` and
+   `Direct`). Two applicable impls fail with `E_IMPL_OVERLAP`.
+3. **Typed CLI arguments.** `@derive(Command)` on a struct implements
+   `cli.Command` (`fn parse() -> Self`). The compiler emits only glue
+   (`compiler/cli_derive.mana`): each field calls the `CliDeclare` and
+   `CliRead` impls for its type, which live in `std/cli.mana` for `str`,
+   `int`, `bool`, and `List[str]`. `apps/notes` uses it.
+4. **A.11.** `binary` reads a scalar local operand from its own slot and
+   emits literal right operands as immediates (`compiler/tgen_imm.mana`).
+   On x86-64, `tidy` folds `mov r10, src` into the next ALU op when `r10`
+   is dead (`fold_operands` in `compiler/tgen_peep.mana`).
+5. **Lang items, no name matching.** std marks the declarations the
+   compiler knows with `@lang(...)` (`send`, `drop`, `display`, `hash`,
+   `eq`, `ord`, `copy`, `from`, `option`, `cli`, `cli_start`,
+   `cli_ready`, `cli_declare`, `cli_read`); `compiler/lang_items.mana`
+   parses them once into `LangItem`. Derives resolve their argument by
+   name lookup and must reach a derivable lang item. `Self` is a parser
+   keyword. `TraitCall` and `Direct` are internal syntax for static trait
+   dispatch and calls by declaration.
+6. **Derived Eq, Ord, Hash** (`2a889ea`). The traits carry `eq`, `cmp`,
+   and `hash`; `compiler/derive_traits.mana` generates impls from fields
+   and variants, generic types included; `==` and `<` on non-scalars
+   call them (`compare_traits.mana`); `char` compares natively; scalar
+   impls live in `std/keys.mana`. `compiler/synth.mana` builds all
+   generated syntax.
+7. **Typed intrinsics** (`b5d4468`). `compiler/intrinsic_kind.mana`
+   holds the `Intrinsic` enum carried in the IR; `text_len`,
+   `text_byte`, and `channel_send` are lang items.
+8. `bench/sha.mana` passes `chunk.bytes()`; it did not build since the
+   UTF-8 change.
+
+Best of three after these units: Apple M4 loop 196 ms, calls 93 ms,
+SHA-256 2782 MiB/s; Ryzen loop 77 ms, calls 57 ms. `docs/status.md`
+still shows the earlier figures.
+
 ## Next work, in order
 
-1. **Slice mutation hole (soundness).** A `Slice[T]` does not record
-   whether it may be written. `var b = text.bytes(); b.swap(0, 1);`
-   compiles and writes into a string (segfault on a literal), and
-   `xs.slice(0, 2).swap(0, 1)` on a READ list writes into a buffer the
-   caller may share. Give slices the read/write split views have (`ref`
-   vs `write ref`): a slice from a READ source rejects write methods.
-   Probe: `.mana/probe/sync/mutslice.mana`.
-2. **`From` on `?`** (Thomas's suggestion). `impl From[E] for F`; `?`
-   converts only when the callee error is not already in the declared
-   set; two applicable impls are `E_IMPL_OVERLAP`. Traits have no type
-   parameters today, so generic traits (one parameter) come first.
-3. **Typed CLI arguments.** `struct Args { db: str = "notes.db", ... }`
-   filled by a `cli` derive written in Mana; replaces
-   `parsed.value("db")` in `apps/notes`.
-4. **A.11 copy propagation.** Hot loops keep values in registers but
-   move each operand through two registers; see the SHA-256 Mana
-   fallback in `std/sha256.mana`.
-5. **A.12 conformance cases** for everything above. This is a separate
-   test-writing unit: agents do not add tests during feature work.
+1. Lang items for the remaining name-keyed protocols (`index`, `at`,
+   iteration), then `docs/reach-plan.md` Phase 1.2 to 1.5. Phase 0.1 is
+   already fixed (promotion is on by default and `verify` passes).
+   The spec's pure-Mana user derive is the large open design item.
+2. **A.12 conformance cases** for everything in both sessions. This is a
+   separate test-writing unit: agents do not add tests during feature
+   work. Probes in `.mana/probe/slicew`, `.mana/probe/from`, and
+   `.mana/probe/cli` show the expected behavior.
 
 ## Known limits
+
+- `@derive(Command)` has no short flags, help text, or summary; the
+  program name comes from `argv[0]`. The spec's pure-Mana user derive
+  does not exist yet.
+- Generic constructors need explicit type arguments (`Pair[int](...)`).
+- Name-keyed protocols remain: the `index` method (`index_access.mana`),
+  `at`/`at_mut` (`list_access.mana`), and the iterator methods in
+  `for_loop.mana`. They should become lang items like `Eq`.
+- `@derive(Copy)` is a marker only; tuples have no derived `==`.
+- Generic traits take one parameter; a bound such as `T: From[X]` is not
+  supported. `From` matches the callee error type exactly.
+- A `var` copy of a WRITE slice parameter cannot write.
+- arm64 has immediates for shifts, `+`, `-`, and compares only, and no
+  operand folding.
 
 - `Send` checks closure captures only when the closure is written at the
   `@send` call; a closure stored in a variable first is checked by its fn

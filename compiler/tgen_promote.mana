@@ -1,3 +1,4 @@
+import target.{Isa};
 import text.{text_find, text_number};
 import tgen.{Tgen};
 import tgen_lines.{Parsed, parse};
@@ -12,9 +13,9 @@ struct Plan {
     bigger: int;
 }
 
-fn free_regs(body: str, arch: int) -> List[str] {
+fn free_regs(body: str, cpu: Isa) -> List[str] {
     var all = ["rbx", "r12", "r13"];
-    if arch == 0 {
+    if cpu == Isa.Arm64 {
         all = ["x19", "x22", "x23", "x24", "x25", "x26", "x27", "x28"];
     }
     var free: List[str] = [];
@@ -63,8 +64,8 @@ fn slot_reg(plan: Plan, off: int) -> str {
     return "";
 }
 
-fn save_line(arch: int, reg: str, off: int, load: bool) -> str {
-    if arch == 0 {
+fn save_line(cpu: Isa, reg: str, off: int, load: bool) -> str {
+    if cpu == Isa.Arm64 {
         var op = "str ";
         if load {
             op = "ldr ";
@@ -77,24 +78,24 @@ fn save_line(arch: int, reg: str, off: int, load: bool) -> str {
     return "mov qword ptr [r15+" + text_number(off) + "], " + reg;
 }
 
-fn saves(out: write List[str], plan: Plan, arch: int, load: bool) {
+fn saves(out: write List[str], plan: Plan, cpu: Isa, load: bool) {
     var index = 0;
     while index < plan.chosen.len() {
-        out.push(own save_line(arch, plan.regs[index], plan.frame + 8 * index, load));
+        out.push(own save_line(cpu, plan.regs[index], plan.frame + 8 * index, load));
         index += 1;
     }
 }
 
-fn anchors(arch: int, frame: int) -> List[str] {
-    if arch == 0 {
+fn anchors(cpu: Isa, frame: int) -> List[str] {
+    if cpu == Isa.Arm64 {
         return ["sub sp, sp, #" + text_number(frame), "mov x20, sp",
             "add sp, sp, #" + text_number(frame), "ldp x20, x21, [sp], #16"];
     }
     return ["sub rsp, " + text_number(frame), "mov r15, rsp", "lea rsp, [rbp-16]", "pop r14"];
 }
 
-fn emit(parsed: Parsed, arch: int, plan: Plan, owner: List[str], edits: List[str]) -> List[str] {
-    let marks = anchors(arch, plan.frame);
+fn emit(parsed: Parsed, cpu: Isa, plan: Plan, owner: List[str], edits: List[str]) -> List[str] {
+    let marks = anchors(cpu, plan.frame);
     let promoting = plan.chosen.len() > 0;
     var out: List[str] = [];
     var opened = 0;
@@ -128,15 +129,15 @@ fn emit(parsed: Parsed, arch: int, plan: Plan, owner: List[str], edits: List[str
             }
         } else if promoting && line == marks[0] && next == marks[1] {
             opened += 1;
-            if arch == 0 {
+            if cpu == Isa.Arm64 {
                 out.push(own "sub sp, sp, #" + text_number(plan.bigger));
             } else {
                 out.push(own "sub rsp, " + text_number(plan.bigger));
             }
         } else if promoting && line == marks[2] && next == marks[3] {
             closed += 1;
-            saves(write out, plan, arch, true);
-            if arch == 0 {
+            saves(write out, plan, cpu, true);
+            if cpu == Isa.Arm64 {
                 out.push(own "add sp, sp, #" + text_number(plan.bigger));
             } else {
                 out.push(own copy(line));
@@ -144,7 +145,7 @@ fn emit(parsed: Parsed, arch: int, plan: Plan, owner: List[str], edits: List[str
         } else {
             out.push(own copy(line));
             if promoting && line == marks[1] {
-                saves(write out, plan, arch, false);
+                saves(write out, plan, cpu, false);
             }
         }
         at += 1;
@@ -170,12 +171,12 @@ fn plain(parsed: Parsed, edits: List[str]) -> List[str] {
 }
 
 pub fn promote(g: write Tgen, frame: int) {
-    let arch = g.arch;
-    let parsed = parse(g.out, arch);
+    let cpu = g.target.isa;
+    let parsed = parse(g.out, cpu);
     let limit = frame + 8;
-    let edits = fusions(parsed, arch, limit);
+    let edits = fusions(parsed, cpu, limit);
     if !parsed.known {
-        g.out = tidy(plain(parsed, edits), arch);
+        g.out = tidy(plain(parsed, edits), cpu);
         return;
     }
     let objects = frame_objects(g, limit);
@@ -190,9 +191,9 @@ pub fn promote(g: write Tgen, frame: int) {
         }
     }
     let found = scan(parsed, state, objects);
-    let regs = free_regs(g.out, arch);
+    let regs = free_regs(g.out, cpu);
     var chosen: List[int] = [];
-    if arch == 1 || frame + 8 * regs.len() + 16 < 4096 {
+    if cpu == Isa.X64 || frame + 8 * regs.len() + 16 < 4096 {
         chosen = choose(state, uses, found.flags, regs.len());
     }
     var skip: List[bool] = [];
@@ -202,13 +203,13 @@ pub fn promote(g: write Tgen, frame: int) {
     for off in chosen {
         skip[off] = true;
     }
-    let owner = assign(parsed, arch, found, skip);
+    let owner = assign(parsed, cpu, found, skip);
     let bigger = frame + (8 * chosen.len() + 15) / 16 * 16;
     var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger);
-    var lines = emit(parsed, arch, plan, owner, edits);
+    var lines = emit(parsed, cpu, plan, owner, edits);
     if lines.len() == 0 {
         plan.chosen = [];
-        lines = emit(parsed, arch, plan, owner, edits);
+        lines = emit(parsed, cpu, plan, owner, edits);
     }
-    g.out = tidy(lines, arch);
+    g.out = tidy(lines, cpu);
 }

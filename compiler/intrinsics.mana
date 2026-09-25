@@ -1,5 +1,9 @@
 import diagnostics.{FrontendError};
 import model.{Compiler, Expr, Token, diagnostic};
+import intrinsic_kind.{
+    Intrinsic, any_sequence, boxed, indexed, intrinsic_text, kind_in, list_writer, pointer, routine,
+    wrapping,
+};
 import syntax.{Authority};
 import text.{text_number};
 import generics.{intern_view};
@@ -8,49 +12,17 @@ import type_intern.{intern_type};
 import type_model.{TypeKind, never_id, pointer_element};
 import display.{display_type};
 import types.{
-    element_type, holds_view, integer_type, list_type, numeric_type, sequence_type, types_match,
-    view_inner, view_type,
+    element_type, integer_type, list_type, numeric_type, sequence_type, types_match, view_inner,
+    view_type,
 };
+import view_types.{holds_view};
 
-pub fn intrinsic_name(symbol: str) -> bool {
-    return symbol == "copy" || symbol == "print" || symbol == "eprint"
-        || symbol == "panic" || symbol == "list_len"
-        || symbol == "list_get" || symbol == "list_push" || symbol == "list_set"
-        || symbol == "list_pop" || symbol == "list_remove" || symbol == "list_swap"
-        || symbol == "list_insert" || symbol == "list_reserve" || symbol == "list_capacity"
-        || symbol == "list_take" || symbol == "slice_of" || symbol == "slice_range"
-        || wrapping_intrinsic(symbol)
-        || pointer_intrinsic(symbol);
-}
-
-pub fn wrapping_intrinsic(symbol: str) -> bool {
-    return symbol == "wrapping_add" || symbol == "wrapping_sub" || symbol == "wrapping_mul";
-}
-
-pub fn pointer_intrinsic(symbol: str) -> bool {
-    return symbol == "ptr_read" || symbol == "ptr_write" || symbol == "ptr_add"
-        || symbol == "ptr_cast" || symbol == "str_bytes"
-        || symbol == "str_from_bytes" || symbol == "sys_errno" || box_intrinsic(symbol)
-        || routine_intrinsic(symbol);
-}
-
-fn routine_intrinsic(symbol: str) -> bool {
-    return symbol == "sha256_hw";
-}
-
-fn box_intrinsic(symbol: str) -> bool {
-    return symbol == "ptr_new" || symbol == "ptr_take" || symbol == "ptr_ref"
-        || symbol == "slice_ptr";
-}
-
-pub fn intrinsic_mode(symbol: str, index: int) -> Authority {
-    if (symbol == "list_push" && index == 1) || (symbol == "ptr_new" && index == 0)
-        || ((symbol == "list_set" || symbol == "list_insert") && index == 2) {
+pub fn intrinsic_mode(kind: Intrinsic, index: int) -> Authority {
+    if (kind == Intrinsic.ListPush && index == 1) || (kind == Intrinsic.PtrNew && index == 0)
+        || ((kind == Intrinsic.ListSet || kind == Intrinsic.ListInsert) && index == 2) {
         return Authority.Own;
     }
-    if index == 0 && (symbol == "list_push" || symbol == "list_set" || symbol == "list_pop"
-        || symbol == "list_remove" || symbol == "list_swap" || symbol == "list_insert"
-        || symbol == "list_reserve" || symbol == "list_take") {
+    if index == 0 && list_writer(kind) {
         return Authority.Write;
     }
     return Authority.Read;
@@ -58,25 +30,26 @@ pub fn intrinsic_mode(symbol: str, index: int) -> Authority {
 
 pub fn intrinsic_result(
     compiler: write Compiler,
-    symbol: str,
+    kind: Intrinsic,
     arguments: List[Expr],
     token: Token,
 ) -> int ! FrontendError {
-    if wrapping_intrinsic(symbol) {
+    if wrapping(kind) {
         let left = list_get(arguments, 0).type_id;
         if list_len(arguments) != 2 || !integer_type(left)
             || !types_match(compiler, left, list_get(arguments, 1).type_id) {
-            diagnostic("E_CALL", token, symbol + " expects two integers of one type")?;
+            let message = intrinsic_text(kind) + " expects two integers of one type";
+            diagnostic("E_CALL", token, message)?;
         }
         return left;
     }
-    if symbol == "panic" {
+    if kind == Intrinsic.Panic {
         if list_len(arguments) != 1 || list_get(arguments, 0).type_id != 2 {
             diagnostic("E_CALL", token, "panic expects one str")?;
         }
         return never_id();
     }
-    if (symbol == "print" || symbol == "eprint") && list_len(arguments) > 1 {
+    if (kind == Intrinsic.Print || kind == Intrinsic.Eprint) && list_len(arguments) > 1 {
         for item in arguments {
             if !printable(compiler, item.type_id) {
                 diagnostic("E_CALL", token, "print requires Display values")?;
@@ -84,15 +57,15 @@ pub fn intrinsic_result(
         }
         return 0;
     }
-    if symbol == "copy" || symbol == "print" || symbol == "eprint" {
+    if kind == Intrinsic.Copy || kind == Intrinsic.Print || kind == Intrinsic.Eprint {
         if list_len(arguments) != 1 || list_get(arguments, 0).type_id == 0 {
-            diagnostic("E_CALL", token, symbol + " expects a value")?;
+            diagnostic("E_CALL", token, intrinsic_text(kind) + " expects a value")?;
         }
         var type_id = list_get(arguments, 0).type_id;
         if view_type(compiler, type_id) {
             type_id = view_inner(compiler, type_id);
         }
-        if symbol == "copy" {
+        if kind == Intrinsic.Copy {
             return type_id;
         }
         if !numeric_type(type_id) && type_id != 1 && type_id != 2 && type_id != 14
@@ -101,31 +74,31 @@ pub fn intrinsic_result(
         }
         return 0;
     }
-    if pointer_intrinsic(symbol) {
-        return pointer_result(write compiler, symbol, arguments, token)?;
+    if pointer(kind) {
+        return pointer_result(write compiler, kind, arguments, token)?;
     }
     var type_id = list_get(arguments, 0).type_id;
-    if symbol == "slice_of" || symbol == "slice_range" {
-        return sequence_result(write compiler, symbol, arguments, token)?;
+    if kind == Intrinsic.SliceOf || kind == Intrinsic.SliceRange {
+        return sequence_result(write compiler, kind, arguments, token)?;
     }
-    if (symbol == "list_len" || symbol == "list_get" || symbol == "list_capacity")
+    if (kind == Intrinsic.ListLen || kind == Intrinsic.ListGet || kind == Intrinsic.ListCapacity)
         && view_type(compiler, type_id) {
         type_id = view_inner(compiler, type_id);
     }
     var count = 1;
-    if symbol == "list_get" || symbol == "list_push" || symbol == "list_remove"
-        || symbol == "list_reserve" {
+    if kind == Intrinsic.ListGet || kind == Intrinsic.ListPush || kind == Intrinsic.ListRemove
+        || kind == Intrinsic.ListReserve {
         count = 2;
-    } else if symbol == "list_set" || symbol == "list_swap" || symbol == "list_insert" {
+    } else if kind_in(kind, [.ListSet, .ListSwap, .ListInsert]) {
         count = 3;
     }
     if list_len(arguments) != count {
-        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+        let message = intrinsic_text(kind) + " expects " + text_number(count) + " arguments";
+        diagnostic("E_CALL", token, message)?;
     }
-    let any_sequence = symbol == "list_len" || symbol == "list_get" || symbol == "list_set"
-        || symbol == "list_swap";
+    let sequence = any_sequence(kind);
     let accepted = list_type(compiler, type_id)
-        || (any_sequence && sequence_type(compiler, view_inner(compiler, type_id)));
+        || (sequence && sequence_type(compiler, view_inner(compiler, type_id)));
     if !accepted && type_id != never_id() {
         diagnostic("E_CALL", token, "expected List argument")?;
     }
@@ -134,32 +107,30 @@ pub fn intrinsic_result(
         return never_id();
     }
     let element = element_type(compiler, type_id);
-    let indexed = symbol == "list_get" || symbol == "list_set" || symbol == "list_remove"
-        || symbol == "list_swap" || symbol == "list_insert";
-    if indexed && list_get(arguments, 1).type_id != 3 {
+    if indexed(kind) && list_get(arguments, 1).type_id != 3 {
         diagnostic("E_CALL", token, "list index must be int")?;
     }
-    if symbol == "list_swap" && list_get(arguments, 2).type_id != 3 {
+    if kind == Intrinsic.ListSwap && list_get(arguments, 2).type_id != 3 {
         diagnostic("E_CALL", token, "list index must be int")?;
     }
-    if (symbol == "list_push" || symbol == "list_set" || symbol == "list_insert")
+    if (kind == Intrinsic.ListPush || kind == Intrinsic.ListSet || kind == Intrinsic.ListInsert)
         && !types_match(compiler, list_get(arguments, count - 1).type_id, element) {
         diagnostic("E_CALL", token, "list value has the wrong element type")?;
     }
-    if symbol == "list_push" && holds_view(compiler, list_get(arguments, 1).type_id)
+    if kind == Intrinsic.ListPush && holds_view(compiler, list_get(arguments, 1).type_id)
         && !holds_view(compiler, element) {
         diagnostic("E_VIEW_STORE", token, "cannot store a view in an owned field")?;
     }
-    if symbol == "list_reserve" && list_get(arguments, 1).type_id != 3 {
+    if kind == Intrinsic.ListReserve && list_get(arguments, 1).type_id != 3 {
         diagnostic("E_CALL", token, "list capacity must be int")?;
     }
-    if symbol == "list_len" || symbol == "list_capacity" {
+    if kind == Intrinsic.ListLen || kind == Intrinsic.ListCapacity {
         return 3;
     }
-    if symbol == "list_take" {
+    if kind == Intrinsic.ListTake {
         return type_id;
     }
-    if symbol == "list_get" || symbol == "list_remove" {
+    if kind == Intrinsic.ListGet || kind == Intrinsic.ListRemove {
         return element;
     }
     return 0;
@@ -167,16 +138,17 @@ pub fn intrinsic_result(
 
 fn sequence_result(
     compiler: write Compiler,
-    symbol: str,
+    kind: Intrinsic,
     arguments: List[Expr],
     token: Token,
 ) -> int ! FrontendError {
     var count = 1;
-    if symbol == "slice_range" {
+    if kind == Intrinsic.SliceRange {
         count = 3;
     }
     if list_len(arguments) != count {
-        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+        let message = intrinsic_text(kind) + " expects " + text_number(count) + " arguments";
+        diagnostic("E_CALL", token, message)?;
     }
     let source = view_inner(compiler, list_get(arguments, 0).type_id);
     var element = element_type(compiler, source);
@@ -184,7 +156,7 @@ fn sequence_result(
         element = 7;
     }
     if element < 0 {
-        diagnostic("E_CALL", token, symbol + " needs a List, Array, or Slice")?;
+        diagnostic("E_CALL", token, intrinsic_text(kind) + " needs a List, Array, or Slice")?;
     }
     if count == 3 && (list_get(arguments, 1).type_id != 3 || list_get(arguments, 2).type_id != 3) {
         diagnostic("E_CALL", token, "slice bounds must be int")?;
@@ -205,14 +177,14 @@ fn ptr_scalar(compiler: Compiler, type_id: int) -> bool {
 
 fn pointer_result(
     compiler: write Compiler,
-    symbol: str,
+    kind: Intrinsic,
     arguments: List[Expr],
     token: Token,
 ) -> int ! FrontendError {
     if compiler.flow.unsafe <= 0 {
-        diagnostic("E_UNSAFE", token, symbol + " requires unsafe")?;
+        diagnostic("E_UNSAFE", token, intrinsic_text(kind) + " requires unsafe")?;
     }
-    if symbol == "str_bytes" {
+    if kind == Intrinsic.StrBytes {
         if list_len(arguments) != 1 || list_get(arguments, 0).type_id != 2 {
             diagnostic("E_CALL", token, "str_bytes expects one str")?;
         }
@@ -222,19 +194,20 @@ fn pointer_result(
             token,
         )?;
     }
-    if routine_intrinsic(symbol) {
+    if routine(kind) {
         let state = list_get(arguments, 0).type_id;
         if list_len(arguments) != 3 || pointer_element(compiler.types, state) != 3
             || pointer_element(compiler.types, list_get(arguments, 1).type_id) != 7
             || !integer_type(list_get(arguments, 2).type_id) {
-            diagnostic("E_CALL", token, symbol + " expects (Ptr[int], Ptr[u8], int)")?;
+            let message = intrinsic_text(kind) + " expects (Ptr[int], Ptr[u8], int)";
+            diagnostic("E_CALL", token, message)?;
         }
         return 1;
     }
-    if box_intrinsic(symbol) {
-        return box_result(write compiler, symbol, arguments, token)?;
+    if boxed(kind) {
+        return box_result(write compiler, kind, arguments, token)?;
     }
-    if symbol == "str_from_bytes" {
+    if kind == Intrinsic.StrFromBytes {
         if list_len(arguments) != 2 {
             diagnostic("E_CALL", token, "str_from_bytes expects pointer and length")?;
         }
@@ -246,13 +219,13 @@ fn pointer_result(
         }
         return 2;
     }
-    if symbol == "sys_errno" {
+    if kind == Intrinsic.SysErrno {
         if list_len(arguments) != 0 {
             diagnostic("E_CALL", token, "sys_errno expects no arguments")?;
         }
         return 3;
     }
-    if symbol == "ptr_cast" {
+    if kind == Intrinsic.PtrCast {
         if list_len(arguments) != 1 {
             diagnostic("E_CALL", token, "ptr_cast expects one argument")?;
         }
@@ -267,26 +240,27 @@ fn pointer_result(
         return compiler.expected;
     }
     var count = 2;
-    if symbol == "ptr_read" {
+    if kind == Intrinsic.PtrRead {
         count = 1;
     }
     if list_len(arguments) != count {
-        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+        let message = intrinsic_text(kind) + " expects " + text_number(count) + " arguments";
+        diagnostic("E_CALL", token, message)?;
     }
     let element = pointer_element(compiler.types, list_get(arguments, 0).type_id);
     if element < 0 {
-        diagnostic("E_CALL", token, symbol + " expects a Ptr[T] argument")?;
+        diagnostic("E_CALL", token, intrinsic_text(kind) + " expects a Ptr[T] argument")?;
     }
-    if symbol == "ptr_add" {
+    if kind == Intrinsic.PtrAdd {
         if !integer_type(list_get(arguments, 1).type_id) {
             diagnostic("E_CALL", token, "ptr_add offset must be an integer")?;
         }
         return list_get(arguments, 0).type_id;
     }
     if !ptr_scalar(compiler, element) {
-        diagnostic("E_CALL", token, symbol + " element must be a scalar type")?;
+        diagnostic("E_CALL", token, intrinsic_text(kind) + " element must be a scalar type")?;
     }
-    if symbol == "ptr_write" {
+    if kind == Intrinsic.PtrWrite {
         let value = list_get(arguments, 1).type_id;
         if !types_match(compiler, value, element) {
             diagnostic("E_CALL", token, "ptr_write value must match the element type")?;
@@ -300,21 +274,21 @@ fn pointer_result(
 
 fn box_result(
     compiler: write Compiler,
-    symbol: str,
+    kind: Intrinsic,
     arguments: List[Expr],
     token: Token,
 ) -> int ! FrontendError {
     if list_len(arguments) != 1 {
-        diagnostic("E_CALL", token, symbol + " expects one argument")?;
+        diagnostic("E_CALL", token, intrinsic_text(kind) + " expects one argument")?;
     }
     let source = list_get(arguments, 0).type_id;
-    if symbol == "ptr_new" {
+    if kind == Intrinsic.PtrNew {
         if view_type(compiler, source) || holds_view(compiler, source) {
             diagnostic("E_CALL", token, "ptr_new cannot store a view")?;
         }
         return intern_type(write compiler.types, own TypeKind.Pointer(element = source), token)?;
     }
-    if symbol == "slice_ptr" {
+    if kind == Intrinsic.SlicePtr {
         let item = element_type(compiler, view_inner(compiler, source));
         if item < 0 || !slice_type(compiler, view_inner(compiler, source)) {
             diagnostic("E_CALL", token, "slice_ptr expects a Slice[T]")?;
@@ -323,9 +297,9 @@ fn box_result(
     }
     let element = pointer_element(compiler.types, source);
     if element < 0 {
-        diagnostic("E_CALL", token, symbol + " expects a Ptr[T] argument")?;
+        diagnostic("E_CALL", token, intrinsic_text(kind) + " expects a Ptr[T] argument")?;
     }
-    if symbol == "ptr_take" {
+    if kind == Intrinsic.PtrTake {
         return element;
     }
     let expected = compiler.expected;

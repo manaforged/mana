@@ -1,0 +1,258 @@
+import target.{Isa};
+import text.{text_byte, text_find, text_len, text_slice, text_starts};
+
+pub fn aliases(reg: str, cpu: Isa) -> List[str] {
+    if cpu == Isa.Arm64 {
+        if text_starts(reg, "x") && text_len(reg) <= 3 {
+            return [copy(reg), "w" + text_slice(reg, 1, text_len(reg))];
+        }
+        return [];
+    }
+    let families = [
+        ["rax", "eax", "ax", "al"], ["rcx", "ecx", "cx", "cl"], ["rdx", "edx", "dx", "dl"],
+        ["rsi", "esi", "si", "sil"], ["rdi", "edi", "di", "dil"], ["r8", "r8d", "r8w", "r8b"],
+        ["r9", "r9d", "r9w", "r9b"], ["r10", "r10d", "r10w", "r10b"],
+        ["r11", "r11d", "r11w", "r11b"],
+    ];
+    for family in families {
+        if family[0] == reg {
+            return copy(family);
+        }
+    }
+    return [];
+}
+
+fn word_byte(byte: int) -> bool {
+    return byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122
+        || byte == 95;
+}
+
+fn word_in(text: str, word: str) -> bool {
+    var from = 0;
+    while from < text_len(text) {
+        let at = text_find(text, word, from);
+        if at < 0 {
+            return false;
+        }
+        let end = at + text_len(word);
+        let open_left = at == 0 || !word_byte(text_byte(text, at - 1));
+        let open_right = end >= text_len(text) || !word_byte(text_byte(text, end));
+        if open_left && open_right {
+            return true;
+        }
+        from = at + 1;
+    }
+    return false;
+}
+
+fn mentions(text: str, reg: str, cpu: Isa) -> bool {
+    for name in aliases(reg, cpu) {
+        if word_in(text, name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn mnemonic(line: str) -> str {
+    let space = text_find(line, " ", 0);
+    if space < 0 {
+        return copy(line);
+    }
+    return text_slice(line, 0, space);
+}
+
+pub fn operands(line: str) -> List[str] {
+    var out: List[str] = [];
+    let space = text_find(line, " ", 0);
+    if space < 0 {
+        return out;
+    }
+    var depth = 0;
+    var start = space + 1;
+    var index = start;
+    while index < text_len(line) {
+        let byte = text_byte(line, index);
+        if byte == 91 {
+            depth += 1;
+        } else if byte == 93 {
+            depth -= 1;
+        } else if byte == 44 && depth == 0 {
+            out.push(own text_slice(line, start, index));
+            start = index + 2;
+        }
+        index += 1;
+    }
+    out.push(own text_slice(line, start, text_len(line)));
+    return out;
+}
+
+fn sources(line: str) -> str {
+    let comma = text_find(line, ", ", 0);
+    if comma < 0 {
+        return "";
+    }
+    return text_slice(line, comma + 2, text_len(line));
+}
+
+fn pure_write(line: str, cpu: Isa) -> str {
+    let op = mnemonic(line);
+    var writers = ["mov", "movabs", "lea", "movzx", "movsx", "movsxd"];
+    if cpu == Isa.Arm64 {
+        writers = [
+            "mov", "movz", "ldr", "ldrb", "ldrh", "ldrsw", "add", "sub", "and", "orr", "eor",
+            "mul", "lsl", "lsr", "asr", "cset", "sbfx", "ubfx", "neg",
+        ];
+    }
+    for writer in writers {
+        if op == writer {
+            let parts = operands(line);
+            if parts.len() > 0 && aliases(parts[0], cpu).len() > 0 {
+                return copy(parts[0]);
+            }
+        }
+    }
+    return "";
+}
+
+fn control(line: str, cpu: Isa) -> bool {
+    if text_len(line) == 0 || text_find(line, ":", 0) == text_len(line) - 1 {
+        return true;
+    }
+    if cpu == Isa.X64 {
+        return text_starts(line, "j") || text_starts(line, "ret");
+    }
+    return text_starts(line, "b ") || text_starts(line, "b.") || text_starts(line, "cb")
+        || text_starts(line, "tb") || text_starts(line, "ret") || text_starts(line, "br ");
+}
+
+fn call(line: str, cpu: Isa) -> bool {
+    if cpu == Isa.X64 {
+        return text_starts(line, "call");
+    }
+    return text_starts(line, "bl ") || text_starts(line, "blr ");
+}
+
+pub fn dead_after(lines: List[str], from: int, reg: str, cpu: Isa) -> bool {
+    var at = from;
+    while at < lines.len() {
+        let line = lines[at];
+        if call(line, cpu) {
+            return true;
+        }
+        if control(line, cpu) {
+            return false;
+        }
+        if mentions(line, reg, cpu) {
+            return pure_write(line, cpu) == reg && !mentions(sources(line), reg, cpu);
+        }
+        at += 1;
+    }
+    return false;
+}
+
+fn register(text: str, cpu: Isa) -> bool {
+    return aliases(text, cpu).len() > 0;
+}
+
+fn x64_folded(lines: List[str], at: int) -> str {
+    let load = lines[at];
+    if !text_starts(load, "mov r10, ") || at + 1 >= lines.len() {
+        return "";
+    }
+    let source = text_slice(load, 9, text_len(load));
+    let memory = text_starts(source, "qword ptr [");
+    if mentions(source, "r10", Isa.X64) || !(register(source, Isa.X64) || memory) {
+        return "";
+    }
+    for ins in ["add", "sub", "and", "or", "xor", "cmp", "imul"] {
+        if lines[at + 1] == ins + " rax, r10" && dead_after(lines, at + 2, "r10", Isa.X64) {
+            return ins + " rax, " + source;
+        }
+    }
+    return "";
+}
+
+fn three_address(op: str) -> bool {
+    for name in ["add", "sub", "and", "orr", "eor", "mul", "lsl", "lsr", "asr", "adds", "subs"] {
+        if op == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn a64_folded(lines: List[str], at: int) -> str {
+    if at + 1 >= lines.len() {
+        return "";
+    }
+    let first = operands(lines[at]);
+    let next = lines[at + 1];
+    let op = mnemonic(next);
+    let parts = operands(next);
+    if mnemonic(lines[at]) == "mov" && first.len() == 2 && register(first[1], Isa.Arm64) {
+        let target = first[0];
+        let source = first[1];
+        if target == "x10" && source != "x10" && three_address(op) && parts.len() == 3
+            && parts[0] == "x9" && parts[1] == "x9" && parts[2] == "x10"
+            && dead_after(lines, at + 2, "x10", Isa.Arm64) {
+            return op + " x9, x9, " + source;
+        }
+        if target == "x9" && source != "x9" && three_address(op) && parts.len() == 3
+            && parts[0] == "x9" && parts[1] == "x9" && parts[2] != "x9" {
+            return op + " x9, " + source + ", " + parts[2];
+        }
+    }
+    if three_address(mnemonic(lines[at])) && first.len() == 3 && first[0] == "x9"
+        && op == "mov" && parts.len() == 2 && parts[1] == "x9" && register(parts[0], Isa.Arm64)
+        && dead_after(lines, at + 2, "x9", Isa.Arm64) {
+        return mnemonic(lines[at]) + " " + parts[0] + ", " + first[1] + ", " + first[2];
+    }
+    return "";
+}
+
+pub fn fold_operands(lines: List[str], cpu: Isa) -> List[str] {
+    var out: List[str] = [];
+    var at = 0;
+    while at < lines.len() {
+        var merged = "";
+        if cpu == Isa.X64 {
+            merged = x64_folded(lines, at);
+        } else {
+            merged = a64_folded(lines, at);
+        }
+        if merged != "" {
+            out.push(own merged);
+            at += 2;
+        } else {
+            out.push(own copy(lines[at]));
+            at += 1;
+        }
+    }
+    return out;
+}
+
+pub fn drop_dead_writes(lines: List[str], cpu: Isa) -> List[str] {
+    var kept: List[str] = [];
+    var at = lines.len() - 1;
+    var next = "";
+    while at >= 0 {
+        let line = lines[at];
+        let pure = mnemonic(line) == "mov" || mnemonic(line) == "movabs";
+        let reg = pure_write(line, cpu);
+        let overwritten = pure && reg != "" && pure_write(next, cpu) == reg
+            && !mentions(sources(next), reg, cpu);
+        if !overwritten {
+            kept.push(own copy(line));
+            next = copy(line);
+        }
+        at -= 1;
+    }
+    var out: List[str] = [];
+    var index = kept.len() - 1;
+    while index >= 0 {
+        out.push(own copy(kept[index]));
+        index -= 1;
+    }
+    return out;
+}

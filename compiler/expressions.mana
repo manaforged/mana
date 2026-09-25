@@ -6,7 +6,7 @@ import diagnostics.{FrontendError, location};
 import conditions.{conditional_value};
 import errors.{propagate};
 import infer.{call_decl};
-import intrinsics.{intrinsic_name};
+import intrinsic_kind.{intrinsic_of};
 import literals.{
     character_value, format_value, list_value, repeat_value, string_value, tuple_value,
 };
@@ -20,6 +20,7 @@ import names.{resolve_symbol};
 import numbers.{number_cast, number_literal};
 import operators.{binary, unary};
 import resolve_types.{current_type, type_arguments, type_binding};
+import trait_calls.{trait_call};
 import symbols.{intern, spelling};
 import syntax.{Range, child, rank};
 import type_display.{type_name};
@@ -27,9 +28,10 @@ import type_model.{char_id, never_id};
 import closures.{closure_value, fn_mode, invoke_fn};
 import generics.{intern_view};
 import types.{
-    enum_type, field_index, fn_type, holds_view, list_type, numeric_type, primitive_id, record_type,
-    view_inner, view_type,
+    enum_type, field_index, fn_type, list_type, numeric_type, primitive_id, record_type, view_inner,
+    view_type,
 };
+import view_types.{holds_view};
 fn invocation(
     compiler: write Compiler,
     receiver: int,
@@ -49,8 +51,9 @@ fn invocation(
                 let callee = local_value(write compiler, name, token, once)?;
                 return invoke_fn(write compiler, callee, arguments, token)?;
             }
-            if intrinsic_name(text) {
-                return call(write compiler, -1, name, token, arguments)?;
+            let intrinsic = intrinsic_of(text);
+            if intrinsic.is_some() {
+                return call(write compiler, -1, intrinsic, token, arguments)?;
             }
             let bound = type_binding(compiler, name);
             var scalar = primitive_id(text);
@@ -306,8 +309,9 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
         .Unary(operator = operator, value = value) => {
             return unary(write compiler, operator, value, token)?;
         },
-        .Binary(operator = _, left = left, right = right) => {
-            return binary(write compiler, left, right, token)?;
+        .Binary(operator = operator, left = left, right = right) => {
+            let spelled = Token(symbol = operator, span = token.span);
+            return binary(write compiler, left, right, spelled, node.token)?;
         },
         .Field(value = receiver, name = field) => {
             return field_value(write compiler, receiver, field, token)?;
@@ -317,7 +321,17 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
         },
         .Propagate(value = value) => {
             let operand = expression(write compiler, value)?;
-            return propagate(write compiler, operand, token)?;
+            return propagate(write compiler, operand, token, node.token)?;
+        },
+        .Lowered(value = value, type_id = type_id, path = path, borrowed = borrowed) => {
+            return Expr(id = value, type_id = type_id, path = path, borrowed = borrowed);
+        },
+        .Direct(declaration = declaration, arguments = arguments) => {
+            let none = Range(start = 0, count = 0);
+            return call_decl(write compiler, declaration, none, token, arguments)?;
+        },
+        .TraitCall(trait_id = trait_id, target = type_syntax, arguments = arguments) => {
+            return trait_call(write compiler, trait_id, type_syntax, arguments, token)?;
         },
         .ListLiteral(elements = elements) => {
             return list_value(write compiler, token, elements)?;

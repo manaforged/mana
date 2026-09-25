@@ -1,0 +1,119 @@
+import diagnostics.{FrontendError};
+import impl_checks.{sole_method};
+import lang_items.{LangItem, derive_node, lang_decl};
+import model.{Compiler, Token, diagnostic};
+import parser.{node};
+import symbols.{intern, spelling};
+import synth;
+import syntax.{Authority, Range, Syntax, child, children};
+
+struct CliItems {
+    start: int;
+    ready: int;
+    declare: int;
+    read: int;
+}
+
+pub fn derive_cli(compiler: write Compiler) ! FrontendError {
+    let total = list_len(compiler.declarations);
+    var index = 0;
+    while index < total {
+        let derived = derive_node(compiler, index, LangItem.Cli);
+        if derived >= 0 {
+            cli_impl(write compiler, index, derived)?;
+        }
+        index = index + 1;
+    }
+}
+
+fn cli_items(compiler: Compiler, token: Token) -> CliItems ! FrontendError {
+    let items = CliItems(
+        start = lang_decl(compiler, LangItem.CliStart),
+        ready = lang_decl(compiler, LangItem.CliReady),
+        declare = lang_decl(compiler, LangItem.CliDeclare),
+        read = lang_decl(compiler, LangItem.CliRead),
+    );
+    if items.start < 0 || items.ready < 0 || items.declare < 0 || items.read < 0 {
+        diagnostic("E_DERIVE", token, "the Cli derive needs the std cli module")?;
+    }
+    return items;
+}
+
+fn cli_impl(compiler: write Compiler, owner: int, derived: int) ! FrontendError {
+    let item = copy(list_get(compiler.declarations, owner));
+    let at = item.name_token;
+    let token = list_get(compiler.tokens, at);
+    let items = cli_items(compiler, token)?;
+    var members = Range(start = 0, count = 0);
+    match list_get(compiler.tree.nodes, item.value).kind {
+        .Record(fields = fields) => {
+            members = fields;
+        },
+        _ => {
+            diagnostic("E_DERIVE", token, "the Command derive needs a struct")?;
+        },
+    }
+    if item.parameters.count > 0 {
+        diagnostic("E_DERIVE", token, "the Command derive needs a non-generic struct")?;
+    }
+    let method_name = sole_method(compiler, lang_decl(compiler, LangItem.Cli));
+    if method_name < 0 {
+        diagnostic("E_DERIVE", token, "the Command trait needs exactly one method")?;
+    }
+    let parser = intern(write compiler.symbols, "_cli$parser");
+    let start = synth.direct(write compiler, items.start, [], at);
+    var statements = [synth.binding(write compiler, parser, true, start, at)];
+    var values = List[int]();
+    var index = 0;
+    while index < members.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, members, index)).kind {
+            .Member(name = name, type_name = type_name, default = default, exported = _) => {
+                let label = synth.text(write compiler, spelling(compiler.symbols, name), at);
+                let fallback = default_text(write compiler, default, at);
+                let target = reference(write compiler, parser, Authority.Write, at);
+                let declared = synth.trait_call(
+                    write compiler,
+                    items.declare,
+                    type_name,
+                    [target, label, fallback],
+                    at,
+                );
+                statements.push(synth.evaluate(write compiler, declared, at));
+                let source = reference(write compiler, parser, Authority.Read, at);
+                let key = synth.text(write compiler, spelling(compiler.symbols, name), at);
+                let parts = [source, key];
+                let read = synth.trait_call(write compiler, items.read, type_name, parts, at);
+                values.push(synth.argument(write compiler, name, read, Authority.Read, at));
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    let target = reference(write compiler, parser, Authority.Write, at);
+    let ready = synth.direct(write compiler, items.ready, [target], at);
+    statements.push(synth.evaluate(write compiler, ready, at));
+    let owner_name = synth.name(write compiler, item.name, at);
+    let build = synth.call(write compiler, owner_name, values, at);
+    statements.push(synth.returns(write compiler, build, at));
+    let body = synth.block(write compiler, statements, at);
+    let result = synth.name(write compiler, item.name, at);
+    let function = synth.function(write compiler, [], result, body, at);
+    let method = synth.method_item(write compiler, method_name, function, at);
+    let target_type = synth.name(write compiler, item.name, at);
+    let none = Range(start = 0, count = 0);
+    synth.push_impl(write compiler, item, target_type, derived, [method], none, at);
+}
+
+fn default_text(compiler: write Compiler, default: int, at: int) -> int {
+    if default < 0 {
+        return synth.text(write compiler, "", at);
+    }
+    let hole = node(write compiler, own Syntax.FHole(value = default), at);
+    let parts = children(write compiler.tree, [hole]);
+    return node(write compiler, own Syntax.FString(parts = parts), at);
+}
+
+fn reference(compiler: write Compiler, label: int, mode: Authority, at: int) -> int {
+    let value = synth.name(write compiler, label, at);
+    return synth.argument(write compiler, -1, value, mode, at);
+}

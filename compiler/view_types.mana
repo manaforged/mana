@@ -1,0 +1,79 @@
+import model.{Compiler};
+import syntax.{Range};
+import type_model.{argument};
+import types.{view_type};
+
+pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
+    var seen = List[int]();
+    return view_inside(compiler, type_id, write seen);
+}
+
+fn fields_view(compiler: Compiler, fields: Range, seen: write List[int]) -> bool {
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if view_inside(compiler, field.type_id, write seen) {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn view_inside(compiler: Compiler, type_id: int, seen: write List[int]) -> bool {
+    if view_type(compiler, type_id) {
+        return true;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Fn(params = _, result = _, mode = _, views = views) => {
+            return views;
+        },
+        .List(element = element) => {
+            return view_inside(compiler, element, write seen);
+        },
+        .Array(element = element, count = _) => {
+            return view_inside(compiler, element, write seen);
+        },
+        .Slice(element = _) => {
+            return true;
+        },
+        .Result(value = value, error = error) => {
+            return view_inside(compiler, value, write seen)
+                || view_inside(compiler, error, write seen);
+        },
+        .Named(declaration = _, arguments = _) => {
+            for known in seen {
+                if known == type_id {
+                    return false;
+                }
+            }
+            seen.push(type_id);
+            let info = list_get(compiler.types.values, type_id);
+            if fields_view(compiler, info.fields, write seen) {
+                return true;
+            }
+            var index = 0;
+            while index < info.variants.count {
+                let variant = list_get(compiler.types.variants, info.variants.start + index);
+                if fields_view(compiler, variant.fields, write seen) {
+                    return true;
+                }
+                index = index + 1;
+            }
+            return false;
+        },
+        .Tuple(members = members) => {
+            var index = 0;
+            while index < members.count {
+                if view_inside(compiler, argument(compiler.types, members, index), write seen) {
+                    return true;
+                }
+                index = index + 1;
+            }
+            return false;
+        },
+        _ => {
+            return false;
+        },
+    }
+}

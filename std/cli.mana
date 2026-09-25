@@ -1,4 +1,5 @@
 import map.{Set};
+import path;
 import process;
 import text.{text_find};
 
@@ -8,6 +9,26 @@ pub struct CliOption {
     takes_value: bool = false;
     default: str = "";
     help: str = "";
+}
+
+@lang(cli)
+pub trait Command {
+    fn parse() -> Self;
+}
+
+@lang(cli_declare)
+pub trait CliDeclare {
+    fn cli_declare(parser: write CliParser, field: str, default: str);
+}
+
+@lang(cli_read)
+pub trait CliRead {
+    fn cli_read(parser: CliParser, field: str) -> Self;
+}
+
+pub struct CliParser {
+    spec: Cli;
+    args: CliArgs;
 }
 
 pub struct Cli {
@@ -108,6 +129,89 @@ fn fail(spec: Cli, message: str) -> Never {
     process.error(spec.program + ": " + message);
     process.error("try '" + spec.program + " --help' for more information");
     process.exit(2);
+}
+
+fn option_name(field: str) -> str {
+    return field.replace("_", "-");
+}
+
+@lang(cli_start)
+pub fn command_parser() -> CliParser {
+    var program = "program";
+    let all = process.args();
+    if all.len() > 0 {
+        program = path.basename(all[0]);
+    }
+    return CliParser(
+        spec = Cli(program = program),
+        args = CliArgs(seen = Set(), values = Map(), rest = []),
+    );
+}
+
+@lang(cli_ready)
+pub fn command_ready(parser: write CliParser) {
+    parser.args = parse(parser.spec);
+}
+
+fn value_option(parser: write CliParser, field: str, default: str) {
+    let option = CliOption(name = option_name(field), takes_value = true, default = copy(default));
+    parser.spec.options.push(own option);
+}
+
+impl CliDeclare for str {
+    fn cli_declare(parser: write CliParser, field: str, default: str) {
+        value_option(write parser, field, default);
+    }
+}
+
+impl CliDeclare for int {
+    fn cli_declare(parser: write CliParser, field: str, default: str) {
+        value_option(write parser, field, default);
+    }
+}
+
+impl CliDeclare for bool {
+    fn cli_declare(parser: write CliParser, field: str, default: str) {
+        parser.spec.options.push(own CliOption(name = option_name(field)));
+    }
+}
+
+impl CliDeclare for List[str] {
+    fn cli_declare(parser: write CliParser, field: str, default: str) {
+        parser.spec.positional = "ARGS";
+    }
+}
+
+impl CliRead for str {
+    fn cli_read(parser: CliParser, field: str) -> str {
+        return parser.args.value(option_name(field));
+    }
+}
+
+impl CliRead for int {
+    fn cli_read(parser: CliParser, field: str) -> int {
+        let name = option_name(field);
+        match parser.args.value(name).to_int() {
+            .Some(value = number) => {
+                return number;
+            },
+            .None => {
+                fail(parser.spec, "option --" + name + " needs an integer");
+            },
+        }
+    }
+}
+
+impl CliRead for bool {
+    fn cli_read(parser: CliParser, field: str) -> bool {
+        return parser.args.flag(option_name(field));
+    }
+}
+
+impl CliRead for List[str] {
+    fn cli_read(parser: CliParser, field: str) -> List[str] {
+        return parser.args.positionals();
+    }
 }
 
 fn show_help(spec: Cli) -> Never {

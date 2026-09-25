@@ -5,7 +5,6 @@ import infer.{call_decl};
 import names.{imported_name, module_alias, resolve_symbol, visible_declaration};
 import diagnostics.{FrontendError};
 import expressions.{expression};
-import list_access.{list_at, list_at_mut};
 import method_generics.{generic_method};
 import methods.{find_method, generic_method_of, receiver_method, type_owner};
 import model.{Compiler, Expr, Token, diagnostic, local_index};
@@ -16,7 +15,8 @@ import syntax.{Authority, Range, Syntax, child, children, rank};
 import type_display.{type_name};
 import type_model.{never_id};
 import sequence_types.{intern_slice};
-import types.{element_type, enum_type, holds_view, view_inner, view_type};
+import types.{element_type, enum_type, view_inner, view_type};
+import view_types.{holds_view};
 
 fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
     return node(
@@ -74,12 +74,6 @@ pub fn method_invoke(
         }
     }
     if generic_id < 0 {
-        if owner == -1 && text == "at" {
-            return list_at(write compiler, receiver, arguments, token, token_id)?;
-        }
-        if owner == -1 && text == "at_mut" {
-            return list_at_mut(write compiler, receiver, arguments, token, token_id)?;
-        }
         diagnostic(
             "E_CALL",
             token,
@@ -103,7 +97,12 @@ pub fn method_invoke(
             subject = expression(write compiler, receiver)?;
             compiler.expected = -1;
         }
-        return generic_method(write compiler, generic_id, subject, receiver_type, nodes, token)?;
+        let generic = generic_id;
+        var found = generic_method(write compiler, generic, subject, receiver_type, nodes, token)?;
+        if found.path < 0 && holds_view(compiler, found.type_id) {
+            found.path = value.path;
+        }
+        return found;
     }
     let function_id = receiver_method(write compiler, generic_id, receiver_type, token)?;
     let function = list_get(compiler.types.functions, function_id);
@@ -112,7 +111,7 @@ pub fn method_invoke(
         mode = list_get(compiler.types.parameters, function.params.start).mode;
     }
     let nodes = with_receiver(write compiler, receiver, mode, arguments, token_id);
-    var result = call(write compiler, function_id, -1, token, nodes)?;
+    var result = call(write compiler, function_id, .None, token, nodes)?;
     if result.path < 0 && holds_view(compiler, result.type_id) {
         result.path = value.path;
     }

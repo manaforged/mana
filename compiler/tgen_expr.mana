@@ -1,7 +1,6 @@
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{spelling};
-import text.{text_parse_int};
 import tgen.{
     Tgen, bslot, emit_where, intern_f32, intern_f64, repr_ty, scalar_ty, taval, tbrz, tdiestr,
     tfresh, tfst, tfval, tjump, tlabel, tli, tlit, toff, tunimpl, value_ty, view_ptr,
@@ -11,9 +10,10 @@ import tgen_isa as isa;
 import tgen_call.{call, construct, field_value};
 import tgen_clos.{closure_value, invoke};
 import tgen_flow.{emit_coalesce, emit_match, emit_propagate};
+import tgen_imm.{emit_binary, literal_int};
 import tgen_intr.{intrinsic};
 import tgen_text.{literal, text_binary};
-import tgen_ops.{arith, cast, compare, compare_op, int_bits, invert, negate};
+import tgen_ops.{cast, int_bits, invert, negate};
 import tgen_own.{drop_at, owning, share_at, zero_bytes};
 import types.{view_type};
 
@@ -25,7 +25,7 @@ pub fn slot_address(g: Tgen, slot: int) -> bool {
     return list_get(g.smode, slot) == 1;
 }
 
-fn through(compiler: Compiler, g: Tgen, name: int, slot: int) -> bool {
+pub fn through(compiler: Compiler, g: Tgen, name: int, slot: int) -> bool {
     return slot_address(g, slot) || view_ptr(compiler, list_get(compiler.bindings, name).type_id);
 }
 
@@ -230,16 +230,8 @@ fn binary(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
                 tunimpl(write g, "binary " + op + " on non-scalar");
                 return;
             }
-            let lt = toff(g, base);
-            let rt = toff(g, base + 1);
-            rvalue(compiler, write g, l, lt, base + 2);
-            rvalue(compiler, write g, r, rt, base + 2);
-            emit_where(compiler, write g, node.span);
-            if compare_op(op) {
-                compare(write g, op, ty, lt, rt, dst);
-            } else if !arith(write g, op, ty, lt, rt, dst, literal_shift(compiler, op, r, ty)) {
-                tunimpl(write g, "operator " + op);
-            }
+            let trusted = literal_shift(compiler, op, r, ty);
+            emit_binary(compiler, write g, op, (l, r), ty, dst, base, trusted, node.span);
         },
         _ => {},
     }
@@ -326,8 +318,8 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
         .Call(function = fid, arguments = args) => {
             call(compiler, write g, fid, args, dst, base, node.span);
         },
-        .Intrinsic(name = name, arguments = args) => {
-            intrinsic(compiler, write g, name, args, ty, dst, base, node.span);
+        .Intrinsic(kind = kind, arguments = args) => {
+            intrinsic(compiler, write g, kind, args, ty, dst, base, node.span);
         },
         .Construct(variant = variant, arguments = args) => {
             construct(compiler, write g, variant, args, ty, dst, base);
@@ -364,13 +356,6 @@ fn literal_shift(compiler: Compiler, op: str, count: int, ty: int) -> bool {
     if op != "<<" && op != ">>" {
         return false;
     }
-    match list_get(compiler.checked.nodes, count).kind {
-        .Number(value = value) => {
-            let amount = text_parse_int(spelling(compiler.checked.literals, value)) ?? -1;
-            return amount >= 0 && amount < int_bits(ty);
-        },
-        _ => {
-            return false;
-        },
-    }
+    let amount = literal_int(compiler, count) ?? -1;
+    return amount >= 0 && amount < int_bits(ty);
 }

@@ -6,13 +6,14 @@ import model.{
     local_binding,
 };
 import origin.{write_hint};
-import slice_returns.{check_slice_return};
+import slice_returns.{check_slice_return, check_slice_write};
 import materialize.{materialize_str, materialize_view};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Authority, rank};
 import type_model.{argument};
-import types.{element_type, holds_view, list_type, view_inner, view_type, view_writable};
+import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
+import view_types.{holds_view};
 
 pub fn place(compiler: write Compiler, root: int, parent: int, field: int) -> int {
     let id = list_len(compiler.places);
@@ -183,10 +184,15 @@ pub fn set_loan(compiler: write Compiler, binding: int, path: int) {
 }
 
 pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) {
-    if should_loan(compiler, list_get(compiler.bindings, binding).type_id, path) {
+    let type_id = list_get(compiler.bindings, binding).type_id;
+    if should_loan(compiler, type_id, path) {
+        var mode = Authority.Read;
+        if view_writable(compiler, type_id) || write_view_payload(compiler, type_id) {
+            mode = Authority.Write;
+        }
         list_push(
             compiler.flow.loans,
-            own Loan(path = path, mode = Authority.Read, span = span, holder = binding),
+            own Loan(path = path, mode = mode, span = span, holder = binding),
         );
     }
 }
@@ -206,6 +212,7 @@ pub fn region_names(compiler: Compiler, type_id: int, name: int) -> bool {
 }
 
 pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
+    check_slice_write(compiler, value, token)?;
     let index = root_local(compiler, value.path);
     if index < 0 {
         if value.path < 0 && !value.borrowed {

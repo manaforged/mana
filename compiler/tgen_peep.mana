@@ -1,12 +1,14 @@
+import target.{Isa};
 import text.{text_append, text_find, text_len, text_slice, text_starts};
+import tgen_fold.{drop_dead_writes, fold_operands};
 import tgen_lines.{Parsed};
 
-fn inverse(cond: str, arch: int) -> str {
+fn inverse(cond: str, cpu: Isa) -> str {
     var pairs = [
         ("l", "ge"), ("ge", "l"), ("le", "g"), ("g", "le"), ("e", "ne"), ("ne", "e"),
         ("b", "ae"), ("ae", "b"), ("be", "a"), ("a", "be"),
     ];
-    if arch == 0 {
+    if cpu == Isa.Arm64 {
         pairs = [
             ("lt", "ge"), ("ge", "lt"), ("le", "gt"), ("gt", "le"), ("eq", "ne"), ("ne", "eq"),
             ("lo", "hs"), ("hs", "lo"), ("ls", "hi"), ("hi", "ls"), ("mi", "pl"), ("pl", "mi"),
@@ -20,14 +22,14 @@ fn inverse(cond: str, arch: int) -> str {
     return "";
 }
 
-fn byte_store(line: str, arch: int) -> bool {
-    if arch == 0 {
+fn byte_store(line: str, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
         return text_starts(line, "strb w");
     }
     return text_starts(line, "mov byte ptr [r15+");
 }
 
-fn uncovered(parsed: Parsed, arch: int, limit: int) -> List[bool] {
+fn uncovered(parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
     var open: List[bool] = [];
     var stamp: List[int] = [];
     while open.len() < limit {
@@ -42,7 +44,7 @@ fn uncovered(parsed: Parsed, arch: int, limit: int) -> List[bool] {
         }
         let off = parsed.refs[line];
         if off >= 0 && off < limit {
-            if byte_store(parsed.lines[line], arch) || parsed.found[line].kind == 2 {
+            if byte_store(parsed.lines[line], cpu) || parsed.found[line].kind == 2 {
                 stamp[off] = segment;
             } else if stamp[off] != segment {
                 open[off] = true;
@@ -53,18 +55,18 @@ fn uncovered(parsed: Parsed, arch: int, limit: int) -> List[bool] {
     return open;
 }
 
-fn dead_after(parsed: Parsed, arch: int, from: int, off: int) -> bool {
+fn dead_after(parsed: Parsed, cpu: Isa, from: int, off: int) -> bool {
     var line = from;
     while line < parsed.lines.len() && !parsed.merge[line] {
         if parsed.refs[line] == off {
-            return byte_store(parsed.lines[line], arch) || parsed.found[line].kind == 2;
+            return byte_store(parsed.lines[line], cpu) || parsed.found[line].kind == 2;
         }
         line += 1;
     }
     return true;
 }
 
-fn fused(parsed: Parsed, arch: int, at: int, open: List[bool]) -> str {
+fn fused(parsed: Parsed, cpu: Isa, at: int, open: List[bool]) -> str {
     if at + 4 >= parsed.lines.len() {
         return "";
     }
@@ -73,15 +75,15 @@ fn fused(parsed: Parsed, arch: int, at: int, open: List[bool]) -> str {
         return "";
     }
     let set = parsed.lines[at];
-    if arch == 1 {
+    if cpu == Isa.X64 {
         if !text_starts(set, "set") || text_find(set, " al", 0) != text_len(set) - 3 {
             return "";
         }
-        let cond = inverse(text_slice(set, 3, text_len(set) - 3), arch);
+        let cond = inverse(text_slice(set, 3, text_len(set) - 3), cpu);
         if cond == "" || !text_starts(parsed.lines[at + 1], "mov byte ptr [r15+")
             || !text_starts(parsed.lines[at + 2], "movzx eax, byte ptr [r15+")
             || parsed.lines[at + 3] != "test al, al" || !text_starts(parsed.lines[at + 4], "jz ")
-            || !dead_after(parsed, arch, at + 5, off) {
+            || !dead_after(parsed, cpu, at + 5, off) {
             return "";
         }
         let jump = parsed.lines[at + 4];
@@ -90,30 +92,30 @@ fn fused(parsed: Parsed, arch: int, at: int, open: List[bool]) -> str {
     if !text_starts(set, "cset w9, ") {
         return "";
     }
-    let cond = inverse(text_slice(set, 9, text_len(set)), arch);
+    let cond = inverse(text_slice(set, 9, text_len(set)), cpu);
     if cond == "" || !text_starts(parsed.lines[at + 1], "strb w9, [x20, #")
         || !text_starts(parsed.lines[at + 2], "ldrb w9, [x20, #")
         || !text_starts(parsed.lines[at + 3], "cbz w9, ")
-        || !dead_after(parsed, arch, at + 4, off) {
+        || !dead_after(parsed, cpu, at + 4, off) {
         return "";
     }
     return "b." + cond + " " + text_slice(parsed.lines[at + 3], 8, text_len(parsed.lines[at + 3]));
 }
 
-pub fn fusions(parsed: Parsed, arch: int, limit: int) -> List[str] {
-    let open = uncovered(parsed, arch, limit);
+pub fn fusions(parsed: Parsed, cpu: Isa, limit: int) -> List[str] {
+    let open = uncovered(parsed, cpu, limit);
     var edits: List[str] = [];
     while edits.len() < parsed.lines.len() {
         edits.push(own "");
     }
     var at = 0;
     while at < parsed.lines.len() {
-        let jump = fused(parsed, arch, at, open);
+        let jump = fused(parsed, cpu, at, open);
         if jump != "" {
             edits[at] = jump;
             var gone = 1;
             var width = 5;
-            if arch == 0 {
+            if cpu == Isa.Arm64 {
                 width = 4;
             }
             while gone < width {
@@ -128,8 +130,8 @@ pub fn fusions(parsed: Parsed, arch: int, limit: int) -> List[str] {
     return edits;
 }
 
-fn reload(store: str, load: str, arch: int) -> bool {
-    if arch == 0 {
+fn reload(store: str, load: str, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
         return text_starts(store, "str x") && text_starts(load, "ldr x")
             && text_slice(store, 4, text_len(store)) == text_slice(load, 4, text_len(load));
     }
@@ -158,14 +160,28 @@ fn swapped(first: str, second: str) -> bool {
         && text_slice(first, a + 2, text_len(first)) == text_slice(second, 4, b);
 }
 
-pub fn tidy(lines: List[str], arch: int) -> str {
-    var out = "";
+fn drop_pairs(lines: List[str], cpu: Isa) -> List[str] {
+    var out: List[str] = [];
     var last = "";
     for line in lines {
-        if !reload(last, line, arch) && !swapped(last, line) {
-            text_append(write out, line + "\n");
+        if !reload(last, line, cpu) && !swapped(last, line) {
+            out.push(own copy(line));
             last = copy(line);
         }
+    }
+    return out;
+}
+
+pub fn tidy(lines: List[str], cpu: Isa) -> str {
+    var current = copy(lines);
+    var before = current.len() + 1;
+    while current.len() < before {
+        before = current.len();
+        current = drop_dead_writes(drop_pairs(fold_operands(current, cpu), cpu), cpu);
+    }
+    var out = "";
+    for line in current {
+        text_append(write out, line + "\n");
     }
     return out;
 }

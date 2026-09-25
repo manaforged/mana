@@ -1,7 +1,6 @@
 import layouts.{size_of};
 import model.{Compiler};
 import source.{Span};
-import symbols.{spelling};
 import syntax.{Range};
 import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
 import tgen.{view_ptr};
@@ -12,8 +11,9 @@ import tgen_call.{arg_mode, arg_node, release_value, ty_of};
 import tgen_list.{element_size, list_op};
 import tgen_seq.{element_address, sequence_intrinsic, sequence_op};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue, value};
-import tgen_ops.{arith, float_type, unsigned_int};
-import intrinsics.{wrapping_intrinsic};
+import tgen_imm.{emit_binary, literal_int, offset_add, operand_slot, scaled_add};
+import tgen_ops.{float_type, unsigned_int};
+import intrinsic_kind.{Intrinsic, intrinsic_text, kind_in, wrapping};
 import tgen_own.{drop_at, fn_pointer};
 import type_model.{pointer_element};
 import types.{element_type, list_type};
@@ -21,7 +21,7 @@ import types.{element_type, list_type};
 pub fn text_intrinsic(
     compiler: Compiler,
     g: write Tgen,
-    name: str,
+    length: bool,
     args: Range,
     dst: int,
     base: int,
@@ -31,7 +31,7 @@ pub fn text_intrinsic(
     let text = arg_node(compiler, args, 0);
     let at = toff(g, base);
     operand(compiler, write g, text, at, inner);
-    if name == "text_len" {
+    if length {
         operand_addr(compiler, write g, text, at, "x10");
         isa.pload(write g, "x9", "x10", 8, 3);
         tfst(write g, dst, 3);
@@ -172,6 +172,34 @@ fn print_value(compiler: Compiler, g: write Tgen, args: Range, err: bool, base: 
     tcall(write g, "tgen_put_nl");
 }
 
+fn pointer_add(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
+    let size = size_of(g.lay, pointee(compiler, args));
+    let first = arg_node(compiler, args, 0);
+    let second = arg_node(compiler, args, 1);
+    let first_ty = value_ty(compiler, ty_of(compiler, first));
+    let second_ty = value_ty(compiler, ty_of(compiler, second));
+    let literal = literal_int(compiler, second);
+    var right = operand_slot(compiler, write g, second, second_ty);
+    var left = operand_slot(compiler, write g, first, first_ty);
+    let inner = base + args.count + 1;
+    if left < 0 || (right < 0 && literal.is_none()) {
+        left = toff(g, base);
+        rvalue(compiler, write g, first, left, inner);
+    }
+    if literal.is_none() && right < 0 {
+        right = toff(g, base + 1);
+        rvalue(compiler, write g, second, right, inner);
+    }
+    isa.load(write g, "x9", left, 3);
+    if literal.is_some() {
+        offset_add(write g, (literal ?? 0) * size);
+    } else {
+        isa.load(write g, "x10", right, second_ty);
+        scaled_add(write g, size);
+    }
+    tfst(write g, dst, 3);
+}
+
 fn ptr_args(compiler: Compiler, g: write Tgen, args: Range, base: int) {
     var i = 0;
     while i < args.count {
@@ -195,23 +223,23 @@ fn pointee(compiler: Compiler, args: Range) -> int {
 fn ptr_op(
     compiler: Compiler,
     g: write Tgen,
-    name: str,
+    kind: Intrinsic,
     args: Range,
     ty: int,
     dst: int,
     base: int,
 ) -> bool {
-    if name == "ptr_ref" && !view_ptr(compiler, ty) {
+    if kind == Intrinsic.PtrRef && !view_ptr(compiler, ty) {
         ptr_args(compiler, write g, args, base);
         arg_load(compiler, write g, "x10", args, 0, base);
         isa.copy_in(write g, dst, size_of(g.lay, ty));
         return true;
     }
-    if name == "ptr_cast" || name == "ptr_ref" {
+    if kind == Intrinsic.PtrCast || kind == Intrinsic.PtrRef {
         value(compiler, write g, arg_node(compiler, args, 0), dst, base + args.count + 1);
         return true;
     }
-    if name == "str_bytes" {
+    if kind == Intrinsic.StrBytes {
         let arg = arg_node(compiler, args, 0);
         let at = toff(g, base);
         operand(compiler, write g, arg, at, base + args.count + 1);
@@ -221,7 +249,7 @@ fn ptr_op(
         operand_done(compiler, write g, arg, at);
         return true;
     }
-    if name == "ptr_new" {
+    if kind == Intrinsic.PtrNew {
         let arg = arg_node(compiler, args, 0);
         let size = size_of(g.lay, value_ty(compiler, ty_of(compiler, arg)));
         let at = toff(g, base);
@@ -233,7 +261,7 @@ fn ptr_op(
         isa.copy_out(write g, at, size);
         return true;
     }
-    if name == "slice_ptr" {
+    if kind == Intrinsic.SlicePtr {
         let arg = arg_node(compiler, args, 0);
         let at = toff(g, base);
         operand(compiler, write g, arg, at, base + args.count + 1);
@@ -242,7 +270,7 @@ fn ptr_op(
         tfst(write g, dst, 3);
         return true;
     }
-    if name == "sha256_hw" {
+    if kind == Intrinsic.Sha256Hw {
         ptr_args(compiler, write g, args, base);
         arg_load(compiler, write g, "x0", args, 0, base);
         arg_load(compiler, write g, "x1", args, 1, base);
@@ -252,27 +280,23 @@ fn ptr_op(
         isa.result_to(write g, dst, 1);
         return true;
     }
-    if name == "sys_errno" {
+    if kind == Intrinsic.SysErrno {
         tcall(write g, "tgen_errno");
         isa.result_to(write g, dst, ty);
         return true;
     }
-    if name != "ptr_add" && name != "ptr_read" && name != "ptr_write" && name != "str_from_bytes"
-        && name != "ptr_take" {
+    if kind == Intrinsic.PtrAdd {
+        pointer_add(compiler, write g, args, dst, base);
+        return true;
+    }
+    if !kind_in(kind, [.PtrRead, .PtrWrite, .StrFromBytes, .PtrTake]) {
         return false;
     }
     ptr_args(compiler, write g, args, base);
-    if name == "ptr_add" {
-        arg_load(compiler, write g, "x9", args, 0, base);
-        arg_load(compiler, write g, "x10", args, 1, base);
-        let size = size_of(g.lay, pointee(compiler, args));
-        isa.li(write g, "x11", size);
-        isa.madd(write g);
-        tfst(write g, dst, 3);
-    } else if name == "ptr_read" || name == "ptr_take" {
+    if kind == Intrinsic.PtrRead || kind == Intrinsic.PtrTake {
         arg_load(compiler, write g, "x10", args, 0, base);
         copy_in(compiler, write g, dst, ty);
-    } else if name == "ptr_write" {
+    } else if kind == Intrinsic.PtrWrite {
         arg_load(compiler, write g, "x10", args, 0, base);
         let at = toff(g, base + 1);
         let size = size_of(g.lay, pointee(compiler, args));
@@ -289,57 +313,54 @@ fn ptr_op(
 pub fn intrinsic(
     compiler: Compiler,
     g: write Tgen,
-    name: int,
+    kind: Intrinsic,
     args: Range,
     ty: int,
     dst: int,
     base: int,
     span: Span,
 ) {
-    let text = spelling(compiler.symbols, name);
-    if wrapping_intrinsic(text) {
-        ptr_args(compiler, write g, args, base);
+    if wrapping(kind) {
         var op = "+";
-        if text == "wrapping_sub" {
+        if kind == Intrinsic.WrappingSub {
             op = "-";
-        } else if text == "wrapping_mul" {
+        } else if kind == Intrinsic.WrappingMul {
             op = "*";
         }
-        arith(write g, op, ty, toff(g, base), toff(g, base + 1), dst, true);
+        let pair = (arg_node(compiler, args, 0), arg_node(compiler, args, 1));
+        emit_binary(compiler, write g, op, pair, ty, dst, base, true, span);
         return;
     }
-    if text == "print" || text == "eprint" {
-        print_value(compiler, write g, args, text == "eprint", base);
-    } else if text == "text_display" {
+    if kind == Intrinsic.Print || kind == Intrinsic.Eprint {
+        print_value(compiler, write g, args, kind == Intrinsic.Eprint, base);
+    } else if kind == Intrinsic.TextDisplay {
         display(compiler, write g, args, dst, base);
-    } else if text == "mana_release" {
+    } else if kind == Intrinsic.Release {
         release_value(compiler, write g, args);
-    } else if text == "copy" {
+    } else if kind == Intrinsic.Copy {
         rvalue(compiler, write g, arg_node(compiler, args, 0), dst, base + args.count + 1);
-    } else if text == "panic" {
+    } else if kind == Intrinsic.Panic {
         let arg = arg_node(compiler, args, 0);
         let at = toff(g, base);
         operand(compiler, write g, arg, at, base + args.count + 1);
         emit_where(compiler, write g, span);
         operand_addr(compiler, write g, arg, at, "x0");
         tcall(write g, "tgen_panic");
-    } else if text == "text_len" || text == "text_byte" {
-        text_intrinsic(compiler, write g, text, args, dst, base, base + args.count + 1, span);
-    } else if ptr_op(compiler, write g, text, args, ty, dst, base) {
-    } else if sequence_intrinsic(compiler, text, args) {
-        sequence_op(compiler, write g, text, args, ty, dst, base, span);
+    } else if ptr_op(compiler, write g, kind, args, ty, dst, base) {
+    } else if sequence_intrinsic(compiler, kind, args) {
+        sequence_op(compiler, write g, kind, args, ty, dst, base, span);
     } else if args.count > 0
         && list_type(compiler, value_ty(compiler, ty_of(compiler, arg_node(compiler, args, 0)))) {
-        list_op(compiler, write g, text, args, ty, dst, base, span);
+        list_op(compiler, write g, kind, args, ty, dst, base, span);
     } else {
-        tunimpl(write g, "intrinsic " + text);
+        tunimpl(write g, "intrinsic " + intrinsic_text(kind));
     }
 }
 
 pub fn write_get(compiler: Compiler, id: int) -> bool {
     match list_get(compiler.checked.nodes, id).kind {
-        .Intrinsic(name = name, arguments = args) => {
-            return spelling(compiler.symbols, name) == "list_get"
+        .Intrinsic(kind = kind, arguments = args) => {
+            return kind == Intrinsic.ListGet
                 && arg_mode(compiler, arg_node(compiler, args, 0)) == 1;
         },
         _ => {
@@ -351,7 +372,7 @@ pub fn write_get(compiler: Compiler, id: int) -> bool {
 pub fn get_addr(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
-        .Intrinsic(name = _, arguments = args) => {
+        .Intrinsic(kind = _, arguments = args) => {
             let container = value_ty(compiler, ty_of(compiler, arg_node(compiler, args, 0)));
             if !list_type(compiler, container) {
                 element_address(compiler, write g, args, dst, base, node.span);

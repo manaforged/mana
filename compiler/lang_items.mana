@@ -1,0 +1,250 @@
+import diagnostics.{FrontendError};
+import model.{Compiler, Token, diagnostic};
+import names.{resolve_name};
+import symbols.{spelling};
+import syntax.{Range, child};
+
+pub enum LangItem {
+    Send;
+    Drop;
+    Display;
+    Hash;
+    Eq;
+    Ord;
+    Copy;
+    From;
+    Option;
+    Cli;
+    CliStart;
+    CliReady;
+    CliDeclare;
+    CliRead;
+    TextLen;
+    TextByte;
+    ChannelSend;
+    Iterator;
+    Iterable;
+    Index;
+}
+
+const COUNT: int = 20;
+
+fn slot(item: LangItem) -> int {
+    match item {
+        .Send => {
+            return 0;
+        },
+        .Drop => {
+            return 1;
+        },
+        .Display => {
+            return 2;
+        },
+        .Hash => {
+            return 3;
+        },
+        .Eq => {
+            return 4;
+        },
+        .Ord => {
+            return 5;
+        },
+        .Copy => {
+            return 6;
+        },
+        .From => {
+            return 7;
+        },
+        .Option => {
+            return 8;
+        },
+        .Cli => {
+            return 9;
+        },
+        .CliStart => {
+            return 10;
+        },
+        .CliReady => {
+            return 11;
+        },
+        .CliDeclare => {
+            return 12;
+        },
+        .CliRead => {
+            return 13;
+        },
+        .TextLen => {
+            return 14;
+        },
+        .TextByte => {
+            return 15;
+        },
+        .ChannelSend => {
+            return 16;
+        },
+        .Iterator => {
+            return 17;
+        },
+        .Iterable => {
+            return 18;
+        },
+        .Index => {
+            return 19;
+        },
+    }
+}
+
+fn attribute_slot(text: str) -> int {
+    let names = [
+        "send", "drop", "display", "hash", "eq", "ord", "copy", "from", "option", "cli",
+        "cli_start", "cli_ready", "cli_declare", "cli_read", "text_len", "text_byte",
+        "channel_send", "iterator", "iterable", "index",
+    ];
+    var index = 0;
+    while index < names.len() {
+        if names[index] == text {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+pub fn derivable() -> List[LangItem] {
+    return [.Display, .Eq, .Ord, .Hash, .Copy, .Cli];
+}
+
+pub fn lang_decl(compiler: Compiler, item: LangItem) -> int {
+    let at = slot(item);
+    if at >= list_len(compiler.lang) {
+        return -1;
+    }
+    return list_get(compiler.lang, at);
+}
+
+pub fn lang_is(compiler: Compiler, declaration: int, item: LangItem) -> bool {
+    return declaration >= 0 && lang_decl(compiler, item) == declaration;
+}
+
+pub fn attribute_arguments(compiler: Compiler, declaration: int, label: str) -> List[int] {
+    var found = List[int]();
+    let attributes = list_get(compiler.declarations, declaration).attributes;
+    var index = 0;
+    while index < attributes.count {
+        let attribute = list_get(compiler.tree.nodes, child(compiler.tree, attributes, index));
+        match attribute.kind {
+            .Attribute(name = name, arguments = arguments) => {
+                if spelling(compiler.symbols, name) == label {
+                    push_arguments(compiler, arguments, write found);
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+fn push_arguments(compiler: Compiler, arguments: Range, found: write List[int]) {
+    var index = 0;
+    while index < arguments.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, arguments, index)).kind {
+            .Argument(name = _, value = value, mode = _) => {
+                list_push(found, own value);
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+}
+
+fn node_token(compiler: Compiler, node: int) -> Token {
+    return copy(list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token));
+}
+
+fn name_symbol(compiler: Compiler, node: int) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol = symbol) => {
+            return symbol;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn collect_lang_items(compiler: write Compiler) ! FrontendError {
+    compiler.lang = List[int]();
+    while list_len(compiler.lang) < COUNT {
+        list_push(compiler.lang, own -1);
+    }
+    var declaration = 0;
+    while declaration < list_len(compiler.declarations) {
+        for value in attribute_arguments(compiler, declaration, "lang") {
+            let token = node_token(compiler, value);
+            let symbol = name_symbol(compiler, value);
+            var at = -1;
+            if symbol >= 0 {
+                at = attribute_slot(spelling(compiler.symbols, symbol));
+            }
+            if at < 0 {
+                diagnostic("E_LANG", token, "unknown lang item")?;
+            }
+            if list_get(compiler.lang, at) >= 0 {
+                diagnostic("E_LANG", token, "duplicate lang item")?;
+            }
+            list_set(compiler.lang, at, own declaration);
+        }
+        declaration = declaration + 1;
+    }
+}
+
+fn derived_target(compiler: Compiler, declaration: int, value: int) -> int ! FrontendError {
+    let symbol = name_symbol(compiler, value);
+    let token = node_token(compiler, value);
+    if symbol < 0 {
+        diagnostic("E_DERIVE", token, "derive names a trait")?;
+    }
+    let scope = list_get(compiler.declarations, declaration).scope;
+    return resolve_name(compiler, scope, symbol, token)?;
+}
+
+pub fn derive_node(compiler: Compiler, declaration: int, item: LangItem) -> int {
+    let wanted = lang_decl(compiler, item);
+    if wanted < 0 {
+        return -1;
+    }
+    for value in attribute_arguments(compiler, declaration, "derive") {
+        match derived_target(compiler, declaration, value) {
+            .Ok(value = target) => {
+                if target == wanted {
+                    return value;
+                }
+            },
+            .Err(error = _) => {},
+        }
+    }
+    return -1;
+}
+
+pub fn derives(compiler: Compiler, declaration: int, item: LangItem) -> bool {
+    return derive_node(compiler, declaration, item) >= 0;
+}
+
+pub fn check_derives(compiler: Compiler) ! FrontendError {
+    var declaration = 0;
+    while declaration < list_len(compiler.declarations) {
+        for value in attribute_arguments(compiler, declaration, "derive") {
+            let target = derived_target(compiler, declaration, value)?;
+            var known = false;
+            for item in derivable() {
+                known = known || lang_is(compiler, target, item);
+            }
+            if !known {
+                let name = spelling(compiler.symbols, list_get(compiler.declarations, target).name);
+                diagnostic("E_DERIVE", node_token(compiler, value), name + " is not derivable")?;
+            }
+        }
+        declaration = declaration + 1;
+    }
+}

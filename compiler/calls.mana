@@ -10,7 +10,9 @@ import slices.{coerce_sequence};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import generics.{result_type};
+import intrinsic_kind.{Intrinsic, slicing};
 import intrinsics.{intrinsic_mode, intrinsic_result};
+import option.{Option};
 import ir.{Operation, append, checked, edges};
 import model.{
     Compiler, CopyFact, Expr, Loan, Token, diagnostic, diagnostic_related,
@@ -22,6 +24,7 @@ import type_display.{type_name};
 import type_intern.{borrowed_fn};
 import type_model.{never_id};
 import types.{types_match, view_type, view_writable};
+import view_types.{holds_view};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
     if arguments.count == 0 { return -1; }
@@ -74,11 +77,15 @@ fn check_spelling(
 pub fn call(
     compiler: write Compiler,
     function_id: int,
-    intrinsic: int,
+    intrinsic: Option[Intrinsic],
     token: Token,
     nodes: Range,
 ) -> Expr ! FrontendError {
-    let symbol = spelling(compiler.symbols, intrinsic);
+    let named = function_id < 0;
+    var kind = Intrinsic.Copy;
+    if let .Some(found) = intrinsic {
+        kind = found;
+    }
     var want = compiler.expected;
     var parameters = Range(start = 0, count = 0);
     var result_id = 0;
@@ -98,7 +105,10 @@ pub fn call(
     var deferred = List[Expr]();
     while list_len(arguments) < nodes.count {
         let index = list_len(arguments);
-        var mode = intrinsic_mode(symbol, index);
+        var mode = Authority.Read;
+        if named {
+            mode = intrinsic_mode(kind, index);
+        }
         var declared = function_id >= 0;
         var parameter_type = 0;
         var parameter_name = -1;
@@ -140,7 +150,7 @@ pub fn call(
             let trivial = trivial_type(compiler, parameter_type);
             let temporary = value.path < 0;
             check_spelling(compiler, spelled, mode, parameter_name, trivial, temporary, token)?;
-        } else if spelled == 1 && symbol == "list_get" && index == 0 {
+        } else if spelled == 1 && kind == Intrinsic.ListGet && index == 0 {
             mode = Authority.Write;
         } else if spelled != 0 && spelled != rank(mode) {
             diagnostic("E_CALL", token, "OWN arguments require 'own'; WRITE stays bare")?;
@@ -180,7 +190,7 @@ pub fn call(
         if function_id >= 0 && loan < parameters.count {
             mode = list_get(compiler.types.parameters, parameters.start + loan).mode;
         } else if function_id < 0 {
-            mode = intrinsic_mode(symbol, loan);
+            mode = intrinsic_mode(kind, loan);
         }
         if rank(mode) != 0 && argument.path >= 0 {
             var other = 0;
@@ -216,14 +226,14 @@ pub fn call(
             }
         }
     }
-    if symbol == "list_push" || symbol == "list_insert" {
+    if named && (kind == Intrinsic.ListPush || kind == Intrinsic.ListInsert) {
         note_alloc(write compiler, token, "list growth")?;
-    } else if symbol == "ptr_new" {
+    } else if named && kind == Intrinsic.PtrNew {
         note_alloc(write compiler, token, "box")?;
     }
     if function_id < 0 {
         compiler.expected = want;
-        result_id = intrinsic_result(write compiler, symbol, arguments, token)?;
+        result_id = intrinsic_result(write compiler, kind, arguments, token)?;
     } else {
         if list_len(arguments) != parameters.count {
             diagnostic("E_CALL", token, "incorrect argument count")?;
@@ -255,12 +265,13 @@ pub fn call(
     }
     end_loans(write compiler, base);
     result_loans(write compiler, function_id, arguments, token);
+    let source = view_source(compiler, function_id, arguments);
     let range = edges(write compiler, checked_arguments);
-    var kind = Operation.Call(function = function_id, arguments = range);
+    var operation = Operation.Call(function = function_id, arguments = range);
     if function_id < 0 {
-        kind = Operation.Intrinsic(name = intrinsic, arguments = range);
+        operation = Operation.Intrinsic(kind = kind, arguments = range);
     }
-    if symbol == "copy" {
+    if named && kind == Intrinsic.Copy {
         if holds_drop(write compiler, result_id) {
             diagnostic(
                 "E_TYPE",
@@ -269,7 +280,7 @@ pub fn call(
                     + "; it holds a Drop value",
             )?;
         }
-        kind = Operation.Copy(value = list_get(arguments, 0).id);
+        operation = Operation.Copy(value = list_get(arguments, 0).id);
         let may_allocate = !trivial_type(compiler, result_id);
         let function = compiler.flow.function;
         list_push(
@@ -286,8 +297,8 @@ pub fn call(
         }
     }
     let result_type_id = result_type(write compiler, result_id, error_id, token)?;
-    var result = checked(write compiler, own kind, result_type_id, token);
-    if symbol == "list_get" && !trivial_type(compiler, result_id) {
+    var result = checked(write compiler, own operation, result_type_id, token);
+    if named && kind == Intrinsic.ListGet && !trivial_type(compiler, result_id) {
         let path = list_get(arguments, 0).path;
         if path < 0 {
             diagnostic("E_CALL", token, "list_get needs a named list for a non-trivial element")?;
@@ -296,11 +307,33 @@ pub fn call(
         result.path = place(write compiler, root, path, -1);
         result.borrowed = true;
     }
-    if symbol == "slice_of" || symbol == "slice_range" {
+    if result.path < 0 && source >= 0 && holds_view(compiler, result_type_id) {
+        result.path = source;
+    }
+    if named && slicing(kind) {
         result.path = list_get(arguments, 0).path;
         result.borrowed = true;
     }
     return result;
+}
+
+fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> int {
+    if function_id < 0 {
+        return -1;
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    var index = 0;
+    while index < function.params.count && index < list_len(arguments) {
+        let parameter = list_get(compiler.types.parameters, function.params.start + index);
+        let path = list_get(arguments, index).path;
+        let named = region_names(compiler, function.result, parameter.name);
+        let candidate = rank(parameter.mode) < 2 && !trivial_type(compiler, parameter.type_id);
+        if path >= 0 && (named || candidate) {
+            return path;
+        }
+        index = index + 1;
+    }
+    return -1;
 }
 
 fn result_loans(compiler: write Compiler, function_id: int, arguments: List[Expr], token: Token) {

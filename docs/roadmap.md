@@ -34,7 +34,7 @@ checks it.
 | A.8 | Unicode `lower`, `upper`, `trim`, `split_whitespace`, `chars` | Open |
 | A.9 | Ergonomics pass from four cold-read reviews: `fmt` fixes, readable diagnostics, unused warnings, block-scoped `Drop`, nested patterns, `impl Display`, char and int methods, `sync`, streaming SHA-256, `fs.stat`/`walk`, `mana allocs` | Landed |
 | A.10 | Location table, `mana bench`, register promotion and webs, compare fusion, scalar inlining, wrapping arithmetic, CPU SHA-256 | Landed |
-| A.11 | Copy propagation and immediate operands in the emitted code; the round loop is register-bound but shuffles each operand through two moves | Open |
+| A.11 | Copy propagation and immediate operands in the emitted code | Landed |
 | A.12 | Conformance cases for A.9 and A.10 (a separate test-writing unit) | Open |
 
 ## Decided and landed (2026-09-24)

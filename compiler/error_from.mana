@@ -1,0 +1,105 @@
+import diagnostics.{FrontendError};
+import errors.{member_variant};
+import impl_checks.{impl_method, sole_method};
+import lang_items.{LangItem, lang_decl};
+import matching.{match_value};
+import model.{Compiler, Expr, Token, diagnostic};
+import symbols.{intern};
+import synth;
+import syntax.{Authority, children};
+import type_display.{type_name};
+import type_model.{argument};
+
+pub fn from_impl(
+    compiler: Compiler,
+    declared: int,
+    error: int,
+    token: Token,
+) -> int ! FrontendError {
+    let trait_id = lang_decl(compiler, LangItem.From);
+    if trait_id < 0 || declared < 0 {
+        return -1;
+    }
+    var found = -1;
+    var index = 0;
+    while index < list_len(compiler.impls) {
+        let item = list_get(compiler.impls, index);
+        if item.trait_declaration == trait_id && item.arguments.count == 1
+            && argument(compiler.types, item.arguments, 0) == error
+            && member_variant(compiler, declared, item.type_id) != -2 {
+            if found >= 0 {
+                diagnostic(
+                    "E_IMPL_OVERLAP",
+                    token,
+                    "two From impls convert " + type_name(compiler, error) + " into "
+                        + type_name(compiler, declared),
+                )?;
+            }
+            found = index;
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+pub fn convert_error(
+    compiler: write Compiler,
+    stored: int,
+    result_type: int,
+    impl_index: int,
+    token: Token,
+    at: int,
+) -> Expr ! FrontendError {
+    let function_id = from_function(compiler, impl_index);
+    if function_id < 0 {
+        diagnostic("E_IMPL", token, "From impl has no from method")?;
+    }
+    let ok = intern(write compiler.symbols, "try$ok");
+    let failure = intern(write compiler.symbols, "try$err");
+    let owned = Expr(id = stored, type_id = result_type, path = -1, borrowed = false);
+    let value = synth.lowered(write compiler, owned, at);
+    let ok_body = synth.branch(write compiler, synth.name(write compiler, ok, at), at);
+    let ok_arm = synth.arm(
+        write compiler,
+        variant_name(compiler, result_type, 0),
+        [synth.pattern(write compiler, -1, ok, at)],
+        ok_body,
+        at,
+    );
+    let error = synth.name(write compiler, failure, at);
+    let moved = synth.argument(write compiler, -1, error, Authority.Own, at);
+    let declaration = list_get(compiler.types.functions, function_id).declaration;
+    let converted = synth.direct(write compiler, declaration, [moved], at);
+    let err_name = variant_name(compiler, result_type, 1);
+    let wrapped = synth.shorthand(write compiler, err_name, [converted], at);
+    let leave = synth.returns(write compiler, wrapped, at);
+    let err_body = synth.block(write compiler, [leave], at);
+    let err_arm = synth.arm(
+        write compiler,
+        err_name,
+        [synth.pattern(write compiler, -1, failure, at)],
+        err_body,
+        at,
+    );
+    let arms = children(write compiler.tree, [ok_arm, err_arm]);
+    return match_value(write compiler, token, value, Authority.Own, arms)?;
+}
+
+fn from_function(compiler: Compiler, impl_index: int) -> int {
+    let item = list_get(compiler.impls, impl_index);
+    let name = sole_method(compiler, item.trait_declaration);
+    let value = list_get(compiler.declarations, item.declaration).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .Impl(target = _, trait_name = _, methods = methods) => {
+            return impl_method(compiler, methods, name);
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+fn variant_name(compiler: Compiler, type_id: int, index: int) -> int {
+    let variants = list_get(compiler.types.values, type_id).variants;
+    return list_get(compiler.types.variants, variants.start + index).name;
+}

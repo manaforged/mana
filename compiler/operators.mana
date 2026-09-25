@@ -9,6 +9,9 @@ import numbers.{number_literal};
 import type_model.{never_id};
 import types.{integer_type, numeric_type, unsigned_type, view_inner};
 import noalloc.{note_alloc};
+import compare_traits.{trait_compare};
+import lang_items.{LangItem};
+import type_display.{type_name};
 
 pub fn precedence(operator: str) -> int {
     if operator == "??" {
@@ -90,6 +93,7 @@ pub fn binary(
     lhs: int,
     rhs: int,
     operator: Token,
+    at: int,
 ) -> Expr ! FrontendError {
     let operator_text = token_text(compiler.symbols, operator);
     let left = expression(write compiler, lhs)?;
@@ -118,13 +122,35 @@ pub fn binary(
             diagnostic("E_TYPE", operator, "logical operators require bool operands")?;
         }
     } else if operator_text == "==" || operator_text == "!=" {
-        let scalar = numeric_type(left_ty) || left_ty == 2 || left_ty == 1;
+        let scalar = numeric_type(left_ty) || left_ty == 2 || left_ty == 1 || left_ty == 14;
+        if !scalar && left_ty == right_ty {
+            let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, operator, at)?;
+            if dispatched.id >= 0 {
+                return dispatched;
+            }
+        }
         if left_ty != right_ty || !scalar {
-            diagnostic("E_TYPE", operator, "equality requires matching scalar types")?;
+            diagnostic(
+                "E_TYPE",
+                operator,
+                "== needs matching types that implement Eq; got " + type_name(compiler, left_ty),
+            )?;
         }
     } else if precedence(operator_text) == 15 {
-        if !(numeric_type(left_ty) || left_ty == 2) || left_ty != right_ty {
-            diagnostic("E_TYPE", operator, "ordered comparison requires matching ordered types")?;
+        let ordered_scalar = numeric_type(left_ty) || left_ty == 2 || left_ty == 14;
+        if !ordered_scalar && left_ty == right_ty {
+            let ordered = LangItem.Ord;
+            let dispatched = trait_compare(write compiler, left, right, ordered, operator, at)?;
+            if dispatched.id >= 0 {
+                return dispatched;
+            }
+        }
+        if !ordered_scalar || left_ty != right_ty {
+            diagnostic(
+                "E_TYPE",
+                operator,
+                "< needs matching types that implement Ord; got " + type_name(compiler, left_ty),
+            )?;
         }
     } else {
         type_id = left_ty;

@@ -1,7 +1,9 @@
+import exports.{export_symbol, exported_functions};
+import target.{Isa, Target, host_target};
+import option.{Option};
 import ir.{CheckedFunction};
 import layouts.{field_offset, size_of, typed_layouts};
 import model.{Compiler};
-import process.{platform as process_platform};
 import text.{text_append, text_number};
 import tgen_promote.{promote};
 import tgen_routines.{routine_text};
@@ -127,10 +129,11 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     g.sret = g.out_ty != 0 && !scalar_ty(compiler, g.out_ty);
     let name = copy(g.fnname);
     var saved = take(write g.out);
-    asm.prologue(write g, name, frame);
+    let exported = export_symbol(compiler, f.declaration);
+    asm.prologue(write g, name, exported, frame);
     clear_owned(compiler, write g);
     var start = 0;
-    if g.sret && g.arch == 1 {
+    if g.sret && g.target.isa == Isa.X64 {
         start = 1;
     }
     spill(compiler, write g, start);
@@ -151,7 +154,7 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     promote(write g, frame);
     let body = take(write g.out);
     g.out = take(write saved);
-    if frame >= 4096 && g.arch == 0 {
+    if frame >= 4096 && g.target.isa == Isa.Arm64 {
         text_append(write g.out, a64.legalize(body));
     } else {
         text_append(write g.out, body);
@@ -262,16 +265,14 @@ fn lookup(compiler: Compiler) -> List[int] {
     return lut;
 }
 
-pub fn typed(compiler: Compiler, target: int) -> str {
-    var arch = 1;
-    if target >= 0 {
-        arch = target;
-    } else if process_platform() == "macos" {
-        arch = 0;
+pub fn typed(compiler: Compiler, chosen: Option[Target]) -> str {
+    var target = host_target();
+    if let .Some(found) = chosen {
+        target = found;
     }
     var g = Tgen(
         out = "",
-        arch = arch,
+        target = target,
         labels = 0,
         lay = typed_layouts(compiler),
         reach = List[int](),
@@ -324,6 +325,15 @@ pub fn typed(compiler: Compiler, target: int) -> str {
     }
     list_set(g.reach, entry, own 1);
     list_push(g.queue, own entry);
+    for exported in exported_functions(compiler) {
+        while list_len(g.reach) <= exported {
+            list_push(g.reach, own 0);
+        }
+        if list_get(g.reach, exported) == 0 {
+            list_set(g.reach, exported, own 1);
+            list_push(g.queue, own exported);
+        }
+    }
     var qi = 0;
     while qi < list_len(g.queue) {
         let fid = list_get(g.queue, qi);
@@ -343,7 +353,7 @@ pub fn typed(compiler: Compiler, target: int) -> str {
         }
     }
     for routine in copy(g.routines) {
-        tputs(write g, routine_text(routine, g.arch));
+        tputs(write g, routine_text(routine, g.target.isa));
     }
     where_row(write g, "", 0);
     pools(write g);
