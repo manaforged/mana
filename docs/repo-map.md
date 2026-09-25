@@ -11,7 +11,8 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | `mana` | POSIX shell launcher: `bootstrap`, `snapshot`, `check-style`, `verify`; everything else forwards to the built compiler |
 | `mana.mana` | Compiler entry point; imports every `compiler/` module |
 | `compiler/*.mana` | The compiler, one operation per file, at most 400 lines each |
-| `std/*.mana` | Bundled library modules |
+| `std/*.mana` | Bundled library modules; `std/prelude.mana` defines the implicit scope |
+| `apps/<name>/` | Application corpus, one `mana.toml` project each; `verify` checks every one |
 | `bootstrap/mana-<os>-<arch>.s` | Generated assembly snapshot per target; never edited by hand; exempt from style limits |
 | `examples/*.mana` | Runnable programs `verify` executes |
 | `tests/<kind>/<name>.mana`, `.expect` | Test cases; `.expect` pins exit status, stdout, and stderr exactly |
@@ -52,14 +53,15 @@ it verbatim.
 | --- | --- |
 | `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` with `cc` into `.mana/build/mana` |
 | `./mana build mana.mana -o .mana/build/mana` | Rebuild the compiler with Mana into the path `snapshot` reads |
-| `./mana build file.mana -o out` | Build a program |
-| `./mana run file.mana [-- args]` | Build and run |
+| `./mana init NAME` | Create a project: `mana.toml`, `src/`, `tests/accept/` |
+| `./mana build file.mana -o out` | Build a program; with no file, build the nearest `mana.toml` entry |
+| `./mana run file.mana [-- args]` | Build and run; with no file, run the project entry |
 | `./mana check file.mana [--json]` | Diagnostics only; exit 1 on any error |
 | `./mana inspect file.mana --json` | Syntax, types, bindings, IR, spans |
 | `./mana emit file.mana -o out` | Write the assembly without linking it |
 | `./mana check-style` | Width, indentation, whitespace, and file length over authored files |
 | `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` from `.mana/build/mana` |
-| `./mana test [filter...]` | Run the test cases; `--bless` rewrites failing `.expect` files |
+| `./mana test [filter...]` | Run the test cases, or a project's `tests/`; `--bless` rewrites failing `.expect` files |
 | `./mana test --repeat` | Run twice in different orders; a case whose output changes fails as flaky |
 | `./mana test --self` | Run `tests/engine/`: known-bad cases the runner must catch for the stated reason |
 | `./mana test --spec` | Print the spec sections each case proves and the sections with no case |

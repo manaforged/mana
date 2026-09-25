@@ -1,4 +1,5 @@
-import sys.{errno_text};
+import option.{Option};
+import sys.{errno_text, exit, fflush, free, malloc, read as sys_read, sys_write};
 import text.{text_number};
 
 @derive(Display)
@@ -39,5 +40,110 @@ pub fn io_message(error: IOError) -> str {
         .Failure(operation = operation, path = path, code = code, message = message) => {
             return operation + " " + path + ": " + message + " (" + text_number(code) + ")";
         },
+    }
+}
+
+pub struct Reader {
+    fd: int;
+    pending: str = "";
+    finished: bool = false;
+}
+
+pub struct Writer {
+    fd: int;
+}
+
+pub fn stdin() -> Reader {
+    return Reader(fd = 0);
+}
+
+pub fn stdout() -> Writer {
+    return Writer(fd = 1);
+}
+
+pub fn stderr() -> Writer {
+    return Writer(fd = 2);
+}
+
+impl Reader {
+    fn fill(write self) ! IOError {
+        unsafe {
+            let block = malloc(usize(65536));
+            if block == usize(0) {
+                exit(1);
+            }
+            let buffer: Ptr[u8] = ptr_cast(block);
+            let got = sys_read(self.fd, buffer, 65536);
+            if got < 0 {
+                let failure = os_failure("read", "stdin");
+                free(buffer);
+                return .Err(failure);
+            }
+            if got == 0 {
+                self.finished = true;
+            } else {
+                self.pending = self.pending + str_from_bytes(buffer, got);
+            }
+            free(buffer);
+        }
+        return .Ok;
+    }
+
+    pub fn read_line(write self) -> Option[str] ! IOError {
+        while true {
+            if let .Some(at) = self.pending.find("\n") {
+                var end = at;
+                if end > 0 && self.pending.byte(end - 1) == 13 {
+                    end = end - 1;
+                }
+                let line = copy(self.pending.slice(0, end));
+                self.pending = self.pending.slice(at + 1, self.pending.len());
+                return .Some(line);
+            }
+            if self.finished {
+                if self.pending == "" {
+                    return .None;
+                }
+                let rest = copy(self.pending);
+                self.pending = "";
+                return .Some(rest);
+            }
+            self.fill()?;
+        }
+        return .None;
+    }
+
+    pub fn read_all(write self) -> str ! IOError {
+        while !self.finished {
+            self.fill()?;
+        }
+        let all = copy(self.pending);
+        self.pending = "";
+        return all;
+    }
+}
+
+impl Writer {
+    pub fn write(write self, text: str) ! IOError {
+        unsafe {
+            fflush(usize(0));
+            let bytes = str_bytes(text);
+            var done = 0;
+            while done < text.len() {
+                let wrote = sys_write(self.fd, ptr_add(bytes, done), text.len() - done);
+                if wrote < 0 {
+                    return .Err(os_failure("write", "stream"));
+                }
+                done = done + wrote;
+            }
+        }
+        return .Ok;
+    }
+
+    pub fn flush(write self) ! IOError {
+        unsafe {
+            fflush(usize(0));
+        }
+        return .Ok;
     }
 }

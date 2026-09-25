@@ -3,6 +3,7 @@ import authority.{
     region_names, require_write, trivial_type,
 };
 import closures.{fn_mode};
+import deferred_loans.{borrow_deferred};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import generics.{result_type};
@@ -91,6 +92,7 @@ pub fn call(
     let base = list_len(compiler.flow.loans);
     var arguments = List[Expr]();
     var checked_arguments = List[int]();
+    var deferred = List[Expr]();
     while list_len(arguments) < nodes.count {
         let index = list_len(arguments);
         var mode = intrinsic_mode(symbol, index);
@@ -138,10 +140,10 @@ pub fn call(
         var stored = value.id;
         if rank(mode) == 2 {
             stored = own_value(write compiler, value, token)?;
+        } else if rank(mode) == 1 {
+            require_write(write compiler, value, token)?;
+            list_push(deferred, own value);
         } else {
-            if rank(mode) == 1 {
-                require_write(write compiler, value, token)?;
-            }
             borrow(write compiler, value, mode, token)?;
         }
         let item = append(
@@ -152,6 +154,9 @@ pub fn call(
         );
         list_push(checked_arguments, own item);
         list_push(arguments, own value);
+    }
+    for held in deferred {
+        borrow_deferred(write compiler, held, token)?;
     }
     var loan = 0;
     while loan < list_len(arguments) {
@@ -166,7 +171,7 @@ pub fn call(
             var other = 0;
             while other < list_len(arguments) {
                 let peer = list_get(arguments, other);
-                if other != loan && peer.path >= 0
+                if other != loan && peer.path >= 0 && !trivial_type(compiler, peer.type_id)
                     && paths_overlap(compiler, argument.path, peer.path) {
                     diagnostic_related(
                         "E_LOAN_CONFLICT",

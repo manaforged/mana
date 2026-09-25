@@ -51,14 +51,15 @@ diagnostics are named in `docs/reviews/2026-09-19-u10-diagnostics.md`.
 | Command | Effect |
 | --- | --- |
 | `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` and `std/tgen_rt.c` into `.mana/build/mana` |
-| `./mana build file.mana -o out` | Build a program |
-| `./mana run file.mana [-- args]` | Build and run |
+| `./mana init NAME` | Create a project: `mana.toml`, `src/`, `tests/accept/` |
+| `./mana build file.mana -o out` | Build a program; with no file, build the nearest `mana.toml` entry |
+| `./mana run file.mana [-- args]` | Build and run; with no file, run the project entry |
 | `./mana check file.mana [--json]` | Diagnostics; `W_` codes do not fail |
 | `./mana holes file.mana [--json]` | List `todo` holes |
 | `./mana inspect file.mana --json` | Syntax, types, bindings, IR, examples, holes |
 | `./mana emit file.mana -o out` | Write assembly without linking |
 | `./mana fmt file.mana [--check]` | Format files in place; `--check` only reports |
-| `./mana test [filter...]` | Run the test cases; flags in `docs/repo-map.md` |
+| `./mana test [filter...]` | Run the test cases, or a project's `tests/`; flags in `docs/repo-map.md` |
 | `./mana check-style` | Width, indent, file length |
 | `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` |
 | `./mana verify` | Style, bootstrap, fixpoint, examples, cases |

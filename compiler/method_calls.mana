@@ -1,7 +1,8 @@
 import calls.{call};
 import construct.{enum_value};
 import functions.{specialize};
-import names.{imported_name, module_alias};
+import infer.{call_decl};
+import names.{imported_name, module_alias, resolve_symbol};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import list_access.{list_at, list_at_mut};
@@ -100,6 +101,30 @@ pub fn method_invoke(
     return result;
 }
 
+fn static_method(compiler: Compiler, base: int, field: int) -> int ! FrontendError {
+    var owner = -1;
+    match list_get(compiler.tree.nodes, base).kind {
+        .Name(symbol = _) => {
+            owner = resolve_symbol(compiler, compiler.flow.scope, base)?;
+        },
+        _ => {
+            return -1;
+        },
+    }
+    let generic_id = find_method(compiler, owner, field);
+    if generic_id < 0 {
+        return -1;
+    }
+    let function = list_get(compiler.types.functions, generic_id);
+    if function.params.count > 0 {
+        let first = list_get(compiler.types.parameters, function.params.start);
+        if spelling(compiler.symbols, first.name) == "self" {
+            return -1;
+        }
+    }
+    return generic_id;
+}
+
 pub fn call_field(
     compiler: write Compiler,
     base: int,
@@ -120,6 +145,12 @@ pub fn call_field(
         _ => {},
     }
     if alias < 0 {
+        let static_id = static_method(compiler, base, field)?;
+        if static_id >= 0 {
+            let declaration = list_get(compiler.types.functions, static_id).declaration;
+            let empty = Range(start = 0, count = 0);
+            return call_decl(write compiler, declaration, empty, token, arguments)?;
+        }
         var typed = false;
         match base_kind {
             .Name(symbol = _) => {

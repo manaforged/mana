@@ -1,10 +1,9 @@
 import calls.{call};
 import diagnostics.{FrontendError};
 import expressions.{expression};
-import ir.{Operation, append, checked, edges};
+import ir.{Operation, append};
 import methods.{find_method, receiver_method, type_owner};
 import model.{Compiler, Expr, Token, diagnostic};
-import names.{std_decl};
 import symbols.{intern};
 import syntax.{Authority, Syntax, children};
 import parser.{node};
@@ -35,15 +34,8 @@ pub fn index_value(
     if view_type(compiler, container) {
         container = view_inner(compiler, container);
     }
-    if type_owner(compiler, container) == std_decl(compiler, "map.mana", "Map") {
-        return map_index(write compiler, receiver, index, value, token, token_id)?;
-    }
     if !list_type(compiler, container) {
-        diagnostic(
-            "E_TYPE",
-            token,
-            "indexing requires a list, got " + type_name(compiler, value.type_id),
-        )?;
+        return method_index(write compiler, receiver, index, value, container, token, token_id)?;
     }
     let symbol = intern(write compiler.symbols, "list_get");
     var mode = Authority.Read;
@@ -59,77 +51,31 @@ pub fn index_value(
     return result;
 }
 
-fn map_index(
+fn method_index(
     compiler: write Compiler,
     receiver: int,
     index: int,
     value: Expr,
+    container: int,
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
-    var container = value.type_id;
-    if view_type(compiler, container) {
-        container = view_inner(compiler, container);
-    }
     let owner = type_owner(compiler, container);
-    let at_name = intern(write compiler.symbols, "at");
-    let generic_id = find_method(compiler, owner, at_name);
+    let index_name = intern(write compiler.symbols, "index");
+    let generic_id = find_method(compiler, owner, index_name);
     if generic_id < 0 {
-        diagnostic("E_CALL", token, "Map has no at method")?;
+        diagnostic(
+            "E_TYPE",
+            token,
+            "indexing requires a list or an index method, got " + type_name(compiler, container),
+        )?;
     }
     let function_id = receiver_method(write compiler, generic_id, container, token)?;
     var nodes = List[int]();
     list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Read, token_id));
     list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
     let range = children(write compiler.tree, nodes);
-    let found = call(write compiler, function_id, -1, token, range)?;
-    let variants = list_get(compiler.types.values, found.type_id).variants;
-    var variant = -1;
-    var payload = -1;
-    var position = 0;
-    while position < variants.count {
-        let item = list_get(compiler.types.variants, variants.start + position);
-        if item.fields.count == 1 {
-            variant = position;
-            payload = item.fields.start;
-        }
-        position = position + 1;
-    }
-    if variant < 0 {
-        diagnostic("E_TYPE", token, "Map index needs an Option result")?;
-    }
-    let field_type = list_get(compiler.types.fields, payload).type_id;
-    let message = intern(write compiler.checked.literals, "map key not found");
-    let text_node = append(write compiler, own Operation.String(value = message), 2, token);
-    var panic_args = List[int]();
-    list_push(
-        panic_args,
-        own append(
-            write compiler,
-            own Operation.Argument(value = text_node, mode = Authority.Read, field = 0),
-            2,
-            token,
-        ),
-    );
-    let panic_name = intern(write compiler.symbols, "panic");
-    let panic_range = edges(write compiler, panic_args);
-    let fail = append(
-        write compiler,
-        own Operation.Intrinsic(name = panic_name, arguments = panic_range),
-        never_id(),
-        token,
-    );
-    var result = checked(
-        write compiler,
-        own Operation.Coalesce(
-            value = found.id,
-            fallback = fail,
-            variant = variant,
-            field = payload,
-        ),
-        field_type,
-        token,
-    );
+    var result = call(write compiler, function_id, -1, token, range)?;
     result.path = value.path;
     return result;
 }
