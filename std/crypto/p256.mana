@@ -1,0 +1,87 @@
+import random.{random_bytes};
+import ecdsa.{EcdsaSignature, sign, verify};
+import error.{KeyError, SignatureError};
+import io.{IOError};
+import limbs.{is_zero};
+import p256_curve.{Curve, P256_SIZE};
+
+pub struct P256PublicKey {
+    bytes: List[u8];
+}
+
+impl P256PublicKey {
+    pub fn from_bytes(data: Slice[u8]) -> P256PublicKey ! KeyError {
+        if data.len() != 2 * P256_SIZE + 1 || int(data[0]) != 4 {
+            return .Err(.Format);
+        }
+        let curve = Curve.new();
+        if curve.decode(data).is_none() {
+            return .Err(.NotOnCurve);
+        }
+        return P256PublicKey(bytes = data.to_list());
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        return copy(self.bytes);
+    }
+
+    pub fn verify(self, digest: Slice[u8], signature: EcdsaSignature) ! SignatureError {
+        verify(Curve.new(), self.bytes, digest, signature)?;
+    }
+}
+
+pub struct P256PrivateKey {
+    scalar: List[u8];
+    public: P256PublicKey;
+}
+
+impl P256PrivateKey {
+    pub fn from_bytes(data: Slice[u8]) -> P256PrivateKey ! KeyError {
+        if data.len() != P256_SIZE {
+            return .Err(.Length(expected = P256_SIZE, actual = data.len()));
+        }
+        let curve = Curve.new();
+        let value = curve.order.decode(data) ?? [];
+        if value.len() == 0 || is_zero(value) == 1 {
+            return .Err(.Range);
+        }
+        let point = curve.multiply(curve.generator(), data);
+        let public = P256PublicKey(bytes = curve.encode(point));
+        return P256PrivateKey(scalar = data.to_list(), public = public);
+    }
+
+    pub fn generate() -> P256PrivateKey ! IOError {
+        while true {
+            let candidate = random_bytes(P256_SIZE)?;
+            match P256PrivateKey.from_bytes(candidate) {
+                .Ok(value = key) => {
+                    return key;
+                },
+                .Err(error = _) => {},
+            }
+        }
+        return P256PrivateKey.generate()?;
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        return copy(self.scalar);
+    }
+
+    pub fn public_key(self) -> P256PublicKey {
+        return copy(self.public);
+    }
+
+    pub fn sign(self, digest: Slice[u8]) -> EcdsaSignature {
+        return sign(Curve.new(), self.scalar, digest);
+    }
+
+    pub fn shared_secret(self, peer: P256PublicKey) -> List[u8] ! KeyError {
+        let curve = Curve.new();
+        let point = curve.decode(peer.bytes) ?? curve.identity();
+        let product = curve.multiply(point, self.scalar);
+        if curve.is_identity(product) {
+            return .Err(.Identity);
+        }
+        return curve.affine_x(product);
+    }
+}

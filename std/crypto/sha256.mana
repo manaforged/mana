@@ -1,8 +1,10 @@
-import os.bytes.{append, from_raw};
+import digest.{Digest};
 import encoding.{hex};
 import fs;
-import io.{IOError, Writer, copy_stream, os_failure};
-import os.sys.{close, cstr, exit, free, malloc, open, read as sys_read};
+import io.{IOError, Writer, copy_stream};
+import sha2.{padding};
+import os.sys.{exit, free, malloc};
+import words.{push_word};
 
 const MASK: int = 4294967295;
 
@@ -186,42 +188,42 @@ impl Sha256 {
         }
     }
 
-    pub fn update(write self, data: Slice[u8]) {
+    pub fn finish_hex(write self) -> str {
+        return hex(self.finish());
+    }
+}
+
+impl Digest for Sha256 {
+    fn create() -> Sha256 {
+        return fresh(true);
+    }
+
+    fn block_size() -> int {
+        return 64;
+    }
+
+    fn size() -> int {
+        return 32;
+    }
+
+    fn update(write self, data: Slice[u8]) {
         unsafe {
             self.feed(slice_ptr(data), data.len());
         }
     }
 
-    pub fn finish(write self) -> List[u8] {
-        let bits = self.total * 8;
-        var tail: List[u8] = [u8(128)];
-        while (self.total + tail.len()) % 64 != 56 {
-            tail.push(u8(0));
-        }
-        var shift = 56;
-        while shift >= 0 {
-            tail.push(u8((bits >> shift) & 255));
-            shift -= 8;
-        }
+    fn finish(write self) -> List[u8] {
+        let tail = padding(self.total, 64, 8);
         self.update(tail);
         var out: List[u8] = [];
         var index = 0;
         while index < 8 {
             unsafe {
-                let word = ptr_read(ptr_add(self.memory, index));
-                shift = 24;
-                while shift >= 0 {
-                    out.push(u8((word >> shift) & 255));
-                    shift -= 8;
-                }
+                push_word(write out, u64(ptr_read(ptr_add(self.memory, index))), 4);
             }
             index += 1;
         }
         return out;
-    }
-
-    pub fn finish_hex(write self) -> str {
-        return hex(self.finish());
     }
 }
 
@@ -245,87 +247,4 @@ pub fn sha256_file(path: str) -> List[u8] ! IOError {
     var file = fs.open(path)?;
     copy_stream(write file, write hasher)?;
     return hasher.finish();
-}
-
-
-pub fn sha256(data: Slice[u8]) -> List[u8] {
-    var hasher = Sha256.new();
-    hasher.update(data);
-    return hasher.finish();
-}
-
-pub fn sha256_hex(data: Slice[u8]) -> str {
-    return hex(sha256(data));
-}
-
-fn pad_key(key: Slice[u8], fill: int) -> List[u8] {
-    var padded = key.to_list();
-    if padded.len() > 64 {
-        padded = sha256(key);
-    }
-    var out: List[u8] = [];
-    var index = 0;
-    while index < 64 {
-        var byte = 0;
-        if index < padded.len() {
-            byte = int(padded[index]);
-        }
-        out.push(u8(byte ^ fill));
-        index += 1;
-    }
-    return out;
-}
-
-pub fn hmac_sha256(key: Slice[u8], data: Slice[u8]) -> List[u8] {
-    var inner = pad_key(key, 54);
-    append(write inner, data);
-    var outer = pad_key(key, 92);
-    append(write outer, sha256(inner));
-    return sha256(outer);
-}
-
-pub fn random_bytes(count: int) -> List[u8] ! IOError {
-    unsafe {
-        let path = cstr("/dev/urandom");
-        let fd = open(path, 0, 0);
-        free(path);
-        if fd < 0 {
-            return .Err(os_failure("open", "/dev/urandom"));
-        }
-        let raw = malloc(usize(count + 1));
-        if raw == usize(0) {
-            exit(1);
-        }
-        let buffer: Ptr[u8] = ptr_cast(raw);
-        var done = 0;
-        var got = 1;
-        while done < count && got > 0 {
-            got = sys_read(fd, ptr_add(buffer, done), count - done);
-            if got > 0 {
-                done += got;
-            }
-        }
-        close(fd);
-        if done < count {
-            free(buffer);
-            return .Err(os_failure("read", "/dev/urandom"));
-        }
-        let data = from_raw(buffer, count);
-        free(buffer);
-        return data;
-    }
-}
-
-pub fn random_int(low: int, high: int) -> int ! IOError {
-    if high <= low {
-        return low;
-    }
-    let data = random_bytes(8)?;
-    var value = 0;
-    var index = 0;
-    while index < 7 {
-        value = value * 256 + int(data[index]);
-        index += 1;
-    }
-    return low + value % (high - low);
 }

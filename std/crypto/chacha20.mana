@@ -1,0 +1,138 @@
+import os.sys.{exit, free, malloc};
+import words.{load_le32, store_le32, xor_into};
+
+const MASK: int = 4294967295;
+
+pub(std) struct ChaCha20 {
+    memory: Ptr[int];
+    stream: Ptr[u8];
+}
+
+fn rotl(value: int, count: int) -> int {
+    return (value << count | value >> (32 - count)) & MASK;
+}
+
+fn quarter(x: Ptr[int], a: int, b: int, c: int, d: int) {
+    unsafe {
+        let pa = ptr_add(x, a);
+        let pb = ptr_add(x, b);
+        let pc = ptr_add(x, c);
+        let pd = ptr_add(x, d);
+        var va = ptr_read(pa);
+        var vb = ptr_read(pb);
+        var vc = ptr_read(pc);
+        var vd = ptr_read(pd);
+        va = (va + vb) & MASK;
+        vd = rotl(vd ^ va, 16);
+        vc = (vc + vd) & MASK;
+        vb = rotl(vb ^ vc, 12);
+        va = (va + vb) & MASK;
+        vd = rotl(vd ^ va, 8);
+        vc = (vc + vd) & MASK;
+        vb = rotl(vb ^ vc, 7);
+        ptr_write(pa, va);
+        ptr_write(pb, vb);
+        ptr_write(pc, vc);
+        ptr_write(pd, vd);
+    }
+}
+
+impl ChaCha20 {
+    pub fn new(key: Slice[u8], nonce: Slice[u8], counter: int) -> ChaCha20 {
+        unsafe {
+            let raw = malloc(usize(32 * 8 + 64));
+            if raw == usize(0) {
+                exit(1);
+            }
+            let memory: Ptr[int] = ptr_cast(raw);
+            ptr_write(memory, 0x61707865);
+            ptr_write(ptr_add(memory, 1), 0x3320646e);
+            ptr_write(ptr_add(memory, 2), 0x79622d32);
+            ptr_write(ptr_add(memory, 3), 0x6b206574);
+            var index = 0;
+            while index < 8 {
+                let word = load_le32(ptr_add(slice_ptr(key), index * 4));
+                ptr_write(ptr_add(memory, 4 + index), word);
+                index += 1;
+            }
+            ptr_write(ptr_add(memory, 12), counter);
+            index = 0;
+            while index < 3 {
+                let word = load_le32(ptr_add(slice_ptr(nonce), index * 4));
+                ptr_write(ptr_add(memory, 13 + index), word);
+                index += 1;
+            }
+            let stream: Ptr[u8] = ptr_cast(ptr_add(memory, 32));
+            return ChaCha20(memory = memory, stream = stream);
+        }
+    }
+
+    fn block(write self) {
+        unsafe {
+            let x = ptr_add(self.memory, 16);
+            var index = 0;
+            while index < 16 {
+                ptr_write(ptr_add(x, index), ptr_read(ptr_add(self.memory, index)));
+                index += 1;
+            }
+            var round = 0;
+            while round < 10 {
+                quarter(x, 0, 4, 8, 12);
+                quarter(x, 1, 5, 9, 13);
+                quarter(x, 2, 6, 10, 14);
+                quarter(x, 3, 7, 11, 15);
+                quarter(x, 0, 5, 10, 15);
+                quarter(x, 1, 6, 11, 12);
+                quarter(x, 2, 7, 8, 13);
+                quarter(x, 3, 4, 9, 14);
+                round += 1;
+            }
+            index = 0;
+            while index < 16 {
+                let sum = ptr_read(ptr_add(x, index)) + ptr_read(ptr_add(self.memory, index));
+                store_le32(ptr_add(self.stream, index * 4), sum & MASK);
+                index += 1;
+            }
+            let counter = ptr_add(self.memory, 12);
+            ptr_write(counter, (ptr_read(counter) + 1) & MASK);
+        }
+    }
+
+    pub fn keystream(write self, count: int) -> List[u8] {
+        var out: List[u8] = [];
+        while out.len() < count {
+            self.block();
+            var index = 0;
+            while index < 64 && out.len() < count {
+                unsafe {
+                    out.push(ptr_read(ptr_add(self.stream, index)));
+                }
+                index += 1;
+            }
+        }
+        return out;
+    }
+
+    pub fn apply(write self, input: Ptr[u8], output: Ptr[u8], count: int) {
+        var at = 0;
+        while at < count {
+            self.block();
+            var take = count - at;
+            if take > 64 {
+                take = 64;
+            }
+            unsafe {
+                xor_into(ptr_add(output, at), ptr_add(input, at), self.stream, take);
+            }
+            at += take;
+        }
+    }
+}
+
+impl Drop for ChaCha20 {
+    fn drop(write self) {
+        unsafe {
+            free(ptr_cast(self.memory));
+        }
+    }
+}

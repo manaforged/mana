@@ -1,0 +1,151 @@
+import aead.{Aead};
+import aes.{Aes};
+import error.{CryptoError};
+import ghash.{Ghash};
+import subtle.{constant_time_eq};
+import words.{xor_into, zeros};
+
+pub struct AesGcm {
+    cipher: Aes;
+    hash_key: List[u8];
+}
+
+fn scratch() -> List[u64] {
+    return [0, 0, 0, 0, 0, 0, 0, 0];
+}
+
+fn set_counter(block: Ptr[u8], value: int) {
+    unsafe {
+        ptr_write(ptr_add(block, 12), u8((value >> 24) & 255));
+        ptr_write(ptr_add(block, 13), u8((value >> 16) & 255));
+        ptr_write(ptr_add(block, 14), u8((value >> 8) & 255));
+        ptr_write(ptr_add(block, 15), u8(value & 255));
+    }
+}
+
+impl AesGcm {
+    pub fn new(key: Slice[u8]) -> AesGcm ! CryptoError {
+        let q = scratch();
+        let blocks = zeros(64);
+        unsafe {
+            let cipher = Aes.new(key, slice_ptr(slice_of(q)))?;
+            cipher.encrypt4(slice_ptr(slice_of(blocks)), slice_ptr(slice_of(q)));
+            return AesGcm(cipher = cipher, hash_key = blocks.slice(0, 16).to_list());
+        }
+    }
+
+    fn first_counter(self, nonce: Slice[u8]) -> List[u8] {
+        if nonce.len() == 12 {
+            var block = nonce.to_list();
+            block.extend([u8(0), u8(0), u8(0), u8(1)]);
+            return block;
+        }
+        var hash = Ghash.new(self.hash_key);
+        hash.update_padded(nonce);
+        hash.update_lengths(0, nonce.len());
+        return hash.finish();
+    }
+
+    fn counter_mode(self, first: Slice[u8], input: Slice[u8]) -> List[u8] {
+        let out = zeros(input.len());
+        let blocks = zeros(64);
+        let q = scratch();
+        let start = int(first[12]) << 24 | int(first[13]) << 16 | int(first[14]) << 8
+            | int(first[15]);
+        unsafe {
+            let p = slice_ptr(slice_of(blocks));
+            var at = 0;
+            var counter = start + 1;
+            while at < input.len() {
+                var index = 0;
+                while index < 4 {
+                    var byte = 0;
+                    while byte < 12 {
+                        ptr_write(ptr_add(p, index * 16 + byte), first[byte]);
+                        byte += 1;
+                    }
+                    set_counter(ptr_add(p, index * 16), (counter + index) & 4294967295);
+                    index += 1;
+                }
+                self.cipher.encrypt4(p, slice_ptr(slice_of(q)));
+                var take = input.len() - at;
+                if take > 64 {
+                    take = 64;
+                }
+                let target = ptr_add(slice_ptr(slice_of(out)), at);
+                xor_into(target, ptr_add(slice_ptr(input), at), p, take);
+                at += take;
+                counter = (counter + 4) & 4294967295;
+            }
+        }
+        return out;
+    }
+
+    fn tag(self, first: Slice[u8], ciphertext: Slice[u8], aad: Slice[u8]) -> List[u8] {
+        var hash = Ghash.new(self.hash_key);
+        hash.update_padded(aad);
+        hash.update_padded(ciphertext);
+        hash.update_lengths(aad.len(), ciphertext.len());
+        let sum = hash.finish();
+        let blocks = zeros(64);
+        let q = scratch();
+        unsafe {
+            let p = slice_ptr(slice_of(blocks));
+            var index = 0;
+            while index < 16 {
+                ptr_write(ptr_add(p, index), first[index]);
+                index += 1;
+            }
+            self.cipher.encrypt4(p, slice_ptr(slice_of(q)));
+            xor_into(slice_ptr(slice_of(sum)), slice_ptr(slice_of(sum)), p, 16);
+        }
+        return sum;
+    }
+}
+
+impl Aead for AesGcm {
+    fn nonce_size(self) -> int {
+        return 12;
+    }
+
+    fn tag_size(self) -> int {
+        return 16;
+    }
+
+    fn seal(
+        self,
+        nonce: Slice[u8],
+        plaintext: Slice[u8],
+        aad: Slice[u8],
+    ) -> List[u8] ! CryptoError {
+        if nonce.len() == 0 {
+            return .Err(CryptoError.NonceSize(size = 0));
+        }
+        let first = self.first_counter(nonce);
+        var out = self.counter_mode(first, plaintext);
+        let tag = self.tag(first, out, aad);
+        out.extend(own tag);
+        return out;
+    }
+
+    fn open(
+        self,
+        nonce: Slice[u8],
+        ciphertext: Slice[u8],
+        aad: Slice[u8],
+    ) -> List[u8] ! CryptoError {
+        if nonce.len() == 0 {
+            return .Err(CryptoError.NonceSize(size = 0));
+        }
+        if ciphertext.len() < 16 {
+            return .Err(CryptoError.Authentication);
+        }
+        let body = ciphertext.slice(0, ciphertext.len() - 16);
+        let first = self.first_counter(nonce);
+        let expected = self.tag(first, body, aad);
+        if !constant_time_eq(expected, ciphertext.slice(body.len(), ciphertext.len())) {
+            return .Err(CryptoError.Authentication);
+        }
+        return self.counter_mode(first, body);
+    }
+}

@@ -1,0 +1,218 @@
+import random.{random_bytes};
+import error.{KeyError, SignatureError};
+import io.{IOError};
+import limbs.{
+    LIMB_MASK,
+    bytes_equal,
+    extend,
+    is_zero,
+    scale_add,
+    small,
+    subtract,
+    to_bytes,
+    trim_bytes,
+};
+import modulus.{Modulus};
+import rsa_padding.{pkcs1v15_encode, pss_check, pss_encode};
+import signature_hash.{SignatureHash};
+
+const RSA_MIN_BITS: int = 2048;
+const RSA_MAX_BITS: int = 4096;
+const RSA_MAX_EXPONENT: int = 2147483647;
+
+pub struct RsaPublicKey {
+    modulus: Modulus;
+    exponent: int;
+}
+
+fn check_digest(hash: SignatureHash, digest: Slice[u8]) ! SignatureError {
+    if digest.len() != hash.size() {
+        return .Err(.Digest(expected = hash.size(), actual = digest.len()));
+    }
+}
+
+impl RsaPublicKey {
+    pub fn new(modulus: Slice[u8], exponent: Slice[u8]) -> RsaPublicKey ! KeyError {
+        let n = Modulus.new(modulus);
+        if n.bits() < RSA_MIN_BITS || n.bits() > RSA_MAX_BITS {
+            return .Err(.Size(bits = n.bits()));
+        }
+        if n.limbs()[0] & 1 == 0 {
+            return .Err(.Range);
+        }
+        let digits = trim_bytes(exponent);
+        if digits.len() == 0 || digits.len() > 4 {
+            return .Err(.Exponent);
+        }
+        var e = 0;
+        for byte in digits {
+            e = e * 256 + int(byte);
+        }
+        if e < 3 || e & 1 == 0 || e > RSA_MAX_EXPONENT {
+            return .Err(.Exponent);
+        }
+        return RsaPublicKey(modulus = n, exponent = e);
+    }
+
+    pub fn size(self) -> int {
+        return self.modulus.size();
+    }
+
+    pub fn bits(self) -> int {
+        return self.modulus.bits();
+    }
+
+    fn apply(self, signature: Slice[u8]) -> List[u8] ! SignatureError {
+        if signature.len() != self.size() {
+            return .Err(.Invalid);
+        }
+        match self.modulus.decode(signature) {
+            .Some(value = s) => {
+                let m = self.modulus.power_public(s, self.exponent);
+                return to_bytes(m, self.size());
+            },
+            .None => {
+                return .Err(.Invalid);
+            },
+        }
+    }
+
+    pub fn verify_pkcs1v15(
+        self,
+        hash: SignatureHash,
+        digest: Slice[u8],
+        signature: Slice[u8],
+    ) ! SignatureError {
+        check_digest(hash, digest)?;
+        let encoded = self.apply(signature)?;
+        let expected = pkcs1v15_encode(hash, digest, self.size())?;
+        if bytes_equal(encoded, expected) == 0 {
+            return .Err(.Invalid);
+        }
+    }
+
+    pub fn verify_pss(
+        self,
+        hash: SignatureHash,
+        digest: Slice[u8],
+        signature: Slice[u8],
+        salt_length: int,
+    ) ! SignatureError {
+        check_digest(hash, digest)?;
+        let encoded = self.apply(signature)?;
+        let bits = self.bits() - 1;
+        let length = (bits + 7) / 8;
+        let skip = encoded.len() - length;
+        if skip > 0 && int(encoded[0]) != 0 {
+            return .Err(.Invalid);
+        }
+        pss_check(hash, digest, encoded.slice(skip, encoded.len()), bits, salt_length)?;
+    }
+}
+
+pub struct RsaPrivateKey {
+    public: RsaPublicKey;
+    p: Modulus;
+    q: Modulus;
+    p_less_one: List[int];
+    q_less_one: List[int];
+    dp: List[int];
+    dq: List[int];
+    q_inverse: List[int];
+}
+
+fn less(value: Modulus, amount: int) -> List[int] {
+    let (difference, borrow) = subtract(value.limbs(), small(amount, value.count()));
+    return difference;
+}
+
+fn random_factor() -> int ! IOError {
+    let data = random_bytes(4)?;
+    var out = 0;
+    for byte in data {
+        out = out * 256 + int(byte);
+    }
+    return out & LIMB_MASK;
+}
+
+fn blinded(value: Modulus, less_one: Slice[int], exponent: Slice[int]) -> List[u8] ! IOError {
+    let factor = random_factor()?;
+    let mixed = scale_add(less_one, factor, exponent);
+    return to_bytes(mixed, value.size() + 4);
+}
+
+impl RsaPrivateKey {
+    pub fn new(
+        modulus: Slice[u8],
+        public_exponent: Slice[u8],
+        private_exponent: Slice[u8],
+        prime1: Slice[u8],
+        prime2: Slice[u8],
+    ) -> RsaPrivateKey ! KeyError {
+        let public = RsaPublicKey.new(modulus, public_exponent)?;
+        let p = Modulus.new(prime1);
+        let q = Modulus.new(prime2);
+        if p.bits() < 3 || q.bits() < 3 || p.limbs()[0] & 1 == 0 || q.limbs()[0] & 1 == 0 {
+            return .Err(.Range);
+        }
+        if is_zero(p.reduce(modulus)) == 0 || is_zero(q.reduce(modulus)) == 0 {
+            return .Err(.Range);
+        }
+        if p.bits() + q.bits() < public.bits() {
+            return .Err(.Range);
+        }
+        let p_less_one = less(p, 1);
+        let q_less_one = less(q, 1);
+        let dp = Modulus.new(to_bytes(p_less_one, p.size())).reduce(private_exponent);
+        let dq = Modulus.new(to_bytes(q_less_one, q.size())).reduce(private_exponent);
+        let p_less_two = to_bytes(less(p, 2), p.size());
+        let q_inverse = p.power(p.reduce(prime2), p_less_two);
+        return RsaPrivateKey(
+            public = public,
+            p = p,
+            q = q,
+            p_less_one = p_less_one,
+            q_less_one = q_less_one,
+            dp = dp,
+            dq = dq,
+            q_inverse = q_inverse,
+        );
+    }
+
+    pub fn public_key(self) -> RsaPublicKey {
+        return copy(self.public);
+    }
+
+    fn apply(self, encoded: Slice[u8]) -> List[u8] ! IOError {
+        let mp = self.p.power(self.p.reduce(encoded), blinded(self.p, self.p_less_one, self.dp)?);
+        let mq = self.q.power(self.q.reduce(encoded), blinded(self.q, self.q_less_one, self.dq)?);
+        let mq_in_p = self.p.reduce(to_bytes(mq, self.q.size()));
+        let h = self.p.multiply(self.q_inverse, self.p.subtract(mp, mq_in_p));
+        let n = self.public.modulus.count();
+        let product = self.public.modulus.multiply(extend(h, n), extend(self.q.limbs(), n));
+        let m = self.public.modulus.add(extend(mq, n), product);
+        return to_bytes(m, self.public.size());
+    }
+
+    pub fn sign_pss(
+        self,
+        hash: SignatureHash,
+        digest: Slice[u8],
+    ) -> List[u8] ! IOError | SignatureError {
+        check_digest(hash, digest)?;
+        let salt = random_bytes(hash.size())?;
+        let bits = self.public.bits() - 1;
+        let body = pss_encode(hash, digest, salt, bits)?;
+        var encoded: List[u8] = [];
+        while encoded.len() + body.len() < self.public.size() {
+            encoded.push(u8(0));
+        }
+        encoded.extend(own body);
+        let signature = self.apply(encoded)?;
+        let check = self.public.apply(signature)?;
+        if bytes_equal(check, encoded) == 0 {
+            return .Err(.Fault);
+        }
+        return signature;
+    }
+}

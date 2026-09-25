@@ -1,0 +1,126 @@
+import words.{load_le32, store_le32, zeros};
+
+const LIMB: int = 67108863;
+const MASK: int = 4294967295;
+
+pub(std) struct Poly1305 {
+    r0: int;
+    r1: int;
+    r2: int;
+    r3: int;
+    r4: int;
+    h0: int = 0;
+    h1: int = 0;
+    h2: int = 0;
+    h3: int = 0;
+    h4: int = 0;
+    pad: List[u8];
+}
+
+impl Poly1305 {
+    pub fn new(key: Slice[u8]) -> Poly1305 {
+        unsafe {
+            let p = slice_ptr(key);
+            return Poly1305(
+                r0 = load_le32(p) & 0x3ffffff,
+                r1 = (load_le32(ptr_add(p, 3)) >> 2) & 0x3ffff03,
+                r2 = (load_le32(ptr_add(p, 6)) >> 4) & 0x3ffc0ff,
+                r3 = (load_le32(ptr_add(p, 9)) >> 6) & 0x3f03fff,
+                r4 = (load_le32(ptr_add(p, 12)) >> 8) & 0x00fffff,
+                pad = key.slice(16, 32).to_list(),
+            );
+        }
+    }
+
+    fn block(write self, p: Ptr[u8]) {
+        unsafe {
+            let h0 = self.h0 + (load_le32(p) & LIMB);
+            let h1 = self.h1 + ((load_le32(ptr_add(p, 3)) >> 2) & LIMB);
+            let h2 = self.h2 + ((load_le32(ptr_add(p, 6)) >> 4) & LIMB);
+            let h3 = self.h3 + ((load_le32(ptr_add(p, 9)) >> 6) & LIMB);
+            let h4 = self.h4 + ((load_le32(ptr_add(p, 12)) >> 8) | 16777216);
+            let s1 = self.r1 * 5;
+            let s2 = self.r2 * 5;
+            let s3 = self.r3 * 5;
+            let s4 = self.r4 * 5;
+            let d0 = h0 * self.r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+            var d1 = h0 * self.r1 + h1 * self.r0 + h2 * s4 + h3 * s3 + h4 * s2;
+            var d2 = h0 * self.r2 + h1 * self.r1 + h2 * self.r0 + h3 * s4 + h4 * s3;
+            var d3 = h0 * self.r3 + h1 * self.r2 + h2 * self.r1 + h3 * self.r0 + h4 * s4;
+            var d4 = h0 * self.r4 + h1 * self.r3 + h2 * self.r2 + h3 * self.r1 + h4 * self.r0;
+            d1 += d0 >> 26;
+            d2 += d1 >> 26;
+            d3 += d2 >> 26;
+            d4 += d3 >> 26;
+            let low = (d0 & LIMB) + (d4 >> 26) * 5;
+            self.h0 = low & LIMB;
+            self.h1 = (d1 & LIMB) + (low >> 26);
+            self.h2 = d2 & LIMB;
+            self.h3 = d3 & LIMB;
+            self.h4 = d4 & LIMB;
+        }
+    }
+
+    pub fn update_padded(write self, data: Slice[u8]) {
+        unsafe {
+            let p = slice_ptr(data);
+            var at = 0;
+            while data.len() - at >= 16 {
+                self.block(ptr_add(p, at));
+                at += 16;
+            }
+            if at < data.len() {
+                var last: List[u8] = data.slice(at, data.len()).to_list();
+                while last.len() < 16 {
+                    last.push(u8(0));
+                }
+                self.block(slice_ptr(slice_of(last)));
+            }
+        }
+    }
+
+    pub fn finish(write self) -> List[u8] {
+        var h1 = self.h1;
+        var h2 = self.h2 + (h1 >> 26);
+        h1 = h1 & LIMB;
+        var h3 = self.h3 + (h2 >> 26);
+        h2 = h2 & LIMB;
+        var h4 = self.h4 + (h3 >> 26);
+        h3 = h3 & LIMB;
+        var h0 = self.h0 + (h4 >> 26) * 5;
+        h4 = h4 & LIMB;
+        h1 += h0 >> 26;
+        h0 = h0 & LIMB;
+        let g0 = h0 + 5;
+        let g1 = h1 + (g0 >> 26);
+        let g2 = h2 + (g1 >> 26);
+        let g3 = h3 + (g2 >> 26);
+        let g4 = h4 + (g3 >> 26) - 67108864;
+        let keep = g4 >> 63;
+        let take = keep ^ -1;
+        h0 = (h0 & keep) | (g0 & LIMB & take);
+        h1 = (h1 & keep) | (g1 & LIMB & take);
+        h2 = (h2 & keep) | (g2 & LIMB & take);
+        h3 = (h3 & keep) | (g3 & LIMB & take);
+        h4 = (h4 & keep) | (g4 & LIMB & take);
+        let w0 = (h0 | h1 << 26) & MASK;
+        let w1 = (h1 >> 6 | h2 << 20) & MASK;
+        let w2 = (h2 >> 12 | h3 << 14) & MASK;
+        let w3 = (h3 >> 18 | h4 << 8) & MASK;
+        let out = zeros(16);
+        unsafe {
+            let pad = slice_ptr(slice_of(self.pad));
+            let tag = slice_ptr(slice_of(out));
+            var carry = 0;
+            let parts = [w0, w1, w2, w3];
+            var index = 0;
+            while index < 4 {
+                let sum = parts[index] + load_le32(ptr_add(pad, index * 4)) + carry;
+                store_le32(ptr_add(tag, index * 4), sum & MASK);
+                carry = sum >> 32;
+                index += 1;
+            }
+        }
+        return out;
+    }
+}

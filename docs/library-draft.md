@@ -210,7 +210,7 @@ required method; the trait provides the rest once.
 | `Writer` | `flush` | `(write self) ! IOError` |
 
 `Reader`: `Stdin`, `fs.File`, `net.Conn`, `tls.Tls`. `Writer`: `Stdout`,
-`Stderr`, `fs.File`, `net.Conn`, `tls.Tls`, `crypto.Sha256`,
+`Stderr`, `fs.File`, `net.Conn`, `tls.Tls`, `Sha256`, `Sha384`, `Sha512`, `Hmac[H]`,
 `str.Builder`, `List[u8]`, `compress.Compressor`, `compress.Decompressor`. A
 function over any stream takes a bound: `fn f[R: Reader](source: write
 R)`. `File` closes on drop; `close(own self) ! IOError` reports the
@@ -322,23 +322,71 @@ while stmt.step()? {
 }
 ```
 
-## `crypto`, `encoding`
+## `crypto` and `encoding`
+
+`std/crypto/` is a public namespace. Each primitive is one module,
+imported as `crypto.<module>`. Helpers marked `pub(std)` stay internal.
+
+| Module | Item | Signature |
+| --- | --- | --- |
+| `crypto.digest` | `Digest` (trait) | `create() -> Self`, `block_size() -> int`, `size() -> int`, `update(write self, data: Slice[u8])`, `finish(write self) -> List[u8]` |
+| `crypto.digest` | `digest[H: Digest]` | `(data: Slice[u8]) -> List[u8]` |
+| `crypto.sha256` | `Sha256.new`, `Sha256.portable` | `() -> Sha256` |
+| `crypto.sha256` | `sha256_file` | `(path: str) -> List[u8] ! IOError`, streamed in 64 KiB chunks |
+| `crypto.sha512` | `Sha512.new`, `Sha384.new` | `() -> Sha512`, `() -> Sha384` |
+| `crypto.hmac` | `Hmac[H].new` | `(key: Slice[u8]) -> Hmac[H]`; `update`, `finish -> List[u8]` |
+| `crypto.hmac` | `hmac[H: Digest]` | `(key: Slice[u8], data: Slice[u8]) -> List[u8]` |
+| `crypto.hkdf` | `extract[H]` | `(salt: Slice[u8], ikm: Slice[u8]) -> List[u8]` |
+| `crypto.hkdf` | `expand[H]` | `(prk: Slice[u8], info: Slice[u8], length: int) -> List[u8] ! CryptoError` |
+| `crypto.hkdf` | `expand_label[H]` | `(secret: Slice[u8], label: str, context: Slice[u8], length: int) -> List[u8] ! CryptoError` (RFC 8446 section 7.1) |
+| `crypto.aead` | `Aead` (trait) | `nonce_size`, `tag_size`, `seal(self, nonce, plaintext, aad) -> List[u8] ! CryptoError`, `open(self, nonce, ciphertext, aad) -> List[u8] ! CryptoError` |
+| `crypto.chacha20_poly1305` | `ChaCha20Poly1305.new` | `(key: Slice[u8]) -> ChaCha20Poly1305 ! CryptoError` (RFC 8439) |
+| `crypto.aes_gcm` | `AesGcm.new` | `(key: Slice[u8]) -> AesGcm ! CryptoError`; 16-, 24-, or 32-byte key |
+| `crypto.subtle` | `constant_time_eq` | `(left: Slice[u8], right: Slice[u8]) -> bool` |
+| `crypto.error` | `CryptoError` | `Authentication`, `KeySize(size)`, `NonceSize(size)`, `OutputSize(size)` |
+| `crypto.error` | `KeyError` | `Length(expected, actual)`, `Range`, `NotOnCurve`, `Identity`, `Format`, `Size(bits)`, `Exponent` |
+| `crypto.error` | `SignatureError` | `Invalid`, `Format`, `Digest(expected, actual)`, `Fault` |
+| `crypto.random` | `random_bytes` | `(count: int) -> List[u8] ! IOError` |
+| `crypto.random` | `random_int` | `(low: int, high: int) -> int ! IOError` |
+| `encoding` | `hex`, `base64` | `(data: Slice[u8]) -> str` |
+| `encoding` | `unhex`, `unbase64` | `(text: str) -> List[u8] ! EncodingError` |
+
+`Sha256`, `Sha384`, `Sha512`, and `Hmac[H]` implement `Writer`. `seal`
+returns the ciphertext followed by the 16-byte tag. `open` checks the tag
+in constant time before it decrypts, and returns
+`CryptoError.Authentication` without plaintext when the tag does not
+match. AES uses a bitsliced constant-time implementation; GHASH uses
+constant-time carry-less multiplication. Hash text as
+`hex(digest[Sha256](text.bytes()))`.
+
+### Public-key cryptography
+
+The modules under `std/crypto/` are written in Mana. Operations on secret
+values run in constant time. Key and point inputs fail with `crypto.error.KeyError`;
+signature checks fail with `crypto.error.SignatureError`. Both implement `Display`.
 
 | Function | Signature |
 | --- | --- |
-| `crypto.sha256` | `(data: Slice[u8]) -> List[u8]` |
-| `crypto.sha256_hex` | `(data: Slice[u8]) -> str` |
-| `crypto.hmac_sha256` | `(key: Slice[u8], data: Slice[u8]) -> List[u8]` |
-| `crypto.random_bytes` | `(count: int) -> List[u8] ! IOError` |
-| `crypto.random_int` | `(low: int, high: int) -> int ! IOError` |
-| `Sha256.new`, `Sha256.portable` | `() -> Sha256` |
-| `crypto.sha256_file` | `(path: str) -> List[u8] ! IOError`, streamed in 64 KiB chunks |
-| `encoding.hex`, `encoding.base64` | `(data: Slice[u8]) -> str` |
-| `encoding.unhex`, `encoding.unbase64` | `(text: str) -> List[u8] ! EncodingError` |
+| `x25519.x25519` | `(scalar: Slice[u8], point: Slice[u8]) -> List[u8] ! KeyError` (RFC 7748) |
+| `X25519PrivateKey.from_bytes`, `.generate` | `(data: Slice[u8]) ! KeyError`, `() ! IOError` |
+| `X25519PrivateKey.public_key`, `.shared_secret` | `(self) -> List[u8]`, `(self, peer: Slice[u8]) -> List[u8] ! KeyError` |
+| `P256PublicKey.from_bytes` | `(data: Slice[u8]) -> P256PublicKey ! KeyError` (uncompressed SEC 1 point) |
+| `P256PublicKey.verify` | `(self, digest: Slice[u8], signature: EcdsaSignature) ! SignatureError` |
+| `P256PrivateKey.from_bytes`, `.generate` | `(data: Slice[u8]) ! KeyError`, `() ! IOError` |
+| `P256PrivateKey.sign` | `(self, digest: Slice[u8]) -> EcdsaSignature` (RFC 6979 nonce from `hmac[Sha256]`) |
+| `P256PrivateKey.shared_secret` | `(self, peer: P256PublicKey) -> List[u8] ! KeyError` (ECDH x-coordinate) |
+| `EcdsaSignature.from_der`, `.from_bytes` | `(data: Slice[u8]) -> EcdsaSignature ! SignatureError` |
+| `EcdsaSignature.to_der`, `.to_bytes` | `(self) -> List[u8]` |
+| `RsaPublicKey.new` | `(modulus: Slice[u8], exponent: Slice[u8]) -> RsaPublicKey ! KeyError` (2048 to 4096 bits) |
+| `RsaPublicKey.verify_pkcs1v15` | `(self, hash: SignatureHash, digest, signature) ! SignatureError` |
+| `RsaPublicKey.verify_pss` | `(self, hash: SignatureHash, digest, signature, salt_length: int) ! SignatureError` |
+| `RsaPrivateKey.new` | `(modulus, public_exponent, private_exponent, prime1, prime2) ! KeyError` |
+| `RsaPrivateKey.sign_pss` | `(self, hash: SignatureHash, digest) -> List[u8] ! IOError \| SignatureError` |
 
-`Sha256` implements `Writer` and streams: `update(write self, data: Slice[u8])`,
-`finish(write self) -> List[u8]` (32 bytes), `finish_hex(write self) ->
-str`. Hash text as `crypto.sha256_hex(text.bytes())`.
+`SignatureHash` names the digest of a signature scheme. `.Sha256` is the one
+variant today. RSA signing uses the Chinese remainder theorem with a
+fixed-window exponentiation and a random exponent blind, and checks the result
+with the public key before it returns.
 
 ## Text and bytes
 

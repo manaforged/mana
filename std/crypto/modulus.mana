@@ -1,0 +1,323 @@
+import os.sys.{exit, free, malloc};
+import limbs.{
+    LIMB_MASK,
+    LIMB_WIDTH,
+    add,
+    assign,
+    bit_length,
+    equal_mask,
+    from_bytes,
+    is_zero,
+    less,
+    limb_count,
+    nibble,
+    select,
+    small,
+    subtract,
+    trim_bytes,
+    zeros,
+};
+
+fn scratch(count: int) -> Ptr[int] {
+    unsafe {
+        let raw = malloc(usize(count * 8));
+        if raw == usize(0) {
+            exit(1);
+        }
+        let t: Ptr[int] = ptr_cast(raw);
+        var index = 0;
+        while index < count {
+            ptr_write(ptr_add(t, index), 0);
+            index += 1;
+        }
+        return t;
+    }
+}
+
+pub(std) struct Modulus {
+    limbs: List[int];
+    count: int;
+    bits: int;
+    inverse: int;
+    square: List[int];
+}
+
+fn limb_inverse(low: int) -> int {
+    var value = 1;
+    var round = 0;
+    while round < 5 {
+        let product = (low * value) & LIMB_MASK;
+        value = (value * ((2 - product) & LIMB_MASK)) & LIMB_MASK;
+        round += 1;
+    }
+    return (0 - value) & LIMB_MASK;
+}
+
+impl Modulus {
+    pub fn new(data: Slice[u8]) -> Modulus {
+        let trimmed = trim_bytes(data);
+        let bits = bit_length(trimmed);
+        var count = (bits + LIMB_WIDTH - 1) / LIMB_WIDTH;
+        if count == 0 {
+            count = 1;
+        }
+        let value = from_bytes(trimmed, count);
+        let low = value[0];
+        var modulus = Modulus(limbs = value, count = count, bits = bits, inverse = 0, square = []);
+        if low & 1 == 1 {
+            modulus.inverse = limb_inverse(low);
+            var square = small(1, count);
+            var step = 0;
+            while step < 2 * LIMB_WIDTH * count {
+                square = modulus.add(square, square);
+                step += 1;
+            }
+            modulus.square = square;
+        }
+        return modulus;
+    }
+
+    pub fn count(self) -> int {
+        return self.count;
+    }
+
+    pub fn bits(self) -> int {
+        return self.bits;
+    }
+
+    pub fn size(self) -> int {
+        return (self.bits + 7) / 8;
+    }
+
+    pub fn limbs(self) -> List[int] {
+        return copy(self.limbs);
+    }
+
+    fn settle(self, t: Ptr[int], high: int) -> List[int] {
+        unsafe {
+            let count = self.count;
+            let n = slice_ptr(slice_of(self.limbs));
+            var borrow = 0;
+            var index = 0;
+            while index < count {
+                let part = ptr_read(ptr_add(t, index)) - ptr_read(ptr_add(n, index)) - borrow;
+                borrow = (part >> LIMB_WIDTH) & 1;
+                index += 1;
+            }
+            let mask = 0 - (high | (1 - borrow));
+            var out = List[int].with_capacity(count);
+            borrow = 0;
+            index = 0;
+            while index < count {
+                let limb = ptr_read(ptr_add(n, index)) & mask;
+                let part = ptr_read(ptr_add(t, index)) - limb - borrow;
+                out.push(part & LIMB_MASK);
+                borrow = (part >> LIMB_WIDTH) & 1;
+                index += 1;
+            }
+            free(ptr_cast(t));
+            return out;
+        }
+    }
+
+    pub fn add(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        unsafe {
+            let count = self.count;
+            let x = slice_ptr(left);
+            let y = slice_ptr(right);
+            let t = scratch(count + 1);
+            var carry = 0;
+            var index = 0;
+            while index < count {
+                let sum = ptr_read(ptr_add(x, index)) + ptr_read(ptr_add(y, index)) + carry;
+                ptr_write(ptr_add(t, index), sum & LIMB_MASK);
+                carry = sum >> LIMB_WIDTH;
+                index += 1;
+            }
+            return self.settle(t, carry);
+        }
+    }
+
+    pub fn subtract(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        unsafe {
+            let count = self.count;
+            let x = slice_ptr(left);
+            let y = slice_ptr(right);
+            let t = scratch(count);
+            var borrow = 0;
+            var index = 0;
+            while index < count {
+                let part = ptr_read(ptr_add(x, index)) - ptr_read(ptr_add(y, index)) - borrow;
+                ptr_write(ptr_add(t, index), part & LIMB_MASK);
+                borrow = (part >> LIMB_WIDTH) & 1;
+                index += 1;
+            }
+            let n = slice_ptr(slice_of(self.limbs));
+            let mask = 0 - borrow;
+            var out = List[int].with_capacity(count);
+            var carry = 0;
+            index = 0;
+            while index < count {
+                let limb = ptr_read(ptr_add(n, index)) & mask;
+                let sum = ptr_read(ptr_add(t, index)) + limb + carry;
+                out.push(sum & LIMB_MASK);
+                carry = sum >> LIMB_WIDTH;
+                index += 1;
+            }
+            free(ptr_cast(t));
+            return out;
+        }
+    }
+
+    pub fn montgomery(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        unsafe {
+            let count = self.count;
+            let x = slice_ptr(left);
+            let y = slice_ptr(right);
+            let n = slice_ptr(slice_of(self.limbs));
+            let t = scratch(count + 1);
+            var i = 0;
+            while i < count {
+                let a = ptr_read(ptr_add(x, i));
+                let first = ptr_read(t) + a * ptr_read(y);
+                let m = ((first & LIMB_MASK) * self.inverse) & LIMB_MASK;
+                var carry = (first + m * ptr_read(n)) >> LIMB_WIDTH;
+                var j = 1;
+                while j < count {
+                    let v = ptr_read(ptr_add(t, j))
+                        + a * ptr_read(ptr_add(y, j))
+                        + m * ptr_read(ptr_add(n, j))
+                        + carry;
+                    ptr_write(ptr_add(t, j - 1), v & LIMB_MASK);
+                    carry = v >> LIMB_WIDTH;
+                    j += 1;
+                }
+                let top = ptr_read(ptr_add(t, count)) + carry;
+                ptr_write(ptr_add(t, count - 1), top & LIMB_MASK);
+                ptr_write(ptr_add(t, count), top >> LIMB_WIDTH);
+                i += 1;
+            }
+            return self.settle(t, ptr_read(ptr_add(t, count)));
+        }
+    }
+
+    pub fn to_montgomery(self, value: Slice[int]) -> List[int] {
+        return self.montgomery(value, self.square);
+    }
+
+    pub fn from_montgomery(self, value: Slice[int]) -> List[int] {
+        let one = small(1, self.count);
+        return self.montgomery(value, one);
+    }
+
+    pub fn one(self) -> List[int] {
+        let one = small(1, self.count);
+        return self.montgomery(one, self.square);
+    }
+
+    pub fn multiply(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        let product = self.montgomery(left, right);
+        return self.montgomery(product, self.square);
+    }
+
+    pub fn reduce(self, data: Slice[u8]) -> List[int] {
+        if self.inverse == 0 {
+            return self.reduce_bits(data);
+        }
+        let count = self.count;
+        var chunks = (limb_count(data.len()) + count - 1) / count;
+        if chunks == 0 {
+            chunks = 1;
+        }
+        let wide = from_bytes(data, chunks * count);
+        var acc = zeros(count);
+        var chunk = chunks - 1;
+        while chunk >= 0 {
+            let part = wide.slice(chunk * count, (chunk + 1) * count);
+            let low = self.from_montgomery(self.montgomery(part, self.square));
+            acc = self.add(self.montgomery(acc, self.square), low);
+            chunk -= 1;
+        }
+        return acc;
+    }
+
+    fn reduce_bits(self, data: Slice[u8]) -> List[int] {
+        var acc = zeros(self.count);
+        for byte in data {
+            var bit = 7;
+            while bit >= 0 {
+                let (sum, carry) = add(acc, acc);
+                var doubled = sum;
+                doubled[0] = doubled[0] | ((int(byte) >> bit) & 1);
+                let (difference, borrow) = subtract(doubled, self.limbs);
+                acc = select(0 - (carry | (1 - borrow)), difference, doubled);
+                bit -= 1;
+            }
+        }
+        return acc;
+    }
+
+    pub fn decode(self, data: Slice[u8]) -> Option[List[int]] {
+        var width = limb_count(data.len());
+        if width < self.count {
+            width = self.count;
+        }
+        let value = from_bytes(data, width);
+        let low = value.slice(0, self.count).to_list();
+        let high = value.slice(self.count, width);
+        if is_zero(high) & less(low, self.limbs) == 1 {
+            return .Some(low);
+        }
+        return .None;
+    }
+
+    pub fn power(self, base: Slice[int], exponent: Slice[u8]) -> List[int] {
+        let lifted = self.to_montgomery(base);
+        var table: List[List[int]] = [self.one()];
+        var index = 1;
+        while index < 16 {
+            let next = self.montgomery(table[index - 1], lifted);
+            table.push(own next);
+            index += 1;
+        }
+        var acc = self.one();
+        var position = 0;
+        while position < exponent.len() * 2 {
+            if position > 0 {
+                var round = 0;
+                while round < 4 {
+                    acc = self.montgomery(acc, acc);
+                    round += 1;
+                }
+            }
+            let digit = nibble(exponent, position);
+            var entry = zeros(self.count);
+            var slot = 0;
+            while slot < 16 {
+                assign(equal_mask(slot, digit), write entry, table[slot]);
+                slot += 1;
+            }
+            acc = self.montgomery(acc, entry);
+            position += 1;
+        }
+        return self.from_montgomery(acc);
+    }
+
+    pub fn power_public(self, base: Slice[int], exponent: int) -> List[int] {
+        let lifted = self.to_montgomery(base);
+        var acc = copy(lifted);
+        var bit = 62;
+        while bit >= 0 && (exponent >> bit) & 1 == 0 {
+            bit -= 1;
+        }
+        bit -= 1;
+        while bit >= 0 {
+            acc = self.montgomery(acc, acc);
+            if (exponent >> bit) & 1 == 1 {
+                acc = self.montgomery(acc, lifted);
+            }
+            bit -= 1;
+        }
+        return self.from_montgomery(acc);
+    }
+}
