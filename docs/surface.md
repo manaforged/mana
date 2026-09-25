@@ -131,7 +131,7 @@ words.push(own "batteries");
 words.push(own name);
 queue.push(own build_user());
 rename(write user);
-let buffer = own words.take();
+let taken = words.take();
 ```
 
 OWN reduces to WRITE reduces to READ, never the other way (Pillar 1).
@@ -158,7 +158,7 @@ formatted to `words.push(own x)`.
 impl List[T] {
     pub fn len(self) -> int { ... }
     pub fn push(write self, value: own T) { ... }
-    pub fn take(own self) -> Buffer[T] { ... }
+    pub fn take(write self) -> List[T] { ... }
 }
 ```
 
@@ -234,6 +234,22 @@ mutation.
 
 Rejected: indexing that returns `Option`. Out of range is a bug.
 `items.at(i)` returns `Option[ref T]` when the index is data.
+
+```mana
+var state: Array[int, 8] = [0; 8];
+let table: Array[str, 3] = ["a", "b", "c"];
+fn total(values: Slice[int]) -> int { ... }
+total(numbers);
+total(state);
+total(numbers.slice(1, 3));
+sort_slice(write numbers);
+```
+
+`Array[T, N]` is fixed size and inline. `Slice[T]` is a view of a
+`List` or `Array` range, passed without spelling where a `Slice` is
+expected. Slice methods (`len`, `[i]`, `for`, `sort`, `reverse`) serve
+lists and arrays alike. Rejected: Go-style slices that share capacity
+and grow; a slice never changes length.
 
 ## 6. Loops and iteration
 
@@ -377,6 +393,10 @@ of a call through a function-typed parameter are the callee's plus the
 row of the argument (Pillar 4). A trait object declares its effect summary
 on the trait.
 
+An `own fn` may consume captured resources it names in `moves(...)`:
+`thread.spawn(own fn() moves(server) { server.close(); })`. Without the
+clause, moving a captured `Drop` value out is rejected.
+
 ```mana
 let doubled = numbers.map(fn(n) n * 2).to_list();
 words.sort_by_key(fn(word) word.len());
@@ -391,7 +411,7 @@ types. Per-target code lives in suffixed files (`fs_darwin.mana`,
 `fs_linux.mana`); every target build checks one required common signature
 set, so all targets expose the same surface. In scope without an import:
 `List[T]`, `Map[K, V]`, `Set[T]`,
-`Buffer[T]`, `Option[T]`, `Result[T, E]`, `str`, `char`, `Never`, `print`,
+`Array[T, N]`, `Slice[T]`, `Option[T]`, `Result[T, E]`, `str`, `char`, `Never`, `print`,
 `eprint`, `copy`, `panic`. `print` and `eprint` take one or more `Display`
 values, space separated, and append a newline. Signatures for `fs`, `path`,
 `process`, `io`, and `time` are in `library-draft.md`.

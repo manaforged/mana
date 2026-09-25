@@ -2,12 +2,13 @@ import diagnostics.{FrontendError};
 import model.{Compiler, Expr, Token, diagnostic};
 import syntax.{Authority};
 import text.{text_number};
+import sequence_types.{intern_slice};
 import type_intern.{intern_type};
 import type_model.{TypeKind, never_id, pointer_element};
 import display.{display_type};
 import types.{
-    element_type, holds_view, integer_type, list_type, numeric_type, types_match, view_inner,
-    view_type,
+    element_type, holds_view, integer_type, list_type, numeric_type, sequence_type, types_match,
+    view_inner, view_type,
 };
 
 pub fn intrinsic_name(symbol: str) -> bool {
@@ -15,7 +16,9 @@ pub fn intrinsic_name(symbol: str) -> bool {
         || symbol == "panic" || symbol == "list_len"
         || symbol == "list_get" || symbol == "list_push" || symbol == "list_set"
         || symbol == "list_pop" || symbol == "list_remove" || symbol == "list_swap"
-        || symbol == "list_insert" || pointer_intrinsic(symbol);
+        || symbol == "list_insert" || symbol == "list_reserve" || symbol == "list_capacity"
+        || symbol == "list_take" || symbol == "slice_of" || symbol == "slice_range"
+        || pointer_intrinsic(symbol);
 }
 
 pub fn pointer_intrinsic(symbol: str) -> bool {
@@ -30,7 +33,8 @@ pub fn intrinsic_mode(symbol: str, index: int) -> Authority {
         return Authority.Own;
     }
     if index == 0 && (symbol == "list_push" || symbol == "list_set" || symbol == "list_pop"
-        || symbol == "list_remove" || symbol == "list_swap" || symbol == "list_insert") {
+        || symbol == "list_remove" || symbol == "list_swap" || symbol == "list_insert"
+        || symbol == "list_reserve" || symbol == "list_take") {
         return Authority.Write;
     }
     return Authority.Read;
@@ -69,11 +73,16 @@ pub fn intrinsic_result(
         return pointer_result(write compiler, symbol, arguments, token)?;
     }
     var type_id = list_get(arguments, 0).type_id;
-    if (symbol == "list_len" || symbol == "list_get") && view_type(compiler, type_id) {
+    if symbol == "slice_of" || symbol == "slice_range" {
+        return sequence_result(write compiler, symbol, arguments, token)?;
+    }
+    if (symbol == "list_len" || symbol == "list_get" || symbol == "list_capacity")
+        && view_type(compiler, type_id) {
         type_id = view_inner(compiler, type_id);
     }
     var count = 1;
-    if symbol == "list_get" || symbol == "list_push" || symbol == "list_remove" {
+    if symbol == "list_get" || symbol == "list_push" || symbol == "list_remove"
+        || symbol == "list_reserve" {
         count = 2;
     } else if symbol == "list_set" || symbol == "list_swap" || symbol == "list_insert" {
         count = 3;
@@ -81,9 +90,14 @@ pub fn intrinsic_result(
     if list_len(arguments) != count {
         diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
     }
-    if !list_type(compiler, type_id) && type_id != never_id() {
+    let any_sequence = symbol == "list_len" || symbol == "list_get" || symbol == "list_set"
+        || symbol == "list_swap";
+    let accepted = list_type(compiler, type_id)
+        || (any_sequence && sequence_type(compiler, view_inner(compiler, type_id)));
+    if !accepted && type_id != never_id() {
         diagnostic("E_CALL", token, "expected List argument")?;
     }
+    type_id = view_inner(compiler, type_id);
     if type_id == never_id() {
         return never_id();
     }
@@ -104,13 +118,43 @@ pub fn intrinsic_result(
         && !holds_view(compiler, element) {
         diagnostic("E_VIEW_STORE", token, "cannot store a view in an owned field")?;
     }
-    if symbol == "list_len" {
+    if symbol == "list_reserve" && list_get(arguments, 1).type_id != 3 {
+        diagnostic("E_CALL", token, "list capacity must be int")?;
+    }
+    if symbol == "list_len" || symbol == "list_capacity" {
         return 3;
+    }
+    if symbol == "list_take" {
+        return type_id;
     }
     if symbol == "list_get" || symbol == "list_remove" {
         return element;
     }
     return 0;
+}
+
+fn sequence_result(
+    compiler: write Compiler,
+    symbol: str,
+    arguments: List[Expr],
+    token: Token,
+) -> int ! FrontendError {
+    var count = 1;
+    if symbol == "slice_range" {
+        count = 3;
+    }
+    if list_len(arguments) != count {
+        diagnostic("E_CALL", token, symbol + " expects " + text_number(count) + " arguments")?;
+    }
+    let source = view_inner(compiler, list_get(arguments, 0).type_id);
+    let element = element_type(compiler, source);
+    if element < 0 {
+        diagnostic("E_CALL", token, symbol + " needs a List, Array, or Slice")?;
+    }
+    if count == 3 && (list_get(arguments, 1).type_id != 3 || list_get(arguments, 2).type_id != 3) {
+        diagnostic("E_CALL", token, "slice bounds must be int")?;
+    }
+    return intern_slice(write compiler, element, token)?;
 }
 
 fn ptr_scalar(compiler: Compiler, type_id: int) -> bool {

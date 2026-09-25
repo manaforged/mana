@@ -28,7 +28,8 @@ every error enum listed here.
 | `sort_by_key` | `[K: Ord] (write self, key: fn(T) -> K)` |
 | `iter`, `enumerate` | `(self) -> Iterator[ref T]`, `(self) -> Iterator[(int, ref T)]` |
 | `clear` | `(write self)` |
-| `take` | `(own self) -> Buffer[T]` |
+| `take` | `(write self) -> List[T]`, leaves the list empty |
+| `with_capacity`, `reserve`, `capacity` | `(count: int) -> List[T]`, `(write self, count: int)`, `(self) -> int` |
 
 `map`, `filter`, `to_list`, `count`, `any`, `all`, `fold` live on
 `Iterator` and are lazy except the collectors. `Iterator` is
@@ -86,11 +87,15 @@ ref V`, `keys`, `values`, `iter -> Iterator[(ref K, ref V)]`, `Map()`
 empty under an expected type, `Map.from(pairs: own List[(K, V)])`. `Set[T: Hash + Eq]`: `len`, `insert`,
 `remove`, `contains`, `iter`, `Set.from`.
 
-## `Buffer`
+## `Array` and `Slice`
 
-`Buffer[T]` is the uninitialized-capacity form of `List[T]`: `with_capacity`,
-`len`, `capacity`, `push`, `into_list(own self) -> List[T]`. `List.take`
-returns it. Nothing else reads a `Buffer`.
+`Array[T, N]`: `len`, `[i]`, `slice`, `iter`, and every `Slice` method
+through conversion. `Slice[T]`: `len`, `is_empty`, `[i]`, `first`,
+`last`, `iter`, `contains`, `index_of`, `sort`, `reverse`, `swap`
+(write), `slice`, `to_list`. `List[T]` converts to `Slice[T]`, so these
+are the one definition for all three.
+
+There is no `Buffer[T]`. Capacity lives on `List`.
 
 ## `fs`, `path`, `process`, `io`, `time`
 

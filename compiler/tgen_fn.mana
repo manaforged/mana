@@ -3,7 +3,7 @@ import layouts.{field_offset, size_of, typed_layouts};
 import model.{Compiler};
 import process.{platform as process_platform};
 import text.{text_append, text_number};
-import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tputs, tunimpl};
+import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, tputs, tunimpl};
 import tgen_a64 as a64;
 import tgen_asm as asm;
 import tgen_isa as isa;
@@ -30,6 +30,7 @@ pub fn reset(g: write Tgen) {
     g.poff = List[int]();
     g.wheresrc = -1;
     g.wlline = -1;
+    g.kept = false;
 }
 
 pub fn spill(compiler: Compiler, g: write Tgen, start: int) {
@@ -110,7 +111,10 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
         list_push(g.poff, own 0);
     }
     let laid = lay_frame(compiler, write g);
-    let frame = laid + 16;
+    var frame = laid + 16;
+    if g.kept {
+        frame = laid + 32;
+    }
     g.frame = frame;
     g.ret_off = laid;
     g.ok_ty = f.result;
@@ -134,8 +138,10 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     if f.error >= 0 {
         isa.zero_tag_out(write g);
     }
+    pool_mark(write g, laid + 16);
     stmt(compiler, write g, cf.body, 0);
     tputs(write g, "L" + name + "_ep:\n");
+    pool_release(write g, laid + 16);
     release_owned(compiler, write g);
     if !g.sret && f.result != 0 {
         let at = g.ret_off;
@@ -174,6 +180,20 @@ fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
 
 fn owned_local(compiler: Compiler, g: Tgen, slot: int) -> bool {
     return list_get(g.smode, slot) == 0 && owning(compiler, list_get(g.sty, slot));
+}
+
+pub fn pool_mark(g: write Tgen, at: int) {
+    if g.kept {
+        tcall(write g, "tgen_pool_mark");
+        isa.result_to(write g, at, 3);
+    }
+}
+
+pub fn pool_release(g: write Tgen, at: int) {
+    if g.kept {
+        isa.load(write g, "x0", at, 3);
+        tcall(write g, "tgen_pool_release");
+    }
 }
 
 pub fn clear_owned(compiler: Compiler, g: write Tgen) {
@@ -286,6 +306,7 @@ pub fn typed(compiler: Compiler, target: int) -> str {
         shows = List[int](),
         byref = List[int](),
         helped = [0, 0, 0],
+        kept = false,
     );
     let lut = lookup(compiler);
     let entry = compiler.entry;

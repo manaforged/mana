@@ -6,6 +6,7 @@ import ir.{Operation, append, checked, edges};
 import authority.{borrow, end_loans, own_value, require_write, trivial_type};
 import model.{Compiler, Expr, Token, diagnostic};
 import symbols.{spelling};
+import slices.{coerce_sequence};
 import syntax.{Authority, Range, child, rank};
 import type_model.{TypeKind, argument, arguments};
 import types.{element_type, list_type, types_match, view_inner};
@@ -39,6 +40,20 @@ pub fn unify(
         .List(element = element) => {
             if list_type(compiler, got) {
                 let inner = element_type(compiler, got);
+                unify(write compiler, element, inner, write slots, token)?;
+                return;
+            }
+        },
+        .Slice(element = element) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if inner >= 0 {
+                unify(write compiler, element, inner, write slots, token)?;
+                return;
+            }
+        },
+        .Array(element = element, count = _) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if inner >= 0 {
                 unify(write compiler, element, inner, write slots, token)?;
                 return;
             }
@@ -246,7 +261,13 @@ pub fn finish_call(
     var index = 0;
     while index < list_len(args) {
         let parameter = list_get(compiler.types.parameters, function.params.start + index);
-        let value = list_get(args, index);
+        let value = coerce_sequence(
+            write compiler,
+            list_get(args, index),
+            parameter.type_id,
+            parameter.mode,
+            token,
+        )?;
         let spelled = spelled_mode(compiler, child(compiler.tree, nodes, index));
         if rank(parameter.mode) == 1 && spelled != 1 {
             diagnostic(

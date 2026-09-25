@@ -1,0 +1,202 @@
+import layouts.{size_of};
+import model.{Compiler};
+import source.{Span};
+import syntax.{Range};
+import sequence_types.{array_count, slice_type};
+import tgen.{Tgen, emit_where, tcall, tfst, toff, value_ty, view_ptr};
+import tgen_isa as isa;
+import tgen_call.{arg_mode, arg_node, ty_of};
+import tgen_expr.{copy_in, is_place, operand, operand_addr, operand_done, place_addr, rvalue};
+import tgen_list.{element_size};
+import tgen_own.{fn_pointer};
+import types.{element_type, list_type};
+
+pub fn sequence_intrinsic(compiler: Compiler, name: str, args: Range) -> bool {
+    if name == "slice_of" || name == "slice_range" || name == "array_fill" {
+        return true;
+    }
+    if args.count == 0 {
+        return false;
+    }
+    let container = value_ty(compiler, ty_of(compiler, arg_node(compiler, args, 0)));
+    return array_count(compiler, container) >= 0 || slice_type(compiler, container);
+}
+
+fn base_pointer(compiler: Compiler, g: write Tgen, source: int, lt: int, reg: str) {
+    let container = value_ty(compiler, ty_of(compiler, source));
+    operand_addr(compiler, write g, source, lt, reg);
+    if array_count(compiler, container) < 0 {
+        isa.pload(write g, reg, reg, 0, 3);
+    }
+}
+
+fn load_count(compiler: Compiler, g: write Tgen, source: int, lt: int, reg: str) {
+    let container = value_ty(compiler, ty_of(compiler, source));
+    let count = array_count(compiler, container);
+    if count >= 0 {
+        isa.li(write g, reg, count);
+        return;
+    }
+    operand_addr(compiler, write g, source, lt, "x10");
+    isa.pload(write g, reg, "x10", 8, 3);
+}
+
+fn element_at(compiler: Compiler, g: write Tgen, source: int, lt: int, it: int, size: int) {
+    load_count(compiler, write g, source, lt, "x2");
+    base_pointer(compiler, write g, source, lt, "x0");
+    isa.load(write g, "x1", it, 3);
+    isa.li(write g, "x3", size);
+    tcall(write g, "tgen_array_at");
+}
+
+fn kept_header(compiler: Compiler, g: write Tgen, source: int, lt: int, dst: int) {
+    let container = value_ty(compiler, ty_of(compiler, source));
+    isa.addr(write g, "x0", lt);
+    isa.li(write g, "x1", size_of(g.lay, container));
+    fn_pointer(compiler, write g, "x2", container, true);
+    tcall(write g, "tgen_pool_keep");
+    isa.result_mov(write g, "x10");
+    let count = array_count(compiler, container);
+    if count >= 0 {
+        isa.store(write g, dst, "x10", 3);
+        isa.li(write g, "x9", count);
+        isa.store(write g, dst + 8, "x9", 3);
+        return;
+    }
+    isa.pload(write g, "x9", "x10", 8, 3);
+    isa.store(write g, dst + 8, "x9", 3);
+    isa.pload(write g, "x9", "x10", 0, 3);
+    isa.store(write g, dst, "x9", 3);
+}
+
+fn header(compiler: Compiler, g: write Tgen, source: int, lt: int, mode: int, dst: int) {
+    let container = value_ty(compiler, ty_of(compiler, source));
+    if !is_place(compiler, source) && !slice_type(compiler, container) {
+        kept_header(compiler, write g, source, lt, dst);
+        return;
+    }
+    if list_type(compiler, container) && mode == 1 {
+        let element = element_type(compiler, container);
+        place_addr(compiler, write g, source, "x0");
+        isa.li(write g, "x1", element_size(compiler, g, source));
+        fn_pointer(compiler, write g, "x2", element, false);
+        tcall(write g, "tgen_list_unique");
+    }
+    load_count(compiler, write g, source, lt, "x9");
+    isa.store(write g, dst + 8, "x9", 3);
+    base_pointer(compiler, write g, source, lt, "x9");
+    isa.store(write g, dst, "x9", 3);
+}
+
+fn fill(compiler: Compiler, g: write Tgen, source: int, ty: int, dst: int, base: int) {
+    let element = element_type(compiler, ty);
+    let size = size_of(g.lay, element);
+    let it = toff(g, base);
+    rvalue(compiler, write g, source, it, base + 2);
+    isa.addr(write g, "x0", dst);
+    isa.addr(write g, "x1", it);
+    isa.li(write g, "x2", array_count(compiler, ty));
+    isa.li(write g, "x3", size);
+    tcall(write g, "tgen_array_fill");
+}
+
+pub fn sequence_op(
+    compiler: Compiler,
+    g: write Tgen,
+    name: str,
+    args: Range,
+    ty: int,
+    dst: int,
+    base: int,
+    span: Span,
+) {
+    let source = arg_node(compiler, args, 0);
+    if name == "array_fill" {
+        fill(compiler, write g, source, ty, dst, base);
+        return;
+    }
+    let element = element_type(compiler, value_ty(compiler, ty_of(compiler, source)));
+    let size = element_size(compiler, g, source);
+    let lt = toff(g, base);
+    let inner = base + args.count + 1;
+    let mode = arg_mode(compiler, source);
+    if mode == 0 {
+        operand(compiler, write g, source, lt, inner);
+    }
+    if name == "slice_of" {
+        header(compiler, write g, source, lt, mode, dst);
+    } else if name == "slice_range" {
+        let at = toff(g, base + 1);
+        let end = toff(g, base + 2);
+        rvalue(compiler, write g, arg_node(compiler, args, 1), at, inner);
+        rvalue(compiler, write g, arg_node(compiler, args, 2), end, inner);
+        header(compiler, write g, source, lt, mode, dst);
+        emit_where(compiler, write g, span);
+        isa.addr(write g, "x0", dst);
+        isa.load(write g, "x1", at, 3);
+        isa.load(write g, "x2", end, 3);
+        isa.li(write g, "x3", size);
+        tcall(write g, "tgen_slice_range");
+    } else if name == "list_len" {
+        load_count(compiler, write g, source, lt, "x9");
+        tfst(write g, dst, 3);
+    } else if name == "list_get" {
+        let it = toff(g, base + 1);
+        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
+        emit_where(compiler, write g, span);
+        element_at(compiler, write g, source, lt, it, size);
+        if view_ptr(compiler, ty) {
+            isa.result_to(write g, dst, 3);
+        } else {
+            isa.result_mov(write g, "x10");
+            copy_in(compiler, write g, dst, element);
+        }
+    } else if name == "list_set" {
+        let it = toff(g, base + 1);
+        let vt = toff(g, base + 2);
+        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
+        rvalue(compiler, write g, arg_node(compiler, args, 2), vt, inner);
+        emit_where(compiler, write g, span);
+        element_at(compiler, write g, source, lt, it, size);
+        isa.result_mov(write g, "x0");
+        isa.addr(write g, "x1", vt);
+        isa.li(write g, "x2", size);
+        fn_pointer(compiler, write g, "x3", element, true);
+        tcall(write g, "tgen_elem_set");
+    } else if name == "list_swap" {
+        let it = toff(g, base + 1);
+        let jt = toff(g, base + 2);
+        rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
+        rvalue(compiler, write g, arg_node(compiler, args, 2), jt, inner);
+        emit_where(compiler, write g, span);
+        load_count(compiler, write g, source, lt, "x1");
+        base_pointer(compiler, write g, source, lt, "x0");
+        isa.load(write g, "x2", it, 3);
+        isa.load(write g, "x3", jt, 3);
+        isa.li(write g, "x4", size);
+        tcall(write g, "tgen_elems_swap");
+    }
+    let kept = (name == "slice_of" || name == "slice_range") && !is_place(compiler, source)
+        && !slice_type(compiler, value_ty(compiler, ty_of(compiler, source)));
+    if mode == 0 && !kept {
+        operand_done(compiler, write g, source, lt);
+    }
+}
+
+pub fn element_address(
+    compiler: Compiler,
+    g: write Tgen,
+    args: Range,
+    dst: int,
+    base: int,
+    span: Span,
+) {
+    let source = arg_node(compiler, args, 0);
+    let size = element_size(compiler, g, source);
+    let lt = toff(g, base);
+    let it = toff(g, base + 1);
+    rvalue(compiler, write g, arg_node(compiler, args, 1), it, base + args.count + 1);
+    emit_where(compiler, write g, span);
+    element_at(compiler, write g, source, lt, it, size);
+    isa.result_to(write g, dst, 3);
+}

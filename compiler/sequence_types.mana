@@ -1,0 +1,130 @@
+import diagnostics.{FrontendError};
+import generics.{trivial_fields};
+import model.{Compiler, Token, diagnostic};
+import names.{visible_declaration};
+import resolve_types.{resolve_type};
+import symbols.{intern, spelling};
+import syntax.{Range, child};
+import text.{text_number, text_parse_int};
+import type_intern.{intern_type};
+import type_model.{Field, TypeKind};
+
+const MAX_ARRAY: int = 65536;
+
+pub fn literal_count(compiler: Compiler, node: int, scope: int) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Number(symbol = symbol) => {
+            return text_parse_int(spelling(compiler.symbols, symbol)) ?? -1;
+        },
+        .Name(symbol = symbol) => {
+            let declaration = visible_declaration(compiler, scope, symbol);
+            if declaration < 0 {
+                return -1;
+            }
+            let value = list_get(compiler.declarations, declaration).value;
+            match list_get(compiler.tree.nodes, value).kind {
+                .Constant(type_name = _, value = initializer) => {
+                    return literal_count(compiler, initializer, scope);
+                },
+                _ => {
+                    return -1;
+                },
+            }
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn resolve_array(
+    compiler: write Compiler,
+    nodes: Range,
+    owner: int,
+    bindings: Range,
+    token: Token,
+) -> int ! FrontendError {
+    if nodes.count != 2 {
+        diagnostic("E_TYPE", token, "Array requires an element type and a count")?;
+    }
+    let element = resolve_type(write compiler, child(compiler.tree, nodes, 0), owner, bindings)?;
+    let scope = list_get(compiler.declarations, owner).scope;
+    let count = literal_count(compiler, child(compiler.tree, nodes, 1), scope);
+    if count < 0 || count > MAX_ARRAY {
+        diagnostic(
+            "E_TYPE",
+            token,
+            "Array count must be an integer literal or const from 0 to " + text_number(MAX_ARRAY),
+        )?;
+    }
+    return intern_array(write compiler, element, count, token)?;
+}
+
+pub fn intern_array(
+    compiler: write Compiler,
+    element: int,
+    count: int,
+    token: Token,
+) -> int ! FrontendError {
+    if element == 0 {
+        diagnostic("E_TYPE", token, "invalid array element type")?;
+    }
+    let id = intern_type(
+        write compiler.types,
+        own TypeKind.Array(element = element, count = count),
+        token,
+    )?;
+    var info = list_get(compiler.types.values, id);
+    if info.ready {
+        return id;
+    }
+    info.fields = Range(start = list_len(compiler.types.fields), count = count);
+    var index = 0;
+    while index < count {
+        let name = intern(write compiler.symbols, text_number(index));
+        list_push(
+            compiler.types.fields,
+            own Field(
+                name = name,
+                type_id = element,
+                span = token.span,
+                default = -1,
+                exported = true,
+            ),
+        );
+        index = index + 1;
+    }
+    info.ready = true;
+    info.trivial = trivial_fields(compiler, info.fields);
+    list_set(compiler.types.values, id, own info);
+    return id;
+}
+
+pub fn intern_slice(compiler: write Compiler, element: int, token: Token) -> int ! FrontendError {
+    if element == 0 {
+        diagnostic("E_TYPE", token, "invalid slice element type")?;
+    }
+    return intern_type(write compiler.types, own TypeKind.Slice(element = element), token)?;
+}
+
+pub fn array_count(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .Array(element = _, count = count) => {
+            return count;
+        },
+        _ => {
+            return -1;
+        },
+    }
+}
+
+pub fn slice_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Slice(element = _) => {
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
+}

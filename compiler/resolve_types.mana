@@ -3,11 +3,12 @@ import closures.{function_type};
 import errors.{union_type};
 import generics.{intern_tuple, intern_view, named_type, result_type};
 import model.{Compiler, diagnostic};
-import names.{resolve_symbol};
+import names.{resolve_symbol, visible_declaration};
 import symbols.{spelling};
 import syntax.{Range, child};
 import type_intern.{intern_type};
 import type_model.{never_id, TypeKind, argument, arguments};
+import sequence_types.{intern_slice, resolve_array};
 import types.{primitive_id};
 
 pub fn type_arguments(
@@ -44,6 +45,10 @@ pub fn resolve_type(
     match node.kind {
         .Apply(value = value, arguments = nodes) => {
             base = value;
+            if builtin_name(compiler, value) == "Array"
+                && !shadowed(compiler, declaration.scope, value) {
+                return resolve_array(write compiler, nodes, owner, bindings, token)?;
+            }
             values = type_arguments(write compiler, nodes, owner, bindings)?;
         },
         _ => {},
@@ -144,6 +149,12 @@ pub fn resolve_type(
                     token,
                 )?;
             }
+            if text == "Slice" && !shadowed(compiler, declaration.scope, base) {
+                if values.count != 1 {
+                    diagnostic("E_TYPE", token, "Slice requires one type argument")?;
+                }
+                return intern_slice(write compiler, argument(compiler.types, values, 0), token)?;
+            }
             if text == "Ptr" {
                 if values.count != 1 {
                     diagnostic("E_TYPE", token, "Ptr requires one type argument")?;
@@ -171,6 +182,44 @@ pub fn resolve_type(
     }
     let target = resolve_symbol(compiler, declaration.scope, base)?;
     return named_type(write compiler, target, values, token)?;
+}
+
+fn shadowed(compiler: Compiler, scope: int, node: int) -> bool {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol = name) => {
+            return visible_declaration(compiler, scope, name) >= 0;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+fn builtin_name(compiler: Compiler, node: int) -> str {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol = name) => {
+            return spelling(compiler.symbols, name);
+        },
+        _ => {
+            return "";
+        },
+    }
+}
+
+pub fn builtin_owner(text: str) -> int {
+    if text == "List" {
+        return -1;
+    }
+    if text == "Array" {
+        return -7;
+    }
+    if text == "Slice" {
+        return -8;
+    }
+    if text == "Result" {
+        return -6;
+    }
+    return 0;
 }
 
 pub fn current_type(compiler: write Compiler, id: int) -> int ! FrontendError {

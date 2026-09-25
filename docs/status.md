@@ -15,16 +15,16 @@ campaign in `docs/roadmap.md` has landed its first pass.
 | Compiler host | Compiler written in Mana; generated assembly bootstrap per target | Requires `cc` for `std/tgen_rt.c` |
 | Projects | `mana init NAME`; `mana.toml` `[package]` with `name`, `version`, `entry`; `build`, `run`, `check`, `test` with no file argument use the nearest manifest; imports resolve from the importing file, then the entry directory, then `std/` | No dependencies, lockfile, or install |
 | Source model | Interned spellings, file IDs, byte spans | Comments are discarded by the lexer |
-| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators; `mana fmt` | No arrays or slices; string literals are not allowed inside an `f` string hole |
+| Syntax | The full locked surface: `f` strings, closures, `for`, `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`; `mana fmt` | String literals are not allowed inside an `f` string hole |
 | Semantics | Checked IR; type, declaration, field, and binding IDs | IDs last one compilation |
-| Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()` | No arrays, slices, pointers in safe code |
+| Types | `bool`, `str`, `int` as `i64`, i8 to i32, u8 to u64, f32, f64, `char`, `Never`, tuples, `()`, `Array[T, N]` (inline, `[v; N]`), `Slice[T]` (view of a list or array range) | No pointers in safe code; `[v; N]` needs a trivial element |
 | Aggregates | Structs, payload enums, tuples, field defaults, exhaustive `match`, `impl` blocks, associated functions (`Type.name()`) | — |
 | Ownership | READ, WRITE, OWN spelled `write`/`own` at call sites; regions on view types; loans; WRITE loans start after the other arguments; matching an owned temporary moves its payload | Extent is lexical; R5 materialization partial |
 | Control flow | `if`/`match` in value position (an arm may be a block that returns), `while`, `for` over lists, ranges, `Map`/`Set`, and any `iter`/`next` type, `for x in write xs`, `for (a, b) in pairs`, `break`, `continue`, `defer` | — |
 | Errors | `Result[T, E]` (`-> Result[T, E]` equals `-> T ! E`), `.Ok`/`.Err`, `?`, declared sets, `A | B` unions with shorthand variants and `Display`, `Never`, `Option[T]` | — |
 | Methods | Inherent and trait methods, generic impls, method type parameters (`fn map[U]`), `x[k]` through an `index` method, compound assignment | — |
 | Generics | Bounds `[T: Eq + Hash]`, inference through lists, tuples, results, and function types, `trait`, `impl Trait for Type`, `@derive` | Bodies are checked per instance |
-| Functions | Closures, named functions as values (`map_err(store_error)`) | A closure cannot move out a captured `Drop` value |
+| Functions | Closures, named functions as values (`map_err(store_error)`), `own fn() moves(x)` consuming captures | Unlisted `Drop` captures cannot be moved out |
 | Modules | One file per module, selected imports, aliases, privacy, implicit scope from `std/prelude.mana` | — |
 | Diagnostics | Codes and spans; `related`, `fix`, and severity (`W_` warns) in human and JSON output; every lex and import error in a file | Checking stops when parsing fails |
 | Inspection | Syntax, IR, types, bindings, signatures, copies; `mana holes` | No query protocol |
@@ -36,7 +36,10 @@ The implicit scope comes from `std/prelude.mana`: `List`, `Map`, `Set`,
 (`std/strings.mana`), `List` (`std/lists.mana`), `Option`
 (`std/option.mana`), and `Result` (`std/results.mana`) are Mana code;
 the compiler keeps only `List.at` and `List.at_mut` as primitives
-because they create region views.
+because they create region views. Methods that do not change a
+sequence's length are defined once on `Slice[T]` (`std/sequences.mana`);
+`List` and `Array` reach them by converting to a slice. `List` owns
+growth and capacity (`push`, `reserve`, `with_capacity`, `take`).
 
 The bundled library has unprefixed functions in `text`, `fs`, `path`,
 `process`, `io` (`stdin`, `stdout`, `Reader`, `Writer`), `option`,
@@ -52,10 +55,14 @@ corpus. They use only std modules.
 
 ## Boundaries that remain
 
-- No arrays or slices as types. The surface has no syntax for them yet.
-- `Buffer[T]` from `library-draft.md` is not implemented.
-- A closure cannot move out a captured value that owns a `Drop` value
-  (spec section 9). A thread therefore borrows a captured resource.
+- An array count is an integer literal or a `const` whose initializer is
+  one; arrays hold at most 65536 elements.
+- A slice of a temporary lives until its function returns, so slicing
+  temporaries in a long loop holds each one until then.
+- A function cannot return a slice obtained from another function call;
+  it returns a slice of a parameter.
+- A closure moves out a captured `Drop` value only when it is an `own fn`
+  that lists the value in `moves(...)`.
 - `Option[write ref T]` write-through is unsupported for scalar values;
   `at_mut` works for record values.
 - A WRITE parameter for a struct grants access to the whole struct.

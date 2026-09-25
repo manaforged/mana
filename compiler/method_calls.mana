@@ -2,7 +2,7 @@ import calls.{call};
 import construct.{enum_value};
 import functions.{specialize};
 import infer.{call_decl};
-import names.{imported_name, module_alias, resolve_symbol};
+import names.{imported_name, module_alias, resolve_symbol, visible_declaration};
 import diagnostics.{FrontendError};
 import expressions.{expression};
 import list_access.{list_at, list_at_mut};
@@ -10,12 +10,13 @@ import method_generics.{generic_method};
 import methods.{find_method, generic_method_of, receiver_method, type_owner};
 import model.{Compiler, Expr, Token, diagnostic, local_index};
 import parser.{node};
-import resolve_types.{current_type};
+import resolve_types.{builtin_owner, current_type};
 import symbols.{spelling};
 import syntax.{Authority, Range, Syntax, child, children};
 import type_display.{type_name};
 import type_model.{never_id};
-import types.{enum_type, holds_view, view_inner, view_type};
+import sequence_types.{intern_slice};
+import types.{element_type, enum_type, holds_view, view_inner, view_type};
 
 fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
     return node(
@@ -60,7 +61,14 @@ pub fn method_invoke(
     }
     let owner = type_owner(compiler, receiver_type);
     let text = spelling(compiler.symbols, name);
-    let generic_id = find_method(compiler, owner, name);
+    var generic_id = find_method(compiler, owner, name);
+    if generic_id < 0 && (owner == -1 || owner == -7) {
+        generic_id = find_method(compiler, -8, name);
+        if generic_id >= 0 {
+            let element = element_type(compiler, receiver_type);
+            receiver_type = intern_slice(write compiler, element, token)?;
+        }
+    }
     if generic_id < 0 {
         if owner == -1 && text == "at" {
             return list_at(write compiler, receiver, arguments, token, token_id)?;
@@ -104,8 +112,11 @@ pub fn method_invoke(
 fn static_method(compiler: Compiler, base: int, field: int) -> int ! FrontendError {
     var owner = -1;
     match list_get(compiler.tree.nodes, base).kind {
-        .Name(symbol = _) => {
-            owner = resolve_symbol(compiler, compiler.flow.scope, base)?;
+        .Name(symbol = name) => {
+            owner = builtin_owner(spelling(compiler.symbols, name));
+            if owner == 0 || visible_declaration(compiler, compiler.flow.scope, name) >= 0 {
+                owner = resolve_symbol(compiler, compiler.flow.scope, base)?;
+            }
         },
         _ => {
             return -1;

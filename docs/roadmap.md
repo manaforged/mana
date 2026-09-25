@@ -33,15 +33,11 @@ checks it.
 | A.7 | Keep-alive and TLS in the HTTP server; chunked request bodies | Open |
 | A.8 | Unicode `lower`, `upper`, `trim`, `split_whitespace`, `chars` | Open |
 
-## Decisions that block the rest of M6
+## Decided and landed (2026-09-24)
 
-These need a surface decision before any code:
-
-1. Array and slice syntax and semantics. `surface.md` locks no spelling.
-2. `Buffer[T]` capacity semantics (`library-draft.md` lists the API).
-3. Whether an `own fn` closure may move out a captured `Drop` value.
-   Today `spec.md` section 9 forbids it, so a thread borrows a captured
-   resource instead of consuming it.
+1. `Array[T, N]` and `Slice[T]` (spec section 4, surface section 5).
+2. No `Buffer[T]`: capacity lives on `List`.
+3. `own fn() moves(a, b)` opts in to consuming captured `Drop` values.
 
 ## Campaign 1: Zero foreign toolchain
 

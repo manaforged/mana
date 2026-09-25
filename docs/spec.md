@@ -60,13 +60,26 @@ trivial and copy on assignment.
   unifies with every type).
 - `struct` with named fields and optional defaults; `enum` with payload
   variants; 2-tuples `(A, B)` with fields `.0` and `.1`.
-- Generics: `List[T]`, `Map[K, V]`, `Set[T]`, `Option[T]`,
-  `Result[T, E]`, `Buffer[T]`. Type arguments are inferred from argument
+- Generics: `List[T]`, `Array[T, N]`, `Slice[T]`, `Map[K, V]`, `Set[T]`,
+  `Option[T]`, `Result[T, E]`. Type arguments are inferred from argument
   types and the expected type only; explicit `[T]` always wins.
 - `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
   existing key replaces its value and keeps its position; removing a key
   closes the gap.
 - `ref T` and `write ref T` are view types; see section 8.
+- `Array[T, N]` holds exactly `N` elements inline; `N` is an integer
+  literal or a `const`. It allocates nothing, and it is trivial when `T`
+  is trivial. `[v; N]` repeats one value; a list literal of length `N`
+  converts under an expected `Array[T, N]`. Indexing out of range is a
+  runtime failure.
+- `Slice[T]` is a view type over contiguous elements of a `List[T]` or
+  an `Array[T, N]`: a start and a length, never owning. It follows the
+  region rules of section 8 like `ref str`. A `List[T]` or `Array[T, N]`
+  argument converts to `Slice[T]` without spelling; `xs.slice(a, b)`
+  returns a `Slice[T]`, and `to_list()` copies a slice into a `List[T]`.
+  A slice of a temporary keeps the temporary alive until the function
+  returns; a returned slice must derive from a parameter. A WRITE
+  slice (`write Slice[T]`) permits element writes, never a length change.
 
 ## 5. Functions and authority
 
@@ -166,8 +179,11 @@ resource implements `Drop`; locals and temporaries drop in reverse
 creation order on every exit. A value inside a list, an enum payload, or
 a field drops when its owner drops, and a list drops its elements in
 index order. Assignment drops the old value before it stores the new
-one. A closure owns its captures and drops them with itself; it cannot
-move out a captured value whose type owns a `Drop` value.
+one. A closure owns its captures and drops them with itself. By default
+it cannot move out a captured value whose type owns a `Drop` value. An
+`own fn` may list such captures in `moves(a, b)` after its parameters;
+its body may then move them, and the closure drops only what the body
+did not move.
 
 A `Thread` joins when it drops, so no thread outlives the scope that
 holds it. A `Channel` handle is not copied; `share()` returns another
@@ -203,7 +219,7 @@ that expected type. `const NAME: int = 10;` at module scope.
 
 ## 12. Implicit scope
 
-Without an import: `List`, `Map`, `Set`, `Buffer`, `Option`, `Result`,
+Without an import: `List`, `Array`, `Slice`, `Map`, `Set`, `Option`, `Result`,
 `str`, `char`, `Never`, `print`, `eprint`, `copy`, `panic`. A
 declaration in a module with one of these names shadows the implicit
 name in that module.

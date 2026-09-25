@@ -2,9 +2,10 @@ import diagnostics.{FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, identifier, look, name, need, peek, take};
 import operators.{precedence};
 import parse_blocks.{parse_block};
+import parse_closures.{closure};
 import parse_patterns.{pattern_head};
 import parse_strings.{f_string};
-import parse_types.{closure_parameters, parse_type, type_arguments};
+import parse_types.{type_arguments};
 import symbols.{intern, spelling};
 import syntax.{Authority, Range, Syntax, add, children, rank};
 import text.{text_byte, text_len};
@@ -184,25 +185,6 @@ pub fn match_body(compiler: write Compiler, token: int) -> int ! FrontendError {
     return node(write compiler, own Syntax.Match(value = value, mode = mode, arms = range), token);
 }
 
-fn closure(compiler: write Compiler, token: int, mode: Authority) -> int ! FrontendError {
-    need(write compiler, "(")?;
-    let parameters = closure_parameters(write compiler)?;
-    var result = -1;
-    if eat(write compiler, "->") {
-        result = parse_type(write compiler)?;
-    }
-    var body = -1;
-    if token_text(compiler.symbols, peek(compiler)) == "{" {
-        body = parse_block(write compiler)?;
-    } else {
-        body = parse_expression(write compiler, 0)?;
-    }
-    return node(
-        write compiler,
-        own Syntax.Closure(parameters = parameters, result = result, authority = mode, body = body),
-        token,
-    );
-}
 
 fn shorthand(compiler: write Compiler, token: int) -> int ! FrontendError {
     let name_id = symbol(write compiler)?;
@@ -230,8 +212,7 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
     } else if eat(write compiler, "(") {
         value = paren_value(write compiler, token)?;
     } else if eat(write compiler, "[") {
-        let values = elements(write compiler, "]")?;
-        value = node(write compiler, own Syntax.ListLiteral(elements = values), token);
+        value = bracket_value(write compiler, token)?;
     } else if eat(write compiler, "true") || eat(write compiler, "false") {
         value = node(write compiler, own Syntax.Boolean(value = text == "true"), token);
     } else if char_literal(text) {
@@ -274,6 +255,21 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
         return node(write compiler, own Syntax.Prefixed(mode = mode, value = value), token);
     }
     return value;
+}
+
+fn bracket_value(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let start = compiler.position;
+    if token_text(compiler.symbols, peek(compiler)) != "]" {
+        let first = parse_expression(write compiler, 0)?;
+        if eat(write compiler, ";") {
+            let count = parse_expression(write compiler, 0)?;
+            need(write compiler, "]")?;
+            return node(write compiler, own Syntax.Repeat(value = first, count = count), token);
+        }
+        compiler.position = start;
+    }
+    let values = elements(write compiler, "]")?;
+    return node(write compiler, own Syntax.ListLiteral(elements = values), token);
 }
 
 fn postfix(compiler: write Compiler) -> int ! FrontendError {
