@@ -11,7 +11,6 @@ import rt.text.{text_append};
 import tgen_promote.{promote};
 import tgen_routines.{routine_text};
 import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, tputs, tunimpl, where_row};
-import tgen_a64 as a64;
 import tgen_asm as asm;
 import tgen_isa as isa;
 import tgen_expr.{slot_address, slot_off};
@@ -22,6 +21,7 @@ import tgen_show.{show_symbol, showable};
 import tgen_stmt.{stmt};
 import scalars.{is_float, is_scalar, scalar_id};
 import tgen_reg.{Reg};
+import tgen_op.{op_index};
 import tgen_conv.{arg_cursor, native_conv};
 
 pub fn reset(g: write Tgen) {
@@ -149,11 +149,7 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     promote(write g, frame);
     let body = take(write g.out);
     g.out = take(write saved);
-    if frame >= 4096 && g.target.isa == Isa.Arm64 {
-        text_append(write g.out, a64.legalize(body));
-    } else {
-        text_append(write g.out, body);
-    }
+    text_append(write g.out, body);
 }
 
 pub fn take(text: write str) -> str {
@@ -321,6 +317,7 @@ pub fn typed(compiler: Compiler, chosen: Option[Target]) -> str ! IOError {
         routines = List[int](),
         inline_depth = 0,
         unsupported = List[str](),
+        ops = op_index(),
     );
     let lut = copy(g.lut);
     let entry = compiler.entry;
@@ -362,7 +359,10 @@ pub fn typed(compiler: Compiler, chosen: Option[Target]) -> str ! IOError {
     }
     where_row(write g, "", 0);
     pools(write g);
-    asm.statics(write g);
+    match lang_constant(compiler, LangItem.StaticCells) {
+        .Some(cells) => asm.statics(write g, cells),
+        .None => tunimpl(write g, "static cells lang item"),
+    }
     asm.where_table(write g);
     if g.target.os == Os.Windows {
         link_imports(compiler, write g);

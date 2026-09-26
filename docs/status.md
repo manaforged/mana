@@ -11,7 +11,7 @@ campaign has landed its first pass.
 ## What exists
 
 - **Compiler host.** Compiler written in Mana; generated assembly bootstrap
-  per target. Limit: Requires `cc` for `std/rt/tgen_rt.c`.
+  per target. Limit: `mana bootstrap` requires `cc` to link the snapshot.
 - **Projects.** `mana init NAME`; `mana.toml` `[package]` with `name`,
   `version`, `entry`; `build`, `run`, `check`, `test` with no file argument
   use the nearest manifest; imports resolve from the importing file, then
@@ -62,8 +62,7 @@ campaign has landed its first pass.
   `mana holes`; `mana allocs` lists allocation sites. Limit: No query
   protocol.
 - **Backend.** Typed native assembly via `as` + `ld` (arm64, x86-64);
-  layout-sized frames. Limit: Heap values use atomic reference counts;
-  runtime leaf is C (`std/rt/tgen_rt.c`, `std/rt/tgen_thread.c`).
+  layout-sized frames. Limit: Heap values use atomic reference counts.
 - **Verification.** Bootstrap fixpoint, examples, 190 cases under
   `mana test`, a `check` of every project under `apps/`, mutation proof, and
   a land gate. Limit: No fuzzing.
@@ -88,8 +87,8 @@ worker-pool server), `net`, `tls` (TLS 1.3 client and server in Mana),
 `RwLock`, `Shared`), and the `crypto` namespace in Mana (SHA-2, HMAC,
 HKDF, AES-GCM, ChaCha20-Poly1305, X25519, P-256 ECDSA, P-384 ECDSA
 verification, RSA). OS bindings are under `std/os/`, with Windows
-variants under `std/os/win/`; the C leaf is `std/rt/tgen_*.c`. `fs` has
-`stat` and `walk`.
+variants under `std/os/win/` and macOS variants under `std/os/mac/`; the
+runtime is Mana under `std/rt/`. `fs` has `stat` and `walk`.
 
 `mana bench` builds and runs `bench/`. Best of three on 2026-09-25:
 

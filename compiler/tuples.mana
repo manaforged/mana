@@ -2,7 +2,7 @@ import authority.{own_value};
 import diagnostics.{Code, FrontendError};
 import ir.{Operation, append, edges};
 import model.{Block, Compiler, Expr, Token, bind, diagnostic, local_index};
-import symbols.{spelling};
+import symbols.{intern, spelling};
 import syntax.{Authority, Range, child};
 import type_display.{type_name};
 import type_model.{never_id};
@@ -38,9 +38,15 @@ pub fn tuple_bind(
             "tuple destructuring needs a 2-tuple, got " + type_name(compiler, value.type_id),
         )?;
     }
-    let stored = own_value(write compiler, value, token)?;
-    let fields = list_get(compiler.types.values, value.type_id).fields;
     var statements = List[int]();
+    let stored = pair_source(
+        write compiler,
+        write statements,
+        own_value(write compiler, value, token)?,
+        value.type_id,
+        token,
+    );
+    let fields = list_get(compiler.types.values, value.type_id).fields;
     var index = 0;
     while index < names.count {
         let name_node = list_get(compiler.tree.nodes, child(compiler.tree, names, index));
@@ -86,4 +92,30 @@ pub fn tuple_bind(
     let range = edges(write compiler, statements);
     let id = append(write compiler, own Operation.Block(statements = range), 0, token);
     return Block(id = id, returns = false);
+}
+
+fn plain_read(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.checked.nodes, id).kind {
+        .Local(name = _) => return true,
+        _ => return false,
+    }
+}
+
+fn pair_source(
+    compiler: write Compiler,
+    statements: write List[int],
+    stored: int,
+    type_id: int,
+    token: Token,
+) -> int {
+    if plain_read(compiler, stored) {
+        return stored;
+    }
+    let pair_name = intern(write compiler.symbols, "_pair");
+    let pair = bind(write compiler, pair_name, type_id, false, Authority.Own, token);
+    list_push(
+        statements,
+        own append(write compiler, own Operation.Bind(name = pair, value = stored), type_id, token),
+    );
+    return append(write compiler, own Operation.Local(name = pair), type_id, token);
 }

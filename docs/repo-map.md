@@ -23,9 +23,10 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
   `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
   `target`, `entropy`, `trust`).
 - `std/os/<variant>/`: per-target files that mirror `std/`; `win` is the
-  Windows variant.
-- `std/rt/*.mana`, `std/rt/tgen_*.c`: runtime support in Mana and the C
-  runtime leaf.
+  Windows variant and `mac` the macOS variant.
+- `std/rt/*.mana`: the runtime in Mana; OS primitives it calls are in
+  `std/os/{sys,args,thread,platform}.mana` and their `win` and `mac`
+  variants.
 - `apps/<name>/`: application corpus, one `mana.toml` project each;
   `verify` checks every one.
 - `bench/*.mana`: the programs `mana bench` builds and runs.
@@ -82,8 +83,8 @@ semantic results.
 
 This is the full command list. `README.md` lists the everyday subset.
 
-- `./mana bootstrap`: assemble `bootstrap/mana-<os>-<arch>.s` and the C
-  leaf with `cc` into `.mana/build/mana`.
+- `./mana bootstrap`: assemble and link `bootstrap/mana-<os>-<arch>.s`
+  with `cc` into `.mana/build/mana`.
 - `./mana build mana.mana -o .mana/build/mana`: rebuild the compiler with
   Mana into the path `snapshot` reads.
 - `./mana init NAME`: create a project with `mana.toml`, `src/`, and

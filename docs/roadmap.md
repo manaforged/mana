@@ -6,8 +6,8 @@ README table. Owners and the two-step rule for new syntax are in
 [repo-map.md](repo-map.md).
 
 Position, 2026-09-25: M1 to M4 and M11a are delivered. The compiler is
-self-hosted on the typed native backend (`compiler/tgen*.mana`) with a C
-runtime leaf (`std/rt/tgen_*.c`). The first pass of the application
+self-hosted on the typed native backend (`compiler/tgen*.mana`) with the
+runtime in Mana (`std/rt/`). The first pass of the application
 campaign landed on `apps/stdlib`.
 
 ## Deliverables

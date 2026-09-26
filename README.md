@@ -49,7 +49,7 @@ The full program is section 0 of `docs/surface.md`.
 
 | Command | Effect |
 | --- | --- |
-| `./mana bootstrap` | Assemble the snapshot and the C leaf into `.mana/build/mana` |
+| `./mana bootstrap` | Assemble and link the snapshot into `.mana/build/mana` |
 | `./mana init NAME` | Create a project: `mana.toml`, `src/`, `tests/accept/` |
 | `./mana build file.mana -o out` | Build a program; with no file, the nearest `mana.toml` entry |
 | `./mana run file.mana [-- args]` | Build and run; with no file, run the project entry |
@@ -104,8 +104,7 @@ Before you change source, read repo-map and style.
 ## Limits
 
 `mana build` and `mana run` emit native assembly and link with `as` + `ld`;
-`cc` is used only for the C runtime leaf (`std/rt/tgen_rt.c`) and the checked-in
-assembly snapshot. No profiler, no workspace process, no persistent ids, no
+`cc` is used only to assemble and link the checked-in assembly snapshot. No profiler, no workspace process, no persistent ids, no
 `mana diff`.
 
 ## License

@@ -1,10 +1,9 @@
 import os.ffi.{c_text, cstr};
 import os.mem.{alloc, free as release};
 import option.{Option};
+import os.platform.{last_error};
 import rt.cells.{Cell, cell};
 import rt.io.{flush_output};
-import rt.os;
-import rt.thread;
 import utf8.{decode_lossy_raw};
 
 extern "GetStdHandle" fn win_std_handle(which: int) -> int;
@@ -40,6 +39,29 @@ extern "CreateDirectoryA" fn win_mkdir(path: Ptr[u8], sa: int) -> int;
 extern "FindFirstFileA" fn win_find_first(path: Ptr[u8], data: int) -> int;
 extern "FindNextFileA" fn win_find_next(handle: int, data: int) -> int;
 extern "FindClose" fn win_find_close(handle: int) -> int;
+extern "GetFileAttributesExA" fn win_file_info(path: Ptr[u8], level: int, out: int) -> int;
+
+extern fn w64_frame() -> int;
+extern fn w64_wtab() -> int;
+extern fn w64_wtab_n() -> int;
+
+pub(std) fn where_table() -> int {
+    unsafe {
+        return w64_wtab();
+    }
+}
+
+pub(std) fn where_count() -> int {
+    unsafe {
+        return w64_wtab_n();
+    }
+}
+
+pub(std) fn frame_start() -> int {
+    unsafe {
+        return w64_frame();
+    }
+}
 
 pub(std) fn handle(fd: int) -> int {
     unsafe {
@@ -63,7 +85,27 @@ pub fn exit_now(code: int) -> int {
     return 0;
 }
 
-pub(std) extern fn stat(path: Ptr[u8], out: Ptr[i64]) -> int;
+pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
+    unsafe {
+        let info = alloc(48);
+        if win_file_info(path, 0, info) == 0 {
+            release(info);
+            return last_error();
+        }
+        let high = word_read(info + 28) & 4294967295;
+        let low = word_read(info + 32) & 4294967295;
+        let ticks = word_read(info + 20);
+        var kind = 1;
+        if word_read(info) & 16 != 0 {
+            kind = 2;
+        }
+        release(info);
+        ptr_write(out, i64((high << 32) | low));
+        ptr_write(ptr_add(out, 1), i64(kind));
+        ptr_write(ptr_add(out, 2), i64(ticks / 10000000 - 11644473600));
+        return 0;
+    }
+}
 
 pub(std) fn errno_text(code: int) -> str {
     return f"windows error {code}";

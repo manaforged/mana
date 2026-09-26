@@ -1,4 +1,6 @@
 import os.ffi.{c_int, c_text, cstr};
+import os.heap.{raw_alloc, raw_free};
+import os.platform.{last_error};
 import option.{Option};
 import os.target.{Os, target_os};
 import rt.io.{flush_output};
@@ -10,8 +12,47 @@ pub(std) fn exit(code: int) -> int {
     }
 }
 
-pub(std) extern fn dir_next(dir: usize) -> usize;
-pub(std) extern fn stat(path: Ptr[u8], out: Ptr[i64]) -> int;
+pub(std) fn dir_next(dir: usize) -> usize {
+    unsafe {
+        let entry = c_readdir(dir);
+        if entry == usize(0) {
+            return entry;
+        }
+        if target_os() == Os.Macos {
+            return entry + usize(21);
+        }
+        return entry + usize(19);
+    }
+}
+
+pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
+    unsafe {
+        let info = raw_alloc(256);
+        if c_stat(path, info) != 0 {
+            raw_free(info);
+            return last_error();
+        }
+        var mode = word_read(info + 24) & 65535;
+        var size = word_read(info + 48);
+        var modified = word_read(info + 88);
+        if target_os() == Os.Macos {
+            mode = word_read(info + 4) & 65535;
+            size = word_read(info + 96);
+            modified = word_read(info + 48);
+        }
+        raw_free(info);
+        var kind = 3;
+        if mode & 61440 == 32768 {
+            kind = 1;
+        } else if mode & 61440 == 16384 {
+            kind = 2;
+        }
+        ptr_write(out, i64(size));
+        ptr_write(ptr_add(out, 1), i64(kind));
+        ptr_write(ptr_add(out, 2), i64(modified));
+        return 0;
+    }
+}
 
 pub(std) fn errno_text(code: int) -> str {
     unsafe {
@@ -78,6 +119,10 @@ pub(std) extern "strlen" fn strlen(s: Ptr[u8]) -> int;
 @noalloc
 extern "strcmp" fn c_strcmp(a: Ptr[u8], b: Ptr[u8]) -> int;
 extern "strerror" fn strerror(code: int) -> Ptr[u8];
+extern "dlsym" fn c_dlsym(handle: int, name: Ptr[u8]) -> int;
+extern "getcontext" fn c_getcontext(context: int) -> int;
+extern "readdir" fn c_readdir(dir: usize) -> usize;
+extern "stat" fn c_stat(path: Ptr[u8], info: int) -> int;
 extern "exit" fn c_exit(code: int) -> int;
 extern "fork" fn c_fork() -> int;
 extern "execvp" fn c_execvp(file: Ptr[u8], argv: Ptr[u8]) -> int;
@@ -213,5 +258,50 @@ pub(std) fn monotonic(spec: Ptr[u8]) -> int {
     }
     unsafe {
         return c_int(c_clock_gettime(clock, spec));
+    }
+}
+
+fn default_symbol(name: str) -> int {
+    var handle = 0;
+    if target_os() == Os.Macos {
+        handle = 0 - 2;
+    }
+    unsafe {
+        let c = cstr(name);
+        let found = c_dlsym(handle, c);
+        free(c);
+        return found;
+    }
+}
+
+pub(std) fn where_table() -> int {
+    return default_symbol("tgen_wtab");
+}
+
+pub(std) fn where_count() -> int {
+    let count = default_symbol("tgen_wtab_n");
+    if count == 0 {
+        return 0;
+    }
+    unsafe {
+        return word_read(count);
+    }
+}
+
+pub(std) fn frame_start() -> int {
+    unsafe {
+        let context = raw_alloc(2048);
+        if context == 0 {
+            return 0;
+        }
+        var frame = 0;
+        if c_getcontext(context) == 0 {
+            frame = word_read(context + 120);
+            if target_os() == Os.Macos {
+                frame = word_read(word_read(context + 48) + 248);
+            }
+        }
+        raw_free(context);
+        return frame;
     }
 }

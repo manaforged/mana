@@ -78,9 +78,6 @@ Write new tests only in a requested test-writing task.
 
 ## Native code and generated snapshots
 
-The same indentation and width rules apply to the authored C runtime leaf
-in `std/rt/tgen_*.c`.
-
 The generated snapshots are one assembly file per target. They are exempt
 from formatting and line limits. Regenerate them from Mana; never fix
 language behavior in a snapshot.

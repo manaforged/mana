@@ -2,11 +2,9 @@ import option.{Option};
 import rt.text.{text_append, text_byte, text_len, text_slice};
 import target.{Isa};
 import tgen_cond.{Cond, cond_named};
-import tgen_op.{Op, classify, spelling};
+import tgen_op.{Op, OpIndex, classify, spelling};
 import tgen_gpr.{Role, gpr_code};
-import tgen_loc.{
-    Loc, RegKind, absent, bit, digit, digits_at, eq_at, number_at, reg_at, wide_bit,
-};
+import tgen_loc.{Loc, RegKind, absent, bit, digit, digits_at, eq_at, number_at, reg_at};
 
 @derive(Eq)
 pub enum MemSep {
@@ -73,7 +71,7 @@ fn mask_of(text: str, start: int, end: int, cpu: Isa) -> int {
         }
         if at - first <= 5 && reg_start(text_byte(text, first), cpu) {
             let loc = reg_at(text, first, at, cpu);
-            mask = mask | bit(loc) | wide_bit(loc);
+            mask = mask | bit(loc);
         }
     }
     return mask;
@@ -191,7 +189,7 @@ fn split_operands(line: str, space: int, cpu: Isa) -> List[Operand] {
     return out;
 }
 
-pub fn parse_ins(line: str, cpu: Isa) -> Ins {
+pub fn parse_ins(line: str, cpu: Isa, index: OpIndex) -> Ins {
     let size = text_len(line);
     if size == 0 {
         return Ins(op = .Blank, cond = .None, args = [], text = "");
@@ -207,7 +205,7 @@ pub fn parse_ins(line: str, cpu: Isa) -> Ins {
     if space >= 0 {
         mne = text_slice(line, 0, space);
     }
-    let kind = classify(mne, cpu);
+    let kind = classify(index, mne, cpu);
     let args = split_operands(line, space, cpu);
     var cond = kind.1;
     if kind.0 == Op.Cset && args.len() == 2 {
@@ -216,10 +214,10 @@ pub fn parse_ins(line: str, cpu: Isa) -> Ins {
     return Ins(op = kind.0, cond = cond, args = args, text = copy(line));
 }
 
-pub fn parse_body(body: str, cpu: Isa) -> List[Ins] {
+pub fn parse_body(body: str, cpu: Isa, index: OpIndex) -> List[Ins] {
     var out: List[Ins] = [];
     for line in body.lines() {
-        out.push(own parse_ins(line, cpu));
+        out.push(own parse_ins(line, cpu, index));
     }
     return out;
 }
@@ -233,7 +231,7 @@ pub fn render(lines: List[Ins], order: List[int]) -> str {
 }
 
 pub fn make(op: Op, args: List[str], cpu: Isa) -> Ins {
-    return spelled(spelling(op), args, cpu);
+    return spelled(op, .None, spelling(op), args, cpu);
 }
 
 pub fn make_cond(op: Op, cond: Cond, args: List[str], cpu: Isa) -> Ins {
@@ -243,17 +241,21 @@ pub fn make_cond(op: Op, cond: Cond, args: List[str], cpu: Isa) -> Ins {
     } else if op == Op.Set {
         prefix = "set";
     }
-    return spelled(prefix + cond.name(cpu), args, cpu);
+    return spelled(op, .Some(copy(cond)), prefix + cond.name(cpu), args, cpu);
 }
 
-fn spelled(mne: str, args: List[str], cpu: Isa) -> Ins {
+fn spelled(op: Op, cond: Option[Cond], mne: str, args: List[str], cpu: Isa) -> Ins {
     var text = copy(mne);
     var index = 0;
     while index < args.len() {
         text = text + if index == 0 { " " } else { ", " } + args[index];
         index += 1;
     }
-    return parse_ins(text, cpu);
+    var space = -1;
+    if args.len() > 0 {
+        space = text_len(mne);
+    }
+    return Ins(op = op, cond = cond, args = split_operands(text, space, cpu), text = text);
 }
 
 pub fn cond_is(ins: Ins, wanted: Cond) -> bool {
@@ -327,16 +329,6 @@ pub fn scratch(loc: Loc, cpu: Isa) -> bool {
 pub fn scratch_at(ins: Ins, index: int, cpu: Isa) -> bool {
     return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg
         && scratch(ins.args[index].reg, cpu);
-}
-
-pub fn names_wide(args: List[Operand], loc: Loc) -> bool {
-    let wanted = wide_bit(loc);
-    for arg in args {
-        if arg.mask & wanted != 0 {
-            return true;
-        }
-    }
-    return false;
 }
 
 pub fn mentions(args: List[Operand], from: int, loc: Loc) -> bool {

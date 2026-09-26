@@ -1,0 +1,179 @@
+import os.mem.{alloc, fill_bytes, free};
+import rt.cells.{Cell, cell};
+
+extern "TlsAlloc" fn win_tls_alloc() -> int;
+extern "TlsFree" fn win_tls_free(index: int) -> int;
+@noalloc
+extern "TlsGetValue" fn win_tls_get(index: int) -> int;
+extern "TlsSetValue" fn win_tls_set(index: int, value: int) -> int;
+extern "CreateThread" fn win_thread(
+    sa: int,
+    stack: int,
+    start: int,
+    param: int,
+    flags: int,
+    tid: int,
+) -> int;
+extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
+extern "CloseHandle" fn win_close(handle: int) -> int;
+@noalloc
+extern "AcquireSRWLockExclusive" fn win_lock_exclusive(lock: int);
+@noalloc
+extern "AcquireSRWLockShared" fn win_lock_shared(lock: int);
+@noalloc
+extern "ReleaseSRWLockExclusive" fn win_unlock_exclusive(lock: int);
+@noalloc
+extern "ReleaseSRWLockShared" fn win_unlock_shared(lock: int);
+extern "SleepConditionVariableSRW" fn win_cond_wait(
+    cond: int,
+    lock: int,
+    ms: int,
+    flags: int,
+) -> int;
+@noalloc
+extern "WakeConditionVariable" fn win_cond_wake(cond: int);
+@noalloc
+extern "WakeAllConditionVariable" fn win_cond_wake_all(cond: int);
+
+const STACK: int = 8388608;
+const MODE: int = 8;
+
+fn zeroed(bytes: int) -> int {
+    unsafe {
+        let block = alloc(bytes);
+        fill_bytes(block, 0, bytes);
+        return block;
+    }
+}
+
+pub(std) fn slot_new() -> int {
+    unsafe {
+        let key = win_tls_alloc() & 4294967295;
+        if key == 4294967295 {
+            panic("thread slot create failed");
+        }
+        return key;
+    }
+}
+
+pub(std) fn slot_delete(key: int) {
+    unsafe {
+        win_tls_free(key);
+    }
+}
+
+pub(std) fn slot_get(key: int) -> int {
+    unsafe {
+        return win_tls_get(key);
+    }
+}
+
+pub(std) fn slot_set(key: int, value: int) {
+    unsafe {
+        if win_tls_set(key, value) == 0 {
+            panic("thread slot set failed");
+        }
+    }
+}
+
+pub(std) fn thread_create(entry: int, argument: int) -> int {
+    unsafe {
+        let start = word_read(cell(.ThreadStart));
+        let thread = win_thread(0, STACK, start, argument, 0, cell(.ThreadId));
+        if thread == 0 {
+            panic("thread spawn failed");
+        }
+        return thread;
+    }
+}
+
+pub(std) fn thread_join(thread: int) {
+    unsafe {
+        win_wait(thread, 0 - 1);
+        win_close(thread);
+    }
+}
+
+pub(std) fn mutex_new() -> int {
+    return zeroed(8);
+}
+
+pub(std) fn mutex_free(mutex: int) {
+    unsafe {
+        free(mutex);
+    }
+}
+
+pub(std) fn mutex_lock(mutex: int) {
+    unsafe {
+        win_lock_exclusive(mutex);
+    }
+}
+
+pub(std) fn mutex_unlock(mutex: int) {
+    unsafe {
+        win_unlock_exclusive(mutex);
+    }
+}
+
+pub(std) fn cond_new() -> int {
+    return zeroed(8);
+}
+
+pub(std) fn cond_free(cond: int) {
+    unsafe {
+        free(cond);
+    }
+}
+
+pub(std) fn cond_wait(cond: int, mutex: int) {
+    unsafe {
+        win_cond_wait(cond, mutex, 0 - 1, 0);
+    }
+}
+
+pub(std) fn cond_signal(cond: int) {
+    unsafe {
+        win_cond_wake(cond);
+    }
+}
+
+pub(std) fn cond_broadcast(cond: int) {
+    unsafe {
+        win_cond_wake_all(cond);
+    }
+}
+
+pub(std) fn rw_new() -> int {
+    return zeroed(16);
+}
+
+pub(std) fn rw_free(lock: int) {
+    unsafe {
+        free(lock);
+    }
+}
+
+pub(std) fn rw_read(lock: int) {
+    unsafe {
+        win_lock_shared(lock);
+        word_write(lock + MODE, 1);
+    }
+}
+
+pub(std) fn rw_write(lock: int) {
+    unsafe {
+        win_lock_exclusive(lock);
+        word_write(lock + MODE, 2);
+    }
+}
+
+pub(std) fn rw_unlock(lock: int) {
+    unsafe {
+        if word_read(lock + MODE) == 1 {
+            win_unlock_shared(lock);
+        } else {
+            win_unlock_exclusive(lock);
+        }
+    }
+}
