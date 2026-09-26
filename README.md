@@ -3,25 +3,26 @@
 Mana is a compiled systems language that builds itself. Every parameter
 states whether the function reads, writes, or takes ownership of it, and the
 compiler checks that at every call. Programs compile to native executables
-with no garbage collector. Mana also supplies its own assembler, object
-writers, runtime, compression, cryptography, and TLS, all written in Mana.
+with no garbage collector. Mana code implements the runtime, compression,
+cryptography, TLS, the x86-64 assembler, and the ELF and PE writers.
 
 Mana is pre-1.0. Syntax and the standard library change between commits.
 
 ## Platforms
 
-| Target | Bootstrap | Builds the compiler | Runs programs |
+| Target | Bootstrap | Builds the compiler | System tools for builds |
 | --- | --- | --- | --- |
-| Linux x86-64 | yes | yes | yes |
-| macOS arm64 | yes | yes | yes |
-| Windows x86-64 | no | yes | yes |
+| Linux x86-64 | yes | yes | `ld` |
+| macOS arm64 | yes | yes | `as`, `ld` |
+| Windows x86-64 | no | yes | none |
 
 Windows has no bootstrap snapshot. To get a Windows compiler, build it from
 Linux or macOS with `--target windows`.
 
 ## Requirements
 
-- Linux x86-64 or macOS arm64.
+- Linux x86-64 or macOS arm64 to bootstrap. Windows needs a compiler built
+  on one of those.
 - `cc` on `PATH`. The bootstrap step uses it to assemble and link the
   snapshot.
 

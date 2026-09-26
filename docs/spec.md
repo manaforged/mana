@@ -1,4 +1,4 @@
-# The Mana Language Reference
+# Mana language reference
 
 This page states each language rule once. [surface.md](surface.md) wins
 on spelling, [regions.md](regions.md) on views and regions, and
@@ -392,7 +392,7 @@ function requires every argument to be `Send` and, for a closure
 written at the call, every capture (`E_SEND`). A closure held in a
 binding before the call is checked by its type only.
 
-## v1 limits
+## Version 1 limits
 
 The refusals of [vision.md](vision.md) apply. No positional multi-field
 structs, map literals, or tuples wider than two. No scalar-indexed `str`, no

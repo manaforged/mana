@@ -74,8 +74,9 @@ where it breaks it, or Mana does not take the feature.
   The test is a cold read: an agent with no Mana training writes a
   correct program from [surface.md](surface.md) alone.
 - **Cost you can see.** Every allocation and copy is a fact the compiler
-  records. `@noalloc` is a signature budget. `MANA_STATS=1` prints
-  allocation counters for any binary. Planned: copy counters in
+  records. `@noalloc` is a signature budget. A runtime allocation
+  counter covers any binary ([repo-map.md](repo-map.md), section
+  Environment). Planned: copy counters in
   `MANA_STATS` (roadmap M12, invariant 6) and a `--profile` flag that
   prints time and allocation for each function (roadmap, section Later).
 - **A complete standard library.** Collections, text, files, processes,

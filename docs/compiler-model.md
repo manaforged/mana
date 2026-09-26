@@ -68,7 +68,7 @@ compiler build alone does not satisfy a migration; the fixpoint and the cases
 do. Conformance cases cover ownership rejections, structured diagnostics,
 recovery, generic identity, evaluation order, and runtime failures. An
 adjacent unit case calls the production type interner and declaration index,
-including hash collisions. This evidence is a baseline, not a soundness proof.
+including hash collisions.
 
 ## Decisions on record
 

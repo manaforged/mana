@@ -127,14 +127,14 @@ server speaks TLS 1.3 only.
 | 4 threads x 1M contended increments | 158 ms | 202 ms |
 | SHA-256 over 64 MiB | 1882 MiB/s | 2560 MiB/s |
 
-After 2026-09-25, single runs measured Apple M4 loop 196 ms, calls
-93 ms, SHA-256 2782 MiB/s, and Ryzen loop 77 ms, calls 57 ms. The Linux
-host is shared and loaded, so its figures vary by about 30%. The x86-64 lock path is bound by the atomic instructions (7.8 ns for
-the pair in C). SHA-256 uses the CPU's SHA instructions through
-`sha256_hw` and falls back to Mana rounds without them. AES-GCM uses
-AES-NI and PCLMULQDQ on x86-64 (checked with `cpuid`) and the ARMv8 AES
-and PMULL instructions on arm64 through `aes_hw` and `ghash_hw`; without
-them it uses the constant-time bitsliced path, which
+After 2026-09-25, single runs measured Apple M4 loop 196 ms, calls 93 ms,
+SHA-256 2782 MiB/s, and Ryzen loop 77 ms, calls 57 ms. Linux figures vary by
+about 30% between runs. The x86-64 lock path is bound by the atomic
+instructions (7.8 ns for the pair in C). SHA-256 uses the CPU's SHA
+instructions through `sha256_hw` and falls back to Mana rounds without them.
+AES-GCM uses AES-NI and PCLMULQDQ on x86-64 (checked with `cpuid`) and the
+ARMv8 AES and PMULL instructions on arm64 through `aes_hw` and `ghash_hw`;
+without them it uses the constant-time bitsliced path, which
 `AesGcm.portable` selects directly.
 
 Codegen after emission: frame words that are never address-taken move

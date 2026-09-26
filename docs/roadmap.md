@@ -5,9 +5,7 @@ is described in [status.md](status.md). Design authority is listed in the
 README table. Owners and the two-step rule for new syntax are in
 [repo-map.md](repo-map.md).
 
-Position: see [status.md](status.md) for the delivered milestones. The
-compiler is self-hosted on the typed native backend (`compiler/tgen*.mana`)
-with the runtime in Mana (`std/rt/`).
+Position: [status.md](status.md).
 
 ## Deliverables
 
