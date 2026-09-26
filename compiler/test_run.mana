@@ -1,9 +1,10 @@
 import fs.{mkdir as fs_mkdir, read_str as fs_read};
-import path.{parent as path_parent};
+import path.{parent as path_parent, to_slash as path_to_slash};
 import diagnostics.{first_error};
 import io.{IOError};
-import process.{Output, output as process_output};
-import test_case.{Case, Expect, Variable, digest, format_expect, parse_expect};
+import process.{Output, output_env as process_output_env};
+import test_case.{Case, CaseKind, Expect, Variable, digest, format_expect, parse_expect, runs_on};
+import target.{host_target};
 import rt.text.{text_len, text_slice};
 import thread;
 import time.{Duration};
@@ -15,6 +16,7 @@ pub struct Outcome {
     pub spec: str;
     pub engine: str;
     pub ok: bool;
+    pub skipped: bool;
     pub detail: str;
     pub actual: str;
     pub digest: str;
@@ -27,6 +29,7 @@ fn failed(case: Case, detail: str) -> Outcome {
         spec = "",
         engine = "",
         ok = false,
+        skipped = false,
         detail = detail,
         actual = "",
         digest = "",
@@ -43,22 +46,20 @@ pub fn runner(compiler: str, home: str, out: str) -> Runner {
     return Runner(compiler = copy(compiler), home = copy(home), out = copy(out));
 }
 
-fn command(home: str, variables: List[Variable], program: str) -> List[str] {
-    var words = List[str]();
-    words.push("env");
-    words.push("MALLOC_PERTURB_=165");
+fn environment(home: str, variables: List[Variable]) -> List[(str, str)] {
+    var pairs = List[(str, str)]();
+    pairs.push(("MALLOC_PERTURB_", "165"));
     if home != "" {
-        words.push("MANA_HOME=" + home);
+        pairs.push(("MANA_HOME", copy(home)));
     }
     for variable in variables {
-        words.push(variable.name + "=" + variable.value);
+        pairs.push((copy(variable.name), copy(variable.value)));
     }
-    words.push(copy(program));
-    return words;
+    return pairs;
 }
 
-fn capture(invocation: List[str], seconds: int) -> Output ! IOError {
-    return process_output(invocation, .Some(Duration.seconds(seconds)))?;
+fn capture(words: List[str], pairs: List[(str, str)], seconds: int) -> Output ! IOError {
+    return process_output_env(words, pairs, .Some(Duration.seconds(seconds)))?;
 }
 
 fn line_at(text: str, index: int) -> str {
@@ -110,23 +111,22 @@ fn compare(expected: Expect, actual: Expect) -> str {
     return "";
 }
 
-fn invocation(tool: Runner, kind: str, source: str, binary: str) -> List[str] {
-    var words = command(tool.home, [], tool.compiler);
-    if kind == "run" || kind == "fail" {
+fn invocation(tool: Runner, kind: CaseKind, source: str, binary: str) -> List[str] {
+    var words = [copy(tool.compiler)];
+    if kind.builds() {
         words.push("build");
         words.push(copy(source));
         words.push("-o");
         words.push(copy(binary));
-    } else if kind == "reject" {
-        words.push("check");
-        words.push(copy(source));
-    } else if kind == "diag" {
-        words.push("check");
-        words.push(copy(source));
-        words.push("--json");
-    } else {
+        return words;
+    }
+    if kind == CaseKind.Holes {
         words.push("holes");
-        words.push(copy(source));
+    } else {
+        words.push("check");
+    }
+    words.push(copy(source));
+    if kind != CaseKind.Reject {
         words.push("--json");
     }
     return words;
@@ -138,23 +138,23 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
         fs_mkdir(dir)?;
     }
     let kind = expected.kind;
-    if kind != "run" && kind != "fail" && kind != "reject" && kind != "diag" && kind != "holes" {
-        return .Err(IOError.InvalidInput(message = "unknown case kind: " + kind));
-    }
-    if expected.env.len() > 0 && kind != "run" && kind != "fail" {
+    if expected.env.len() > 0 && !kind.builds() {
         return .Err(IOError.InvalidInput(message = "env: applies only to run and fail cases"));
     }
-    var result = capture(invocation(tool, kind, case.source, binary), 30)?;
-    if kind == "run" || kind == "fail" {
+    let words = invocation(tool, kind, case.source, binary);
+    var result = capture(words, environment(tool.home, []), 30)?;
+    if kind.builds() {
         if result.status != 0 {
             let message = "build failed: " + first_error(result.stderr) + "\n" + result.stderr;
             return .Err(IOError.InvalidInput(message = message));
         }
-        result = capture(command(tool.home, expected.env, binary), expected.limit)?;
+        let pairs = environment(tool.home, expected.env);
+        result = capture([copy(binary)], pairs, expected.limit)?;
     }
-    let prefix = root + "/";
+    let prefix = path_to_slash(root) + "/";
     return Expect(
-        kind = copy(kind),
+        kind = kind,
+        targets = copy(expected.targets),
         spec = copy(expected.spec),
         engine = copy(expected.engine),
         limit = expected.limit,
@@ -166,26 +166,24 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
 }
 
 pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
-    var expected = Expect(
-        kind = "",
-        spec = "",
-        engine = "",
-        limit = 10,
-        env = [],
-        status = 0,
-        stdout = "",
-        stderr = "",
-    );
+    var text = "";
     match fs_read(case.expect) {
-        .Ok(text) => {
-            match parse_expect(text) {
-                .Ok(parsed) => {
-                    expected = parsed;
-                },
-                .Err(error) => return failed(case, f"invalid .expect: {error}"),
-            }
+        .Ok(read) => {
+            text = read;
         },
         .Err(error) => return failed(case, f"{error}"),
+    }
+    match parse_expect(text) {
+        .Ok(parsed) => return evaluate(tool, root, case, parsed),
+        .Err(error) => return failed(case, f"invalid .expect: {error}"),
+    }
+}
+
+fn evaluate(tool: Runner, root: str, case: Case, expected: Expect) -> Outcome {
+    if !runs_on(expected, host_target().os) {
+        var outcome = failed(case, "");
+        outcome.skipped = true;
+        return outcome;
     }
     match execute(tool, root, case, expected) {
         .Ok(actual) => {
@@ -197,6 +195,7 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
                 spec = copy(expected.spec),
                 engine = copy(expected.engine),
                 ok = detail == "",
+                skipped = false,
                 detail = detail,
                 actual = copy(text),
                 digest = digest(text),
@@ -209,6 +208,19 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
             return outcome;
         },
     }
+}
+
+pub fn split_skipped(outcomes: List[Outcome]) -> (List[Outcome], int) {
+    var kept: List[Outcome] = [];
+    var skipped = 0;
+    for outcome in outcomes {
+        if outcome.skipped {
+            skipped += 1;
+        } else {
+            kept.push(copy(outcome));
+        }
+    }
+    return (kept, skipped);
 }
 
 fn next_outcome(results: Channel[Outcome]) -> Outcome {

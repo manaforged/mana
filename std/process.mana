@@ -17,7 +17,7 @@ import rt.text.{text_len};
 import time.{Duration};
 
 pub fn run(arguments: List[str]) -> int ! IOError {
-    return spawn(arguments, "", "", .None)?;
+    return spawn(arguments, [], "", "", .None)?;
 }
 
 pub struct Output {
@@ -27,8 +27,16 @@ pub struct Output {
 }
 
 pub fn output(arguments: List[str], timeout: Option[Duration]) -> Output ! IOError {
+    return output_env(arguments, [], timeout)?;
+}
+
+pub fn output_env(
+    arguments: List[str],
+    variables: List[(str, str)],
+    timeout: Option[Duration],
+) -> Output ! IOError {
     let dir = scratch()?;
-    match spawn(arguments, dir + "/out", dir + "/err", timeout) {
+    match spawn(arguments, variables, dir + "/out", dir + "/err", timeout) {
         .Ok(status) => {
             let out = take(dir + "/out")?;
             let err = take(dir + "/err")?;
@@ -36,6 +44,8 @@ pub fn output(arguments: List[str], timeout: Option[Duration]) -> Output ! IOErr
             return Output(status = status, stdout = out, stderr = err);
         },
         .Err(error) => {
+            discard(dir + "/out")?;
+            discard(dir + "/err")?;
             fs.remove(dir)?;
             return .Err(error);
         },
@@ -49,6 +59,12 @@ fn take(path: str) -> str ! IOError {
     let text = decode_lossy(fs.read(path)?);
     fs.remove(path)?;
     return text;
+}
+
+fn discard(path: str) ! IOError {
+    if fs.is_file(path) {
+        fs.remove(path)?;
+    }
 }
 
 fn temp_dir() -> str {
@@ -83,12 +99,18 @@ fn scratch() -> str ! IOError {
     return "";
 }
 
-fn spawn(arguments: List[str], out: str, err: str, timeout: Option[Duration]) -> int ! IOError {
+fn spawn(
+    arguments: List[str],
+    variables: List[(str, str)],
+    out: str,
+    err: str,
+    timeout: Option[Duration],
+) -> int ! IOError {
     var seconds = 0;
     if let .Some(span) = timeout {
         seconds = (span.as_millis() + 999) / 1000;
     }
-    return spawn_wait(arguments, out, err, seconds)?;
+    return spawn_wait(arguments, variables, out, err, seconds)?;
 }
 
 pub fn exit(code: int) -> Never {

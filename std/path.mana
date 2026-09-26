@@ -2,21 +2,26 @@ import os.ffi.{c_text, free};
 import os.mem.{alloc};
 import io.{IOError, os_failure};
 import option.{Option};
+import os.path.{is_absolute, is_separator, root_len, separator};
 import os.sys.{getcwd};
 import rt.text.{text_byte, text_len, text_slice};
 
 pub fn parent(path: str) -> Option[ref str] {
+    let root = root_len(path);
     var n = text_len(path);
-    while n > 0 && text_byte(path, n - 1) == 47 {
+    while n > root && is_separator(text_byte(path, n - 1)) {
         n = n - 1;
     }
-    while n > 0 && text_byte(path, n - 1) != 47 {
+    if n == root {
+        return .None;
+    }
+    while n > root && !is_separator(text_byte(path, n - 1)) {
         n = n - 1;
     }
     if n == 0 {
         return .None;
     }
-    while n > 1 && text_byte(path, n - 1) == 47 {
+    while n > root && is_separator(text_byte(path, n - 1)) {
         n = n - 1;
     }
     return .Some(text_slice(path, 0, n));
@@ -26,13 +31,54 @@ pub fn join(left: str, right: str) -> str {
     if text_len(right) == 0 {
         return copy(left);
     }
-    if text_byte(right, 0) == 47 || text_len(left) == 0 {
+    if root_len(right) > 0 || text_len(left) == 0 {
         return copy(right);
     }
-    if text_byte(left, text_len(left) - 1) == 47 {
+    if is_separator(text_byte(left, text_len(left) - 1)) {
         return left + right;
     }
-    return left + "/" + right;
+    return left + separator() + right;
+}
+
+fn same_byte(left: int, right: int) -> bool {
+    return left == right || (is_separator(left) && is_separator(right));
+}
+
+pub fn strip_prefix(path: str, base: str) -> ref(path) Option[ref str] {
+    let n = text_len(base);
+    let total = text_len(path);
+    if total < n {
+        return .None;
+    }
+    var i = 0;
+    while i < n {
+        if !same_byte(text_byte(path, i), text_byte(base, i)) {
+            return .None;
+        }
+        i = i + 1;
+    }
+    if n == total || n == 0 || is_separator(text_byte(base, n - 1)) {
+        return .Some(text_slice(path, n, total));
+    }
+    if is_separator(text_byte(path, n)) {
+        return .Some(text_slice(path, n + 1, total));
+    }
+    return .None;
+}
+
+pub fn to_slash(path: str) -> str {
+    var out = "";
+    var start = 0;
+    let n = text_len(path);
+    var i = 0;
+    while i < n {
+        if is_separator(text_byte(path, i)) && text_byte(path, i) != 47 {
+            out = out + text_slice(path, start, i) + "/";
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return out + text_slice(path, start, n);
 }
 
 pub fn stem(path: str) -> Option[ref str] {
@@ -44,16 +90,19 @@ pub fn stem(path: str) -> Option[ref str] {
         if text_byte(path, i) == 46 {
             dot = i;
         }
-        if text_byte(path, i) == 47 {
+        if is_separator(text_byte(path, i)) {
             slash = i + 1;
         }
         i = i + 1;
+    }
+    if slash < root_len(path) {
+        slash = root_len(path);
     }
     var end = n;
     if dot > slash {
         end = dot;
     }
-    while end > slash && text_byte(path, end - 1) == 47 {
+    while end > slash && is_separator(text_byte(path, end - 1)) {
         end = end - 1;
     }
     return present(path, slash, end);
@@ -61,12 +110,16 @@ pub fn stem(path: str) -> Option[ref str] {
 
 pub fn basename(path: str) -> Option[ref str] {
     var n = text_len(path);
-    while n > 1 && text_byte(path, n - 1) == 47 {
+    let root = root_len(path);
+    while n > 1 && n > root && is_separator(text_byte(path, n - 1)) {
         n = n - 1;
     }
     var start = n;
-    while start > 0 && text_byte(path, start - 1) != 47 {
+    while start > 0 && !is_separator(text_byte(path, start - 1)) {
         start = start - 1;
+    }
+    if start < root && n > root {
+        start = root;
     }
     return present(path, start, n);
 }
@@ -90,49 +143,85 @@ fn present(path: str, start: int, end: int) -> Option[ref str] {
     return .Some(text_slice(path, start, end));
 }
 
-pub fn absolute(path: str) -> str ! IOError {
+fn current_dir(path: str) -> str ! IOError {
     unsafe {
         let buf = alloc(4096);
         let base: Ptr[u8] = ptr_cast(buf);
-        var full = "";
-        if text_byte(path, 0) == 47 {
-            full = copy(path);
-        } else {
-            if getcwd(base, 4096) == usize(0) {
-                free(base);
-                return .Err(os_failure("resolve", path));
-            }
-            full = c_text(base) + "/" + path;
+        if getcwd(base, 4096) == usize(0) {
+            free(base);
+            return .Err(os_failure("resolve", path));
         }
+        let cwd = c_text(base);
         free(base);
-        var out = "/";
-        var i = 0;
-        let n = text_len(full);
-        while i < n {
-            while i < n && text_byte(full, i) == 47 {
-                i = i + 1;
-            }
-            let start = i;
-            while i < n && text_byte(full, i) != 47 {
-                i = i + 1;
-            }
-            let len = i - start;
-            if len == 2 && text_byte(full, start) == 46 && text_byte(full, start + 1) == 46 {
-                var w = text_len(out);
-                while w > 1 && text_byte(out, w - 1) != 47 {
-                    w = w - 1;
-                }
-                out = text_slice(out, 0, w - 1);
-                if text_len(out) == 0 {
-                    out = "/";
-                }
-            } else if len > 0 && (len > 1 || text_byte(full, start) != 46) {
-                if text_len(out) > 1 {
-                    out = out + "/";
-                }
-                out = out + text_slice(full, start, start + len);
-            }
-        }
-        return out;
+        return cwd;
     }
+}
+
+fn rooted(path: str) -> str ! IOError {
+    if is_absolute(path) {
+        return copy(path);
+    }
+    let cwd = current_dir(path)?;
+    let root = root_len(path);
+    if root == 0 {
+        return cwd + separator() + path;
+    }
+    if is_separator(text_byte(path, 0)) {
+        var drive = root_len(cwd);
+        while drive > 0 && is_separator(text_byte(cwd, drive - 1)) {
+            drive = drive - 1;
+        }
+        return text_slice(cwd, 0, drive) + path;
+    }
+    return cwd + separator() + text_slice(path, root, text_len(path));
+}
+
+fn root_of(full: str) -> str {
+    var out = "";
+    var i = 0;
+    while i < root_len(full) {
+        if is_separator(text_byte(full, i)) {
+            out = out + separator();
+        } else {
+            out = out + text_slice(full, i, i + 1);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn absolute(path: str) -> str ! IOError {
+    let full = rooted(path)?;
+    let root = root_of(full);
+    let base = text_len(root);
+    var out = copy(root);
+    var i = base;
+    let n = text_len(full);
+    while i < n {
+        while i < n && is_separator(text_byte(full, i)) {
+            i = i + 1;
+        }
+        let start = i;
+        while i < n && !is_separator(text_byte(full, i)) {
+            i = i + 1;
+        }
+        let len = i - start;
+        if len == 2 && text_byte(full, start) == 46 && text_byte(full, start + 1) == 46 {
+            var w = text_len(out);
+            while w > base && !is_separator(text_byte(out, w - 1)) {
+                w = w - 1;
+            }
+            if w <= base {
+                out = copy(root);
+            } else {
+                out = text_slice(out, 0, w - 1);
+            }
+        } else if len > 0 && (len > 1 || text_byte(full, start) != 46) {
+            if text_len(out) > 0 && !is_separator(text_byte(out, text_len(out) - 1)) {
+                out = out + separator();
+            }
+            out = out + text_slice(full, start, start + len);
+        }
+    }
+    return out;
 }

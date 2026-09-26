@@ -1,6 +1,7 @@
 import io.{IOError, os_failure};
-import os.mem.{alloc, fill_bytes, free as release};
-import os.ffi.{cstr, free};
+import os.mem.{alloc, copy_bytes, fill_bytes, free as release, set_byte};
+import os.ffi.{c_text, cstr, free};
+import os.sys.{creat, handle};
 import rt.cells.{Cell, cell};
 import rt.text.{text_byte, text_len, text_slice};
 
@@ -16,30 +17,196 @@ extern "CreateProcessA" fn win_spawn(
     si: int,
     pi: int,
 ) -> int;
+extern "GetEnvironmentStringsA" fn win_env_strings() -> int;
+extern "FreeEnvironmentStringsA" fn win_env_free(block: int) -> int;
 extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
 extern "GetExitCodeProcess" fn win_exit_code(handle: int, out: int) -> int;
 extern "TerminateProcess" fn win_kill(handle: int, code: int) -> int;
 extern "CloseHandle" fn win_close(handle: int) -> int;
+extern "SetHandleInformation" fn win_set_handle(handle: int, mask: int, flags: int) -> int;
+
+fn inherited() -> List[str] {
+    unsafe {
+        let block = win_env_strings();
+        var out = List[str]();
+        if block == 0 {
+            return out;
+        }
+        var at = block;
+        while true {
+            let entry = c_text(ptr_cast(at));
+            if text_len(entry) == 0 {
+                break;
+            }
+            at = at + text_len(entry) + 1;
+            out.push(own entry);
+        }
+        win_env_free(block);
+        return out;
+    }
+}
+
+fn lower(byte: int) -> int {
+    if byte >= 65 && byte <= 90 {
+        return byte + 32;
+    }
+    return byte;
+}
+
+fn names(entry: str, name: str) -> bool {
+    let n = text_len(name);
+    if text_len(entry) <= n || text_byte(entry, n) != 61 {
+        return false;
+    }
+    var i = 0;
+    while i < n {
+        if lower(text_byte(entry, i)) != lower(text_byte(name, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn put_entry(at: int, entry: str) -> int {
+    unsafe {
+        let n = text_len(entry);
+        copy_bytes(at, int(usize(str_bytes(entry))), n);
+        set_byte(at + n, 0);
+        return at + n + 1;
+    }
+}
+
+fn environment(variables: List[(str, str)]) -> int {
+    if variables.len() == 0 {
+        return 0;
+    }
+    var entries = List[str]();
+    for entry in inherited() {
+        var kept = true;
+        for (name, _) in variables {
+            kept = kept && !names(entry, name);
+        }
+        if kept {
+            entries.push(entry);
+        }
+    }
+    for (name, value) in variables {
+        entries.push(name + "=" + value);
+    }
+    var size = 1;
+    for entry in entries {
+        size = size + text_len(entry) + 1;
+    }
+    unsafe {
+        let block = alloc(size);
+        var at = block;
+        for entry in entries {
+            at = put_entry(at, entry);
+        }
+        set_byte(at, 0);
+        return block;
+    }
+}
+
+fn needs_quote(arg: str) -> bool {
+    unsafe {
+        let n = text_len(arg);
+        if n == 0 {
+            return true;
+        }
+        var i = 0;
+        while i < n {
+            let b = text_byte(arg, i);
+            if b == 32 || b == 9 || b == 34 {
+                return true;
+            }
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
+fn backslashes(count: int) -> str {
+    var text = "";
+    var i = 0;
+    while i < count {
+        text = text + "\\";
+        i = i + 1;
+    }
+    return text;
+}
 
 fn quote(arg: str) -> str {
+    if !needs_quote(arg) {
+        return arg;
+    }
     var line = "\"";
+    var slashes = 0;
     var i = 0;
     unsafe {
         let n = text_len(arg);
         while i < n {
             let b = text_byte(arg, i);
-            if b == 34 {
-                line = line + "\\\"";
+            if b == 92 {
+                slashes = slashes + 1;
             } else {
-                line = line + text_slice(arg, i, i + 1);
+                if b == 34 {
+                    line = line + backslashes(slashes * 2 + 1) + "\"";
+                } else {
+                    line = line + backslashes(slashes) + text_slice(arg, i, i + 1);
+                }
+                slashes = 0;
             }
             i = i + 1;
         }
     }
-    return line + "\"";
+    return line + backslashes(slashes * 2) + "\"";
 }
 
-pub(std) fn spawn_wait(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+fn open_target(path: str, fd: int) -> int {
+    unsafe {
+        if text_len(path) == 0 {
+            return handle(fd);
+        }
+        let name = cstr(path);
+        let target = creat(name, 420);
+        free(name);
+        if target < 0 {
+            return target;
+        }
+        win_set_handle(target, 1, 1);
+        return target;
+    }
+}
+
+fn hold_handles() {
+    unsafe {
+        while atomic_swap(cell(.SpawnLock), 1) != 0 {}
+    }
+}
+
+fn release_handles() {
+    unsafe {
+        atomic_store(cell(.SpawnLock), 0);
+    }
+}
+
+fn close_target(path: str, target: int) {
+    unsafe {
+        if text_len(path) > 0 && target >= 0 {
+            win_close(target);
+        }
+    }
+}
+
+pub(std) fn spawn_wait(
+    arguments: List[str],
+    variables: List[(str, str)],
+    out: str,
+    err: str,
+    seconds: int,
+) -> int ! IOError {
     unsafe {
         let n = list_len(arguments);
         if n == 0 {
@@ -48,9 +215,6 @@ pub(std) fn spawn_wait(arguments: List[str], out: str, err: str, seconds: int) -
         let first = list_get(arguments, 0);
         if text_len(first) == 0 {
             return .Err(.InvalidInput(message = "spawn: empty program name"));
-        }
-        if text_len(out) > 0 || text_len(err) > 0 {
-            return .Err(.InvalidInput(message = "spawn: redirect unsupported on windows"));
         }
         var line = "";
         var i = 0;
@@ -66,8 +230,35 @@ pub(std) fn spawn_wait(arguments: List[str], out: str, err: str, seconds: int) -
         fill_bytes(si, 0, 104);
         let siw: Ptr[u32] = ptr_cast(si);
         ptr_write(siw, u32(104));
+        var inherit = 0;
+        hold_handles();
+        let out_handle = open_target(out, 1);
+        let err_handle = open_target(err, 2);
+        if text_len(out) > 0 || text_len(err) > 0 {
+            if out_handle < 0 || err_handle < 0 {
+                let failure = os_failure("spawn", first);
+                close_target(out, out_handle);
+                close_target(err, err_handle);
+                release_handles();
+                free(cmd);
+                release(si);
+                return .Err(failure);
+            }
+            inherit = 1;
+            let flags: Ptr[u32] = ptr_cast(si + 60);
+            ptr_write(flags, u32(256));
+            word_write(si + 80, handle(0));
+            word_write(si + 88, out_handle);
+            word_write(si + 96, err_handle);
+        }
         let pi = alloc(24);
-        if win_spawn(0, cmd, 0, 0, 0, 0, 0, 0, si, pi) == 0 {
+        let env = environment(variables);
+        let started = win_spawn(0, cmd, 0, 0, inherit, 0, env, 0, si, pi);
+        release(env);
+        close_target(out, out_handle);
+        close_target(err, err_handle);
+        release_handles();
+        if started == 0 {
             let failure = os_failure("spawn", first);
             free(cmd);
             release(si);

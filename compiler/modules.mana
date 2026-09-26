@@ -2,7 +2,10 @@ import symbols.{Symbols, spelling};
 import diagnostics.{Code, Diagnostic, Fix, FrontendError, read_io};
 import source.{Source, Span, source_lines};
 import fs.{is_file, read_str as fs_read};
-import path.{absolute as path_absolute, join as path_join, parent as path_parent};
+import path.{
+    absolute as path_absolute, join as path_join, parent as path_parent,
+    strip_prefix as path_strip_prefix, to_slash as path_to_slash,
+};
 import lexer.{lex_all};
 import identifiers.{identifier, valid_name};
 import model.{token_text, Import, Module, Token, diagnostic};
@@ -17,22 +20,23 @@ fn source_token(tokens: List[Token], index: int, origin: Token) -> Token ! Front
 }
 
 fn submodule_visible(importer: str, imported: str) -> bool {
-    let owner = path_parent(imported) ?? "";
+    let owner = path_to_slash(path_parent(imported) ?? "");
     if !is_file(owner + ".mana") {
         return true;
     }
-    return importer == owner + ".mana" || importer.starts_with(owner + "/");
+    return importer == owner + ".mana" || path_strip_prefix(importer, owner).is_some();
 }
 
 pub fn os_variant(imported: str, root: str, variant: str) -> str {
-    let std_root = path_join(root, "std") + "/";
-    if variant == "" || !imported.starts_with(std_root) {
+    if variant == "" {
         return imported;
     }
-    let rest = imported.slice(std_root.len(), imported.len());
-    let twin = path_join(path_join(path_join(root, "std"), path_join("os", variant)), rest);
-    if is_file(twin) {
-        return twin;
+    let std_root = path_join(root, "std");
+    if let .Some(rest) = path_strip_prefix(imported, std_root) {
+        let twin = path_join(path_join(std_root, path_join("os", variant)), rest);
+        if is_file(twin) {
+            return twin;
+        }
     }
     return imported;
 }
@@ -49,7 +53,7 @@ pub fn load_source(
     symbols: write Symbols,
 ) -> int ! FrontendError {
     let origin = Span(source = -1, start = 0, end = 0);
-    let absolute = read_io[str](path_absolute(path), origin)?;
+    let absolute = path_to_slash(read_io[str](path_absolute(path), origin)?);
     match module_index(modules, absolute) {
         .Some(existing) => return existing,
         .None => {},

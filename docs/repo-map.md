@@ -216,6 +216,9 @@ cases. Renaming one of those headings breaks every case that cites it.
 cases also carry `engine:`, the failure reason the runner must report.
 `env: NAME=value` sets one environment variable for the program run of a
 `run` or `fail` case; repeat the line for more variables.
+`target: linux`, `macos`, or `windows` runs the case only when `mana test`
+was built for that target; repeat the line to allow more targets. On any
+other host the case counts as skipped, never as passed.
 
 A commit that changes an `.expect` file together with `compiler/` or `std/`
 carries a `Bless: <reason>` line. A mutant that no case can kill because it

@@ -5,7 +5,7 @@ import tgen_ins.{Ins, InsRole};
 import tgen_emit.{directive, label, make, make_role};
 import tgen_loc.{Loc, xmm};
 import tgen_op.{Op};
-import tgen_operand.{ImmFormat, Operand, imm, imm_format, mem, name_arg, reg_arg, sized};
+import tgen_operand.{ArgKind, ImmFormat, Operand, imm, imm_format, mem, name_arg, reg_arg, sized};
 import tgen_reg.{Reg, reg_at};
 
 struct Load {
@@ -223,4 +223,31 @@ pub fn frame_to_r10(out: write List[Ins], src: int, size: int) {
         out.push(ins(Op.Mov, [mem(r10, i), reg_arg(Gpr.Rax.loc(1))]));
         i = i + 1;
     }
+}
+
+fn stack_alloc(line: Ins, rsp: Loc) -> bool {
+    if line.op != Op.Sub || line.args.len() != 2 {
+        return false;
+    }
+    let base = line.args[0].reg;
+    return base.kind == rsp.kind && base.num == rsp.num && line.args[1].kind == ArgKind.Imm;
+}
+
+pub fn probe_stack(lines: own List[Ins]) -> List[Ins] {
+    let page = 4096;
+    let rsp = Gpr.Rsp.loc(8);
+    var out = List[Ins].with_capacity(lines.len() + 4);
+    var done = false;
+    for line in lines {
+        if !done && stack_alloc(line, rsp) {
+            done = true;
+            var reach = page;
+            while reach < line.args[1].disp {
+                out.push(ins(Op.Mov, [sized(mem(rsp, 0 - reach), 8), imm(0)]));
+                reach += page;
+            }
+        }
+        out.push(copy(line));
+    }
+    return out;
 }

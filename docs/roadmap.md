@@ -43,7 +43,7 @@ by a separate documentation unit, never inside an implementation unit.
 | M9 | One toolchain | `init`, manifest, `fmt`, `test` delivered; rest open |
 | M10 | Incremental queries and reproducible builds | Open |
 | M11a | Native backend over `as` and `ld`; assembly bootstrap snapshot | Delivered |
-| M11b | Typed lowering, own object writer and linker | Typed lowering delivered; rest open |
+| M11b | Typed lowering, own object writer and linker | Delivered for Linux (ELF) and Windows (PE, native self-host); macOS still links with the system `as` and `ld` |
 | M12 | Persistent semantic queries and diffs | Open |
 | M13 | Workspace process and transactions | Open |
 | M14 | Release qualification | Open |
