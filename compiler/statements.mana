@@ -1,8 +1,7 @@
 import ir.{Operation, append, edges};
 import lang_items.{result_variant};
 import diagnostics.{Code, FrontendError, record};
-import symbols.{intern, spelling};
-import rt.text.{text_len, text_slice};
+import symbols.{spelling};
 import type_model.{never_id};
 import parser.{node};
 import syntax.{Syntax, child};
@@ -11,11 +10,11 @@ import authority.{merge_moves, own_value};
 import loans.{end_loans};
 import places.{root_local};
 import poison.{poisoned_value};
-import errors.{fallible, member_variant};
+import errors.{fallible, member_variant, NOT_MEMBER};
 import expressions.{expression, local_value};
 import matching.{match_statement};
 import patterns.{guard_statement, if_let_statement};
-import model.{Block, Compiler, Expr, Token, diagnostic, fail, local_index};
+import model.{Block, Compiler, Expr, Token, diagnostic, fail, local_index, EXPECT_WRITE};
 import model.{node_token};
 import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
@@ -146,7 +145,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     diagnostic(Code.ErrorSet, token, "return .Err needs a declared error set")?;
                 }
                 let variant = member_variant(compiler, compiler.flow.error, error_value.type_id);
-                if variant == -2 {
+                if variant == NOT_MEMBER {
                     diagnostic(
                         Code.Type,
                         token,
@@ -247,17 +246,10 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             }
             return tuple_bind(write compiler, names, pair, token)?;
         },
-        .Binding(name = symbol, mutable, hint, value, kw) => {
+        .Binding(name = symbol, mutable, hint, value) => {
             var location = token;
             if mutable {
                 location = list_get(compiler.tokens, syntax_node.token + 1);
-            }
-            if !kw {
-                var form = "'let'";
-                if mutable {
-                    form = "'var'";
-                }
-                diagnostic(Code.Type, token, "declare bindings with " + form)?;
             }
             return declaration(write compiler, symbol, mutable, hint, value, location)?;
         },
@@ -277,14 +269,11 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     target = local_value(write compiler, symbol, token, true)?;
                 },
                 .Index(value = receiver, index) => {
-                    let full_text = spelling(compiler.symbols, operator);
-                    let plain = text_slice(full_text, 0, text_len(full_text) - 1);
-                    let op = intern(write compiler.symbols, plain);
                     let op_token = list_len(compiler.tokens);
-                    list_push(compiler.tokens, Token(symbol = op, span = token.span));
+                    list_push(compiler.tokens, Token(symbol = -1, span = token.span));
                     let combined_node = node(
                         write compiler,
-                        Syntax.Binary(operator = op, left = target_id, right = value_id),
+                        Syntax.Binary(operator = operator, left = target_id, right = value_id),
                         op_token,
                     );
                     let assigned = index_assign(
@@ -301,11 +290,8 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     target = expression(write compiler, target_id)?;
                 },
             }
-            let full = spelling(compiler.symbols, operator);
-            let simple = intern(write compiler.symbols, text_slice(full, 0, text_len(full) - 1));
-            let operator_token = Token(symbol = simple, span = token.span);
             let at = list_get(compiler.tree.nodes, target_id).token;
-            let combined = binary(write compiler, target_id, value_id, operator_token, at)?;
+            let combined = binary(write compiler, target_id, value_id, operator, token, at)?;
             return assignment_value(write compiler, target, token, combined)?;
         },
         .Assign(target = target_id, value) => {
@@ -335,7 +321,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     return Block(id = assigned.id, returns = false);
                 },
                 _ => {
-                    compiler.expected = -2;
+                    compiler.expected = EXPECT_WRITE;
                     let target = expression(write compiler, target_id)?;
                     return assignment(write compiler, target, token, value)?;
                 },

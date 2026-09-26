@@ -143,7 +143,7 @@ The expected type comes from a binding annotation, a parameter type, a field typ
 function's return type. `empty[List[int]]()` stays explicit because nothing fixes `T`. An ambiguous
 call names the unfixed parameter. Trait bounds are `[T: Eq + Hash]`. A const parameter is
 `[T, const N: int]`, used as `Array[T, N]` and as the value `N`; its argument is a literal or a
-`const`: `Ring[int, 16]`. An `Array[T, N]` argument fixes `N` by its length: `total(xs)`.
+`const`: `Ring[int, 16]`. The inference rule for `N` is in [spec.md](spec.md), section 4.
 
 Rejected: whole-function inference. It derives a fact from a body. Rejected: `<T>`. Brackets parse
 without lookahead; cold reads never guessed wrong here. Rejected: expressions in const arguments

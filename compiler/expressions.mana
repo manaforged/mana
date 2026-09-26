@@ -21,7 +21,7 @@ import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
 import names.{field_access, method_head, resolve_symbol, settle_apply, visible_declaration};
 import const_generics.{const_use};
 import numbers.{number_cast, number_literal, plain_intrinsic, truncate_call, truncating};
-import operators.{binary, unary};
+import operators.{binary, unary, coalesce};
 import origin.{moved_value};
 import resolve_types.{current_type, type_arguments, type_binding};
 import trait_calls.{trait_call};
@@ -31,10 +31,10 @@ import type_display.{type_name};
 import type_model.{char_id, never_id};
 import closures.{closure_value};
 import generics.{intern_view};
-import types.{enum_type, field_index, list_type, primitive_id, record_type, view_inner, view_type};
+import types.{enum_type, field_index, list_type, record_type, view_inner, view_type};
 import view_types.{holds_view};
-import scalars.{is_numeric};
-import places.{place};
+import scalars.{is_numeric, scalar_id, scalar_type};
+import places.{place, ROOT_FIELD};
 fn invocation(
     compiler: write Compiler,
     receiver: int,
@@ -56,9 +56,9 @@ fn invocation(
                 return plain_intrinsic(write compiler, intrinsic, token, arguments)?;
             }
             let bound = type_binding(compiler, name);
-            var scalar = primitive_id(text);
-            if bound >= 0 {
-                scalar = bound;
+            var scalar = bound;
+            if bound < 0 {
+                scalar = scalar_type(text) ?? -1;
             }
             if is_numeric(scalar) || scalar == char_id() {
                 if arguments.count != 1 {
@@ -259,7 +259,7 @@ pub fn local_value(
         binding.type_id,
         token,
     );
-    result.path = place(write compiler, local.binding, -1, -2);
+    result.path = place(write compiler, local.binding, -1, ROOT_FIELD);
     result.borrowed = binding.mode != Authority.Own;
     return result;
 }
@@ -305,18 +305,20 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
         .String(symbol) => {
             let value = string_value(spelling(compiler.symbols, symbol));
             let name_id = intern(write compiler.checked.literals, value);
-            return checked(write compiler, Operation.String(value = name_id), 2, token);
+            let kind = Operation.String(value = name_id);
+            return checked(write compiler, kind, scalar_id(.Str), token);
         },
         .Boolean(value) => {
-            return checked(write compiler, Operation.Boolean(value = value), 1, token);
+            let kind = Operation.Boolean(value = value);
+            return checked(write compiler, kind, scalar_id(.Bool), token);
         },
         .Unary(operator, value) => {
             return unary(write compiler, operator, value, token)?;
         },
         .Binary(operator, left, right) => {
-            let spelled = Token(symbol = operator, span = token.span);
-            return binary(write compiler, left, right, spelled, node.token)?;
+            return binary(write compiler, left, right, operator, token, node.token)?;
         },
+        .Coalesce(left, right) => return coalesce(write compiler, left, right, token)?,
         .Field(value = receiver, name = field) => {
             return field_value(write compiler, receiver, field, token)?;
         },

@@ -38,17 +38,17 @@ hosts. Current state is [status.md](status.md); the order of work is
 
 ## Hosts and scripts
 
-- macOS test host: run Mana from a build volume. Run from the physical path
-  (`cd "$(pwd -P)"`) so the snapshot fixpoint holds.
-- Linux test host: run Linux checks in a scratch checkout. The host is shared and
-  often at load 30+; take the best of three for timings. `perf` is not
-  permitted there.
+- macOS test host: run Mana from the physical path (`cd "$(pwd -P)"`), so
+  the snapshot fixpoint holds.
+- Linux test host: the host is shared and often at load 30+. Take the best
+  of three for timings. `perf` is not permitted there.
 - The helper scripts are in the ignored `.mana/` directory:
-  - `.mana/remote.sh '<cmd>'`: rsync the tree to the Linux test host (skips
-    `.mana/`) and run the command. Copy probes separately.
+  - `.mana/remote.sh '<cmd>'`: copy the tree to the Linux test host
+    (skips `.mana/`) and run the command. Copy probes separately.
   - `.mana/stage.sh '<cmd>'`: bootstrap, build stage 1 and stage 2, then
-    run the command. It pipes stage 2 into `head -40`, so a flood of
-    warnings can kill the build; check for `STAGE2-OK`.
+    run the command. The script pipes stage 2 into `head -40`. If stage 2
+    prints many warnings, the pipe can stop the build. Look for
+    `STAGE2-OK` in the output.
   - `.mana/prove.sh`: full snapshot refresh plus `./mana verify` on Linux;
     syncs `bootstrap/` back and exits with the status of `verify`.
   - `.mana/prove-mac.sh`: `./mana verify` on the macOS test host.

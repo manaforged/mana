@@ -1,8 +1,9 @@
 import diagnostics.{Code, FrontendError, record};
 import model.{token_text, Compiler, contains, diagnostic, eat, look, need, peek, take};
+import keywords.{at_keyword, eat_keyword, keyword_at, need_keyword};
 import parse_blocks.{body_block, parse_block};
 import parse_generics.{parameters};
-import parse_items.{ItemKind, item_kind};
+import parse_items.{ItemKind, item_kind, item_start};
 import parse_types.{parameter_mode, parse_type};
 import parser.{authority_prefix, call_arguments, node, parse_expression, symbol};
 import symbols.{intern};
@@ -49,11 +50,10 @@ fn attributes(compiler: write Compiler) -> Range ! FrontendError {
 }
 
 fn self_parameter(compiler: Compiler) -> bool {
-    let text = token_text(compiler.symbols, peek(compiler));
-    if text == "self" {
+    if token_text(compiler.symbols, peek(compiler)) == "self" {
         return true;
     }
-    if text == "write" || text == "own" {
+    if at_keyword(compiler, 0, .Write) || at_keyword(compiler, 0, .Own) {
         return token_text(compiler.symbols, look(compiler, 1)) == "self";
     }
     return false;
@@ -95,7 +95,7 @@ fn members(
         } else {
             var exported = false;
             if !function {
-                exported = eat(write compiler, "pub");
+                exported = eat_keyword(write compiler, .Pub);
             }
             let name_id = symbol(write compiler)?;
             if contains[int](names, name_id) {
@@ -196,8 +196,8 @@ fn methods(compiler: write Compiler) -> Range ! FrontendError {
     while !eat(write compiler, "}") {
         let token = compiler.position;
         let attribute_range = attributes(write compiler)?;
-        let exported = eat(write compiler, "pub");
-        need(write compiler, "fn")?;
+        let exported = eat_keyword(write compiler, .Pub);
+        need_keyword(write compiler, .Fn)?;
         let name_id = symbol(write compiler)?;
         var bound_values = List[int]();
         let type_params = parameters(write compiler, write bound_values)?;
@@ -224,7 +224,7 @@ fn implementation(compiler: write Compiler, token: int) -> int ! FrontendError {
     let first = parse_type(write compiler)?;
     var target = first;
     var trait_name = -1;
-    if eat(write compiler, "for") {
+    if eat_keyword(write compiler, .For) {
         trait_name = first;
         target = parse_type(write compiler)?;
     }
@@ -265,7 +265,7 @@ fn item_value(
             return node(write compiler, constant, token);
         },
         .Example => {
-            need(write compiler, "for")?;
+            need_keyword(write compiler, .For)?;
             let target = parse_type(write compiler)?;
             let body = parse_block(write compiler)?;
             return node(write compiler, Syntax.Example(target = target, body = body), token);
@@ -277,14 +277,14 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
     let token = compiler.position;
     let scope = peek(compiler).span.source;
     let attribute_range = attributes(write compiler)?;
-    let exported = eat(write compiler, "pub");
+    let exported = eat_keyword(write compiler, .Pub);
     var std_only = false;
     if exported && eat(write compiler, "(") {
         need(write compiler, "std")?;
         need(write compiler, ")")?;
         std_only = true;
     }
-    let external = eat(write compiler, "extern");
+    let external = eat_keyword(write compiler, .Extern);
     var foreign = -1;
     if external {
         let text = token_text(compiler.symbols, peek(compiler));
@@ -293,7 +293,7 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
             foreign = intern(write compiler.symbols, text_slice(text, 1, text_len(text) - 1));
         }
     }
-    let unsafe_fn = eat(write compiler, "unsafe");
+    let unsafe_fn = eat_keyword(write compiler, .Unsafe);
     let kind = item_kind(write compiler)?;
     let name_token = compiler.position;
     var name_id = -1;
@@ -346,9 +346,7 @@ fn recover(compiler: write Compiler, start: int) {
     var scanning = true;
     while scanning {
         let value = token_text(compiler.symbols, peek(compiler));
-        if value == "" || value == "fn" || value == "struct" || value == "enum" || value == "pub"
-            || value == "extern" || value == "impl" || value == "trait" || value == "const"
-            || value == "example" || value == "@" {
+        if value == "" || value == "@" || item_start(keyword_at(compiler, 0)) {
             scanning = false;
         } else {
             compiler.position = compiler.position + 1;

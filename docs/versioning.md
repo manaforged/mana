@@ -15,9 +15,8 @@ working compiler for its own source.
 ## Breaking changes
 
 Source, diagnostics, and library APIs may change between commits. The
-migration cost is borne by the two-snapshot rule: new syntax lands in
-old syntax first, migrates the tree, and snapshots again, so no commit
-in the history is unbuildable by its own bootstrap.
+two-step rule in [repo-map.md](repo-map.md), section New syntax lands in
+two steps, keeps every commit buildable by its own bootstrap.
 
 What does not change casually: the locked surface (`docs/surface.md`),
 the region rules (`docs/regions.md`), and the pillars. Those pages
@@ -40,6 +39,7 @@ Aliases expire by workspace policy, not by silence.
 
 ## Platform support
 
-Supported: macOS ARM64, Linux x86-64. Planned: Windows (hosts exist;
-the work is a runtime leaf plus a PE emitter after M11b). Everything
-else is post-M14.
+Supported: macOS ARM64, Linux x86-64. Partial: Windows x86-64 builds and
+self-hosts the compiler, but it has no bootstrap snapshot and is not part
+of the `verify` gate for a version. The current state is in
+[status.md](status.md). Everything else is post-M14.

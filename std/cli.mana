@@ -7,9 +7,9 @@ import rt.text.{text_find};
 
 pub struct CliOption {
     pub name: str;
-    pub short: str = "";
+    pub short: Option[str] = .None;
     pub takes_value: bool = false;
-    pub default: str = "";
+    pub default: Option[str] = .None;
     pub help: str = "";
 }
 
@@ -19,12 +19,12 @@ pub trait Command {
 }
 
 @lang(cli_declare)
-pub trait CliDeclare {
+pub(std) trait CliDeclare {
     fn cli_declare(parser: write CliParser, field: str, default: str);
 }
 
 @lang(cli_read)
-pub trait CliRead {
+pub(std) trait CliRead {
     fn cli_read(parser: CliParser, field: str) -> Self;
 }
 
@@ -49,8 +49,9 @@ pub struct CliParser {
 pub struct Cli {
     pub program: str;
     pub options: List[CliOption] = [];
-    pub positional: str = "";
-    pub summary: str = "";
+    pub positional: Option[str] = .None;
+    pub summary: Option[str] = .None;
+    pub arguments: Option[List[str]] = .None;
 }
 
 pub struct CliValue {
@@ -103,7 +104,7 @@ fn find_long(spec: Cli, name: str) -> int {
 fn find_short(spec: Cli, letter: str) -> int {
     var i = 0;
     while i < spec.options.len() {
-        if spec.options[i].short == letter {
+        if (spec.options[i].short ?? "") == letter {
             return i;
         }
         i += 1;
@@ -115,10 +116,18 @@ pub fn help_text(spec: Cli) -> str {
     return render_help(spec);
 }
 
-fn fail(spec: Cli, error: CliError) -> Never {
-    process.error(f"{spec.program}: {error}");
-    process.error("try '" + spec.program + " --help' for more information");
-    process.exit(2);
+pub fn exit(spec: Cli, error: CliError) -> Never {
+    match error {
+        .Help => {
+            print(help_text(spec));
+            process.exit(0);
+        },
+        _ => {
+            eprint(f"{spec.program}: {error}");
+            eprint("try '" + spec.program + " --help' for more information");
+            process.exit(2);
+        },
+    }
 }
 
 fn option_name(field: str) -> str {
@@ -142,11 +151,24 @@ impl CliParser {
 
 @lang(cli_ready)
 pub(std) fn command_ready(parser: write CliParser) {
-    parser.args = parse(parser.spec);
+    match parse(parser.spec) {
+        .Ok(parsed) => {
+            parser.args = parsed;
+        },
+        .Err(error) => exit(parser.spec, error),
+    }
+}
+
+fn default_value(text: str) -> Option[str] {
+    if text == "" {
+        return .None;
+    }
+    return .Some(copy(text));
 }
 
 fn value_option(parser: write CliParser, field: str, default: str) {
-    let option = CliOption(name = option_name(field), takes_value = true, default = copy(default));
+    let fallback = default_value(default);
+    let option = CliOption(name = option_name(field), takes_value = true, default = fallback);
     parser.spec.options.push(own option);
 }
 
@@ -164,13 +186,14 @@ impl CliDeclare for int {
 
 impl CliDeclare for bool {
     fn cli_declare(parser: write CliParser, field: str, default: str) {
-        parser.spec.options.push(CliOption(name = option_name(field), default = copy(default)));
+        let option = CliOption(name = option_name(field), default = default_value(default));
+        parser.spec.options.push(own option);
     }
 }
 
 impl CliDeclare for List[str] {
     fn cli_declare(parser: write CliParser, field: str, default: str) {
-        parser.spec.positional = "ARGS";
+        parser.spec.positional = .Some("ARGS");
     }
 }
 
@@ -187,7 +210,7 @@ impl CliRead for int {
         match text.to_int() {
             .Some(number) => return number,
             .None => {
-                fail(parser.spec, .BadValue(option = copy(name), value = text));
+                exit(parser.spec, .BadValue(option = copy(name), value = text));
             },
         }
     }
@@ -311,22 +334,8 @@ fn short_option(
     return pair.1;
 }
 
-pub fn parse_args(spec: Cli, arguments: List[str]) -> CliArgs {
-    match try_parse_args(spec, arguments) {
-        .Ok(args) => return args,
-        .Err(error) => {
-            match error {
-                .Help => {
-                    print(help_text(spec));
-                    process.exit(0);
-                },
-                _ => fail(spec, error),
-            }
-        },
-    }
-}
-
-pub fn try_parse_args(spec: Cli, arguments: List[str]) -> CliArgs ! CliError {
+pub fn parse(spec: Cli) -> CliArgs ! CliError {
+    let arguments = copy(spec.arguments) ?? command_line();
     var parsed = CliArgs(seen = Set(), values = Map(), given = [], rest = []);
     var only_positionals = false;
     var i = 0;
@@ -342,7 +351,7 @@ pub fn try_parse_args(spec: Cli, arguments: List[str]) -> CliArgs ! CliError {
                 consumed = short_option(spec, write parsed, arguments, i, arg)?;
             }
         } else {
-            if spec.positional == "" {
+            if spec.positional.is_none() {
                 return .Err(.Unexpected(argument = arg));
             }
             parsed.rest.push(own arg);
@@ -351,21 +360,15 @@ pub fn try_parse_args(spec: Cli, arguments: List[str]) -> CliArgs ! CliError {
     }
     i = 0;
     while i < spec.options.len() {
-        if spec.options[i].default != "" && !parsed.seen.contains(spec.options[i].name) {
-            let name = copy(spec.options[i].name);
-            parsed.values.insert(own name, copy(spec.options[i].default));
+        if let .Some(fallback) = spec.options[i].default {
+            if !parsed.seen.contains(spec.options[i].name) {
+                let name = copy(spec.options[i].name);
+                parsed.values.insert(own name, copy(fallback));
+            }
         }
         i += 1;
     }
     return parsed;
-}
-
-pub fn parse(spec: Cli) -> CliArgs {
-    return parse_args(spec, command_line());
-}
-
-pub fn try_parse(spec: Cli) -> CliArgs ! CliError {
-    return try_parse_args(spec, command_line())?;
 }
 
 fn command_line() -> List[str] {

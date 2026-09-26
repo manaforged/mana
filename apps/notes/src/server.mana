@@ -1,13 +1,14 @@
 import http;
-import http.{HttpError, Request, Response, ServerConfig};
+import http.{HttpError, Method, Request, Response, ServerConfig, Status};
 import json;
 import render;
 import sqlite.{SqliteError};
 import store;
 import sync.{Mutex};
+import url.{UrlError};
 
 fn problem(status: int, message: str) -> Response {
-    return Response.json(status, f"{{\"error\":{message.quote()}}}");
+    return Response.json(Status(code = status), f"{{\"error\":{message.quote()}}}");
 }
 
 fn reply(result: own Result[Response, SqliteError]) -> Response {
@@ -35,12 +36,12 @@ fn create(path: str, body: str) -> Response ! SqliteError {
     }
     let db = store.open(path)?;
     let id = store.add(db, text, field(document, "tag"))?;
-    return Response.json(201, f"{{\"id\":{id}}}");
+    return Response.json(Status(code = 201), f"{{\"id\":{id}}}");
 }
 
 fn listing(path: str, tag: str) -> Response ! SqliteError {
     let db = store.open(path)?;
-    return Response.json(200, render.to_json(store.list(db, tag)?));
+    return Response.json(Status(code = 200), render.to_json(store.list(db, tag)?));
 }
 
 fn complete(path: str, id: int) -> Response ! SqliteError {
@@ -48,32 +49,41 @@ fn complete(path: str, id: int) -> Response ! SqliteError {
     if !store.complete(db, id)? {
         return problem(404, "no such note");
     }
-    return Response.json(200, "{\"done\":true}");
+    return Response.json(Status(code = 200), "{\"done\":true}");
 }
 
 fn count(hits: Mutex[int]) -> int {
-    var guard = hits.lock();
-    let value = guard.value();
+    var held = hits.lock();
+    let value = held.value();
     value += 1;
     return value;
 }
 
 pub fn route(path: str, request: Request, hits: Mutex[int]) -> Response {
+    match dispatch(path, request, hits) {
+        .Ok(response) => return response,
+        .Err(error) => return problem(400, f"{error}"),
+    }
+}
+
+fn dispatch(path: str, request: Request, hits: Mutex[int]) -> Response ! UrlError {
     let served = count(hits);
-    if request.path == "/health" {
-        return Response.plain(200, "ok");
+    let target = request.path()?;
+    if target == "/health" {
+        return Response.plain(Status(code = 200), "ok");
     }
-    if request.path == "/stats" {
-        return Response.json(200, f"{{\"requests\":{served}}}");
+    if target == "/stats" {
+        return Response.json(Status(code = 200), f"{{\"requests\":{served}}}");
     }
-    if request.path == "/notes" && request.method == "GET" {
-        return reply(listing(path, request.param("tag") ?? ""));
+    if target == "/notes" && request.method == Method.Get {
+        return reply(listing(path, request.param("tag")? ?? ""));
     }
-    if request.path == "/notes" && request.method == "POST" {
+    if target == "/notes" && request.method == Method.Post {
         return reply(create(path, request.text()));
     }
-    let parts = request.segments();
-    if parts.len() == 3 && parts[0] == "notes" && parts[2] == "done" && request.method == "POST" {
+    let parts = request.segments()?;
+    let done = parts.len() == 3 && parts[0] == "notes" && parts[2] == "done";
+    if done && request.method == Method.Post {
         guard .Some(id) = parts[1].to_int() else {
             return problem(400, "invalid id");
         }
@@ -82,10 +92,18 @@ pub fn route(path: str, request: Request, hits: Mutex[int]) -> Response {
     return problem(404, "not found");
 }
 
+fn requests_bound(limit: int) -> Option[int] {
+    if limit > 0 {
+        return .Some(limit);
+    }
+    return .None;
+}
+
 pub fn serve(path: str, port: int, limit: int) ! HttpError {
-    let server = http.bind("127.0.0.1", port)?;
+    let server = http.listen("127.0.0.1", port)?;
     eprint(f"notes: serving on http://127.0.0.1:{server.port()}");
     let hits = Mutex.new(0);
-    server.serve(fn(request) route(path, request, hits), ServerConfig(workers = 4, limit = limit))?;
+    let config = ServerConfig(workers = 4, max_requests = requests_bound(limit));
+    server.serve(fn(request) route(path, request, hits), config)?;
     return .Ok;
 }

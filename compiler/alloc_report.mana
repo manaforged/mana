@@ -2,14 +2,16 @@ import diagnostics.{column_at, line_at};
 import model.{AllocSite, Compiler, contains};
 import type_display.{function_name};
 import warnings.{user_source};
+import noalloc.{AllocKind, alloc_text};
 
-fn callee_kinds(compiler: Compiler) -> List[str] {
-    var kinds = List[str]();
+fn callee_kinds(compiler: Compiler) -> List[Option[AllocKind]] {
+    var kinds = List[Option[AllocKind]]();
+    let unknown: Option[AllocKind] = .None;
     while list_len(kinds) < list_len(compiler.types.functions) {
-        list_push(kinds, "");
+        list_push(kinds, unknown);
     }
     for site in compiler.allocs {
-        if site.callee < 0 && site.function >= 0 && list_get(kinds, site.function) == "" {
+        if site.callee < 0 && site.function >= 0 && list_get(kinds, site.function).is_none() {
             list_set(kinds, site.function, copy(site.kind));
         }
     }
@@ -17,8 +19,8 @@ fn callee_kinds(compiler: Compiler) -> List[str] {
     while changed {
         changed = false;
         for site in compiler.allocs {
-            if site.callee >= 0 && site.function >= 0 && list_get(kinds, site.function) == ""
-                && list_get(kinds, site.callee) != "" {
+            if site.callee >= 0 && site.function >= 0 && list_get(kinds, site.function).is_none()
+                && list_get(kinds, site.callee).is_some() {
                 list_set(kinds, site.function, copy(list_get(kinds, site.callee)));
                 changed = true;
             }
@@ -27,7 +29,7 @@ fn callee_kinds(compiler: Compiler) -> List[str] {
     return kinds;
 }
 
-fn site_line(compiler: Compiler, site: AllocSite, kind: str) -> str {
+fn site_line(compiler: Compiler, site: AllocSite, kind: AllocKind) -> str {
     let span = site.token.span;
     var owner = "";
     if site.function >= 0 {
@@ -35,7 +37,7 @@ fn site_line(compiler: Compiler, site: AllocSite, kind: str) -> str {
     }
     let path = list_get(compiler.sources, span.source).path;
     return path + ":" + line_at(compiler.sources, span).to_str() + ":"
-        + column_at(compiler.sources, span).to_str() + ": " + kind + owner;
+        + column_at(compiler.sources, span).to_str() + ": " + alloc_text(compiler, kind) + owner;
 }
 
 pub fn allocs_report(compiler: Compiler) -> str {
@@ -46,8 +48,11 @@ pub fn allocs_report(compiler: Compiler) -> str {
         if site.callee >= 0 {
             kind = copy(list_get(kinds, site.callee));
         }
-        if kind != "" && user_source(compiler, site.token.span.source) {
-            let line = site_line(compiler, site, kind);
+        guard .Some(found) = kind else {
+            continue;
+        }
+        if user_source(compiler, site.token.span.source) {
+            let line = site_line(compiler, site, found);
             if !contains(lines, line) {
                 lines.push(own line);
             }

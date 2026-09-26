@@ -1,12 +1,15 @@
 import diagnostics.{Code, FrontendError};
-import identifiers.{valid_name};
+import identifiers.{identifier};
 import model.{token_text, Compiler, Token, diagnostic, eat, look, need, peek, take};
+import keywords.{at_keyword, eat_keyword, is_keyword, need_keyword};
 import parse_branches.{match_body};
 import parse_patterns.{pattern_value};
 import parse_types.{parse_type};
 import parser.{authority_prefix, node, parse_expression, symbol};
 import syntax.{Syntax, children};
 import rt.text.{text_slice};
+import operator_kind.{BinOp};
+import option.{Option};
 
 pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
@@ -65,8 +68,8 @@ fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
         list_push(conditions, condition);
         list_push(blocks, yes);
         list_push(tokens, tok);
-        if eat(write compiler, "else") {
-            if eat(write compiler, "if") {
+        if eat_keyword(write compiler, .Else) {
+            if eat_keyword(write compiler, .If) {
                 tok = compiler.position - 1;
             } else {
                 no = parse_block(write compiler)?;
@@ -98,8 +101,8 @@ fn if_let(compiler: write Compiler, token: int) -> int ! FrontendError {
     let value = parse_expression(write compiler, 0)?;
     let yes = parse_block(write compiler)?;
     var no = -1;
-    if eat(write compiler, "else") {
-        if eat(write compiler, "if") {
+    if eat_keyword(write compiler, .Else) {
+        if eat_keyword(write compiler, .If) {
             let nested = compiler.position - 1;
             no = conditional(write compiler, nested)?;
         } else {
@@ -133,7 +136,7 @@ fn guard_statement(compiler: write Compiler, token: int) -> int ! FrontendError 
     let pattern = pattern_value(write compiler, token)?;
     need(write compiler, "=")?;
     let value = parse_expression(write compiler, 0)?;
-    need(write compiler, "else")?;
+    need_keyword(write compiler, .Else)?;
     let fallback = parse_block(write compiler)?;
     return node(
         write compiler,
@@ -160,7 +163,7 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
         let name_id = symbol(write compiler)?;
         list_push(bindings, node(write compiler, Syntax.Name(symbol = name_id), item));
     }
-    need(write compiler, "in")?;
+    need_keyword(write compiler, .In)?;
     let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
     let body = parse_block(write compiler)?;
@@ -172,25 +175,28 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
     );
 }
 
-fn compound(compiler: Compiler) -> int {
+fn compound(compiler: Compiler) -> Option[BinOp] {
     let text = token_text(compiler.symbols, peek(compiler));
-    if text == "+=" || text == "-=" || text == "*=" || text == "/=" {
-        return peek(compiler).symbol;
+    match text {
+        "+=" => return .Some(.Add),
+        "-=" => return .Some(.Sub),
+        "*=" => return .Some(.Mul),
+        "/=" => return .Some(.Div),
+        _ => return .None,
     }
-    return -1;
 }
 
 fn tuple_binding(compiler: Compiler) -> bool {
     if token_text(compiler.symbols, look(compiler, 0)) != "(" {
         return false;
     }
-    if !valid_name(token_text(compiler.symbols, look(compiler, 1))) {
+    if !identifier(token_text(compiler.symbols, look(compiler, 1))) {
         return false;
     }
     if token_text(compiler.symbols, look(compiler, 2)) != "," {
         return false;
     }
-    if !valid_name(token_text(compiler.symbols, look(compiler, 3))) {
+    if !identifier(token_text(compiler.symbols, look(compiler, 3))) {
         return false;
     }
     if token_text(compiler.symbols, look(compiler, 4)) != ")" {
@@ -220,9 +226,13 @@ fn tuple_assignment(compiler: write Compiler, token: int) -> int ! FrontendError
     return node(write compiler, Syntax.TupleBinding(names = range, value = value), token);
 }
 
+fn spelled(compiler: Compiler, offset: int) -> str {
+    return token_text(compiler.symbols, look(compiler, offset));
+}
+
 fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
-    if eat(write compiler, "return") {
+    if eat_keyword(write compiler, .Return) {
         var value = -1;
         if token_text(compiler.symbols, peek(compiler)) != ";" {
             value = parse_expression(write compiler, 0)?;
@@ -230,54 +240,53 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(write compiler, Syntax.Return(value = value), token);
     }
-    if eat(write compiler, "if") {
-        if eat(write compiler, "let") {
+    if eat_keyword(write compiler, .If) {
+        if eat_keyword(write compiler, .Let) {
             return if_let(write compiler, token)?;
         }
         return conditional(write compiler, token)?;
     }
-    if eat(write compiler, "while") {
-        if eat(write compiler, "let") {
+    if eat_keyword(write compiler, .While) {
+        if eat_keyword(write compiler, .Let) {
             return while_let(write compiler, token)?;
         }
         let condition = parse_expression(write compiler, 0)?;
         let body = parse_block(write compiler)?;
         return node(write compiler, Syntax.While(condition = condition, body = body), token);
     }
-    if eat(write compiler, "for") {
+    if eat_keyword(write compiler, .For) {
         return for_statement(write compiler, token)?;
     }
-    if eat(write compiler, "match") {
+    if eat_keyword(write compiler, .Match) {
         return match_body(write compiler, token, false)?;
     }
-    if eat(write compiler, "guard") {
+    if eat_keyword(write compiler, .Guard) {
         return guard_statement(write compiler, token)?;
     }
-    if eat(write compiler, "defer") {
+    if eat_keyword(write compiler, .Defer) {
         let body = parse_block(write compiler)?;
         return node(write compiler, Syntax.Defer(body = body), token);
     }
-    if eat(write compiler, "unsafe") {
+    if eat_keyword(write compiler, .Unsafe) {
         let body = parse_block(write compiler)?;
         return node(write compiler, Syntax.Unsafe(body = body), token);
     }
-    if eat(write compiler, "break") {
+    if eat_keyword(write compiler, .Break) {
         need(write compiler, ";")?;
         return node(write compiler, Syntax.Break, token);
     }
-    if eat(write compiler, "continue") {
+    if eat_keyword(write compiler, .Continue) {
         need(write compiler, ";")?;
         return node(write compiler, Syntax.Continue, token);
     }
-    if eat(write compiler, "let") || eat(write compiler, "var") {
+    if eat_keyword(write compiler, .Let) || eat_keyword(write compiler, .Var) {
         if tuple_binding(compiler) {
             return tuple_assignment(write compiler, token)?;
         }
-        var m = token_text(compiler.symbols, list_get(compiler.tokens, token)) == "var";
-        var kw = true;
-        if eat(write compiler, "mut") {
-            m = true;
-            kw = false;
+        let m = is_keyword(list_get(compiler.tokens, token), .Var);
+        if at_keyword(compiler, 0, .Mut) {
+            let message = "'let mut' is not Mana syntax; write 'var " + spelled(compiler, 1) + "'";
+            diagnostic(Code.Parse, peek(compiler), message)?;
         }
         let n = symbol(write compiler)?;
         var h = -1;
@@ -289,34 +298,21 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(
             write compiler,
-            Syntax.Binding(name = n, mutable = m, hint = h, value = v, kw = kw),
+            Syntax.Binding(name = n, mutable = m, hint = h, value = v),
             token,
         );
     }
     if tuple_binding(compiler) {
         return tuple_assignment(write compiler, token)?;
     }
-    let mutable = eat(write compiler, "mut");
-    if mutable || token_text(compiler.symbols, look(compiler, 1)) == ":" {
-        let name_id = symbol(write compiler)?;
-        var hint = -1;
-        if eat(write compiler, ":") {
-            hint = parse_type(write compiler)?;
-        }
-        need(write compiler, "=")?;
-        let value = parse_expression(write compiler, 0)?;
-        need(write compiler, ";")?;
-        return node(
-            write compiler,
-            Syntax.Binding(
-                name = name_id,
-                mutable = mutable,
-                hint = hint,
-                value = value,
-                kw = false,
-            ),
-            token,
-        );
+    if at_keyword(compiler, 0, .Mut) {
+        let message = "'mut' is not Mana syntax; write 'var " + spelled(compiler, 1) + "'";
+        diagnostic(Code.Parse, peek(compiler), message)?;
+    }
+    if spelled(compiler, 1) == ":" {
+        let binding = spelled(compiler, 0);
+        let message = "a binding starts with 'let' or 'var'; write 'let " + binding + ": ...'";
+        diagnostic(Code.Parse, peek(compiler), message)?;
     }
     let target = parse_expression(write compiler, 0)?;
     if eat(write compiler, "=") {
@@ -324,8 +320,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(write compiler, Syntax.Assign(target = target, value = value), token);
     }
-    let operator = compound(compiler);
-    if operator >= 0 {
+    if let .Some(operator) = compound(compiler) {
         take(write compiler)?;
         let value = parse_expression(write compiler, 0)?;
         need(write compiler, ";")?;

@@ -3,8 +3,8 @@ import diagnostics.{Code, FrontendError};
 import drops.{check_temporary_drop};
 import authority.{borrow, own_value, trivial_type};
 import expressions.{expression};
-import model.{token_text, Compiler, Expr, Token, diagnostic};
-import syntax.{Authority};
+import model.{Compiler, Expr, Token, diagnostic};
+import syntax.{Authority, Syntax};
 import symbols.{spelling};
 import numbers.{check_constant, number_literal};
 import type_model.{never_id};
@@ -13,9 +13,9 @@ import noalloc.{note_alloc};
 import compare_traits.{trait_compare};
 import lang_items.{LangItem};
 import type_display.{conversion_hint, type_name};
-import scalars.{is_bool, is_char, is_integer, is_numeric, is_str, is_unsigned};
+import scalars.{is_bool, is_char, is_integer, is_numeric, is_str, is_unsigned, scalar_id};
 import loans.{end_loans};
-import operator_kind.{BinOp, UnaryOp, bin_op, unary_op};
+import operator_kind.{BinOp, UnaryOp, bin_op};
 
 pub fn precedence(operator: str) -> int {
     if operator == "??" {
@@ -55,6 +55,20 @@ pub fn precedence(operator: str) -> int {
         return 30;
     }
     return -1;
+}
+
+pub fn binary_kind(text: str, operator: Token, left: int, right: int) -> Syntax ! FrontendError {
+    if text == ".." {
+        return Syntax.Bounds(start = left, end = right);
+    }
+    if text == "??" {
+        return Syntax.Coalesce(left = left, right = right);
+    }
+    guard .Some(op) = bin_op(text) else {
+        diagnostic(Code.Parse, operator, "unknown operator " + text)?;
+        return Syntax.Coalesce(left = left, right = right);
+    }
+    return Syntax.Binary(operator = op, left = left, right = right);
 }
 
 fn present_variant(compiler: Compiler, type_id: int) -> int {
@@ -125,7 +139,12 @@ fn never(left: Expr) -> Expr {
     return Expr(id = left.id, type_id = never_id(), path = -1, borrowed = false);
 }
 
-fn coalesce(compiler: write Compiler, lhs: int, rhs: int, operator: Token) -> Expr ! FrontendError {
+pub fn coalesce(
+    compiler: write Compiler,
+    lhs: int,
+    rhs: int,
+    operator: Token,
+) -> Expr ! FrontendError {
     let pair = operands(write compiler, lhs, rhs, operator, true)?;
     let (left, right) = pair;
     if diverges(left, right) {
@@ -168,23 +187,16 @@ pub fn binary(
     compiler: write Compiler,
     lhs: int,
     rhs: int,
+    op: BinOp,
     operator: Token,
     at: int,
 ) -> Expr ! FrontendError {
-    let operator_text = token_text(compiler.symbols, operator);
-    if operator_text == "??" {
-        return coalesce(write compiler, lhs, rhs, operator)?;
-    }
-    guard .Some(op) = bin_op(operator_text) else {
-        diagnostic(Code.Type, operator, "unknown operator " + operator_text)?;
-        return Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
-    }
     let pair = operands(write compiler, lhs, rhs, operator, false)?;
     let (left, right) = pair;
     if diverges(left, right) {
         return never(left);
     }
-    var type_id = 1;
+    var type_id = scalar_id(.Bool);
     var count = right.id;
     let left_ty = view_inner(compiler, left.type_id);
     let right_ty = view_inner(compiler, right.type_id);
@@ -194,7 +206,7 @@ pub fn binary(
         }
     } else if op.equality() {
         if !scalar(left_ty) && left_ty == right_ty {
-            let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, operator, at)?;
+            let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, op, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
@@ -209,7 +221,7 @@ pub fn binary(
     } else if op.ordering() {
         if !scalar(left_ty) && left_ty == right_ty {
             let ordered = LangItem.Ord;
-            let dispatched = trait_compare(write compiler, left, right, ordered, operator, at)?;
+            let dispatched = trait_compare(write compiler, left, right, ordered, op, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
@@ -227,8 +239,8 @@ pub fn binary(
             let widened = Operation.ShiftCount(value = right.id);
             count = checked(write compiler, widened, left_ty, operator).id;
         } else if op == BinOp.Add && is_str(left_ty) && is_str(right_ty) {
-            type_id = 2;
-            note_alloc(write compiler, operator, "string concatenation")?;
+            type_id = scalar_id(.Str);
+            note_alloc(write compiler, operator, .StringConcatenation)?;
         } else if !is_numeric(left_ty) || left_ty != right_ty {
             var hint = conversion_hint(compiler, left_ty, right_ty);
             if hint == "" {
@@ -237,12 +249,12 @@ pub fn binary(
             diagnostic(
                 Code.Type,
                 operator,
-                operator_text + " needs matching numeric types; got " + type_name(compiler, left_ty)
+                op.text() + " needs matching numeric types; got " + type_name(compiler, left_ty)
                     + " and " + type_name(compiler, right_ty) + hint,
             )?;
         }
         if (op == BinOp.Rem || op.bitwise() || op.shift()) && !is_integer(left_ty) {
-            diagnostic(Code.Type, operator, operator_text + " requires integer operands")?;
+            diagnostic(Code.Type, operator, op.text() + " requires integer operands")?;
         }
     }
     let result = checked(
@@ -257,15 +269,10 @@ pub fn binary(
 
 pub fn unary(
     compiler: write Compiler,
-    operator: int,
+    op: UnaryOp,
     value: int,
     token: Token,
 ) -> Expr ! FrontendError {
-    let name = spelling(compiler.symbols, operator);
-    guard .Some(op) = unary_op(name) else {
-        diagnostic(Code.Type, token, "unknown operator " + name)?;
-        return Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
-    }
     if op == UnaryOp.Neg {
         let literal = list_get(compiler.tree.nodes, value);
         match literal.kind {

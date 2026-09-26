@@ -1,101 +1,57 @@
 import model.{Compiler, Expr};
-import syntax.{Authority, Range};
-import type_model.{argument};
+import syntax.{Authority};
+import type_model.{TypeKind, argument};
 import types.{view_type};
+import type_walk.{Probe, type_any};
 import authority.{trivial_type};
 
-enum Inside {
-    View;
-    OwnFn;
-}
-
 pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
-    var seen = List[int]();
-    return type_holds(compiler, type_id, Inside.View, write seen);
+    return type_any(compiler, type_id, .View);
 }
 
 pub fn holds_own_fn(compiler: Compiler, type_id: int) -> bool {
-    var seen = List[int]();
-    return type_holds(compiler, type_id, Inside.OwnFn, write seen);
+    return type_any(compiler, type_id, .OwnFn);
 }
 
-fn fields_hold(compiler: Compiler, fields: Range, wanted: Inside, seen: write List[int]) -> bool {
-    var index = 0;
-    while index < fields.count {
-        let field = list_get(compiler.types.fields, fields.start + index);
-        if type_holds(compiler, field.type_id, wanted, write seen) {
-            return true;
-        }
-        index = index + 1;
+fn held_parts(kind: TypeKind) -> Probe {
+    match kind {
+        .List(_) => return .Components,
+        .Array(element = _, count = _) => return .Components,
+        .Result(value = _, error = _) => return .Components,
+        .Tuple(_) => return .Components,
+        .Named(declaration = _, arguments = _) => return .Fields,
+        _ => return .Prune,
     }
-    return false;
 }
 
-fn leaf(compiler: Compiler, type_id: int, wanted: Inside) -> bool {
+pub fn view_probe(compiler: Compiler, type_id: int) -> Probe {
     let kind = list_get(compiler.types.values, type_id).kind;
-    match wanted {
-        .View => {
-            match kind {
-                .Fn(params = _, result = _, mode = _, views, send = _) => return views,
-                .Slice(_) => return true,
-                _ => return view_type(compiler, type_id),
+    match kind {
+        .Fn(params = _, result = _, mode = _, views, send = _) => {
+            if views {
+                return .Found;
             }
+            return .Prune;
         },
-        .OwnFn => {
-            match kind {
-                .Fn(params = _, result = _, mode, views = _, send = _) => {
-                    return mode == Authority.Own;
-                },
-                _ => return false,
-            }
-        },
+        .Slice(_) => return .Found,
+        _ => {},
     }
+    if view_type(compiler, type_id) {
+        return .Found;
+    }
+    return held_parts(kind);
 }
 
-fn type_holds(compiler: Compiler, type_id: int, wanted: Inside, seen: write List[int]) -> bool {
-    if leaf(compiler, type_id, wanted) {
-        return true;
-    }
-    match list_get(compiler.types.values, type_id).kind {
-        .List(element) => return type_holds(compiler, element, wanted, write seen),
-        .Array(element, count = _) => return type_holds(compiler, element, wanted, write seen),
-        .Result(value, error) => {
-            return type_holds(compiler, value, wanted, write seen)
-                || type_holds(compiler, error, wanted, write seen);
+pub fn own_fn_probe(compiler: Compiler, type_id: int) -> Probe {
+    let kind = list_get(compiler.types.values, type_id).kind;
+    match kind {
+        .Fn(params = _, result = _, mode, views = _, send = _) => {
+            if mode == Authority.Own {
+                return .Found;
+            }
+            return .Prune;
         },
-        .Named(declaration = _, arguments = _) => {
-            for known in seen {
-                if known == type_id {
-                    return false;
-                }
-            }
-            seen.push(type_id);
-            let info = list_get(compiler.types.values, type_id);
-            if fields_hold(compiler, info.fields, wanted, write seen) {
-                return true;
-            }
-            var index = 0;
-            while index < info.variants.count {
-                let variant = list_get(compiler.types.variants, info.variants.start + index);
-                if fields_hold(compiler, variant.fields, wanted, write seen) {
-                    return true;
-                }
-                index = index + 1;
-            }
-            return false;
-        },
-        .Tuple(members) => {
-            var index = 0;
-            while index < members.count {
-                let member = argument(compiler.types, members, index);
-                if type_holds(compiler, member, wanted, write seen) {
-                    return true;
-                }
-                index = index + 1;
-            }
-            return false;
-        },
-        _ => return false,
+        _ => return held_parts(kind),
     }
 }
 

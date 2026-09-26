@@ -5,7 +5,7 @@ import call_checks.{
     check_overlap, check_spelling, check_unsafe_callee, spelled_own, unneeded_own,
 };
 import deferred_loans.{borrow_deferred};
-import noalloc.{note_alloc, note_call};
+import noalloc.{note_alloc, note_call, AllocKind};
 import slices.{coerce_sequence, note_list_write, note_slice_source, slice_argument};
 import diagnostics.{Code, FrontendError};
 import generics.{result_type};
@@ -22,7 +22,7 @@ import type_display.{type_name};
 import view_types.{holds_own_fn, holds_view, region_names, region_source};
 import view_stores.{check_call_stores};
 import type_model.{argument, parameter_at};
-import places.{place};
+import places.{place, UNKNOWN_FIELD};
 import receivers.{argument_expression};
 import loans.{end_loans, loan_mode, push_loan};
 
@@ -164,12 +164,14 @@ pub fn call(
         check_noalloc_callee(compiler, function_id, token)?;
         note_call(write compiler, function_id, token);
     }
-    if named && allocation(kind) != "" {
-        note_alloc(write compiler, token, allocation(kind))?;
-    } else if named && slicing(kind) {
-        note_slice_source(write compiler, list_get(arguments, 0), first_mode, token)?;
-    } else if named && first_mode == Authority.Write && kind != Intrinsic.ListTake {
-        note_list_write(write compiler, list_get(arguments, 0).type_id, token)?;
+    if named {
+        if let .Some(allocated) = allocation(kind) {
+            note_alloc(write compiler, token, allocated)?;
+        } else if slicing(kind) {
+            note_slice_source(write compiler, list_get(arguments, 0), first_mode, token)?;
+        } else if first_mode == Authority.Write && kind != Intrinsic.ListTake {
+            note_list_write(write compiler, list_get(arguments, 0).type_id, token)?;
+        }
     }
     if function_id < 0 {
         compiler.expected = want;
@@ -221,7 +223,7 @@ pub fn call(
             ),
         );
         if may_allocate {
-            note_alloc(write compiler, token, "copy of " + type_name(compiler, result_id))?;
+            note_alloc(write compiler, token, AllocKind.Copy(type_id = result_id))?;
         }
     }
     let result_type_id = result_type(write compiler, result_id, error_id, token)?;
@@ -234,7 +236,7 @@ pub fn call(
             diagnostic(Code.Call, token, intrinsic_text(kind) + message)?;
         }
         let root = list_get(compiler.places, path).root;
-        result.path = place(write compiler, root, path, -1);
+        result.path = place(write compiler, root, path, UNKNOWN_FIELD);
         result.borrowed = true;
     }
     if result.path < 0 && source >= 0 && holds_view(compiler, result_type_id) {

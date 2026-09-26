@@ -1,5 +1,7 @@
 import diagnostics.{Code, FrontendError};
-import model.{token_text, Compiler, diagnostic, eat, look, need, peek, take};
+import model.{token_text, Compiler, diagnostic, eat, need, peek, take};
+import keywords.{Keyword, eat_keyword, is_keyword, keyword_at};
+import option.{Option};
 import parse_blocks.{parse_block};
 import parse_literals.{LiteralArm, literal_head, literal_match, literal_patterns};
 import parse_patterns.{pattern_head};
@@ -7,18 +9,20 @@ import parser.{authority_prefix, node, parse_expression};
 import symbols.{spelling};
 import syntax.{PatternHead, Syntax, child, children};
 
-fn jump_keyword(text: str) -> bool {
-    return text == "return" || text == "break" || text == "continue";
+fn jump_keyword(found: Option[Keyword]) -> bool {
+    guard .Some(keyword) = found else {
+        return false;
+    }
+    return keyword == Keyword.Return || keyword == Keyword.Break || keyword == Keyword.Continue;
 }
 
 fn jump_block(compiler: write Compiler, close: str) -> int ! FrontendError {
     let token = compiler.position;
-    let first = token_text(compiler.symbols, peek(compiler));
-    take(write compiler)?;
+    let first = take(write compiler)?;
     var jump = node(write compiler, Syntax.Break, token);
-    if first == "continue" {
+    if is_keyword(first, .Continue) {
         jump = node(write compiler, Syntax.Continue, token);
-    } else if first == "return" {
+    } else if is_keyword(first, .Return) {
         var result = -1;
         let next = token_text(compiler.symbols, peek(compiler));
         if next != close && next != ";" {
@@ -62,7 +66,7 @@ fn value_body(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ",")?;
         return node(write compiler, Syntax.Branch(value = value), token);
     }
-    if jump_keyword(token_text(compiler.symbols, look(compiler, 1))) {
+    if jump_keyword(keyword_at(compiler, 1)) {
         need(write compiler, "{")?;
         return jump_block(write compiler, "}")?;
     }
@@ -78,7 +82,7 @@ pub fn arm_body(compiler: write Compiler, valued: bool) -> int ! FrontendError {
     if first == "{" {
         return parse_block(write compiler)?;
     }
-    if jump_keyword(first) {
+    if jump_keyword(keyword_at(compiler, 0)) {
         return jump_block(write compiler, ",")?;
     }
     let value = parse_expression(write compiler, 0)?;
@@ -90,8 +94,8 @@ pub fn conditional_value(compiler: write Compiler, token: int) -> int ! Frontend
     let condition = parse_expression(write compiler, 0)?;
     let yes = value_body(write compiler)?;
     var no = -1;
-    if eat(write compiler, "else") {
-        if eat(write compiler, "if") {
+    if eat_keyword(write compiler, .Else) {
+        if eat_keyword(write compiler, .If) {
             let nested = compiler.position - 1;
             no = conditional_value(write compiler, nested)?;
         } else {

@@ -10,28 +10,61 @@ import os.ffi.{free};
 import os.sys.{errno_text, read as sys_read, sys_write};
 import utf8.{decode};
 
-pub enum IOError {
-    NotFound(path: str);
-    PermissionDenied(path: str);
-    InvalidInput(message: str);
-    Os(operation: str, path: str, code: int);
-    Net(error: NetError);
-    Compress(error: CompressError);
+@derive(Eq)
+pub enum Operation {
+    @display("open")
+    Open;
+    @display("create")
+    Create;
+    @display("close")
+    Close;
+    @display("read")
+    Read;
+    @display("write")
+    Write;
+    @display("remove")
+    Remove;
+    @display("rename")
+    Rename;
+    @display("stat")
+    Stat;
+    @display("list")
+    List;
+    @display("mkdir")
+    Mkdir;
+    @display("resolve")
+    Resolve;
+    @display("random")
+    Random;
+    @display("spawn")
+    Spawn;
+    @display("wait")
+    Wait;
 }
 
-impl Display for IOError {
+pub struct Errno {
+    pub code: int;
+}
+
+impl Display for Errno {
     fn display(self) -> str {
-        match self {
-            .NotFound(path) => return "not found: " + path,
-            .PermissionDenied(path) => return "permission denied: " + path,
-            .InvalidInput(message) => return copy(message),
-            .Os(operation, path, code) => {
-                return operation + " " + path + ": " + errno_text(code);
-            },
-            .Net(error) => return error.display(),
-            .Compress(error) => return error.display(),
-        }
+        return errno_text(self.code);
     }
+}
+
+pub enum IOError {
+    @display("not found: {path}")
+    NotFound(path: str);
+    @display("permission denied: {path}")
+    PermissionDenied(path: str);
+    @display("{message}")
+    InvalidInput(message: str);
+    @display("{operation} {path}: {code}")
+    Os(operation: Operation, path: str, code: Errno);
+    @display("{error}")
+    Net(error: NetError);
+    @display("{error}")
+    Compress(error: CompressError);
 }
 
 impl From[NetError] for IOError {
@@ -46,13 +79,13 @@ impl From[CompressError] for IOError {
     }
 }
 
-pub(std) fn os_failure(operation: str, path: str) -> IOError {
+pub(std) fn os_failure(operation: Operation, path: str) -> IOError {
     unsafe {
         return code_failure(operation, path, sys_errno());
     }
 }
 
-pub(std) fn code_failure(operation: str, path: str, code: int) -> IOError {
+pub(std) fn code_failure(operation: Operation, path: str, code: int) -> IOError {
     match error_kind(code) {
         .NotFound => {
             return .NotFound(path = path);
@@ -61,7 +94,7 @@ pub(std) fn code_failure(operation: str, path: str, code: int) -> IOError {
             return .PermissionDenied(path = path);
         },
         _ => {
-            return .Os(operation = operation, path = path, code = code);
+            return .Os(operation = operation, path = path, code = Errno(code = code));
         },
     }
 }
@@ -167,7 +200,7 @@ pub(std) fn read_fd(fd: int, buffer: write List[u8], max: int, path: str) -> int
         let chunk: Ptr[u8] = ptr_cast(block);
         let got = sys_read(fd, chunk, max);
         if got < 0 {
-            let failure = os_failure("read", path);
+            let failure = os_failure(.Read, path);
             free(chunk);
             return .Err(failure);
         }
@@ -181,7 +214,7 @@ pub(std) fn write_fd(fd: int, data: Slice[u8], path: str) -> int ! IOError {
     unsafe {
         let wrote = sys_write(fd, slice_ptr(data), data.len());
         if wrote < 0 {
-            return .Err(os_failure("write", path));
+            return .Err(os_failure(.Write, path));
         }
         return wrote;
     }

@@ -28,9 +28,11 @@ before it invents a word.
 | `iter`, `keys`, `values`, `enumerate` | Lazy iteration | `-> Iterator[...]` |
 | `to_x` | A new owned value of another type | Allocates or computes; the source stays usable |
 | `as_x` | The same data seen as another type | Free, returns a view |
-| `into_x`, `take` | Consume the value | `(own self)` |
-| `Type.from(x)` | Build from another type | Never fails; a fallible build is `Type.parse(x)` |
-| `parse` | Build from text | `-> T ! ParseError` with a location |
+| `into_x` | Consume the value | `(own self)` |
+| `take` | Move the contents out and leave the value empty | `(write self)` |
+| `Type.from(x)` | Build from another type | Never fails |
+| `parse` | Build from text | A free function `module.parse(text) -> T ! ModuleError`; a parser error carries a location |
+| `x_encode`, `x_decode` | Convert to and from the format `x` | A module for one format names them `encode` and `decode`; `x_decode` fails with the module error |
 | `read`, `write` | Move data across the OS boundary | Fallible, names an error set |
 | `open`, `close` | Acquire and release a resource | `Drop` closes; `close` returns the error |
 
@@ -49,7 +51,7 @@ No overloads.
 | Situation | Shape | Example |
 | --- | --- | --- |
 | The caller broke a checkable rule | Runtime failure at `file:line:col` | `items[9]` of three |
-| The thing may simply not be there | `Option[T]` | `map.at(key)`, `process.env(name)` |
+| The thing may not be there | `Option[T]` | `map.at(key)`, `process.env(name)` |
 | The world outside the program refused | `-> T ! ErrorSet` | `fs.read(path)?` |
 
 Never a sentinel: no `-1`, no empty string, no `bool` that means
@@ -58,7 +60,7 @@ data; `at` exists for that. There is no `unwrap`; `expect("why")` states
 the broken invariant.
 
 An error set is part of the signature. Each module has one error enum
-named for its domain (`IOError`, `ParseError`, `HttpError`). A variant
+named for its domain (`IOError`, `JsonError`, `HttpError`). A variant
 carries the data the caller needs to act: the path, the index, the line.
 Every error enum derives `Display` and prints one line a person can read.
 Adding a variant is a breaking change.
@@ -68,7 +70,9 @@ The error type lives in its public module (`json.JsonError`,
 `operation path: reason`, then `: ` and the cause when the variant wraps
 one. A parser error leads with its location (`json 3:7: expected ':'`).
 An OS failure is an `Os(operation, code)` variant that renders the system
-text for `code`. An error from a lower module is a typed variant
+text for `code`. The operation is a typed enum of the module
+(`io.Operation`, `net.Operation`, `sqlite.Operation`), so a caller can
+match it. An error from a lower module is a typed variant
 (`HttpError.Net(NetError)`), never a string; the outer set implements
 `From` for it so `?` converts. Errors from several modules combine through
 a union (`fn run() ! IOError | SqliteError`) and `?`.
@@ -79,8 +83,8 @@ a union (`fn run() ! IOError | SqliteError`) and `?`.
 - A method that changes the value takes `write self` and returns nothing,
   or returns what it removed. A mutator never also returns `self`; there
   are no fluent chains on mutable state.
-- A method that uses the value up takes `own self` and is named `into_x`
-  or `take`.
+- A method that uses the value up takes `own self`: `into_x`, `finish`,
+  `close`, `join`. `take` moves the contents out through `write self`.
 - A value that the callee keeps is an `own` parameter: `push(own value)`,
   `insert(own key, own value)`.
 - A returned view derives from `self` unless the signature names another
@@ -108,12 +112,14 @@ one struct whose fields have defaults:
 
 ```mana
 let response = http.get(url)?;
-let response = http.send(Request(url = url, timeout = Duration.seconds(5)))?;
+let config = ClientConfig(timeout = Duration.seconds(5));
+let response = http.send(Request(method = .Post, url = url, body = body), config)?;
 ```
 
 No builders. No boolean parameters: a `bool` argument becomes an enum or
 a field with a name. No more than three positional parameters. Every
-field of an options struct is public.
+field of an options struct is public. An absent option is `.None` in an
+`Option` field, never an empty string or `0`.
 
 ## 6. Argument order and ranges
 
@@ -205,14 +211,19 @@ modules: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
 
 ## Where the library stands against this page
 
-As of 2026-09-25:
+As of 2026-09-26:
 
 | Rule | Violation |
 | --- | --- |
-| 1 | `std/rt/text.mana` exports prefixed free functions (`text_len`, `text_slice`) |
+| 1 | `std/rt/text.mana` and `std/rt/float_parse.mana` export prefixed free functions (`text_len`, `text_slice`, `text_float_valid`); the compiler imports them, so they stay `pub` until it uses the `str` methods |
+| 2 | `compress` inflater and `CliDeclare` keep an internal `-1` or `""` sentinel behind the public `Option` |
+| 3 | `Option.unwrap_or`, `expect`, `ok_or`, and `map` take `self` and copy; `Result` takes `own self`. `Digest.finish` takes `write self` |
+| 7 | `Request.text` and `Response.text` decode UTF-8 without the `_str` suffix |
+| 8 | `SignatureHash` exposes TLS dispatch methods (`expand_label`, `extract`, `hmac`) next to the `hkdf` and `hmac` owners; methods cannot be `pub(std)` |
 | 10 | No `pub` function in `std/` has an `example` |
 | 11 | `mana api` does not exist |
 | 13 | No lint, no guess test |
+| — | `Sha256.portable` and `AesGcm.portable` are public test hooks for the known-answer cases |
 
 ## Open
 

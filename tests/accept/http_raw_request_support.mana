@@ -1,0 +1,37 @@
+import http;
+import http.{Request, Response, ServerConfig, Status};
+import io.{IOError};
+import net;
+import thread;
+import time.{Duration};
+import utf8.{decode_lossy};
+
+fn reply(request: Request) -> Response {
+    return Response.plain(Status(code = 200), "ok");
+}
+
+fn run_server(server: own http.Server) -> thread.Thread {
+    return thread.spawn(own fn() {
+        match server.serve(reply, ServerConfig(workers = 1, max_requests = .Some(1))) {
+            .Ok => {},
+            .Err(_) => {},
+        }
+    });
+}
+
+pub fn exchange(raw: str) -> str ! IOError {
+    let server = match http.listen("127.0.0.1", 0) {
+        .Ok(listening) => listening,
+        .Err(error) => return .Err(IOError.InvalidInput(message = f"{error}")),
+    };
+    let port = server.port();
+    let worker = run_server(own server);
+    var conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
+    conn.write_all(raw.bytes())?;
+    var data: List[u8] = [];
+    conn.read(write data, 64)?;
+    own conn.close()?;
+    own worker.join();
+    let text = decode_lossy(data);
+    return text.slice(0, text.find("\r\n") ?? text.len());
+}

@@ -1,9 +1,11 @@
 import diagnostics.{Code, FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, look, need, peek, take};
+import keywords.{at_keyword, eat_keyword};
 import parser.{authority_prefix, node, symbol};
 import symbols.{intern};
 import syntax.{Authority, Range, Syntax, children};
 import rt.text.{text_byte, text_len};
+import identifiers.{ascii_digit};
 
 fn region_list(compiler: write Compiler) -> Range ! FrontendError {
     var regions = List[int]();
@@ -61,11 +63,10 @@ fn tuple_type(compiler: write Compiler, token: int) -> int ! FrontendError {
 }
 
 pub fn parameter_mode(compiler: Compiler) -> bool {
-    let text = token_text(compiler.symbols, peek(compiler));
-    if text != "write" && text != "own" {
+    if !at_keyword(compiler, 0, .Write) && !at_keyword(compiler, 0, .Own) {
         return false;
     }
-    return token_text(compiler.symbols, look(compiler, 1)) != "fn";
+    return !at_keyword(compiler, 1, .Fn);
 }
 
 pub fn closure_parameters(compiler: write Compiler) -> Range ! FrontendError {
@@ -142,18 +143,17 @@ pub fn type_arguments(compiler: write Compiler) -> Range ! FrontendError {
         var argument = -1;
         let first = token_text(compiler.symbols, peek(compiler));
         var at = 0;
-        if first == "write" {
+        if at_keyword(compiler, 0, .Write) {
             at = 1;
         }
-        let head = token_text(compiler.symbols, look(compiler, at));
-        if head == "ref" && attached_paren(compiler, at) {
+        if at_keyword(compiler, at, .Ref) && attached_paren(compiler, at) {
             diagnostic(
                 Code.Parse,
                 look(compiler, at),
                 "a region list goes on the outer result: write -> ref(a) Option[ref T]",
             )?;
         }
-        if text_len(first) > 0 && text_byte(first, 0) >= 48 && text_byte(first, 0) <= 57 {
+        if text_len(first) > 0 && ascii_digit(text_byte(first, 0)) {
             let token = compiler.position;
             take(write compiler)?;
             let literal = intern(write compiler.symbols, first);
@@ -216,23 +216,20 @@ pub fn parse_type(compiler: write Compiler) -> int ! FrontendError {
 fn single_type(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     var mode = Authority.Read;
-    let text = token_text(compiler.symbols, peek(compiler));
-    if text == "write" && attached(compiler, "ref") {
+    let attached_fn = at_keyword(compiler, 1, .Fn);
+    if at_keyword(compiler, 0, .Write) && (at_keyword(compiler, 1, .Ref) || attached_fn) {
         take(write compiler)?;
         mode = Authority.Write;
-    } else if text == "write" && attached(compiler, "fn") {
-        take(write compiler)?;
-        mode = Authority.Write;
-    } else if text == "own" && attached(compiler, "fn") {
+    } else if at_keyword(compiler, 0, .Own) && attached_fn {
         take(write compiler)?;
         mode = Authority.Own;
     }
     var value = -1;
-    if eat(write compiler, "ref") {
+    if eat_keyword(write compiler, .Ref) {
         value = reference(write compiler, token, mode)?;
     } else if eat(write compiler, "(") {
         value = tuple_type(write compiler, token)?;
-    } else if eat(write compiler, "fn") {
+    } else if eat_keyword(write compiler, .Fn) {
         value = function_type(write compiler, token, mode)?;
     } else if eat(write compiler, "Never") {
         value = node(write compiler, Syntax.NeverType, token);
@@ -244,10 +241,6 @@ fn single_type(compiler: write Compiler) -> int ! FrontendError {
     }
     value = qualified(write compiler, value, token)?;
     return value;
-}
-
-fn attached(compiler: Compiler, word: str) -> bool {
-    return token_text(compiler.symbols, look(compiler, 1)) == word;
 }
 
 fn attached_paren(compiler: Compiler, at: int) -> bool {
