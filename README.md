@@ -1,75 +1,129 @@
 # Mana
 
-Mana is a native language for the period in which agents write most code.
-Its goals and design rule are in [docs/vision.md](docs/vision.md). What
-exists today is in [docs/status.md](docs/status.md).
+Mana is a compiled systems language that builds itself. Every parameter
+states whether the function reads, writes, or takes ownership of it, and the
+compiler checks that at every call. Programs compile to native executables
+with no garbage collector. Mana also supplies its own assembler, object
+writers, runtime, compression, cryptography, and TLS, all written in Mana.
+
+Mana is pre-1.0. Syntax and the standard library change between commits.
+
+## Platforms
+
+| Target | Bootstrap | Builds the compiler | Runs programs |
+| --- | --- | --- | --- |
+| Linux x86-64 | yes | yes | yes |
+| macOS arm64 | yes | yes | yes |
+| Windows x86-64 | no | yes | yes |
+
+Windows has no bootstrap snapshot. To get a Windows compiler, build it from
+Linux or macOS with `--target windows`.
 
 ## Requirements
 
-- `cc` as the assembler and linker driver for `./mana bootstrap`
-- macOS ARM64 or Linux x86-64 to bootstrap
-
-Windows x86-64 builds and runs the compiler, but it has no bootstrap
-snapshot. The per-target toolchain is in
-[docs/status.md](docs/status.md), section What exists.
+- Linux x86-64 or macOS arm64.
+- `cc` on `PATH`. The bootstrap step uses it to assemble and link the
+  snapshot.
 
 ## Build
 
-```sh
-./mana bootstrap
-./mana build mana.mana -o .mana/build/mana
-```
+1. Build the first compiler from the snapshot in `bootstrap/`:
 
-The first compiler is the generated snapshot in `bootstrap/`. After that,
-Mana builds Mana. Output goes under `.mana/build/`.
+   ```sh
+   ./mana bootstrap
+   ```
 
-## Run
+2. Rebuild the compiler with itself:
 
-```sh
-./mana run examples/stdlib.mana
-```
+   ```sh
+   ./mana build mana.mana -o .mana/build/mana
+   ```
 
-Locked everyday spelling (from `docs/surface.md`):
+Build output goes under `.mana/build/`.
+
+## Usage
+
+Save this as `tasks.mana`:
 
 ```mana
-import process;
+struct Task {
+    title: str;
+    done: bool = false;
+}
 
-fn main() ! TodoError {
+fn add(tasks: write List[Task], title: str) {
+    tasks.push(Task(title = title));
+}
+
+fn finish(task: write Task) {
+    task.done = true;
+}
+
+fn archive(task: own Task) -> str {
+    return task.title;
+}
+
+fn main() {
     var tasks: List[Task] = [];
-    add(write tasks, "Buy milk", .High);
-    complete(write tasks, 0)?;
-    print(summary(tasks));
-    return .Ok;
+    add(write tasks, "Write the parser");
+    add(write tasks, "Ship the release");
+    finish(write tasks[0]);
+    for task in tasks {
+        let mark = if task.done { "[x]" } else { "[ ]" };
+        print(f"{mark} {task.title}");
+    }
+    let note = Task(title = "Old note");
+    print(archive(own note));
 }
 ```
 
-The full program is section 0 of `docs/surface.md`.
+Run it:
 
-## Commands
+```sh
+./mana run tasks.mana
+```
 
-`./mana check file.mana` prints diagnostics, and `./mana test` runs the
-test cases. The full command list is in
+```text
+[x] Write the parser
+[ ] Ship the release
+Old note
+```
+
+A function only reads a parameter unless you mark it `write` or `own`.
+The caller writes the same word. If you remove `write` from
+`finish(write tasks[0])`, `./mana check` stops the build:
+
+```text
+tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
+    finish(tasks[0]);
+    ^^^^^^
+```
+
+More programs are in `examples/`. To start a project with a `mana.toml`,
+run `./mana init NAME`. The full command list is in
 [docs/repo-map.md](docs/repo-map.md), section Commands.
 
-## Authority
+## Contributing
 
-A parameter is READ unless spelled `write` or `own`. The call spells the
-same word on a named value. A temporary can only move, so it passes bare.
+- `./mana test` runs the conformance cases in `tests/`.
+- `./mana verify` runs the full gate: the cases, the compiler fixpoint, and
+  the snapshot check. Every change must pass it.
+- `./mana fmt file.mana` formats a file, and `./mana check-style` checks
+  the style limits in [docs/style.md](docs/style.md).
+- New syntax that the compiler or `std` uses lands in two steps, each with a
+  new snapshot: [docs/repo-map.md](docs/repo-map.md), section New syntax
+  lands in two steps. Don't edit `bootstrap/` by hand.
 
-```mana
-fn rename(user: write User, name: str) { user.name = name; }
-fn enqueue(user: own User) { queue.push(own user); }
-enqueue(build_user());
-```
+Open work and milestones are in [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
-Each topic has one authority page. When two pages disagree, the page in
-this table wins for its topic, and the other page is a defect.
+Each topic has one authority page. If two pages disagree, the page in this
+table wins for its topic, and the other page is a defect.
 
 | Topic | Authority |
 | --- | --- |
-| Why Mana exists | [docs/vision.md](docs/vision.md) |
+| Goals and design rule | [docs/vision.md](docs/vision.md) |
 | Invariants and design rules | [docs/pillars.md](docs/pillars.md) |
 | Spelling of everyday code | [docs/surface.md](docs/surface.md) |
 | Language rules, one statement each | [docs/spec.md](docs/spec.md) |
@@ -82,16 +136,10 @@ this table wins for its topic, and the other page is a defect.
 | Source style | [docs/style.md](docs/style.md) |
 | Current state and evidence | [docs/status.md](docs/status.md) |
 | Milestones, gates, order of work | [docs/roadmap.md](docs/roadmap.md) |
-| Decisions not yet on a design page | [docs/handoff.md](docs/handoff.md) |
 
 Reading order: vision, pillars, surface, spec, regions, status, roadmap.
 Before you change source, read repo-map and style.
 
-## Limits
-
-The compiler has no profiler, no workspace process, no persistent IDs, and
-no `mana diff`.
-
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
