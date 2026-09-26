@@ -9,7 +9,7 @@ import syntax.{rank};
 import tgen_isa as isa;
 import type_model.{pointer_element};
 import types.{view_inner, view_type, view_writable};
-import scalars.{is_bool, is_char, is_float, is_numeric, is_signed};
+import scalars.{is_bool, is_char, is_numeric};
 import tgen_reg.{Reg};
 import tgen_routines.{Routine};
 import tgen_rt.{RtSym};
@@ -43,6 +43,17 @@ pub struct Slot {
     pub off: int;
 }
 
+pub struct TempSlot {
+    pub size: int;
+    pub align: int;
+    pub offset: int;
+}
+
+pub struct Unsupported {
+    pub span: Span;
+    pub message: str;
+}
+
 pub struct WhereRow {
     pub path: str;
     pub pos: int;
@@ -64,9 +75,7 @@ pub struct Tgen {
     pub slots: List[Slot];
     pub pstart: int;
     pub pcount: int;
-    pub pool: List[int];
-    pub palign: List[int];
-    pub poff: List[int];
+    pub temps: List[TempSlot];
     pub wheresrc: int;
     pub wlline: int;
     pub sret: bool;
@@ -85,7 +94,8 @@ pub struct Tgen {
     pub lut: List[int];
     pub routines: List[Routine];
     pub inline_depth: int;
-    pub unsupported: List[str];
+    pub unsupported: List[Unsupported];
+    pub at: Span;
 }
 
 pub fn reach(g: write Tgen, fid: int) {
@@ -152,14 +162,6 @@ pub fn teplabel(g: Tgen) -> str {
     return "L" + g.fnname + "_ep";
 }
 
-pub fn float_ty(type_id: int) -> bool {
-    return is_float(type_id);
-}
-
-pub fn signed_ty(type_id: int) -> bool {
-    return is_signed(type_id);
-}
-
 pub fn scalar_ty(compiler: Compiler, type_id: int) -> bool {
     if is_bool(type_id) || is_numeric(type_id) || is_char(type_id) {
         return true;
@@ -219,19 +221,18 @@ pub fn bslot(compiler: Compiler, g: write Tgen, name: int) -> int {
 }
 
 pub fn toff(g: Tgen, index: int) -> int {
-    return list_get(g.poff, index);
+    return g.temps[index].offset;
 }
 
 pub fn markn(g: write Tgen, index: int, size: int, align: int) {
-    while list_len(g.pool) <= index {
-        list_push(g.pool, 0);
-        list_push(g.palign, 0);
+    while g.temps.len() <= index {
+        g.temps.push(TempSlot(size = 0, align = 0, offset = 0));
     }
-    if size > list_get(g.pool, index) {
-        list_set(g.pool, index, size);
+    if size > g.temps[index].size {
+        g.temps[index].size = size;
     }
-    if align > list_get(g.palign, index) {
-        list_set(g.palign, index, align);
+    if align > g.temps[index].align {
+        g.temps[index].align = align;
     }
 }
 
@@ -269,21 +270,17 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
         i = i + 1;
     }
     i = 0;
-    while i < list_len(g.pool) {
-        var align = list_get(g.palign, i);
+    while i < g.temps.len() {
+        var align = g.temps[i].align;
         if align < 1 {
             align = 1;
         }
         offset = (offset + align - 1) / align * align;
-        list_set(g.poff, i, offset);
-        offset = offset + list_get(g.pool, i);
+        g.temps[i].offset = offset;
+        offset = offset + g.temps[i].size;
         i = i + 1;
     }
     return (offset + 15) / 16 * 16;
-}
-
-pub fn taddr_of(g: write Tgen, off: int) {
-    isa.addr(write g, Reg.X9, off);
 }
 
 pub fn tfval(g: write Tgen, off: int, ty: int) {
@@ -296,10 +293,6 @@ pub fn tfst(g: write Tgen, off: int, ty: int) {
 
 pub fn taval(g: write Tgen, ty: int) {
     isa.pload(write g, Reg.X9, Reg.X10, 0, ty);
-}
-
-pub fn tast(g: write Tgen, ty: int) {
-    isa.pstore(write g, Reg.X10, 0, Reg.X9, ty);
 }
 
 pub fn tli(g: write Tgen, v: int) {
@@ -337,9 +330,8 @@ pub fn tdiestr(g: write Tgen, sym: str) {
 }
 
 pub fn tunimpl(g: write Tgen, what: str) {
-    let lab = pool_text(write g.texts, "unimplemented: " + what);
-    isa.label_addr(write g, Reg.X0, lab);
-    rt_call(write g, .Unimpl);
+    let message = "E_UNSUPPORTED: " + what + " in function " + g.fnname;
+    g.unsupported.push(Unsupported(span = copy(g.at), message = message));
 }
 
 pub fn emit_where(compiler: Compiler, g: write Tgen, span: Span) {

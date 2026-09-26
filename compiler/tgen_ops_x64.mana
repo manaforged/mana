@@ -1,23 +1,16 @@
 import target.{Isa};
-import tgen.{Tgen, intern_f64, tdiestr, temit, temit_cond, tfresh, tfst, tfval, tlabel};
+import tgen.{Tgen, intern_f64, temit, temit_cond, tfresh, tfst, tfval, tlabel};
 import tgen_isa as isa;
-import tgen_ops.{float_high, float_low};
+import tgen_ops.{float_high, float_low, int_resize, trap_unless};
 import scalars.{int_bits, is_bool, is_float, is_scalar, scalar_id, unsigned_int};
 import operator_kind.{BinOp};
-import tgen_binop.{condition, logic_op, shift_op};
+import tgen_binop.{cast_kind, condition, int_op, logic_op, shift_op};
 import tgen_op.{Op};
 import tgen_cond.{Cond};
 import tgen_reg.{Reg};
 import tgen_operand.{imm, reg_arg, rip, sym_arg};
 import tgen_loc.{xmm};
 import tgen_gpr.{Gpr};
-
-pub fn trap_unless(g: write Tgen, cond: Cond, message: str) {
-    let ok = tfresh(write g);
-    temit_cond(write g, Op.Jcc, cond, [sym_arg(ok, Isa.X64)]);
-    tdiestr(write g, message);
-    tlabel(write g, ok);
-}
 
 pub fn fits(g: write Tgen, ty: int, message: str) {
     let r11 = Gpr.R11.loc(8);
@@ -152,32 +145,29 @@ fn trusted_op(g: write Tgen, op: BinOp, ty: int) {
     let r10 = Gpr.R10.loc(8);
     if op.shift() {
         shift_by_cl(write g, op, ty);
-    } else if op == BinOp.Mul {
-        temit(write g, Op.Imul, [reg_arg(rax), reg_arg(r10)]);
-    } else if op == BinOp.Sub {
-        temit(write g, Op.Sub, [reg_arg(rax), reg_arg(r10)]);
     } else {
-        temit(write g, Op.Add, [reg_arg(rax), reg_arg(r10)]);
+        match op {
+            .Mul => temit(write g, Op.Imul, [reg_arg(rax), reg_arg(r10)]),
+            .Sub => temit(write g, Op.Sub, [reg_arg(rax), reg_arg(r10)]),
+            _ => temit(write g, Op.Add, [reg_arg(rax), reg_arg(r10)]),
+        }
     }
     truncate(write g, ty);
 }
 
 pub fn integer(g: write Tgen, op: BinOp, ty: int, trusted: bool) {
     let r10 = Gpr.R10.loc(8);
-    if trusted && op.wraps() {
-        trusted_op(write g, op, ty);
-    } else if op.additive() {
-        add_sub(write g, op, ty);
-    } else if op == BinOp.Mul {
-        multiply(write g, ty);
-    } else if op.divides() {
-        divide(write g, op, ty);
-    } else if op.bitwise() {
-        temit(write g, logic_op(op, Isa.X64), [reg_arg(Gpr.Rax.loc(8)), reg_arg(r10)]);
-    } else {
-        temit(write g, Op.Cmp, [reg_arg(r10), imm(int_bits(ty) - 1)]);
-        trap_unless(write g, Cond.Ls, "shift count out of range");
-        shift_by_cl(write g, op, ty);
+    match int_op(op, trusted) {
+        .Wrapping => trusted_op(write g, op, ty),
+        .AddSub => add_sub(write g, op, ty),
+        .Multiply => multiply(write g, ty),
+        .Divide => divide(write g, op, ty),
+        .Logic => temit(write g, logic_op(op, Isa.X64), [reg_arg(Gpr.Rax.loc(8)), reg_arg(r10)]),
+        .Shift => {
+            temit(write g, Op.Cmp, [reg_arg(r10), imm(int_bits(ty) - 1)]);
+            trap_unless(write g, Cond.Ls, "shift count out of range");
+            shift_by_cl(write g, op, ty);
+        },
     }
 }
 
@@ -197,18 +187,20 @@ pub fn compare(g: write Tgen, op: BinOp, ty: int) {
     } else {
         temit(write g, ins, [reg_arg(xmm8), reg_arg(xmm9)]);
     }
-    if op == BinOp.Eq {
-        temit_cond(write g, Op.Set, Cond.Eq, [reg_arg(al)]);
-        temit_cond(write g, Op.Set, Cond.NoParity, [reg_arg(cl)]);
-        temit(write g, Op.And, [reg_arg(al), reg_arg(cl)]);
-    } else if op == BinOp.Ne {
-        temit_cond(write g, Op.Set, Cond.Ne, [reg_arg(al)]);
-        temit_cond(write g, Op.Set, Cond.Parity, [reg_arg(cl)]);
-        temit(write g, Op.Or, [reg_arg(al), reg_arg(cl)]);
-    } else if op == BinOp.Lt || op == BinOp.Gt {
-        temit_cond(write g, Op.Set, Cond.Hi, [reg_arg(al)]);
-    } else {
-        temit_cond(write g, Op.Set, Cond.Hs, [reg_arg(al)]);
+    match op {
+        .Eq => {
+            temit_cond(write g, Op.Set, Cond.Eq, [reg_arg(al)]);
+            temit_cond(write g, Op.Set, Cond.NoParity, [reg_arg(cl)]);
+            temit(write g, Op.And, [reg_arg(al), reg_arg(cl)]);
+        },
+        .Ne => {
+            temit_cond(write g, Op.Set, Cond.Ne, [reg_arg(al)]);
+            temit_cond(write g, Op.Set, Cond.Parity, [reg_arg(cl)]);
+            temit(write g, Op.Or, [reg_arg(al), reg_arg(cl)]);
+        },
+        .Lt => temit_cond(write g, Op.Set, Cond.Hi, [reg_arg(al)]),
+        .Gt => temit_cond(write g, Op.Set, Cond.Hi, [reg_arg(al)]),
+        _ => temit_cond(write g, Op.Set, Cond.Hs, [reg_arg(al)]),
     }
 }
 
@@ -318,23 +310,18 @@ pub fn shift_count(g: write Tgen, from: int, to: int, src: int, dst: int) {
 pub fn cast(g: write Tgen, from: int, to: int, src: int, dst: int) {
     let xmm8 = xmm(8);
     tfval(write g, src, from);
-    if is_float(from) && is_float(to) {
-        if is_scalar(from, .F32) && is_scalar(to, .F64) {
-            temit(write g, Op.Cvtss2sd, [reg_arg(xmm8), reg_arg(xmm8)]);
-        } else if is_scalar(from, .F64) && is_scalar(to, .F32) {
-            temit(write g, Op.Cvtsd2ss, [reg_arg(xmm8), reg_arg(xmm8)]);
-        }
-    } else if is_float(to) {
-        to_float(write g, from, to);
-    } else if is_float(from) {
-        to_int(write g, from, to);
-    } else if to != 1 && from != 1 {
-        let message = "integer conversion is out of range";
-        if unsigned_int(from) != unsigned_int(to) && (int_bits(from) == 64 || !unsigned_int(from)) {
-            temit(write g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), imm(0)]);
-            trap_unless(write g, Cond.Ge, message);
-        }
-        fits(write g, to, message);
+    match cast_kind(from, to) {
+        .FloatResize => {
+            if is_scalar(from, .F32) && is_scalar(to, .F64) {
+                temit(write g, Op.Cvtss2sd, [reg_arg(xmm8), reg_arg(xmm8)]);
+            } else if is_scalar(from, .F64) && is_scalar(to, .F32) {
+                temit(write g, Op.Cvtsd2ss, [reg_arg(xmm8), reg_arg(xmm8)]);
+            }
+        },
+        .ToFloat => to_float(write g, from, to),
+        .ToInt => to_int(write g, from, to),
+        .IntResize => int_resize(write g, from, to),
+        .Unchanged => {},
     }
     tfst(write g, dst, to);
 }
