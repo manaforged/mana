@@ -33,12 +33,18 @@ make "what does this function depend on" a whole-program question.
 
 Mana keeps that question small. Four rules do it:
 
-| Rule | Cost | What it buys |
-| --- | --- | --- |
-| No macros, compiler plugins, build scripts, or conditional compilation | No compile-time code generation | The set of declarations is a function of the source text |
-| A signature comes from types, never from a body | Signatures are written out | A body edit cannot change another declaration's types |
-| Every function boundary declares its error set and its effects | More text in a signature | A caller reads a signature and knows what the call can do |
-| A view's region comes from the signature | `ref(a, b)` where elision does not apply | Lifetime checks need the body and the signatures it names, nothing else |
+1. **No macros, compiler plugins, build scripts, or conditional
+   compilation.** Cost: no compile-time code generation. Gain: the set of
+   declarations is a function of the source text.
+2. **A signature comes from types, never from a body.** Cost: signatures
+   are written out. Gain: a body edit cannot change another declaration's
+   types.
+3. **Every function boundary declares its error set and its effects.**
+   Cost: more text in a signature. Gain: a caller reads a signature and
+   knows what the call can do.
+4. **A view's region comes from the signature.** Cost: `ref(a, b)` where
+   elision does not apply. Gain: lifetime checks need the body and the
+   signatures it names, nothing else.
 
 With these rules a fact about a declaration depends on its own body and
 the signatures it names. The compiler can compute the fact, store it,
@@ -61,8 +67,8 @@ the design is negotiable.
   boundary. There are no lifetime variables.
 - **Fast builds.** A body edit rechecks one declaration and the
   declarations proven to depend on it. Each generic instantiation
-  compiles once per workspace and is cached by content. The budget is in
-  [implementation-map.md](implementation-map.md); Go is the reference.
+  compiles once per workspace and is cached by content. The budget is
+  Pillar 5 in [pillars.md](pillars.md); Go is the reference.
 - **Familiar syntax.** Where Rust, Python, TypeScript, Go, Swift, and
   Kotlin agree on a form, Mana uses it. A departure has a written reason.
   The test is a cold read: an agent with no Mana training writes a
@@ -74,8 +80,10 @@ the design is negotiable.
 - **A complete standard library.** Collections, text, files, processes,
   networking, TLS, JSON, SQL, time, compression, and a GUI toolkit, in
   tiers: `core`, `alloc`, `sys`, and versioned packages. There is one IO
-  surface and no colored functions. Mana wraps a proven TLS or crypto
-  implementation and does not rewrite it.
+  surface and no colored functions. As in Go, TLS, crypto, and
+  compression are written in Mana on every target and proven against
+  published test vectors and independent peers; the OS verifies
+  certificate chains where it offers a verifier.
 
 ## What an agent gets
 
@@ -104,21 +112,8 @@ made.
 
 ## Where it stands
 
-| Area | State on 2026-09-20 |
-| --- | --- |
-| Compiler written in Mana, builds itself to native code on arm64 and x86-64 | Built |
-| Authority, moves, field-sensitive paths, regions corpus | Built |
-| Enums, error sets, generics, traits, closures, `todo` holes, `@noalloc` | Built |
-| Diagnostics and inspection as JSON | Built |
-| Allocation counters and the per-function profiler | Built |
-| Typed code generation; the backend boxes every value today | Not built |
-| The compiler source written in the locked surface; `let` | Not built |
-| Effects beyond `@noalloc` | Not built |
-| `mana context`, `mana diff`, replay, fixes in diagnostics | Not built |
-| Workspace process and transactions | Not built |
-| Standard library beyond six small modules | Not built |
-| Formatter, language server, test runner, package manager | Not built |
-| A runtime with no C | Not built |
+What exists today is [status.md](status.md). The milestones and the order
+of the open work are [roadmap.md](roadmap.md).
 
 ## Open decisions that can change this page
 
@@ -130,15 +125,3 @@ made.
 - **Generic compile cost.** Mana specializes generics, which is where
   Rust spends much of its build time. The content cache must be measured
   against the build budget.
-
-## Order of proof
-
-1. Typed code generation, so the backend follows the ownership the
-   checker proves and speed can be measured.
-2. The compiler source in the locked surface, so the largest Mana program
-   tests the language as designed.
-3. `mana context` and `mana diff` on the compiler itself. They need only
-   facts the checker already has, and they are the first proof of the
-   thesis.
-4. `core` and `alloc`, then the rest of the library.
-5. The workspace process and transactions.

@@ -1,113 +1,186 @@
+import sendable.{check_send_args};
+import bound_slots.{bound_slots};
+import call_checks.{
+    argument_spelling, check_argument_type, check_arity, check_noalloc_callee, check_overlap,
+    check_spelling, check_unsafe_callee,
+};
 import calls.{call};
-import diagnostics.{FrontendError};
-import expressions.{expression};
+import diagnostics.{Code, FrontendError};
+import receivers.{argument_expression};
 import functions.{specialize};
+import infer_error.{identity_function, missing_argument};
 import ir.{Operation, append, checked, edges};
-import authority.{borrow, end_loans, own_value, require_write, trivial_type};
+import method_generics.{parameter_hint, result_slots};
+import authority.{pass_value};
 import model.{Compiler, Expr, Token, diagnostic};
-import symbols.{spelling};
-import syntax.{Authority, Range, child, rank};
-import type_model.{TypeKind, argument, arguments};
-import types.{element_type, list_type, types_match, view_inner};
+import noalloc.{note_call};
+import slices.{coerce_sequence};
+import syntax.{Authority, Range, argument_value, child};
+import type_model.{argument, arguments, parameter_at, pointer_element};
+import types.{element_type, list_type, types_match, view_inner, view_type, view_writable};
 import traits.{check_bounds};
+import substitution.{empty_slots};
+import loans.{end_loans};
 
 pub fn unify(
-    compiler: write Compiler,
+    compiler: Compiler,
     pattern: int,
     got: int,
     slots: write List[int],
     token: Token,
 ) ! FrontendError {
-    if pattern == got {
-        return;
+    if !unify_types(compiler, pattern, got, write slots, false) {
+        diagnostic(Code.Infer, token, "conflicting type argument")?;
     }
+}
+
+fn unify_all(
+    compiler: Compiler,
+    left: Range,
+    right: Range,
+    slots: write List[int],
+    exact: bool,
+) -> bool {
+    if exact && left.count != right.count {
+        return false;
+    }
+    var index = 0;
+    while index < left.count && index < right.count {
+        let left_id = argument(compiler.types, left, index);
+        let right_id = argument(compiler.types, right, index);
+        if !unify_types(compiler, left_id, right_id, write slots, exact) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub fn unify_types(
+    compiler: Compiler,
+    pattern: int,
+    got: int,
+    slots: write List[int],
+    exact: bool,
+) -> bool {
+    if pattern == got {
+        return true;
+    }
+    let shape = list_get(compiler.types.values, got).kind;
     match list_get(compiler.types.values, pattern).kind {
-        .Parameter(declaration = _, index = index) => {
+        .Parameter(declaration = _, index) => {
             if index < 0 || index >= list_len(slots) {
-                diagnostic("E_INFER", token, "invalid type parameter")?;
+                return false;
             }
             let known = list_get(slots, index);
             if known < 0 {
-                list_set(slots, index, own got);
-                return;
+                list_set(slots, index, got);
+                return true;
             }
-            if known != got && !types_match(compiler, known, got) {
-                diagnostic("E_INFER", token, "conflicting type argument")?;
-            }
-            return;
+            return known == got || !exact && types_match(compiler, known, got);
         },
-        .List(element = element) => {
+        .List(element) => {
             if list_type(compiler, got) {
                 let inner = element_type(compiler, got);
-                unify(write compiler, element, inner, write slots, token)?;
-                return;
+                return unify_types(compiler, element, inner, write slots, exact);
             }
         },
-        .View(inner = inner, writable = _, sources = _) => {
-            let got_inner = view_inner(compiler, got);
-            unify(write compiler, inner, got_inner, write slots, token)?;
-            return;
-        },
-        .Result(value = value, error = error) => {
-            match list_get(compiler.types.values, got).kind {
-                .Result(value = got_value, error = got_error) => {
-                    unify(write compiler, value, got_value, write slots, token)?;
-                    unify(write compiler, error, got_error, write slots, token)?;
-                    return;
-                },
-                _ => {},
+        .Slice(element) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if !exact && inner >= 0 {
+                return unify_types(compiler, element, inner, write slots, exact);
             }
         },
-        .Fn(params = left, result = result, mode = _, views = _) => {
-            match list_get(compiler.types.values, got).kind {
-                .Fn(params = right, result = got_result, mode = _, views = _) => {
-                    var index = 0;
-                    while index < left.count && index < right.count {
-                        let left_id = argument(compiler.types, left, index);
-                        let right_id = argument(compiler.types, right, index);
-                        unify(write compiler, left_id, right_id, write slots, token)?;
-                        index = index + 1;
-                    }
-                    unify(write compiler, result, got_result, write slots, token)?;
-                    return;
-                },
-                _ => {},
+        .GenericArray(element, count_type = _) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if !exact && inner >= 0 {
+                return unify_types(compiler, element, inner, write slots, exact);
             }
         },
-        .Named(declaration = declaration, arguments = left) => {
-            match list_get(compiler.types.values, got).kind {
-                .Named(declaration = other, arguments = right) => {
-                    if declaration == other && left.count == right.count {
-                        var index = 0;
-                        while index < left.count {
-                            let left_id = argument(compiler.types, left, index);
-                            let right_id = argument(compiler.types, right, index);
-                            unify(write compiler, left_id, right_id, write slots, token)?;
-                            index = index + 1;
-                        }
-                        return;
-                    }
-                },
-                _ => {},
+        .Array(element, count = _) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if !exact && inner >= 0 {
+                return unify_types(compiler, element, inner, write slots, exact);
+            }
+        },
+        .Pointer(element) => {
+            let inner = pointer_element(compiler.types, got);
+            if inner >= 0 {
+                return unify_types(compiler, element, inner, write slots, exact);
+            }
+        },
+        .View(inner, writable, sources = _) => {
+            if !exact || view_type(compiler, got) && view_writable(compiler, got) == writable {
+                return unify_types(compiler, inner, view_inner(compiler, got), write slots, exact);
+            }
+        },
+        .Tuple(left) => {
+            if let .Tuple(right) = shape {
+                return unify_all(compiler, left, right, write slots, exact);
+            }
+        },
+        .Result(value, error) => {
+            if let .Result(value = got_value, error = got_error) = shape {
+                return unify_types(compiler, value, got_value, write slots, exact)
+                    && unify_types(compiler, error, got_error, write slots, exact);
+            }
+        },
+        .Fn(params = left, result, mode = _, views = _, send = _) => {
+            if let .Fn(params = right, result = got_result, mode = _, views = _, send = _) = shape {
+                return unify_all(compiler, left, right, write slots, exact)
+                    && unify_types(compiler, result, got_result, write slots, exact);
+            }
+        },
+        .Named(declaration, arguments = left) => {
+            if let .Named(declaration = other, arguments = right) = shape {
+                if declaration == other && left.count == right.count {
+                    return unify_all(compiler, left, right, write slots, exact);
+                }
             }
         },
         _ => {},
     }
-    if types_match(compiler, pattern, got) {
-        return;
-    }
+    return !exact;
 }
 
-fn identity_function(compiler: Compiler, declaration: int) -> int {
+fn fill_slots(
+    compiler: write Compiler,
+    declaration: int,
+    args: List[Expr],
+    expected: int,
+    token: Token,
+) -> List[int] ! FrontendError {
+    let count = list_get(compiler.declarations, declaration).parameters.count;
+    var slots = empty_slots(count);
+    let generic = identity_function(compiler, declaration);
+    if generic < 0 {
+        diagnostic(Code.Infer, token, "cannot infer type arguments")?;
+    }
+    let function = list_get(compiler.types.functions, generic);
     var index = 0;
-    while index < list_len(compiler.types.functions) {
-        let function = list_get(compiler.types.functions, index);
-        if function.declaration == declaration {
-            return index;
+    while index < list_len(args) && index < function.params.count {
+        let parameter = parameter_at(compiler.types, function.params, index);
+        let got = list_get(args, index).type_id;
+        if got >= 0 {
+            unify(compiler, parameter.type_id, got, write slots, token)?;
         }
         index = index + 1;
     }
-    return -1;
+    if expected >= 0 {
+        unify(compiler, function.result, expected, write slots, token)?;
+    }
+    return slots;
+}
+
+fn filled(slots: List[int]) -> bool {
+    var index = 0;
+    while index < list_len(slots) {
+        if list_get(slots, index) < 0 {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
 }
 
 fn infer_slots(
@@ -118,60 +191,41 @@ fn infer_slots(
     token: Token,
 ) -> Range ! FrontendError {
     let count = list_get(compiler.declarations, declaration).parameters.count;
-    var slots = List[int]();
+    var slots = fill_slots(write compiler, declaration, args, expected, token)?;
+    let identity = list_get(compiler.types.functions, identity_function(compiler, declaration));
+    bound_slots(write compiler, declaration, identity.arguments, write slots, token)?;
     var index = 0;
-    while index < count {
-        list_push(slots, own -1);
-        index = index + 1;
-    }
-    let generic = identity_function(compiler, declaration);
-    if generic < 0 {
-        diagnostic("E_INFER", token, "cannot infer type arguments")?;
-    }
-    let function = list_get(compiler.types.functions, generic);
-    index = 0;
-    while index < list_len(args) && index < function.params.count {
-        let parameter = list_get(compiler.types.parameters, function.params.start + index);
-        unify(
-            write compiler,
-            parameter.type_id,
-            list_get(args, index).type_id,
-            write slots,
-            token,
-        )?;
-        index = index + 1;
-    }
-    if expected >= 0 {
-        unify(write compiler, function.result, expected, write slots, token)?;
-    }
     var values = List[int]();
     index = 0;
     while index < count {
-        let filled = list_get(slots, index);
-        if filled < 0 {
-            let params = list_get(compiler.declarations, declaration).parameters;
-            let name = child(compiler.tree, params, index);
-            diagnostic(
-                "E_INFER",
-                token,
-                "cannot infer " + spelling(compiler.symbols, name),
-            )?;
+        let slot = list_get(slots, index);
+        if slot < 0 {
+            missing_argument(write compiler, declaration, index, token)?;
         }
-        list_push(values, own filled);
+        list_push(values, slot);
         index = index + 1;
     }
     return arguments(write compiler.types, values);
 }
 
-fn spelled_mode(compiler: Compiler, node: int) -> int {
+fn deferred_node(compiler: Compiler, node: int) -> bool {
     match list_get(compiler.tree.nodes, node).kind {
-        .Argument(name = _, value = _, mode = mode) => {
-            return rank(mode);
-        },
-        _ => {
-            return 0;
-        },
+        .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => return true,
+        .ListLiteral(elements) => return elements.count == 0,
+        _ => {},
     }
+    return false;
+}
+
+fn parameter_type(compiler: Compiler, function_id: int, index: int) -> int {
+    if function_id < 0 {
+        return -1;
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    if index >= function.params.count {
+        return -1;
+    }
+    return parameter_at(compiler.types, function.params, index).type_id;
 }
 
 pub fn call_decl(
@@ -186,90 +240,105 @@ pub fn call_decl(
     if type_args.count > 0 || needed == 0 {
         let function_id = specialize(write compiler, declaration, type_args, token, -1)?;
         check_bounds(compiler, declaration, type_args, token)?;
-        return call(write compiler, function_id, -1, token, nodes)?;
+        return call(write compiler, function_id, .None, token, nodes)?;
     }
+    let hints = result_slots(write compiler, declaration, wanted, token)?;
     var args = List[Expr]();
+    var deferred = false;
     var index = 0;
+    var spellings = List[Authority]();
     while index < nodes.count {
-        let argument = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
-        var value_id = -1;
-        match argument.kind {
-            .Argument(name = _, value = value, mode = _) => {
-                value_id = value;
-            },
-            _ => {
-                diagnostic("E_CALL", token, "invalid function argument")?;
-            },
+        let node = child(compiler.tree, nodes, index);
+        var spelled = argument_spelling(compiler, node, token)?;
+        var value = Expr(id = -1, type_id = -1, path = -1, borrowed = false);
+        if deferred_node(compiler, argument_value(compiler.tree, node)) {
+            deferred = true;
+        } else {
+            compiler.expected = parameter_hint(write compiler, declaration, hints, index, token)?;
+            value = argument_expression(write compiler, node, write spelled)?;
         }
-        compiler.expected = -1;
-        let value = expression(write compiler, value_id)?;
-        list_push(args, own value);
+        list_push(args, value);
+        list_push(spellings, spelled);
         index = index + 1;
     }
-    var bindings = type_args;
-    if bindings.count == 0 && needed > 0 {
-        bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
+    if deferred {
+        let slots = fill_slots(write compiler, declaration, args, wanted, token)?;
+        var pattern = -1;
+        if filled(slots) {
+            let known = arguments(write compiler.types, slots);
+            pattern = specialize(write compiler, declaration, known, token, -1)?;
+        }
+        index = 0;
+        while index < nodes.count {
+            if list_get(args, index).type_id < 0 {
+                let node = child(compiler.tree, nodes, index);
+                var spelled = list_get(spellings, index);
+                compiler.expected = parameter_type(compiler, pattern, index);
+                let value = argument_expression(write compiler, node, write spelled)?;
+                list_set(args, index, value);
+                list_set(spellings, index, spelled);
+            }
+            index = index + 1;
+        }
     }
+    let bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
     let function_id = specialize(write compiler, declaration, bindings, token, -1)?;
     check_bounds(compiler, declaration, bindings, token)?;
-    return finish_call(write compiler, function_id, args, nodes, token)?;
+    return finish_call(write compiler, function_id, args, spellings, nodes, token)?;
 }
 
 pub fn finish_call(
     compiler: write Compiler,
     function_id: int,
     args: List[Expr],
+    spellings: List[Authority],
     nodes: Range,
     token: Token,
 ) -> Expr ! FrontendError {
     let function = list_get(compiler.types.functions, function_id);
-    if list_len(args) != function.params.count {
-        diagnostic("E_CALL", token, "incorrect argument count")?;
-    }
+    check_unsafe_callee(compiler, function_id, token)?;
+    check_noalloc_callee(compiler, function_id, token)?;
+    note_call(write compiler, function_id, token);
+    check_send_args(compiler, function.declaration, args, token)?;
+    check_arity(list_len(args), function.params.count, token)?;
     let base = list_len(compiler.flow.loans);
     var checked_arguments = List[int]();
+    var modes = List[Authority]();
+    var passed = List[Expr]();
     var index = 0;
     while index < list_len(args) {
-        let parameter = list_get(compiler.types.parameters, function.params.start + index);
-        let value = list_get(args, index);
-        let spelled = spelled_mode(compiler, child(compiler.tree, nodes, index));
-        if rank(parameter.mode) == 1 && spelled != 1 {
-            diagnostic(
-                "E_AUTHORITY",
-                token,
-                "argument '" + spelling(compiler.symbols, parameter.name) + "' needs 'write'",
-            )?;
-        }
-        if rank(parameter.mode) == 2 && spelled != 2 && !trivial_type(compiler, parameter.type_id) {
-            diagnostic(
-                "E_AUTHORITY",
-                token,
-                "argument '" + spelling(compiler.symbols, parameter.name) + "' needs 'own'",
-            )?;
-        }
-        var stored = value.id;
-        if rank(parameter.mode) == 2 {
-            stored = own_value(write compiler, value, token)?;
-        } else if rank(parameter.mode) == 1 {
-            require_write(write compiler, value, token)?;
-            borrow(write compiler, value, parameter.mode, token)?;
-        } else {
-            borrow(write compiler, value, parameter.mode, token)?;
-        }
+        let parameter = parameter_at(compiler.types, function.params, index);
+        let value = coerce_sequence(
+            write compiler,
+            list_get(args, index),
+            parameter.type_id,
+            parameter.mode,
+            token,
+        )?;
+        check_argument_type(compiler, parameter, value.type_id, token)?;
+        let spelled = list_get(spellings, index);
+        let name = parameter.name;
+        let node = child(compiler.tree, nodes, index);
+        let mode = parameter.mode;
+        check_spelling(write compiler, node, spelled, mode, name, parameter.type_id, value, token)?;
+        let stored = pass_value(write compiler, value, parameter.mode, token)?;
+        list_push(modes, parameter.mode);
+        list_push(passed, value);
         let item = append(
             write compiler,
-            own Operation.Argument(value = stored, mode = parameter.mode, field = index),
+            Operation.Argument(value = stored, mode = parameter.mode, field = index),
             value.type_id,
             token,
         );
-        list_push(checked_arguments, own item);
+        list_push(checked_arguments, item);
         index = index + 1;
     }
+    check_overlap(compiler, passed, modes, token)?;
     end_loans(write compiler, base);
     let range = edges(write compiler, checked_arguments);
     return checked(
         write compiler,
-        own Operation.Call(function = function_id, arguments = range),
+        Operation.Call(function = function_id, arguments = range),
         function.output,
         token,
     );

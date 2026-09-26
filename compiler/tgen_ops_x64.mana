@@ -1,311 +1,331 @@
-import text.{text_number};
-import tgen.{Tgen, intern_f64, tdiestr, tfresh, tfst, tfval, tlabel, tputs};
+import target.{Isa};
+import tgen.{Tgen, intern_f64, tdiestr, temit, temit_cond, tfresh, tfst, tfval, tlabel};
 import tgen_isa as isa;
-import tgen_ops.{float_high, float_low, float_type, int_bits, unsigned_int};
+import tgen_ops.{float_high, float_low};
+import scalars.{int_bits, is_bool, is_float, is_scalar, scalar_id, unsigned_int};
+import operator_kind.{BinOp};
+import tgen_binop.{condition, logic_op, shift_op};
+import tgen_op.{Op};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg};
+import tgen_operand.{imm, reg_arg, rip, sym_arg};
+import tgen_loc.{xmm};
+import tgen_gpr.{Gpr};
 
-fn trap_unless(g: write Tgen, cond: str, message: str) {
+pub fn trap_unless(g: write Tgen, cond: Cond, message: str) {
     let ok = tfresh(write g);
-    tputs(write g, "j" + cond + " " + ok + "\n");
+    temit_cond(write g, Op.Jcc, cond, [sym_arg(ok, Isa.X64)]);
     tdiestr(write g, message);
     tlabel(write g, ok);
 }
 
-fn fits(g: write Tgen, ty: int, message: str) {
+pub fn fits(g: write Tgen, ty: int, message: str) {
+    let r11 = Gpr.R11.loc(8);
+    let al = Gpr.Rax.loc(1);
+    let r11d = Gpr.R11.loc(4);
+    let ax = Gpr.Rax.loc(2);
+    let eax = Gpr.Rax.loc(4);
     let bits = int_bits(ty);
     if bits == 64 {
         return;
     }
     let signed = !unsigned_int(ty);
     if bits == 8 && signed {
-        tputs(write g, "movsx r11, al\n");
+        temit(write g, Op.Movsx, [reg_arg(r11), reg_arg(al)]);
     } else if bits == 8 {
-        tputs(write g, "movzx r11d, al\n");
+        temit(write g, Op.Movzx, [reg_arg(r11d), reg_arg(al)]);
     } else if bits == 16 && signed {
-        tputs(write g, "movsx r11, ax\n");
+        temit(write g, Op.Movsx, [reg_arg(r11), reg_arg(ax)]);
     } else if bits == 16 {
-        tputs(write g, "movzx r11d, ax\n");
+        temit(write g, Op.Movzx, [reg_arg(r11d), reg_arg(ax)]);
     } else if signed {
-        tputs(write g, "movsxd r11, eax\n");
+        temit(write g, Op.Movsxd, [reg_arg(r11), reg_arg(eax)]);
     } else {
-        tputs(write g, "mov r11d, eax\n");
+        temit(write g, Op.Mov, [reg_arg(r11d), reg_arg(eax)]);
     }
-    tputs(write g, "cmp r11, rax\n");
-    trap_unless(write g, "e", message);
+    temit(write g, Op.Cmp, [reg_arg(r11), reg_arg(Gpr.Rax.loc(8))]);
+    trap_unless(write g, Cond.Eq, message);
 }
 
-fn operands(g: write Tgen, left: int, right: int, ty: int) {
-    isa.load(write g, "x9", left, ty);
-    isa.load(write g, "x10", right, ty);
+fn by_width(ty: int, double: Op, single: Op) -> Op {
+    return if is_scalar(ty, .F32) { single } else { double };
 }
 
-fn float_binary(g: write Tgen, op: str, ty: int, left: int, right: int, dst: int) -> bool {
-    var ins = "";
-    if op == "+" {
-        ins = "add";
-    } else if op == "-" {
-        ins = "sub";
-    } else if op == "*" {
-        ins = "mul";
-    } else if op == "/" {
-        ins = "div";
-    } else if op == "%" {
-        tdiestr(write g, "float remainder");
-        return true;
-    } else {
-        return false;
-    }
-    operands(write g, left, right, ty);
-    var suffix = "sd";
-    if ty == 11 {
-        suffix = "ss";
-    }
-    tputs(write g, ins + suffix + " xmm8, xmm9\n");
-    tfst(write g, dst, ty);
-    return true;
-}
-
-fn divide(g: write Tgen, op: str, ty: int) {
-    tputs(write g, "test r10, r10\n");
-    trap_unless(write g, "ne", "division by zero");
+fn divide(g: write Tgen, op: BinOp, ty: int) {
+    let r10 = Gpr.R10.loc(8);
+    let edx = Gpr.Rdx.loc(4);
+    let rax = Gpr.Rax.loc(8);
+    let rdx = Gpr.Rdx.loc(8);
+    let eax = Gpr.Rax.loc(4);
+    let remainder = op == BinOp.Rem;
+    temit(write g, Op.Test, [reg_arg(r10), reg_arg(r10)]);
+    trap_unless(write g, Cond.Ne, "division by zero");
     if unsigned_int(ty) {
-        tputs(write g, "xor edx, edx\ndiv r10\n");
-        if op == "%" {
-            tputs(write g, "mov rax, rdx\n");
+        temit(write g, Op.Xor, [reg_arg(edx), reg_arg(edx)]);
+        temit(write g, Op.Div, [reg_arg(r10)]);
+        if remainder {
+            temit(write g, Op.Mov, [reg_arg(rax), reg_arg(rdx)]);
         }
         return;
     }
     let plain = tfresh(write g);
     let done = tfresh(write g);
-    tputs(write g, "cmp r10, -1\njne " + plain + "\n");
-    if op == "/" {
-        tputs(write g, "neg rax\n");
-        trap_unless(write g, "no", "integer overflow");
-        fits(write g, ty, "integer overflow");
+    temit(write g, Op.Cmp, [reg_arg(r10), imm(-1)]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, [sym_arg(plain, Isa.X64)]);
+    if remainder {
+        temit(write g, Op.Xor, [reg_arg(eax), reg_arg(eax)]);
     } else {
-        tputs(write g, "xor eax, eax\n");
+        temit(write g, Op.Neg, [reg_arg(rax)]);
+        trap_unless(write g, Cond.NoOverflow, "integer overflow");
+        fits(write g, ty, "integer overflow");
     }
-    tputs(write g, "jmp " + done + "\n" + plain + ":\ncqo\nidiv r10\n");
-    if op == "%" {
-        tputs(write g, "mov rax, rdx\n");
+    temit(write g, Op.Jmp, [sym_arg(done, Isa.X64)]);
+    tlabel(write g, plain);
+    temit(write g, Op.Cqo, []);
+    temit(write g, Op.Idiv, [reg_arg(r10)]);
+    if remainder {
+        temit(write g, Op.Mov, [reg_arg(rax), reg_arg(rdx)]);
     }
     tlabel(write g, done);
 }
 
-fn integer(g: write Tgen, op: str, ty: int) -> bool {
-    let wide = int_bits(ty) == 64;
-    if op == "+" || op == "-" {
-        var ins = "add";
-        if op == "-" {
-            ins = "sub";
-        }
-        tputs(write g, ins + " rax, r10\n");
-        if !wide {
-            fits(write g, ty, "integer overflow");
-        } else if unsigned_int(ty) {
-            trap_unless(write g, "nc", "integer overflow");
-        } else {
-            trap_unless(write g, "no", "integer overflow");
-        }
-    } else if op == "*" {
-        if wide && unsigned_int(ty) {
-            tputs(write g, "mul r10\n");
-            trap_unless(write g, "nc", "integer overflow");
-        } else {
-            tputs(write g, "imul rax, r10\n");
-            if wide {
-                trap_unless(write g, "no", "integer overflow");
-            } else {
-                fits(write g, ty, "integer overflow");
-            }
-        }
-    } else if op == "/" || op == "%" {
-        divide(write g, op, ty);
-    } else if op == "&" || op == "|" || op == "^" {
-        var ins = "and";
-        if op == "|" {
-            ins = "or";
-        } else if op == "^" {
-            ins = "xor";
-        }
-        tputs(write g, ins + " rax, r10\n");
-    } else if op == "<<" || op == ">>" {
-        tputs(write g, "cmp r10, " + text_number(int_bits(ty) - 1) + "\n");
-        trap_unless(write g, "be", "shift count out of range");
-        var ins = "shl";
-        if op == ">>" && unsigned_int(ty) {
-            ins = "shr";
-        } else if op == ">>" {
-            ins = "sar";
-        }
-        tputs(write g, "mov rcx, r10\n" + ins + " rax, cl\n");
+fn add_sub(g: write Tgen, op: BinOp, ty: int) {
+    temit(
+        write g,
+        if op == BinOp.Sub { Op.Sub } else { Op.Add },
+        [reg_arg(Gpr.Rax.loc(8)), reg_arg(Gpr.R10.loc(8))]
+    );
+    if int_bits(ty) != 64 {
+        fits(write g, ty, "integer overflow");
+    } else if unsigned_int(ty) {
+        trap_unless(write g, Cond.NoCarry, "integer overflow");
     } else {
-        return false;
+        trap_unless(write g, Cond.NoOverflow, "integer overflow");
     }
-    return true;
 }
 
-pub fn arith(g: write Tgen, op: str, ty: int, left: int, right: int, dst: int) -> bool {
-    if float_type(ty) {
-        return float_binary(write g, op, ty, left, right, dst);
-    }
-    operands(write g, left, right, ty);
-    if !integer(write g, op, ty) {
-        return false;
-    }
-    tfst(write g, dst, ty);
-    return true;
-}
-
-fn int_condition(op: str, ty: int) -> str {
-    let unsigned = unsigned_int(ty) || ty == 1;
-    if op == "==" {
-        return "e";
-    }
-    if op == "!=" {
-        return "ne";
-    }
-    if op == "<" && unsigned {
-        return "b";
-    }
-    if op == "<" {
-        return "l";
-    }
-    if op == "<=" && unsigned {
-        return "be";
-    }
-    if op == "<=" {
-        return "le";
-    }
-    if op == ">" && unsigned {
-        return "a";
-    }
-    if op == ">" {
-        return "g";
-    }
-    if unsigned {
-        return "ae";
-    }
-    return "ge";
-}
-
-pub fn compare(g: write Tgen, op: str, ty: int, left: int, right: int, dst: int) {
-    operands(write g, left, right, ty);
-    if !float_type(ty) {
-        tputs(write g, "cmp rax, r10\nset" + int_condition(op, ty) + " al\n");
-        tfst(write g, dst, 1);
+fn multiply(g: write Tgen, ty: int) {
+    let r10 = Gpr.R10.loc(8);
+    let wide = int_bits(ty) == 64;
+    if wide && unsigned_int(ty) {
+        temit(write g, Op.Mul, [reg_arg(r10)]);
+        trap_unless(write g, Cond.NoCarry, "integer overflow");
         return;
     }
-    var ins = "ucomisd";
-    if ty == 11 {
-        ins = "ucomiss";
-    }
-    if op == "<" || op == "<=" {
-        tputs(write g, ins + " xmm9, xmm8\n");
+    temit(write g, Op.Imul, [reg_arg(Gpr.Rax.loc(8)), reg_arg(r10)]);
+    if wide {
+        trap_unless(write g, Cond.NoOverflow, "integer overflow");
     } else {
-        tputs(write g, ins + " xmm8, xmm9\n");
+        fits(write g, ty, "integer overflow");
     }
-    if op == "==" {
-        tputs(write g, "sete al\nsetnp cl\nand al, cl\n");
-    } else if op == "!=" {
-        tputs(write g, "setne al\nsetp cl\nor al, cl\n");
-    } else if op == "<" || op == ">" {
-        tputs(write g, "seta al\n");
+}
+
+fn shift_by_cl(g: write Tgen, op: BinOp, ty: int) {
+    temit(write g, Op.Mov, [reg_arg(Gpr.Rcx.loc(8)), reg_arg(Gpr.R10.loc(8))]);
+    temit(write g, shift_op(op, ty, Isa.X64), [reg_arg(Gpr.Rax.loc(8)), reg_arg(Gpr.Rcx.loc(1))]);
+}
+
+pub fn truncate(g: write Tgen, ty: int) {
+    let rax = Gpr.Rax.loc(8);
+    let al = Gpr.Rax.loc(1);
+    let eax = Gpr.Rax.loc(4);
+    let ax = Gpr.Rax.loc(2);
+    let bits = int_bits(ty);
+    let signed = !unsigned_int(ty);
+    if bits == 8 && signed {
+        temit(write g, Op.Movsx, [reg_arg(rax), reg_arg(al)]);
+    } else if bits == 8 {
+        temit(write g, Op.Movzx, [reg_arg(eax), reg_arg(al)]);
+    } else if bits == 16 && signed {
+        temit(write g, Op.Movsx, [reg_arg(rax), reg_arg(ax)]);
+    } else if bits == 16 {
+        temit(write g, Op.Movzx, [reg_arg(eax), reg_arg(ax)]);
+    } else if bits == 32 && signed {
+        temit(write g, Op.Movsxd, [reg_arg(rax), reg_arg(eax)]);
+    } else if bits == 32 {
+        temit(write g, Op.Mov, [reg_arg(eax), reg_arg(eax)]);
+    }
+}
+
+fn trusted_op(g: write Tgen, op: BinOp, ty: int) {
+    let rax = Gpr.Rax.loc(8);
+    let r10 = Gpr.R10.loc(8);
+    if op.shift() {
+        shift_by_cl(write g, op, ty);
+    } else if op == BinOp.Mul {
+        temit(write g, Op.Imul, [reg_arg(rax), reg_arg(r10)]);
+    } else if op == BinOp.Sub {
+        temit(write g, Op.Sub, [reg_arg(rax), reg_arg(r10)]);
     } else {
-        tputs(write g, "setae al\n");
+        temit(write g, Op.Add, [reg_arg(rax), reg_arg(r10)]);
     }
-    tfst(write g, dst, 1);
+    truncate(write g, ty);
+}
+
+pub fn integer(g: write Tgen, op: BinOp, ty: int, trusted: bool) {
+    let r10 = Gpr.R10.loc(8);
+    if trusted && op.wraps() {
+        trusted_op(write g, op, ty);
+    } else if op.additive() {
+        add_sub(write g, op, ty);
+    } else if op == BinOp.Mul {
+        multiply(write g, ty);
+    } else if op.divides() {
+        divide(write g, op, ty);
+    } else if op.bitwise() {
+        temit(write g, logic_op(op, Isa.X64), [reg_arg(Gpr.Rax.loc(8)), reg_arg(r10)]);
+    } else {
+        temit(write g, Op.Cmp, [reg_arg(r10), imm(int_bits(ty) - 1)]);
+        trap_unless(write g, Cond.Ls, "shift count out of range");
+        shift_by_cl(write g, op, ty);
+    }
+}
+
+pub fn compare(g: write Tgen, op: BinOp, ty: int) {
+    let al = Gpr.Rax.loc(1);
+    let xmm9 = xmm(9);
+    let xmm8 = xmm(8);
+    let cl = Gpr.Rcx.loc(1);
+    if !is_float(ty) {
+        temit(write g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), reg_arg(Gpr.R10.loc(8))]);
+        temit_cond(write g, Op.Set, condition(op, ty), [reg_arg(al)]);
+        return;
+    }
+    let ins = by_width(ty, Op.Ucomisd, Op.Ucomiss);
+    if op == BinOp.Lt || op == BinOp.Le {
+        temit(write g, ins, [reg_arg(xmm9), reg_arg(xmm8)]);
+    } else {
+        temit(write g, ins, [reg_arg(xmm8), reg_arg(xmm9)]);
+    }
+    if op == BinOp.Eq {
+        temit_cond(write g, Op.Set, Cond.Eq, [reg_arg(al)]);
+        temit_cond(write g, Op.Set, Cond.NoParity, [reg_arg(cl)]);
+        temit(write g, Op.And, [reg_arg(al), reg_arg(cl)]);
+    } else if op == BinOp.Ne {
+        temit_cond(write g, Op.Set, Cond.Ne, [reg_arg(al)]);
+        temit_cond(write g, Op.Set, Cond.Parity, [reg_arg(cl)]);
+        temit(write g, Op.Or, [reg_arg(al), reg_arg(cl)]);
+    } else if op == BinOp.Lt || op == BinOp.Gt {
+        temit_cond(write g, Op.Set, Cond.Hi, [reg_arg(al)]);
+    } else {
+        temit_cond(write g, Op.Set, Cond.Hs, [reg_arg(al)]);
+    }
 }
 
 pub fn negate(g: write Tgen, ty: int, src: int, dst: int) {
-    if ty == 11 {
-        isa.load(write g, "x9", src, 9);
-        tputs(write g, "btc eax, 31\n");
-        isa.store(write g, dst, "x9", 9);
+    let rax = Gpr.Rax.loc(8);
+    if is_scalar(ty, .F32) {
+        isa.load(write g, Reg.X9, src, 9);
+        temit(write g, Op.Btc, [reg_arg(Gpr.Rax.loc(4)), imm(31)]);
+        isa.store(write g, dst, Reg.X9, 9);
         return;
     }
-    if ty == 12 {
-        isa.load(write g, "x9", src, 3);
-        tputs(write g, "btc rax, 63\n");
-        isa.store(write g, dst, "x9", 3);
+    if is_scalar(ty, .F64) {
+        isa.load(write g, Reg.X9, src, scalar_id(.Int));
+        temit(write g, Op.Btc, [reg_arg(rax), imm(63)]);
+        isa.store(write g, dst, Reg.X9, scalar_id(.Int));
         return;
     }
     tfval(write g, src, ty);
-    tputs(write g, "neg rax\n");
-    trap_unless(write g, "no", "integer overflow");
+    temit(write g, Op.Neg, [reg_arg(rax)]);
+    trap_unless(write g, Cond.NoOverflow, "integer overflow");
     fits(write g, ty, "integer overflow");
     tfst(write g, dst, ty);
 }
 
-pub fn invert(g: write Tgen, src: int, dst: int) {
-    tfval(write g, src, 1);
-    tputs(write g, "xor eax, 1\n");
-    tfst(write g, dst, 1);
+pub fn invert(g: write Tgen, ty: int, src: int, dst: int) {
+    tfval(write g, src, ty);
+    if is_bool(ty) {
+        temit(write g, Op.Xor, [reg_arg(Gpr.Rax.loc(4)), imm(1)]);
+    } else {
+        temit(write g, Op.Not, [reg_arg(Gpr.Rax.loc(8))]);
+        truncate(write g, ty);
+    }
+    tfst(write g, dst, ty);
 }
 
 fn to_float(g: write Tgen, from: int, to: int) {
-    var suffix = "sd";
-    if to == 11 {
-        suffix = "ss";
-    }
+    let xmm8 = xmm(8);
+    let rax = Gpr.Rax.loc(8);
+    let r11 = Gpr.R11.loc(8);
+    let convert = by_width(to, Op.Cvtsi2sd, Op.Cvtsi2ss);
     if !(unsigned_int(from) && int_bits(from) == 64) {
-        tputs(write g, "cvtsi2" + suffix + " xmm8, rax\n");
+        temit(write g, convert, [reg_arg(xmm8), reg_arg(rax)]);
         return;
     }
     let big = tfresh(write g);
     let done = tfresh(write g);
-    tputs(write g, "test rax, rax\njs " + big + "\ncvtsi2" + suffix + " xmm8, rax\njmp " + done
-        + "\n" + big + ":\nmov r11, rax\nshr r11, 1\nand eax, 1\nor r11, rax\ncvtsi2" + suffix
-        + " xmm8, r11\nadd" + suffix + " xmm8, xmm8\n");
+    temit(write g, Op.Test, [reg_arg(rax), reg_arg(rax)]);
+    temit_cond(write g, Op.Jcc, Cond.Mi, [sym_arg(big, Isa.X64)]);
+    temit(write g, convert, [reg_arg(xmm8), reg_arg(rax)]);
+    temit(write g, Op.Jmp, [sym_arg(done, Isa.X64)]);
+    tlabel(write g, big);
+    temit(write g, Op.Mov, [reg_arg(r11), reg_arg(rax)]);
+    temit(write g, Op.Shr, [reg_arg(r11), imm(1)]);
+    temit(write g, Op.And, [reg_arg(Gpr.Rax.loc(4)), imm(1)]);
+    temit(write g, Op.Or, [reg_arg(r11), reg_arg(rax)]);
+    temit(write g, convert, [reg_arg(xmm8), reg_arg(r11)]);
+    temit(write g, by_width(to, Op.Addsd, Op.Addss), [reg_arg(xmm8), reg_arg(xmm8)]);
     tlabel(write g, done);
 }
 
 fn to_int(g: write Tgen, from: int, to: int) {
-    if from == 11 {
-        tputs(write g, "cvtss2sd xmm8, xmm8\n");
+    let xmm8 = xmm(8);
+    let xmm9 = xmm(9);
+    let rax = Gpr.Rax.loc(8);
+    if is_scalar(from, .F32) {
+        temit(write g, Op.Cvtss2sd, [reg_arg(xmm8), reg_arg(xmm8)]);
     }
     let message = "integer conversion is out of range";
     let low = intern_f64(write g, float_low(to));
     let high = intern_f64(write g, float_high(to));
-    tputs(write g, "ucomisd xmm8, [rip+" + low + "]\n");
+    temit(write g, Op.Ucomisd, [reg_arg(xmm8), rip(low)]);
     if unsigned_int(to) {
-        trap_unless(write g, "a", message);
+        trap_unless(write g, Cond.Hi, message);
     } else {
-        trap_unless(write g, "ae", message);
+        trap_unless(write g, Cond.Hs, message);
     }
-    tputs(write g, "movsd xmm9, [rip+" + high + "]\nucomisd xmm9, xmm8\n");
-    trap_unless(write g, "a", message);
+    temit(write g, Op.Movsd, [reg_arg(xmm9), rip(high)]);
+    temit(write g, Op.Ucomisd, [reg_arg(xmm9), reg_arg(xmm8)]);
+    trap_unless(write g, Cond.Hi, message);
     if !(unsigned_int(to) && int_bits(to) == 64) {
-        tputs(write g, "cvttsd2si rax, xmm8\n");
+        temit(write g, Op.Cvttsd2si, [reg_arg(rax), reg_arg(xmm8)]);
         fits(write g, to, message);
         return;
     }
     let top = intern_f64(write g, "9223372036854775808.0");
     let big = tfresh(write g);
     let done = tfresh(write g);
-    tputs(write g, "movsd xmm9, [rip+" + top + "]\nucomisd xmm8, xmm9\njae " + big
-        + "\ncvttsd2si rax, xmm8\njmp " + done + "\n" + big + ":\nsubsd xmm8, xmm9\n"
-        + "cvttsd2si rax, xmm8\nbtc rax, 63\n");
+    temit(write g, Op.Movsd, [reg_arg(xmm9), rip(top)]);
+    temit(write g, Op.Ucomisd, [reg_arg(xmm8), reg_arg(xmm9)]);
+    temit_cond(write g, Op.Jcc, Cond.Hs, [sym_arg(big, Isa.X64)]);
+    temit(write g, Op.Cvttsd2si, [reg_arg(rax), reg_arg(xmm8)]);
+    temit(write g, Op.Jmp, [sym_arg(done, Isa.X64)]);
+    tlabel(write g, big);
+    temit(write g, Op.Subsd, [reg_arg(xmm8), reg_arg(xmm9)]);
+    temit(write g, Op.Cvttsd2si, [reg_arg(rax), reg_arg(xmm8)]);
+    temit(write g, Op.Btc, [reg_arg(rax), imm(63)]);
     tlabel(write g, done);
 }
 
 pub fn cast(g: write Tgen, from: int, to: int, src: int, dst: int) {
+    let xmm8 = xmm(8);
     tfval(write g, src, from);
-    if float_type(from) && float_type(to) {
-        if from == 11 && to == 12 {
-            tputs(write g, "cvtss2sd xmm8, xmm8\n");
-        } else if from == 12 && to == 11 {
-            tputs(write g, "cvtsd2ss xmm8, xmm8\n");
+    if is_float(from) && is_float(to) {
+        if is_scalar(from, .F32) && is_scalar(to, .F64) {
+            temit(write g, Op.Cvtss2sd, [reg_arg(xmm8), reg_arg(xmm8)]);
+        } else if is_scalar(from, .F64) && is_scalar(to, .F32) {
+            temit(write g, Op.Cvtsd2ss, [reg_arg(xmm8), reg_arg(xmm8)]);
         }
-    } else if float_type(to) {
+    } else if is_float(to) {
         to_float(write g, from, to);
-    } else if float_type(from) {
+    } else if is_float(from) {
         to_int(write g, from, to);
     } else if to != 1 && from != 1 {
         let message = "integer conversion is out of range";
-        if unsigned_int(from) != unsigned_int(to)
-            && (int_bits(from) == 64 || !unsigned_int(from)) {
-            tputs(write g, "cmp rax, 0\n");
-            trap_unless(write g, "ge", message);
+        if unsigned_int(from) != unsigned_int(to) && (int_bits(from) == 64 || !unsigned_int(from)) {
+            temit(write g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), imm(0)]);
+            trap_unless(write g, Cond.Ge, message);
         }
         fits(write g, to, message);
     }

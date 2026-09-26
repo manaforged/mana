@@ -1,158 +1,105 @@
-import io.{IOError};
-import sys.{
-    alarm,
-    creat,
-    cstr,
-    dup2,
-    errno_text,
-    execvp,
-    exit as sys_exit,
-    exit_now,
-    fork,
-    free,
-    getenv,
-    malloc,
-    strlen,
-    waitpid,
+import fs;
+import utf8.{decode_lossy, decode_lossy_raw};
+import io.{IOError, code_failure};
+import option.{Option};
+import os.spawn.{spawn_wait};
+import os.args.{argument, argument_count};
+import os.errno.{ErrorKind, error_kind};
+import os.ffi.{cstr};
+import os.target.{target_os};
+import os.sys.{
+    env_value, exit as sys_exit, free, getcwd, getpid, malloc, mkdir as sys_mkdir, setenv, strlen,
     sys_write,
 };
-import text.{text_len};
+import rt.text.{text_len};
+import time.{Duration};
 
-pub extern fn process_args() -> List[str];
-pub extern fn process_platform() -> str;
+pub fn run(arguments: List[str]) -> int ! IOError {
+    return spawn(arguments, "", "", .None)?;
+}
 
-fn failure(operation: str, path: str) -> IOError {
-    unsafe {
-        let code = sys_errno();
-        return .Failure(
-            operation = operation,
-            path = path,
-            code = code,
-            message = errno_text(code),
-        );
+pub struct Output {
+    pub status: int;
+    pub stdout: str;
+    pub stderr: str;
+}
+
+pub fn output(arguments: List[str], timeout: Option[Duration]) -> Output ! IOError {
+    let dir = scratch()?;
+    match own spawn(arguments, dir + "/out", dir + "/err", timeout) {
+        .Ok(status) => {
+            let out = take(dir + "/out")?;
+            let err = take(dir + "/err")?;
+            fs.remove(dir)?;
+            return Output(status = status, stdout = out, stderr = err);
+        },
+        .Err(error) => {
+            fs.remove(dir)?;
+            return .Err(error);
+        },
     }
 }
 
-pub fn process_run(arguments: List[str]) -> int ! IOError {
-    return spawn(arguments, "", "", 0)?;
-}
-
-pub fn process_capture(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
-    return spawn(arguments, out, err, seconds)?;
-}
-
-fn redirect(path: Ptr[u8], fd: int) {
-    unsafe {
-        let target = creat(path, 420);
-        if target < 0 {
-            exit_now(126);
-        }
-        dup2(target, fd);
+fn take(path: str) -> str ! IOError {
+    if !fs.is_file(path) {
+        return "";
     }
+    let text = decode_lossy(fs.read(path)?);
+    fs.remove(path)?;
+    return text;
 }
 
-fn spawn(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
-    unsafe {
-        let n = list_len(arguments);
-        if n == 0 || n > 62 {
-            return .Err(.InvalidInput(message = "spawn: bad argument count"));
-        }
-        let first = list_get(arguments, 0);
-        if text_len(first) == 0 {
-            return .Err(.InvalidInput(message = "spawn: empty program name"));
-        }
-        let block = malloc(usize((n + 1) * 8));
-        if block == usize(0) {
-            sys_exit(1);
-        }
-        let argv: Ptr[Ptr[u8]] = ptr_cast(block);
-        var i = 0;
-        while i < n {
-            ptr_write(ptr_add(argv, i), cstr(list_get(arguments, i)));
-            i = i + 1;
-        }
-        let nullp: Ptr[u8] = ptr_cast(0);
-        ptr_write(ptr_add(argv, n), nullp);
-        let out_path = cstr(out);
-        let err_path = cstr(err);
-        let pid = fork();
-        if pid < 0 {
-            free(out_path);
-            free(err_path);
-            i = 0;
-            while i < n {
-                free(ptr_read(ptr_add(argv, i)));
-                i = i + 1;
-            }
-            let av: Ptr[u8] = ptr_cast(argv);
-            free(av);
-            return .Err(failure("spawn", first));
-        }
-        if pid == 0 {
-            if text_len(out) > 0 {
-                redirect(out_path, 1);
-            }
-            if text_len(err) > 0 {
-                redirect(err_path, 2);
-            }
-            if seconds > 0 {
-                alarm(seconds);
-            }
-            let av: Ptr[u8] = ptr_cast(argv);
-            execvp(ptr_read(ptr_add(argv, 0)), av);
-            exit_now(127);
-        }
-        free(out_path);
-        free(err_path);
-        i = 0;
-        while i < n {
-            free(ptr_read(ptr_add(argv, i)));
-            i = i + 1;
-        }
-        let av: Ptr[u8] = ptr_cast(argv);
-        free(av);
-        let block2 = malloc(usize(8));
-        if block2 == usize(0) {
-            sys_exit(1);
-        }
-        let raw: Ptr[u8] = ptr_cast(block2);
-        var waited = waitpid(pid, raw, 0);
-        while waited < 0 && sys_errno() == 4 {
-            waited = waitpid(pid, raw, 0);
-        }
-        if waited < 0 {
-            free(raw);
-            return .Err(failure("wait", first));
-        }
-        let sp: Ptr[u32] = ptr_cast(raw);
-        let status = i64(ptr_read(sp));
-        free(raw);
-        if status % 128 == 0 {
-            return (status / 256) % 256;
-        }
-        if status % 128 != 0 {
-            return 128 + status % 128;
-        }
-        return .Err(.Failure(
-            operation = "wait",
-            path = first,
-            code = 5,
-            message = "wait failed",
-        ));
+fn temp_dir() -> str {
+    if let .Some(dir) = env("TMPDIR") {
+        return dir;
     }
+    if let .Some(dir) = env("TEMP") {
+        return dir;
+    }
+    return "/tmp";
 }
 
-pub fn process_exit(code: int) -> Never {
+fn scratch() -> str ! IOError {
+    let stem = temp_dir() + "/mana-output-" + id().to_str() + "-";
+    var index = 0;
+    while true {
+        let dir = stem + index.to_str();
+        unsafe {
+            let path = cstr(dir);
+            let made = sys_mkdir(path, 448);
+            let code = sys_errno();
+            free(path);
+            if made == 0 {
+                return dir;
+            }
+            if error_kind(code) != ErrorKind.Exists {
+                return .Err(code_failure("mkdir", dir, code));
+            }
+        }
+        index += 1;
+    }
+    return "";
+}
+
+fn spawn(arguments: List[str], out: str, err: str, timeout: Option[Duration]) -> int ! IOError {
+    var seconds = 0;
+    if let .Some(span) = timeout {
+        seconds = (span.as_millis() + 999) / 1000;
+    }
+    return spawn_wait(arguments, out, err, seconds)?;
+}
+
+pub fn exit(code: int) -> Never {
     if code < 0 || code > 255 {
         panic("exit status out of range");
     }
     unsafe {
         sys_exit(code);
     }
-    panic("process_exit returned");
+    panic("exit returned");
 }
 
-pub fn process_error(message: str) {
+pub fn error(message: str) {
     unsafe {
         let nl = "\n";
         sys_write(2, str_bytes(message), text_len(message));
@@ -160,42 +107,69 @@ pub fn process_error(message: str) {
     }
 }
 
-pub fn process_sysroot() -> str {
+pub fn env(name: str) -> Option[str] {
+    return env_value(name);
+}
+
+pub fn set_env(name: str, value: str) {
     unsafe {
-        let c = cstr("MANA_HOME");
-        let home = getenv(c);
-        free(c);
-        if home == usize(0) {
-            return ".";
-        }
-        let p: Ptr[u8] = ptr_cast(home);
-        if strlen(p) == 0 {
-            return ".";
-        }
-        return str_from_bytes(p, strlen(p));
+        let key = cstr(name);
+        let text = cstr(value);
+        setenv(key, text, 1);
+        free(key);
+        free(text);
     }
 }
 
-pub fn args() -> List[str] {
-    return process_args();
+pub fn id() -> int {
+    unsafe {
+        return int(getpid());
+    }
 }
 
-pub fn run(arguments: List[str]) -> int ! IOError {
-    return process_run(arguments)?;
-}
-
-pub fn exit(code: int) -> Never {
-    return process_exit(code);
-}
-
-pub fn error(message: str) {
-    process_error(message);
+pub fn cwd() -> str {
+    unsafe {
+        let block = malloc(usize(4096));
+        if block == usize(0) {
+            sys_exit(1);
+        }
+        let buffer: Ptr[u8] = ptr_cast(block);
+        if getcwd(buffer, 4096) == usize(0) {
+            free(buffer);
+            return ".";
+        }
+        let path = decode_lossy_raw(buffer, strlen(buffer));
+        free(buffer);
+        return path;
+    }
 }
 
 pub fn sysroot() -> str {
-    return process_sysroot();
+    let home = env("MANA_HOME") ?? "";
+    if home == "" {
+        return ".";
+    }
+    return home;
+}
+
+pub fn args() -> List[str] {
+    let count = argument_count();
+    var out = List[str].with_capacity(count);
+    var index = 0;
+    while index < count {
+        unsafe {
+            let bytes = argument(index);
+            out.push(str_from_bytes(bytes, strlen(bytes)));
+        }
+        index += 1;
+    }
+    return out;
 }
 
 pub fn platform() -> str {
-    return process_platform();
+    match target_os() {
+        .Macos => return "macos",
+        .Linux => return "linux",
+        .Windows => return "windows",
+    }
 }

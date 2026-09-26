@@ -1,0 +1,397 @@
+import rt.text.{text_append, text_len, text_slice};
+import target.{Isa};
+import tgen_loc.{Loc, RegKind, absent, bit, mask_of, reg_name};
+import tgen_reg.{Reg};
+
+@derive(Eq)
+pub enum ArgKind {
+    Reg;
+    Mem;
+    Imm;
+    Sym;
+    Lsl;
+    Asr;
+    Regs;
+    Str;
+}
+
+@derive(Eq)
+pub enum ImmFormat {
+    Signed;
+    Unsigned;
+    Hex;
+}
+
+@derive(Eq)
+pub enum Reloc {
+    None;
+    Page;
+    PageOff;
+}
+
+@derive(Eq)
+pub enum MemSep {
+    None;
+    Plus;
+    Minus;
+    Imm;
+    Comma;
+}
+
+@derive(Eq)
+pub enum Offset {
+    None;
+    Disp;
+    Index;
+    Sym;
+}
+
+@derive(Eq)
+pub struct Operand {
+    pub kind: ArgKind;
+    pub reg: Loc;
+    pub index: Loc;
+    pub scale: int;
+    pub size: int;
+    pub sep: MemSep;
+    pub offset: Offset;
+    pub disp: int;
+    pub hash: bool;
+    pub format: ImmFormat;
+    pub reloc: Reloc;
+    pub writeback: bool;
+    pub mask: int;
+    pub name: str;
+}
+
+impl Operand {
+    pub fn plain(self) -> bool {
+        return (self.sep == MemSep.Plus || self.sep == MemSep.Imm) && self.offset == Offset.Disp
+            && self.disp >= 0 && !self.writeback;
+    }
+}
+
+pub fn empty_arg(kind: ArgKind) -> Operand {
+    return Operand(
+        kind = kind,
+        reg = absent(),
+        index = absent(),
+        scale = 0,
+        size = 0,
+        sep = .None,
+        offset = .None,
+        disp = -1,
+        hash = false,
+        format = .Signed,
+        reloc = .None,
+        writeback = false,
+        mask = 0,
+        name = "",
+    );
+}
+
+pub fn ptr_name(size: int) -> str {
+    match size {
+        1 => return "byte ptr ",
+        2 => return "word ptr ",
+        4 => return "dword ptr ",
+        8 => return "qword ptr ",
+        16 => return "xmmword ptr ",
+        _ => return "",
+    }
+}
+
+pub fn arg_mask(arg: Operand) -> int {
+    return bit(arg.reg) | bit(arg.index);
+}
+
+pub fn reg_arg(loc: Loc) -> Operand {
+    var result = empty_arg(.Reg);
+    result.reg = loc;
+    result.mask = bit(loc);
+    return result;
+}
+
+pub fn index_mem(base: Loc, index: Loc) -> Operand {
+    var result = empty_arg(.Mem);
+    result.reg = base;
+    result.index = index;
+    result.sep = .Comma;
+    result.offset = .Index;
+    result.mask = arg_mask(result);
+    return result;
+}
+
+pub fn with_base(arg: Operand, base: Loc) -> Operand {
+    var result = copy(arg);
+    result.reg = base;
+    result.mask = arg_mask(result);
+    return result;
+}
+
+pub fn imm(value: int) -> Operand {
+    var result = empty_arg(.Imm);
+    result.disp = value;
+    return result;
+}
+
+pub fn imm_hash(value: int) -> Operand {
+    var result = imm(value);
+    result.hash = true;
+    return result;
+}
+
+pub fn imm_format(value: int, format: ImmFormat) -> Operand {
+    var result = imm(value);
+    result.format = format;
+    return result;
+}
+
+pub fn hex_imm(value: int) -> Operand {
+    return imm_format(value, .Hex);
+}
+
+pub fn sym_arg(name: str, cpu: Isa) -> Operand {
+    var result = empty_arg(.Sym);
+    result.name = copy(name);
+    result.mask = mask_of(name, 0, text_len(name), cpu);
+    return result;
+}
+
+pub fn name_arg(name: str) -> Operand {
+    var result = empty_arg(.Sym);
+    result.name = copy(name);
+    return result;
+}
+
+pub fn string_arg(text: str) -> Operand {
+    var result = empty_arg(.Str);
+    result.name = copy(text);
+    return result;
+}
+
+pub fn indirect(base: Loc) -> Operand {
+    var result = empty_arg(.Mem);
+    result.reg = base;
+    result.mask = arg_mask(result);
+    return result;
+}
+
+pub fn mem(base: Loc, disp: int) -> Operand {
+    var result = indirect(base);
+    result.sep = .Plus;
+    result.offset = .Disp;
+    result.disp = disp;
+    return result;
+}
+
+pub fn mem_minus(base: Loc, disp: int) -> Operand {
+    var result = indirect(base);
+    result.sep = .Minus;
+    result.offset = .Disp;
+    result.disp = -disp;
+    return result;
+}
+
+pub fn scaled(base: Loc, index: Loc, scale: int) -> Operand {
+    var result = indirect(base);
+    result.index = index;
+    result.sep = .Plus;
+    result.offset = .Index;
+    result.scale = scale;
+    result.mask = arg_mask(result);
+    return result;
+}
+
+pub fn rip(name: str) -> Operand {
+    var result = empty_arg(.Mem);
+    result.sep = .Plus;
+    result.offset = .Sym;
+    result.name = copy(name);
+    return result;
+}
+
+pub fn imm_mem(base: Loc, disp: int) -> Operand {
+    var result = indirect(base);
+    result.sep = .Imm;
+    result.offset = .Disp;
+    result.disp = disp;
+    return result;
+}
+
+pub fn pre_index(base: Loc, disp: int) -> Operand {
+    var result = imm_mem(base, disp);
+    result.writeback = true;
+    return result;
+}
+
+pub fn page(name: str, cpu: Isa) -> Operand {
+    var result = sym_arg(name, cpu);
+    result.reloc = .Page;
+    return result;
+}
+
+pub fn page_off(name: str, cpu: Isa) -> Operand {
+    var result = sym_arg(name, cpu);
+    result.reloc = .PageOff;
+    return result;
+}
+
+pub fn page_mem(base: Loc, name: str) -> Operand {
+    var result = indirect(base);
+    result.sep = .Comma;
+    result.offset = .Sym;
+    result.name = copy(name);
+    result.reloc = .PageOff;
+    return result;
+}
+
+pub fn reg_list(first: Loc, count: int) -> Operand {
+    var result = reg_arg(first);
+    result.kind = .Regs;
+    result.disp = count;
+    return result;
+}
+
+pub fn lsl(amount: int) -> Operand {
+    var result = empty_arg(.Lsl);
+    result.disp = amount;
+    return result;
+}
+
+pub fn asr(amount: int) -> Operand {
+    var result = empty_arg(.Asr);
+    result.disp = amount;
+    return result;
+}
+
+pub fn sized(arg: Operand, size: int) -> Operand {
+    var result = copy(arg);
+    result.size = size;
+    return result;
+}
+
+fn append_regs(out: write str, arg: Operand, cpu: Isa) {
+    text_append(write out, "{");
+    var index = 0;
+    while index < arg.disp {
+        var reg = copy(arg.reg);
+        reg.num += index;
+        text_append(write out, if index == 0 { "" } else { ", " });
+        text_append(write out, reg_name(reg, cpu));
+        index += 1;
+    }
+    text_append(write out, "}");
+}
+
+fn append_sym(out: write str, arg: Operand) {
+    text_append(write out, arg.name);
+    match arg.reloc {
+        .None => {},
+        .Page => text_append(write out, "@PAGE"),
+        .PageOff => text_append(write out, "@PAGEOFF"),
+    }
+}
+
+fn append_offset(out: write str, arg: Operand, cpu: Isa) {
+    match arg.offset {
+        .Disp => text_append(write out, arg.disp.to_str()),
+        .Index => {
+            text_append(write out, reg_name(arg.index, cpu));
+            if arg.scale > 0 {
+                text_append(write out, "*");
+                text_append(write out, arg.scale.to_str());
+            }
+        },
+        .Sym => append_sym(write out, arg),
+        .None => {},
+    }
+}
+
+fn append_mem(out: write str, arg: Operand, cpu: Isa) {
+    text_append(write out, ptr_name(arg.size));
+    text_append(write out, "[");
+    let base = if arg.reg.kind == RegKind.Absent { "rip" } else { reg_name(arg.reg, cpu) };
+    text_append(write out, base);
+    match arg.sep {
+        .None => {},
+        .Plus => {
+            text_append(write out, "+");
+            append_offset(write out, arg, cpu);
+        },
+        .Minus => {
+            text_append(write out, "-");
+            text_append(write out, (-arg.disp).to_str());
+        },
+        .Imm => {
+            text_append(write out, ", #");
+            append_offset(write out, arg, cpu);
+        },
+        .Comma => {
+            text_append(write out, ", ");
+            append_offset(write out, arg, cpu);
+        },
+    }
+    text_append(write out, if arg.writeback { "]!" } else { "]" });
+}
+
+const HEX_DIGITS: str = "0123456789ABCDEF";
+
+fn unsigned_text(value: int) -> str {
+    if value >= 0 {
+        return value.to_str();
+    }
+    let quotient = ((value >> 1) & 9223372036854775807) / 5;
+    let rest = value.wrapping_sub(quotient.wrapping_mul(10));
+    return quotient.to_str() + rest.to_str();
+}
+
+fn imm_text(value: int, format: ImmFormat) -> str {
+    match format {
+        .Signed => return value.to_str(),
+        .Unsigned => return unsigned_text(value),
+        .Hex => return hex_text(value),
+    }
+}
+
+fn hex_text(value: int) -> str {
+    var out = "0x";
+    var shift = 4;
+    while shift < 60 && (value >> (shift + 4)) != 0 {
+        shift += 4;
+    }
+    while shift >= 0 {
+        let at = (value >> shift) & 15;
+        text_append(write out, text_slice(HEX_DIGITS, at, at + 1));
+        shift -= 4;
+    }
+    return out;
+}
+
+pub fn append_arg(out: write str, arg: Operand, cpu: Isa) {
+    if arg.kind == ArgKind.Mem {
+        append_mem(write out, arg, cpu);
+    } else if arg.kind == ArgKind.Sym {
+        append_sym(write out, arg);
+    } else if arg.kind == ArgKind.Str {
+        text_append(write out, "\"");
+        text_append(write out, arg.name);
+        text_append(write out, "\"");
+    } else if arg.kind == ArgKind.Regs {
+        append_regs(write out, arg, cpu);
+    } else if arg.kind == ArgKind.Lsl || arg.kind == ArgKind.Asr {
+        text_append(write out, if arg.kind == ArgKind.Lsl { "lsl #" } else { "asr #" });
+        text_append(write out, arg.disp.to_str());
+    } else if arg.kind == ArgKind.Reg {
+        text_append(write out, reg_name(arg.reg, cpu));
+    } else {
+        text_append(write out, if arg.hash { "#" } else { "" });
+        text_append(write out, imm_text(arg.disp, arg.format));
+    }
+}
+
+pub fn arg_text(arg: Operand, cpu: Isa) -> str {
+    var out = "";
+    append_arg(write out, arg, cpu);
+    return out;
+}

@@ -1,8 +1,15 @@
 import symbols.{Symbols, intern_span};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, Diagnostic, FrontendError, record};
 import source.{Span};
-import model.{Token, ascii_digit, ascii_letter, diagnostic};
-import text.{text_byte, text_char, text_find, text_len, text_slice};
+import identifiers.{ascii_digit, ascii_letter, escape_problem};
+import model.{Token, diagnostic};
+import rt.text.{text_byte, text_char, text_len, text_slice};
+
+fn lex_error(source_id: int, base: int, start: int, position: int, message: str) ! FrontendError {
+    let span = Span(source = source_id, start = base + start, end = base + position);
+    diagnostic(Code.Lex, Token(symbol = -1, span = span), message)?;
+    return .Ok;
+}
 
 pub fn lex_source(
     source: str,
@@ -11,6 +18,54 @@ pub fn lex_source(
     trivia: write List[Token],
 ) -> List[Token] ! FrontendError {
     return lex_at(source, source_id, 0, write symbols, write trivia)?;
+}
+
+fn error_start(error: FrontendError) -> int {
+    match error {
+        .Reported(found) => return found.span.start,
+    }
+}
+
+pub fn lex_all(
+    source: str,
+    source_id: int,
+    symbols: write Symbols,
+    trivia: write List[Token],
+    extra: write List[Diagnostic],
+) -> List[Token] ! FrontendError {
+    match own lex_at(source, source_id, 0, write symbols, write trivia) {
+        .Ok(tokens) => return tokens,
+        .Err(first) => {
+            var scratch = List[Token]();
+            var resume = line_after(source, error_start(first));
+            while resume < text_len(source) {
+                let rest = text_slice(source, resume, text_len(source));
+                match own lex_at(rest, source_id, resume, write symbols, write scratch) {
+                    .Ok(_) => {
+                        resume = text_len(source);
+                    },
+                    .Err(next) => {
+                        let after = line_after(source, error_start(next));
+                        if after > resume {
+                            resume = after;
+                        } else {
+                            resume = line_after(source, resume);
+                        }
+                        record(write extra, own next);
+                    },
+                }
+            }
+            return .Err(first);
+        },
+    }
+}
+
+fn line_after(source: str, at: int) -> int {
+    let newline = source.find_from("\n", at) ?? -1;
+    if newline < 0 {
+        return text_len(source);
+    }
+    return newline + 1;
 }
 
 pub fn lex_at(
@@ -30,95 +85,38 @@ pub fn lex_at(
         if byte == 32 || byte == 9 || byte == 13 || byte == 10 {
             emit = false;
             position = position + 1;
-        } else if byte == 47
-            && position
-            + 1 < limit
-            && text_byte(source, position + 1) == 47 {
+        } else if byte == 47 && position + 1 < limit && text_byte(source, position + 1) == 47 {
             emit = false;
             while position < limit && text_byte(source, position) != 10 {
                 position = position + 1;
             }
             list_push(
                 trivia,
-                own Token(
+                Token(
                     symbol = intern_span(write symbols, source, start, position),
-                    span = Span(
-                        source = source_id,
-                        start = base + start,
-                        end = base + position,
-                    ),
+                    span = Span(source = source_id, start = base + start, end = base + position),
                 ),
             );
-        } else if byte == 102
-            && position + 1 < limit
-            && text_byte(source, position + 1) == 34 {
-            position = position + 2;
-            var closed = false;
-            while position < limit && !closed {
-                let next = text_byte(source, position);
-                if next == 10 || next == 13 {
-                    diagnostic(
-                        "E_LEX",
-                        Token(
-                            symbol = -1,
-                            span = Span(source = source_id, start = start, end = position),
-                        ),
-                        "newline in formatted string literal",
-                    )?;
-                }
-                if next == 92 {
-                    position = position + 1;
-                    if position >= limit {
-                        diagnostic(
-                            "E_LEX",
-                            Token(
-                                symbol = -1,
-                                span = Span(source = source_id, start = start, end = position),
-                            ),
-                            "unterminated formatted string escape",
-                        )?;
-                    }
-                } else if next == 34 {
-                    closed = true;
-                }
-                position = position + 1;
+        } else if byte == 102 && position + 1 < limit && text_byte(source, position + 1) == 34 {
+            let end = formatted_end(source, position + 2, limit);
+            if end < 0 {
+                let at = -1 - end;
+                lex_error(source_id, base, start, at, formatted_error(source, at, limit))?;
             }
-            if !closed {
-                diagnostic(
-                    "E_LEX",
-                    Token(
-                        symbol = -1,
-                        span = Span(source = source_id, start = start, end = position),
-                    ),
-                    "unterminated formatted string literal",
-                )?;
-            }
+            position = end;
         } else if byte == 39 {
             position = position + 1;
             var closed = false;
             while position < limit && !closed {
                 let next = text_byte(source, position);
                 if next == 10 || next == 13 {
-                    diagnostic(
-                        "E_LEX",
-                        Token(
-                            symbol = -1,
-                            span = Span(source = source_id, start = start, end = position),
-                        ),
-                        "newline in character literal",
-                    )?;
+                    lex_error(source_id, base, start, position, "newline in character literal")?;
                 }
                 if next == 92 {
                     position = position + 1;
                     if position >= limit {
-                        diagnostic(
-                            "E_LEX",
-                            Token(
-                                symbol = -1,
-                                span = Span(source = source_id, start = start, end = position),
-                            ),
-                            "unterminated character escape",
-                        )?;
+                        let message = "unterminated character escape";
+                        lex_error(source_id, base, start, position, message)?;
                     }
                 } else if next == 39 {
                     closed = true;
@@ -126,24 +124,11 @@ pub fn lex_at(
                 position = position + 1;
             }
             if !closed {
-                diagnostic(
-                    "E_LEX",
-                    Token(
-                        symbol = -1,
-                        span = Span(source = source_id, start = start, end = position),
-                    ),
-                    "unterminated character literal",
-                )?;
+                lex_error(source_id, base, start, position, "unterminated character literal")?;
             }
             if position - start > 4 {
-                diagnostic(
-                    "E_LEX",
-                    Token(
-                        symbol = -1,
-                        span = Span(source = source_id, start = start, end = position),
-                    ),
-                    "character literal holds one character",
-                )?;
+                let message = "character literal holds one character";
+                lex_error(source_id, base, start, position, message)?;
             }
         } else if ascii_letter(byte) || ascii_digit(byte) {
             position = position + 1;
@@ -170,42 +155,16 @@ pub fn lex_at(
             while position < limit && !closed {
                 let next = text_byte(source, position);
                 if next == 10 || next == 13 {
-                    diagnostic(
-                        "E_LEX",
-                        Token(
-                            symbol = -1,
-                            span = Span(source = source_id, start = start, end = position),
-                        ),
-                        "newline in string literal",
-                    )?;
+                    lex_error(source_id, base, start, position, "newline in string literal")?;
                 }
                 if next == 92 {
                     position = position + 1;
                     if position >= limit {
-                        diagnostic(
-                            "E_LEX",
-                            Token(
-                                symbol = -1,
-                                span = Span(source = source_id, start = start, end = position),
-                            ),
-                            "unterminated string escape",
-                        )?;
+                        lex_error(source_id, base, start, position, "unterminated string escape")?;
                     }
-                    let escape = text_byte(source, position);
-                    if escape != 110
-                        && escape != 114
-                        && escape != 116
-                        && escape != 48
-                        && escape != 34
-                        && escape != 92 {
-                        diagnostic(
-                            "E_LEX",
-                            Token(
-                                symbol = -1,
-                                span = Span(source = source_id, start = start, end = position),
-                            ),
-                            "invalid string escape",
-                        )?;
+                    let problem = escape_problem(source, position, limit);
+                    if problem != "" {
+                        lex_error(source_id, base, start, position, problem)?;
                     }
                 } else if next == 34 {
                     closed = true;
@@ -213,14 +172,7 @@ pub fn lex_at(
                 position = position + 1;
             }
             if !closed {
-                diagnostic(
-                    "E_LEX",
-                    Token(
-                        symbol = -1,
-                        span = Span(source = source_id, start = start, end = position),
-                    ),
-                    "unterminated string literal",
-                )?;
+                lex_error(source_id, base, start, position, "unterminated string literal")?;
             }
         } else {
             position = position + 1;
@@ -228,47 +180,186 @@ pub fn lex_at(
             if position < limit {
                 pair = text_slice(source, start, position + 1);
             }
-            if pair == "->"
-                || pair == "=>"
-                || pair == ".."
-                || pair == "??"
-                || pair == "+="
-                || pair == "-="
-                || pair == "*="
-                || pair == "/="
-                || pair == "=="
-                || pair == "!="
-                || pair == "<="
-                || pair == ">="
-                || pair == "<<"
-                || pair == ">>"
-                || pair == "&&"
+            if pair == "->" || pair == "=>" || pair == ".." || pair == "??" || pair == "+="
+                || pair == "-=" || pair == "*=" || pair == "/=" || pair == "==" || pair == "!="
+                || pair == "<=" || pair == ">=" || pair == "<<" || pair == ">>" || pair == "&&"
                 || pair == "||" {
                 position = position + 1;
-            } else if text_find("(){}[];,:.=+-*/%<>!?@|&^", text_char(byte), 0) < 0 {
-                diagnostic(
-                    "E_LEX",
-                    Token(
-                        symbol = -1,
-                        span = Span(source = source_id, start = start, end = position),
-                    ),
-                    "invalid token",
-                )?;
+            } else if !"(){}[];,:.=+-*/%<>!?@|&^~".contains(text_char(byte)) {
+                lex_error(source_id, base, start, position, "invalid token")?;
             }
         }
         if emit {
             list_push(
                 tokens,
-                own Token(
+                Token(
                     symbol = intern_span(write symbols, source, start, position),
-                    span = Span(
-                        source = source_id,
-                        start = base + start,
-                        end = base + position,
-                    ),
+                    span = Span(source = source_id, start = base + start, end = base + position),
                 ),
             );
         }
     }
     return tokens;
+}
+
+fn formatted_error(source: str, at: int, limit: int) -> str {
+    if at >= limit {
+        return "unterminated formatted string literal";
+    }
+    let byte = text_byte(source, at);
+    if byte == 10 || byte == 13 {
+        return "newline in formatted string literal";
+    }
+    let problem = escape_problem(source, at, limit);
+    if at > 0 && text_byte(source, at - 1) == 92 && problem != "" {
+        return problem;
+    }
+    return "unclosed hole in formatted string";
+}
+
+fn quoted_end(source: str, from: int, limit: int, quote: int) -> int {
+    var index = from;
+    while index < limit {
+        let byte = text_byte(source, index);
+        if byte == 10 || byte == 13 {
+            return -1 - index;
+        }
+        if byte == 92 {
+            index = index + 1;
+        } else if byte == quote {
+            return index + 1;
+        }
+        index = index + 1;
+    }
+    return -1 - limit;
+}
+
+fn formatted_end(source: str, from: int, limit: int) -> int {
+    var index = from;
+    while index < limit {
+        let byte = text_byte(source, index);
+        if byte == 10 || byte == 13 {
+            return -1 - index;
+        }
+        if byte == 34 {
+            return index + 1;
+        }
+        if byte == 92 {
+            if index + 1 < limit && escape_problem(source, index + 1, limit) != "" {
+                return -2 - index;
+            }
+            index = index + 2;
+        } else if byte == 123 && index + 1 < limit && text_byte(source, index + 1) == 123 {
+            index = index + 2;
+        } else if byte == 123 {
+            let stop = hole_end(source, index + 1, limit);
+            if stop < 0 {
+                return stop;
+            }
+            index = stop + 1;
+        } else {
+            index = index + 1;
+        }
+    }
+    return -1 - limit;
+}
+
+fn formatted_start(source: str, index: int, limit: int) -> bool {
+    if text_byte(source, index) != 102 || index + 1 >= limit {
+        return false;
+    }
+    if text_byte(source, index + 1) != 34 {
+        return false;
+    }
+    if index == 0 {
+        return true;
+    }
+    let before = text_byte(source, index - 1);
+    return !ascii_letter(before) && !ascii_digit(before);
+}
+
+pub fn hole_end(source: str, from: int, limit: int) -> int {
+    var index = from;
+    var depth = 0;
+    while index < limit {
+        let byte = text_byte(source, index);
+        var next = index + 1;
+        if byte == 10 || byte == 13 {
+            return -1 - index;
+        }
+        if formatted_start(source, index, limit) {
+            next = formatted_end(source, index + 2, limit);
+        } else if byte == 34 || byte == 39 {
+            next = quoted_end(source, index + 1, limit, byte);
+        } else if byte == 92 && index + 1 < limit && text_byte(source, index + 1) == 34 {
+            next = escaped_end(source, index + 2, limit);
+        } else if byte == 40 || byte == 91 || byte == 123 {
+            depth = depth + 1;
+        } else if byte == 41 || byte == 93 {
+            depth = depth - 1;
+        } else if byte == 125 && depth == 0 {
+            return index;
+        } else if byte == 125 {
+            depth = depth - 1;
+        }
+        if next < 0 {
+            return next;
+        }
+        index = next;
+    }
+    return -1 - limit;
+}
+
+fn escaped_end(source: str, from: int, limit: int) -> int {
+    var index = from;
+    while index + 1 < limit {
+        let byte = text_byte(source, index);
+        if byte == 10 || byte == 13 {
+            return -1 - index;
+        }
+        if byte == 92 && text_byte(source, index + 1) == 34 {
+            return index + 2;
+        }
+        if byte == 92 {
+            index = index + 1;
+        }
+        index = index + 1;
+    }
+    return -1 - limit;
+}
+
+pub fn hole_text(source: str, from: int, to: int) -> str {
+    var text = "";
+    var index = from;
+    var run = from;
+    var opened = false;
+    while index < to {
+        let byte = text_byte(source, index);
+        var next = index + 1;
+        let escaped = byte == 92 && index + 1 < to && text_byte(source, index + 1) == 34;
+        if escaped {
+            text = text + text_slice(source, run, index);
+            if opened {
+                text = text + "\" ";
+            } else {
+                text = text + " \"";
+            }
+            opened = !opened;
+            next = index + 2;
+            run = next;
+        } else if opened && byte == 92 {
+            next = index + 2;
+        } else if opened {
+            next = index + 1;
+        } else if formatted_start(source, index, to) {
+            next = formatted_end(source, index + 2, to);
+        } else if byte == 34 || byte == 39 {
+            next = quoted_end(source, index + 1, to, byte);
+        }
+        if next < 0 {
+            next = to;
+        }
+        index = next;
+    }
+    return text + text_slice(source, run, to);
 }

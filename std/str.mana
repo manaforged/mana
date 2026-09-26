@@ -1,0 +1,372 @@
+import os.bytes.{append};
+import os.mem.{alloc, copy_bytes, free, realloc};
+import utf8.{decode_at, decode_lossy_raw};
+import option.{Option};
+import rt.float_parse.{text_float, text_float_valid};
+import rt.text.{
+    ascii_shift, text_append, text_byte, text_find, text_len, text_parse_int, text_quote,
+    text_replace, text_slice,
+};
+
+fn matches_at(value: str, offset: int, part: str) -> bool {
+    var index = 0;
+    while index < text_len(part) {
+        if text_byte(value, offset + index) != text_byte(part, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub struct Lines {
+    text: ref str;
+    pos: int;
+}
+
+pub struct Split {
+    text: ref str;
+    pos: int;
+    sep: ref str;
+}
+
+pub struct Chars {
+    text: ref str;
+    pos: int;
+}
+
+impl str {
+    @noalloc
+    pub fn bytes(self) -> Slice[u8] {
+        return slice_of(self);
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        var out: List[u8] = [];
+        append(write out, slice_of(self));
+        return out;
+    }
+
+    @noalloc
+    pub fn len(self) -> int {
+        return text_len(self);
+    }
+
+    @noalloc
+    pub fn is_empty(self) -> bool {
+        return text_len(self) == 0;
+    }
+
+    @noalloc
+    pub fn byte(self, index: int) -> u8 {
+        return truncate[u8](text_byte(self, index));
+    }
+
+    pub fn slice(self, start: int, end: int) -> ref str {
+        return text_slice(self, start, end);
+    }
+
+    @noalloc
+    pub fn find(self, needle: str) -> Option[int] {
+        return self.find_from(needle, 0);
+    }
+
+    @noalloc
+    pub fn find_from(self, needle: str, start: int) -> Option[int] {
+        let found = text_find(self, needle, start);
+        if found < 0 {
+            return .None;
+        }
+        return .Some(found);
+    }
+
+    @noalloc
+    pub fn rfind(self, needle: str) -> Option[int] {
+        var last = -1;
+        var found = text_find(self, needle, 0);
+        while found >= 0 && found < text_len(self) {
+            last = found;
+            found = text_find(self, needle, found + 1);
+        }
+        if last < 0 {
+            return .None;
+        }
+        return .Some(last);
+    }
+
+    @noalloc
+    pub fn contains(self, needle: str) -> bool {
+        return text_find(self, needle, 0) >= 0;
+    }
+
+    pub fn starts_with(self, prefix: str) -> bool {
+        if text_len(self) < text_len(prefix) {
+            return false;
+        }
+        return matches_at(self, 0, prefix);
+    }
+
+    pub fn ends_with(self, suffix: str) -> bool {
+        let n = text_len(self);
+        if n < text_len(suffix) {
+            return false;
+        }
+        return matches_at(self, n - text_len(suffix), suffix);
+    }
+
+    pub fn replace(self, before: str, after: str) -> str {
+        return text_replace(self, before, after);
+    }
+
+    pub fn trim(self) -> ref str {
+        return self.trim_start().trim_end();
+    }
+
+    pub fn trim_start(self) -> ref str {
+        var start = 0;
+        while start < text_len(self) && text_byte(self, start).is_ascii_whitespace() {
+            start = start + 1;
+        }
+        return text_slice(self, start, text_len(self));
+    }
+
+    pub fn trim_end(self) -> ref str {
+        var end = text_len(self);
+        while end > 0 && text_byte(self, end - 1).is_ascii_whitespace() {
+            end = end - 1;
+        }
+        return text_slice(self, 0, end);
+    }
+
+    pub fn lower(self) -> str {
+        return ascii_shift(self, 65, 90, 32);
+    }
+
+    pub fn upper(self) -> str {
+        return ascii_shift(self, 97, 122, -32);
+    }
+
+    pub fn split(self, separator: str) -> ref(self, separator) Split {
+        return Split(text = self, pos = 0, sep = separator);
+    }
+
+    pub fn split_whitespace(self) -> Split {
+        return Split(text = self, pos = 0, sep = "");
+    }
+
+    pub fn split_once(self, separator: str) -> Option[(str, str)] {
+        let found = text_find(self, separator, 0);
+        if found < 0 {
+            return .None;
+        }
+        let head = text_slice(self, 0, found);
+        let tail = text_slice(self, found + text_len(separator), text_len(self));
+        return .Some(value = (head, tail));
+    }
+
+    @noalloc
+    pub fn chars(self) -> Chars {
+        return Chars(text = self, pos = 0);
+    }
+
+    @noalloc
+    pub fn lines(self) -> Lines {
+        return Lines(text = self, pos = 0);
+    }
+
+    pub fn to_int(self) -> Option[int] {
+        return text_parse_int(self);
+    }
+
+    pub fn to_float(self) -> Option[f64] {
+        if !text_float_valid(self, 64) {
+            return .None;
+        }
+        return .Some(text_float(self));
+    }
+
+    pub fn append(write self, suffix: str) {
+        text_append(write self, suffix);
+    }
+
+    pub fn quote(self) -> str {
+        return text_quote(self);
+    }
+
+    pub fn to_str(self) -> str {
+        return copy(self);
+    }
+
+    pub fn repeat(self, count: int) -> str {
+        var out = "";
+        var index = 0;
+        while index < count {
+            text_append(write out, self);
+            index = index + 1;
+        }
+        return out;
+    }
+}
+
+impl Iterator[ref str] for Lines {
+    fn next(write self) -> Option[ref str] {
+        let n = text_len(self.text);
+        if self.pos >= n {
+            return .None;
+        }
+        var end = text_find(self.text, "\n", self.pos);
+        var next = end + 1;
+        if end < 0 {
+            end = n;
+            next = n;
+        }
+        var stop = end;
+        if stop > self.pos && text_byte(self.text, stop - 1) == 13 {
+            stop = stop - 1;
+        }
+        let line = text_slice(self.text, self.pos, stop);
+        self.pos = next;
+        return .Some(line);
+    }
+}
+
+impl Iterator[char] for Chars {
+    fn next(write self) -> Option[char] {
+        let n = text_len(self.text);
+        if self.pos >= n {
+            return .None;
+        }
+        unsafe {
+            let scalar = decode_at(ptr_add(slice_ptr(self.text.bytes()), self.pos), n - self.pos);
+            let code: int = scalar.0;
+            self.pos = self.pos + scalar.1;
+            if code < 0 {
+                return .Some(char(65533));
+            }
+            return .Some(char(code));
+        }
+    }
+}
+
+impl Iterator[ref str] for Split {
+    fn next(write self) -> Option[ref str] {
+        var i = self.pos;
+        let n = text_len(self.text);
+        if text_len(self.sep) == 0 {
+            while i < n && text_byte(self.text, i).is_ascii_whitespace() {
+                i = i + 1;
+            }
+            if i >= n {
+                self.pos = i;
+                return .None;
+            }
+            let start = i;
+            while i < n && !text_byte(self.text, i).is_ascii_whitespace() {
+                i = i + 1;
+            }
+            self.pos = i;
+            return .Some(text_slice(self.text, start, i));
+        }
+        if i >= n {
+            return .None;
+        }
+        let found = text_find(self.text, self.sep, i);
+        if found < 0 {
+            let word = text_slice(self.text, i, n);
+            self.pos = n;
+            return .Some(word);
+        }
+        let word = text_slice(self.text, i, found);
+        self.pos = found + text_len(self.sep);
+        return .Some(word);
+    }
+}
+
+pub struct Builder {
+    data: usize;
+    len: int;
+    cap: int;
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        return Builder(data = usize(0), len = 0, cap = 0);
+    }
+
+    fn reserve(write self, extra: int) {
+        if self.len + extra <= self.cap {
+            return;
+        }
+        var cap = self.cap * 2;
+        if cap < 64 {
+            cap = 64;
+        }
+        while cap < self.len + extra {
+            cap = cap * 2;
+        }
+        unsafe {
+            if self.data == usize(0) {
+                self.data = usize(alloc(cap));
+            } else {
+                self.data = usize(realloc(int(self.data), cap));
+            }
+        }
+        self.cap = cap;
+    }
+
+    fn put(write self, bytes: Ptr[u8], n: int) {
+        if n == 0 {
+            return;
+        }
+        self.reserve(n);
+        unsafe {
+            copy_bytes(int(self.data) + self.len, int(usize(bytes)), n);
+        }
+        self.len = self.len + n;
+    }
+
+    pub fn push(write self, text: str) {
+        unsafe {
+            self.put(str_bytes(text), text.len());
+        }
+    }
+
+    pub fn push_byte(write self, byte: int) {
+        self.reserve(1);
+        unsafe {
+            let base: Ptr[u8] = ptr_cast(self.data);
+            ptr_write(ptr_add(base, self.len), u8(byte));
+        }
+        self.len = self.len + 1;
+    }
+
+    @noalloc
+    pub fn len(self) -> int {
+        return self.len;
+    }
+
+    pub fn finish(self) -> str {
+        if self.len == 0 {
+            return "";
+        }
+        let base: Ptr[u8] = ptr_cast(self.data);
+        return decode_lossy_raw(base, self.len);
+    }
+}
+
+pub(std) fn put_slice(builder: write Builder, data: Slice[u8]) {
+    unsafe {
+        builder.put(slice_ptr(data), data.len());
+    }
+}
+
+impl Drop for Builder {
+    fn drop(write self) {
+        if self.data != usize(0) {
+            unsafe {
+                free(int(self.data));
+            }
+            self.data = usize(0);
+        }
+    }
+}

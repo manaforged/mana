@@ -1,0 +1,59 @@
+import diagnostics.{FrontendError};
+import expressions.{expression};
+import impl_checks.{sole_method};
+import lang_items.{LangItem, lang_decl, ordering_variant};
+import model.{Compiler, Expr, Token, token_text};
+import synth;
+import syntax.{Authority};
+import traits.{satisfies};
+import types.{view_inner};
+
+pub fn trait_compare(
+    compiler: write Compiler,
+    left: Expr,
+    right: Expr,
+    item: LangItem,
+    operator: Token,
+    at: int,
+) -> Expr ! FrontendError {
+    let missing = Expr(id = -1, type_id = 0, path = -1, borrowed = false);
+    let trait_id = lang_decl(compiler, item);
+    if trait_id < 0 {
+        return missing;
+    }
+    let implemented = satisfies(compiler, trait_id, view_inner(compiler, left.type_id))?;
+    let method = sole_method(compiler, trait_id);
+    if !implemented || method < 0 {
+        return missing;
+    }
+    let text = token_text(compiler.symbols, operator);
+    let receiver = synth.lowered(write compiler, left, at);
+    let argument = synth.lowered(write compiler, right, at);
+    let call = synth.method(write compiler, receiver, method, [argument], at);
+    match item {
+        .Eq => {
+            if text == "!=" {
+                return expression(write compiler, synth.unary(write compiler, "!", call, at))?;
+            }
+            return expression(write compiler, call)?;
+        },
+        _ => {},
+    }
+    return expression(write compiler, ordered(write compiler, text, call, at))?;
+}
+
+fn ordered(compiler: write Compiler, text: str, value: int, at: int) -> int {
+    var sign = -1;
+    if text == ">" || text == "<=" {
+        sign = 1;
+    }
+    let hit = text == "<" || text == ">";
+    let variant = ordering_variant(compiler, sign);
+    let yes = synth.branch(write compiler, synth.boolean(write compiler, hit, at), at);
+    let no = synth.branch(write compiler, synth.boolean(write compiler, !hit, at), at);
+    let arms = [
+        synth.arm(write compiler, variant, [], yes, at),
+        synth.arm(write compiler, -1, [], no, at),
+    ];
+    return synth.matching(write compiler, value, Authority.Read, arms, at);
+}

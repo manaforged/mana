@@ -1,0 +1,334 @@
+import rt.text.{text_byte, text_len, text_slice};
+import target.{Isa};
+import tgen_gpr.{gpr_bytes, gpr_code, width_of};
+
+@derive(Eq)
+pub enum RegKind {
+    General;
+    Zero;
+    Stack;
+    Vector;
+    Absent;
+}
+
+@derive(Eq)
+pub struct Loc {
+    pub kind: RegKind;
+    pub num: int;
+    pub bytes: int;
+    pub lane: int;
+}
+
+pub fn absent() -> Loc {
+    return Loc(kind = .Absent, num = -1, bytes = 0, lane = 0);
+}
+
+pub fn same_reg(a: Loc, b: Loc) -> bool {
+    return a.kind == b.kind && a.num == b.num;
+}
+
+pub fn general(num: int, bytes: int) -> Loc {
+    return Loc(kind = .General, num = num, bytes = bytes, lane = 0);
+}
+
+pub fn vector(num: int, bytes: int, lane: int) -> Loc {
+    return Loc(kind = .Vector, num = num, bytes = bytes, lane = lane);
+}
+
+pub fn arranged(num: int, count: int, lane: int) -> Loc {
+    return vector(num, count * lane, lane);
+}
+
+pub fn xmm(num: int) -> Loc {
+    return vector(num, 16, 0);
+}
+
+pub fn stack_pointer() -> Loc {
+    return Loc(kind = .Stack, num = 31, bytes = 8, lane = 0);
+}
+
+pub fn frame_pointer() -> Loc {
+    return general(29, 8);
+}
+
+pub fn link_register() -> Loc {
+    return general(30, 8);
+}
+
+pub fn zero(bytes: int) -> Loc {
+    return Loc(kind = .Zero, num = 32, bytes = bytes, lane = 0);
+}
+
+const VECTOR_SUFFIX: str = "bhsdq";
+
+fn vector_bytes(suffix: int) -> int {
+    var index = 0;
+    while index < text_len(VECTOR_SUFFIX) {
+        if text_byte(VECTOR_SUFFIX, index) == suffix {
+            return 1 << index;
+        }
+        index += 1;
+    }
+    return 0;
+}
+
+fn vector_suffix(bytes: int) -> str {
+    var index = 0;
+    while index < text_len(VECTOR_SUFFIX) {
+        if 1 << index == bytes {
+            return text_slice(VECTOR_SUFFIX, index, index + 1);
+        }
+        index += 1;
+    }
+    return "";
+}
+
+fn a64_vector(text: str, start: int, end: int) -> Loc {
+    let dot = find_in(text, start, end, 46);
+    let stop = if dot < 0 { end } else { dot };
+    let num = number_at(text, start + 1, stop);
+    if num < 0 || num > 31 || stop - start > 3 {
+        return absent();
+    }
+    let first = text_byte(text, start);
+    if dot < 0 {
+        let bytes = vector_bytes(first);
+        if first == 118 || bytes < 4 {
+            return absent();
+        }
+        return vector(num, bytes, 0);
+    }
+    let lane = vector_bytes(text_byte(text, end - 1));
+    let count = number_at(text, dot + 1, end - 1);
+    if first != 118 || lane == 0 || count <= 0 || count * lane > 16 {
+        return absent();
+    }
+    return vector(num, count * lane, lane);
+}
+
+pub fn eq_at(text: str, start: int, end: int, literal: str) -> bool {
+    if end - start != text_len(literal) {
+        return false;
+    }
+    var index = 0;
+    while index < end - start {
+        if text_byte(text, start + index) != text_byte(literal, index) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+pub fn digit(byte: int) -> bool {
+    return byte >= 48 && byte <= 57;
+}
+
+pub fn digits_at(text: str, start: int, end: int) -> int {
+    var value = 0;
+    var index = start;
+    while index < end && digit(text_byte(text, index)) {
+        if index - start >= 18 {
+            return -1;
+        }
+        value = value * 10 + text_byte(text, index) - 48;
+        index += 1;
+    }
+    if index == start {
+        return -1;
+    }
+    return value;
+}
+
+pub fn number_at(text: str, start: int, end: int) -> int {
+    var index = start;
+    while index < end {
+        if !digit(text_byte(text, index)) {
+            return -1;
+        }
+        index += 1;
+    }
+    return digits_at(text, start, end);
+}
+
+fn a64_reg(text: str, start: int, end: int) -> Loc {
+    let size = end - start;
+    if eq_at(text, start, end, "sp") {
+        return stack_pointer();
+    }
+    if eq_at(text, start, end, "xzr") || eq_at(text, start, end, "wzr") {
+        return zero(if text_byte(text, start) == 120 { 8 } else { 4 });
+    }
+    let first = text_byte(text, start);
+    if first != 120 && first != 119 {
+        return a64_vector(text, start, end);
+    }
+    if size < 2 || size > 3 {
+        return absent();
+    }
+    let num = number_at(text, start + 1, end);
+    if num < 0 {
+        return absent();
+    }
+    return general(num, if first == 120 { 8 } else { 4 });
+}
+
+fn legacy(first: int, second: int) -> int {
+    var code = 0;
+    while code < 8 {
+        let name = gpr_code(code).name(2);
+        if text_byte(name, 0) == first && text_byte(name, 1) == second {
+            return code;
+        }
+        code += 1;
+    }
+    return -1;
+}
+
+fn x64_width(text: str, start: int, end: int) -> Loc {
+    let size = end - start;
+    let first = text_byte(text, start);
+    if first == 114 && digit(text_byte(text, start + 1)) {
+        var at = start + 1;
+        while at < end && digit(text_byte(text, at)) {
+            at += 1;
+        }
+        let code = digits_at(text, start + 1, at);
+        if at == end {
+            return general(code, 8);
+        }
+        if at + 1 == end {
+            let suffix = text_byte(text, at);
+            let width = if suffix == 100 { 1 } else if suffix == 119 { 2 } else { 3 };
+            return general(code, gpr_bytes(width));
+        }
+        return absent();
+    }
+    if size == 3 && (first == 114 || first == 101) {
+        let code = legacy(text_byte(text, start + 1), text_byte(text, start + 2));
+        return general(code, if first == 114 { 8 } else { 4 });
+    }
+    if size == 2 {
+        let code = legacy(first, text_byte(text, start + 1));
+        if code >= 0 {
+            return general(code, 2);
+        }
+        return general(legacy(first, 120), 1);
+    }
+    if size == 3 && text_byte(text, start + 2) == 108 {
+        return general(legacy(first, text_byte(text, start + 1)), 1);
+    }
+    return absent();
+}
+
+fn x64_reg(text: str, start: int, end: int) -> Loc {
+    let size = end - start;
+    if size < 2 || size > 5 {
+        return absent();
+    }
+    if size > 3 && eq_at(text, start, start + 3, "xmm") {
+        return xmm(number_at(text, start + 3, end));
+    }
+    let loc = x64_width(text, start, end);
+    if loc.kind != RegKind.General || loc.num < 0 || loc.num > 15 {
+        return absent();
+    }
+    let width = width_of(loc.bytes);
+    if !eq_at(text, start, end, gpr_code(loc.num).name_at(width)) {
+        return absent();
+    }
+    return loc;
+}
+
+pub fn reg_at(text: str, start: int, end: int, cpu: Isa) -> Loc {
+    if cpu == Isa.Arm64 {
+        return a64_reg(text, start, end);
+    }
+    return x64_reg(text, start, end);
+}
+
+pub fn reg_named(name: str, cpu: Isa) -> Loc {
+    return reg_at(name, 0, text_len(name), cpu);
+}
+
+pub fn bit(loc: Loc) -> int {
+    if loc.kind == RegKind.General || loc.kind == RegKind.Stack || loc.kind == RegKind.Zero {
+        return 1 << loc.num;
+    }
+    return 0;
+}
+
+fn vector_name(loc: Loc, cpu: Isa) -> str {
+    let num = loc.num.to_str();
+    if cpu == Isa.X64 {
+        return "xmm" + num;
+    }
+    if loc.lane == 0 {
+        return vector_suffix(loc.bytes) + num;
+    }
+    return "v" + num + "." + (loc.bytes / loc.lane).to_str() + vector_suffix(loc.lane);
+}
+
+pub fn reg_name(loc: Loc, cpu: Isa) -> str {
+    if loc.kind == RegKind.Vector {
+        return vector_name(loc, cpu);
+    }
+    if cpu == Isa.X64 {
+        return gpr_code(loc.num).name_at(width_of(loc.bytes));
+    }
+    if loc.kind == RegKind.Stack {
+        return "sp";
+    }
+    let wide = loc.bytes == 8;
+    if loc.kind == RegKind.Zero {
+        return if wide { "xzr" } else { "wzr" };
+    }
+    let prefix = if wide { "x" } else { "w" };
+    return prefix + loc.num.to_str();
+}
+
+pub fn word_byte(byte: int) -> bool {
+    return digit(byte) || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95;
+}
+
+fn reg_start(byte: int, cpu: Isa) -> bool {
+    let letters = if cpu == Isa.Arm64 { "xwsdqv" } else { "raebcdsx" };
+    var index = 0;
+    while index < text_len(letters) {
+        if text_byte(letters, index) == byte {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}
+
+pub fn mask_of(text: str, start: int, end: int, cpu: Isa) -> int {
+    var mask = 0;
+    var at = start;
+    while at < end {
+        if !word_byte(text_byte(text, at)) {
+            at += 1;
+            continue;
+        }
+        let first = at;
+        while at < end && word_byte(text_byte(text, at)) {
+            at += 1;
+        }
+        if at - first <= 5 && reg_start(text_byte(text, first), cpu) {
+            mask = mask | bit(reg_at(text, first, at, cpu));
+        }
+    }
+    return mask;
+}
+
+pub fn find_in(text: str, start: int, end: int, byte: int) -> int {
+    var index = start;
+    while index < end {
+        if text_byte(text, index) == byte {
+            return index;
+        }
+        index += 1;
+    }
+    return -1;
+}

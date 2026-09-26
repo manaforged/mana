@@ -1,57 +1,48 @@
 import ir.{Operation, checked};
-import symbols.{intern};
-import diagnostics.{FrontendError};
+import symbols.{intern, spelling};
+import diagnostics.{Code, FrontendError};
 import authority.{own_value};
 import expressions.{expression};
 import model.{Compiler, Expr, Token, diagnostic};
-import text.{
-    text_byte,
-    text_char,
-    text_find,
-    text_float_valid,
-    text_len,
-    text_replace,
-    text_slice,
-    text_starts,
+import rt.float_parse.{text_float_valid};
+import rt.text.{text_byte, text_char, text_len, text_slice};
+import type_model.{char_id, pointer_element};
+import types.{primitive_name, view_inner};
+import scalars.{
+    Scalar, int_bits, is_integer, is_numeric, is_unsigned, scalar_id, scalar_name,
+    scalar_named, scalar_of, scalar_width,
 };
-import type_model.{pointer_element};
-import types.{integer_type, numeric_type, primitive_id, primitive_name};
+import calls.{call};
+import option.{Option};
+import intrinsic_kind.{Intrinsic, intrinsic_of};
+import names.{visible_declaration};
+import resolve_types.{current_type};
+import syntax.{Range, child};
 
-fn integer_limit(type_name: str, negative: bool) -> str {
-    if type_name == "u8" {
-        return "255";
-    }
-    if type_name == "u16" {
-        return "65535";
-    }
-    if type_name == "u32" {
-        return "4294967295";
-    }
-    if type_name == "u64" {
-        return "18446744073709551615";
-    }
-    if type_name == "i8" {
-        if negative {
-            return "128";
+fn integer_limit(type_id: int, negative: bool) -> str {
+    let bits = int_bits(type_id);
+    if is_unsigned(type_id) {
+        match bits {
+            8 => return "255",
+            16 => return "65535",
+            32 => return "4294967295",
+            _ => return "18446744073709551615",
         }
-        return "127";
-    }
-    if type_name == "i16" {
-        if negative {
-            return "32768";
-        }
-        return "32767";
-    }
-    if type_name == "i32" {
-        if negative {
-            return "2147483648";
-        }
-        return "2147483647";
     }
     if negative {
-        return "9223372036854775808";
+        match bits {
+            8 => return "128",
+            16 => return "32768",
+            32 => return "2147483648",
+            _ => return "9223372036854775808",
+        }
     }
-    return "9223372036854775807";
+    match bits {
+        8 => return "127",
+        16 => return "32767",
+        32 => return "2147483647",
+        _ => return "9223372036854775807",
+    }
 }
 
 fn exceeds_limit(value: str, limit: str) -> bool {
@@ -89,31 +80,32 @@ fn decimal_step(value: str, base: int, digit: int) -> str {
 
 fn integer_digits(
     value: str,
-    type_name: str,
+    type_id: int,
     negative: bool,
     token: Token,
-    range_code: str,
-) -> str ! FrontendError {
-    if negative && text_starts(type_name, "u") {
-        diagnostic("E_NUMBER", token, "unsigned integer cannot be negative")?;
+    range_code: Code,
+) -> (str, int) ! FrontendError {
+    if negative && is_unsigned(type_id) {
+        diagnostic(Code.Number, token, "unsigned integer cannot be negative")?;
     }
-    let limit = integer_limit(type_name, negative);
+    let limit = integer_limit(type_id, negative);
     var base = 10;
     var index = 0;
-    if text_starts(value, "0x") || text_starts(value, "0X") {
+    if value.starts_with("0x") || value.starts_with("0X") {
         base = 16;
         index = 2;
-    } else if text_starts(value, "0b") || text_starts(value, "0B") {
+    } else if value.starts_with("0b") || value.starts_with("0B") {
         base = 2;
         index = 2;
-    } else if text_starts(value, "0o") || text_starts(value, "0O") {
+    } else if value.starts_with("0o") || value.starts_with("0O") {
         base = 8;
         index = 2;
     }
     if index == text_len(value) {
-        diagnostic("E_NUMBER", token, "integer literal requires digits")?;
+        diagnostic(Code.Number, token, "integer literal requires digits")?;
     }
     var result = "0";
+    var integer = 0;
     while index < text_len(value) {
         let byte = text_byte(value, index);
         var digit = byte - 48;
@@ -123,18 +115,27 @@ fn integer_digits(
             digit = byte - 97 + 10;
         }
         if digit < 0 || digit >= base {
-            diagnostic("E_NUMBER", token, "invalid integer literal")?;
+            diagnostic(Code.Number, token, "invalid integer literal")?;
         }
         result = decimal_step(result, base, digit);
+        integer = integer.wrapping_mul(base).wrapping_add(digit);
         if exceeds_limit(result, limit) {
-            diagnostic(range_code, token, "integer literal is out of range for " + type_name)?;
+            let name = primitive_name(type_id);
+            diagnostic(range_code, token, "integer literal is out of range for " + name)?;
         }
         index = index + 1;
     }
     if negative && result != "0" {
-        return "-" + result;
+        return ("-" + result, wrapping_sub(0, integer));
     }
-    return result;
+    return (result, integer);
+}
+
+fn numeric_expected(type_id: int) -> Option[Scalar] {
+    if type_id < scalar_id(.Int) || type_id > scalar_id(.F64) {
+        return .None;
+    }
+    return scalar_of(type_id);
 }
 
 pub fn number_literal(
@@ -143,56 +144,53 @@ pub fn number_literal(
     token: Token,
     negative: bool,
 ) -> Expr ! FrontendError {
-    var value = text_replace(raw, "_", "");
-    var type_name = "int";
-    var suffix = "";
+    var value = raw.replace("_", "");
+    var scalar = Scalar.Int;
+    var suffix = 0;
     var expected_type = false;
+    let hexadecimal = value.starts_with("0x") || value.starts_with("0X");
     var width = 2;
     while width <= 3 {
         if text_len(value) > width {
             let candidate = text_slice(value, text_len(value) - width, text_len(value));
-            let hexadecimal = text_starts(value, "0x") || text_starts(value, "0X");
-            if numeric_type(primitive_id(candidate)) && candidate != "int"
-                && (!hexadecimal || integer_type(primitive_id(candidate))) {
-                suffix = candidate;
+            if let .Some(named) = scalar_named(candidate) {
+                let id = scalar_id(named);
+                if is_numeric(id) && candidate != "int" && (!hexadecimal || is_integer(id)) {
+                    scalar = named;
+                    suffix = width;
+                }
             }
         }
         width = width + 1;
     }
-    if suffix != "" {
-        type_name = copy(suffix);
-        value = text_slice(value, 0, text_len(value) - text_len(suffix));
-    } else if !text_starts(value, "0x") && !text_starts(value, "0X")
-        && (text_find(value, ".", 0) >= 0 || text_find(value, "e", 0) >= 0
-            || text_find(value, "E", 0) >= 0) {
-        type_name = "f64";
-    } else if compiler.expected >= 3 && compiler.expected <= 12 {
-        type_name = primitive_name(compiler.expected);
-        if type_name == "i64" {
-            type_name = "int";
-        }
-        expected_type = true;
-    }
-    if type_name == "i64" {
-        type_name = "int";
-    }
-    var normalized = "";
-    var range_code = "E_NUMBER";
-    if expected_type {
-        range_code = "E_LITERAL";
-    }
-    if integer_type(primitive_id(type_name)) {
-        normalized = integer_digits(value, type_name, negative, token, range_code)?;
+    if suffix > 0 {
+        value = text_slice(value, 0, text_len(value) - suffix);
+    } else if !hexadecimal && (value.contains(".") || value.contains("e") || value.contains("E")) {
+        scalar = .F64;
     } else {
-        var bits = 64;
-        if type_name == "f32" {
-            bits = 32;
+        if let .Some(expected) = numeric_expected(compiler.expected) {
+            scalar = expected;
+            expected_type = true;
         }
+    }
+    let type_id = scalar_id(scalar);
+    var normalized = "";
+    var integer = 0;
+    var range_code = Code.Number;
+    if expected_type {
+        range_code = Code.Literal;
+    }
+    if is_integer(type_id) {
+        let digits = integer_digits(value, type_id, negative, token, range_code)?;
+        normalized = digits.0;
+        integer = digits.1;
+    } else {
+        let bits = scalar_width(type_id) * 8;
         if !text_float_valid(value, bits) {
-            diagnostic("E_NUMBER", token, "invalid or out-of-range " + type_name + " literal")?;
+            let name = scalar_name(scalar);
+            diagnostic(Code.Number, token, "invalid or out-of-range " + name + " literal")?;
         }
-        if text_find(value, ".", 0) < 0 && text_find(value, "e", 0) < 0
-            && text_find(value, "E", 0) < 0 {
+        if !value.contains(".") && !value.contains("e") && !value.contains("E") {
             value = value + ".0";
         }
         if negative {
@@ -203,8 +201,8 @@ pub fn number_literal(
     let literal = intern(write compiler.checked.literals, normalized);
     return checked(
         write compiler,
-        own Operation.Number(value = literal),
-        primitive_id(type_name),
+        Operation.Number(value = literal, integer = integer),
+        type_id,
         token,
     );
 }
@@ -216,9 +214,122 @@ pub fn number_cast(
     id: int,
 ) -> Expr ! FrontendError {
     let value = expression(write compiler, id)?;
-    if !numeric_type(value.type_id) && pointer_element(compiler.types, value.type_id) < 0 {
-        diagnostic("E_NUMBER", token, "numeric conversion requires a number")?;
+    let source = view_inner(compiler, value.type_id);
+    let character = source == char_id() || type_id == char_id();
+    let integral = (is_integer(source) || source == char_id())
+        && (is_integer(type_id) || type_id == char_id());
+    if character && !integral {
+        diagnostic(Code.Number, token, "a char converts only to and from integers")?;
     }
+    if !character && !is_numeric(source) && pointer_element(compiler.types, source) < 0 {
+        diagnostic(Code.Number, token, "numeric conversion requires a number")?;
+    }
+    check_constant(compiler, value.id, type_id, token)?;
     let stored = own_value(write compiler, value, token)?;
-    return checked(write compiler, own Operation.Cast(value = stored), type_id, token);
+    return checked(write compiler, Operation.Cast(value = stored), type_id, token);
+}
+
+fn small_constant(value: int) -> bool {
+    return value < 1000000000 && value > -1000000000;
+}
+
+pub fn constant_integer(compiler: Compiler, id: int) -> Option[int] {
+    match list_get(compiler.checked.nodes, id).kind {
+        .Number(value = literal, integer = _) => {
+            let text = spelling(compiler.checked.literals, literal);
+            if text.contains(".") || text_len(text) > 10 {
+                return .None;
+            }
+            return text.to_int();
+        },
+        .Cast(inner) => return constant_integer(compiler, inner),
+        .Binary(operator, left, right) => {
+            guard .Some(lhs) = constant_integer(compiler, left) else {
+                return .None;
+            }
+            guard .Some(rhs) = constant_integer(compiler, right) else {
+                return .None;
+            }
+            if !small_constant(lhs) || !small_constant(rhs) {
+                return .None;
+            }
+            match operator {
+                .Add => return .Some(lhs + rhs),
+                .Sub => return .Some(lhs - rhs),
+                .Mul => return .Some(lhs * rhs),
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return .None;
+}
+
+pub fn check_constant(compiler: Compiler, id: int, type_id: int, token: Token) ! FrontendError {
+    if !is_integer(type_id) {
+        return;
+    }
+    guard .Some(value) = constant_integer(compiler, id) else {
+        return;
+    }
+    let negative = value < 0;
+    let type_name = primitive_name(type_id);
+    var digits = value.to_str();
+    if negative {
+        digits = text_slice(digits, 1, text_len(digits));
+    }
+    let unsigned = negative && is_unsigned(type_id);
+    if unsigned || exceeds_limit(digits, integer_limit(type_id, negative)) {
+        diagnostic(
+            Code.Number,
+            token,
+            "the constant " + value.to_str() + " is out of range for " + type_name
+                + "; it would trap at run time",
+        )?;
+    }
+}
+
+pub fn truncating(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Name(name) => {
+            let text = spelling(compiler.symbols, name);
+            if let .Some(kind) = intrinsic_of(compiler.intrinsics, text) {
+                return kind == Intrinsic.Truncate
+                    && visible_declaration(compiler, compiler.flow.scope, name) < 0;
+            }
+            return false;
+        },
+        _ => return false,
+    }
+}
+
+pub fn truncate_call(
+    compiler: write Compiler,
+    types: Range,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    if types.count != 1 {
+        diagnostic(Code.Call, token, "truncate takes one target type: truncate[u8](value)")?;
+    }
+    let target = current_type(write compiler, child(compiler.tree, types, 0))?;
+    let saved = compiler.expected;
+    compiler.expected = target;
+    let result = call(write compiler, -1, .Some(Intrinsic.Truncate), token, arguments)?;
+    compiler.expected = saved;
+    return result;
+}
+
+pub fn plain_intrinsic(
+    compiler: write Compiler,
+    intrinsic: Option[Intrinsic],
+    token: Token,
+    arguments: Range,
+) -> Expr ! FrontendError {
+    if let .Some(kind) = intrinsic {
+        if kind == Intrinsic.Truncate {
+            diagnostic(Code.Call, token, "truncate needs a target type: truncate[u8](value)")?;
+        }
+    }
+    return call(write compiler, -1, intrinsic, token, arguments)?;
 }

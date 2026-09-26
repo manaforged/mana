@@ -1,0 +1,272 @@
+import tgen_cond.{Cond};
+import tgen_op.{Op};
+import intrinsic_kind.{Intrinsic};
+import model.{Compiler};
+import syntax.{Range};
+import target.{Isa};
+import tgen.{Tgen, tdiestr, temit, temit_cond, tfresh, tfst, tlabel, toff, value_ty};
+import tgen_intr.{arg_load, pointee, ptr_args};
+import tgen_imm.{literal_int, offset_add, operand_slot, scaled_add};
+import tgen_expr.{rvalue};
+import layouts.{size_of};
+import tgen_call.{arg_node, ty_of};
+import tgen_isa as isa;
+import tgen_reg.{Reg};
+import scalars.{scalar_id};
+import tgen_operand.{
+    Operand,
+    imm,
+    imm_mem,
+    indirect,
+    lsl,
+    mem,
+    reg_arg,
+    rip,
+    scaled,
+    sized,
+    sym_arg,
+};
+import tgen_gpr.{Gpr};
+
+fn x64_atomic(g: write Tgen, kind: Intrinsic) {
+    let r11 = Gpr.R11.loc(8);
+    let rax = Gpr.Rax.loc(8);
+    let r10 = Gpr.R10.loc(8);
+    match kind {
+        .AtomicAdd => {
+            temit(write g, Op.Mov, [reg_arg(r11), reg_arg(rax)]);
+            temit(write g, Op.LockXadd, [sized(indirect(r10), 8), reg_arg(rax)]);
+            temit(write g, Op.Add, [reg_arg(rax), reg_arg(r11)]);
+        },
+        .AtomicLoad => temit(write g, Op.Mov, [reg_arg(rax), sized(indirect(r10), 8)]),
+        .AtomicStore => temit(write g, Op.Xchg, [sized(indirect(r10), 8), reg_arg(rax)]),
+        .AtomicSwap => temit(write g, Op.Xchg, [sized(indirect(r10), 8), reg_arg(rax)]),
+        _ => temit(write g, Op.LockCmpxchg, [sized(indirect(r10), 8), reg_arg(r11)]),
+    }
+}
+
+fn a64_atomic(g: write Tgen, kind: Intrinsic) {
+    let x9 = Reg.X9.x();
+    let x11 = Reg.X11.x();
+    let x10 = Reg.X10.x();
+    match kind {
+        .AtomicAdd => {
+            temit(write g, Op.Ldaddal, [reg_arg(x9), reg_arg(x11), indirect(x10)]);
+            temit(write g, Op.Add, [reg_arg(x9), reg_arg(x11), reg_arg(x9)]);
+        },
+        .AtomicLoad => temit(write g, Op.Ldar, [reg_arg(x9), indirect(x10)]),
+        .AtomicStore => temit(write g, Op.Stlr, [reg_arg(x9), indirect(x10)]),
+        .AtomicSwap => temit(write g, Op.Swpal, [reg_arg(x9), reg_arg(x9), indirect(x10)]),
+        _ => temit(write g, Op.Casal, [reg_arg(x9), reg_arg(x11), indirect(x10)]),
+    }
+}
+
+pub fn atomic_op(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, Reg.X10, args, 0, base);
+    if args.count > 1 {
+        arg_load(compiler, write g, Reg.X9, args, 1, base);
+    }
+    if args.count > 2 {
+        arg_load(compiler, write g, Reg.X11, args, 2, base);
+    }
+    if g.target.isa == Isa.X64 {
+        x64_atomic(write g, kind);
+    } else {
+        a64_atomic(write g, kind);
+    }
+    if kind != Intrinsic.AtomicStore {
+        tfst(write g, dst, scalar_id(.Int));
+    }
+}
+
+pub fn pointer_add(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
+    let size = size_of(g.lay, pointee(compiler, args));
+    let first = arg_node(compiler, args, 0);
+    let second = arg_node(compiler, args, 1);
+    let first_ty = value_ty(compiler, ty_of(compiler, first));
+    let second_ty = value_ty(compiler, ty_of(compiler, second));
+    let literal = literal_int(compiler, second);
+    var right = operand_slot(compiler, write g, second, second_ty);
+    var left = operand_slot(compiler, write g, first, first_ty);
+    let inner = base + args.count + 1;
+    if left < 0 || (right < 0 && literal.is_none()) {
+        left = toff(g, base);
+        rvalue(compiler, write g, first, left, inner);
+    }
+    if literal.is_none() && right < 0 {
+        right = toff(g, base + 1);
+        rvalue(compiler, write g, second, right, inner);
+    }
+    isa.load(write g, Reg.X9, left, scalar_id(.Int));
+    if literal.is_some() {
+        offset_add(write g, (literal ?? 0) * size);
+    } else {
+        isa.load(write g, Reg.X10, right, second_ty);
+        scaled_add(write g, size);
+    }
+    tfst(write g, dst, scalar_id(.Int));
+}
+
+pub fn invoke_raw(compiler: Compiler, g: write Tgen, args: Range, base: int) {
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, Reg.X11, args, 0, base);
+    arg_load(compiler, write g, Reg.X0, args, 1, base);
+    if g.target.isa == Isa.X64 {
+        temit(write g, Op.Call, [reg_arg(Gpr.R11.loc(8))]);
+    } else {
+        temit(write g, Op.Blr, [reg_arg(Reg.X11.x())]);
+    }
+}
+
+pub fn word_access(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    let first = arg_node(compiler, args, 0);
+    var address = operand_slot(compiler, write g, first, scalar_id(.Int));
+    if kind == Intrinsic.WordWrite {
+        let second = arg_node(compiler, args, 1);
+        var value = operand_slot(compiler, write g, second, scalar_id(.Int));
+        if address < 0 || value < 0 {
+            ptr_args(compiler, write g, args, base);
+            address = toff(g, base);
+            value = toff(g, base + 1);
+        }
+        isa.load(write g, Reg.X10, address, scalar_id(.Int));
+        isa.load(write g, Reg.X9, value, scalar_id(.Int));
+        isa.pstore(write g, Reg.X10, 0, Reg.X9, scalar_id(.Int));
+        return;
+    }
+    if address < 0 {
+        address = toff(g, base);
+        rvalue(compiler, write g, first, address, base + args.count + 1);
+    }
+    isa.load(write g, Reg.X10, address, scalar_id(.Int));
+    isa.pload(write g, Reg.X9, Reg.X10, 0, scalar_id(.Int));
+    tfst(write g, dst, scalar_id(.Int));
+}
+
+fn shift_of(size: int) -> int {
+    var shift = 0;
+    while shift < 4 {
+        if 1 << shift == size {
+            return shift;
+        }
+        shift += 1;
+    }
+    return -1;
+}
+
+pub fn inline_list_at(g: write Tgen, size: int) {
+    let rsi = Gpr.Rsi.loc(8);
+    let rdi = Gpr.Rdi.loc(8);
+    let rax = Gpr.Rax.loc(8);
+    let x11 = Reg.X11.x();
+    let x0 = Reg.X0.x();
+    let x1 = Reg.X1.x();
+    let ok = tfresh(write g);
+    let shift = shift_of(size);
+    if g.target.isa == Isa.X64 {
+        temit(write g, Op.Cmp, [reg_arg(rsi), sized(mem(rdi, 8), 8)]);
+        temit_cond(write g, Op.Jcc, Cond.Lo, [sym_arg(ok, Isa.X64)]);
+        tdiestr(write g, "list index out of bounds");
+        tlabel(write g, ok);
+        temit(write g, Op.Mov, [reg_arg(rax), sized(indirect(rdi), 8)]);
+        if shift >= 0 {
+            temit(write g, Op.Lea, [reg_arg(rax), scaled(rax, rsi, size)]);
+        } else {
+            temit(write g, Op.Imul, [reg_arg(rsi), reg_arg(rsi), imm(size)]);
+            temit(write g, Op.Add, [reg_arg(rax), reg_arg(rsi)]);
+        }
+        return;
+    }
+    temit(write g, Op.Ldr, [reg_arg(x11), imm_mem(x0, 8)]);
+    temit(write g, Op.Cmp, [reg_arg(x1), reg_arg(x11)]);
+    temit_cond(write g, Op.BCond, Cond.Lo, [sym_arg(ok, Isa.Arm64)]);
+    tdiestr(write g, "list index out of bounds");
+    tlabel(write g, ok);
+    temit(write g, Op.Ldr, [reg_arg(x0), indirect(x0)]);
+    if shift >= 0 {
+        temit(write g, Op.Add, [reg_arg(x0), reg_arg(x0), reg_arg(x1), lsl(shift)]);
+    } else {
+        isa.li(write g, Reg.X11, size);
+        temit(write g, Op.Madd, [reg_arg(x0), reg_arg(x1), reg_arg(x11), reg_arg(x0)]);
+    }
+}
+
+pub fn cell_address(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
+    let rax = Gpr.Rax.loc(8);
+    let x9 = Reg.X9.x();
+    ptr_args(compiler, write g, args, base);
+    arg_load(compiler, write g, Reg.X10, args, 0, base);
+    if g.target.isa == Isa.X64 {
+        temit(write g, Op.Lea, [reg_arg(rax), rip("tgen_statics")]);
+        temit(write g, Op.Lea, [reg_arg(rax), scaled(rax, Gpr.R10.loc(8), 8)]);
+    } else {
+        isa.page_addr(write g, x9, "_tgen_statics");
+        temit(write g, Op.Add, [reg_arg(x9), reg_arg(x9), reg_arg(Reg.X10.x()), lsl(3)]);
+    }
+    tfst(write g, dst, scalar_id(.Int));
+}
+
+fn bits_args(kind: Intrinsic, cpu: Isa) -> List[Operand] {
+    let wide = kind == Intrinsic.F64Bits || kind == Intrinsic.F64FromBits;
+    let bytes = if wide { 8 } else { 4 };
+    let gpr = Reg.X9.loc(cpu, bytes);
+    let fpr = Reg.X9.float(cpu, bytes);
+    if kind == Intrinsic.F64Bits || kind == Intrinsic.F32Bits {
+        return [reg_arg(gpr), reg_arg(fpr)];
+    }
+    return [reg_arg(fpr), reg_arg(gpr)];
+}
+
+fn bits_op(kind: Intrinsic, cpu: Isa) -> Op {
+    if cpu == Isa.Arm64 {
+        return Op.Fmov;
+    }
+    if kind == Intrinsic.F64Bits || kind == Intrinsic.F64FromBits {
+        return Op.Movq;
+    }
+    return Op.Movd;
+}
+
+pub fn bits_move(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    dst: int,
+    base: int,
+) {
+    let eax = Gpr.Rax.loc(4);
+    ptr_args(compiler, write g, args, base);
+    var from = scalar_id(.Int);
+    var to = scalar_id(.Int);
+    if kind == Intrinsic.F64Bits {
+        from = scalar_id(.F64);
+    } else if kind == Intrinsic.F32Bits {
+        from = scalar_id(.F32);
+    } else if kind == Intrinsic.F64FromBits {
+        to = scalar_id(.F64);
+    } else {
+        to = scalar_id(.F32);
+    }
+    isa.load(write g, Reg.X9, toff(g, base), from);
+    temit(write g, bits_op(kind, g.target.isa), bits_args(kind, g.target.isa));
+    if kind == Intrinsic.F32Bits && g.target.isa == Isa.X64 {
+        temit(write g, Op.Mov, [reg_arg(eax), reg_arg(eax)]);
+    }
+    tfst(write g, dst, to);
+}

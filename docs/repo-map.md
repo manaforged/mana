@@ -6,38 +6,75 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 
 ## Layout
 
-| Path | Contents |
-| --- | --- |
-| `mana` | POSIX shell launcher: `bootstrap`, `snapshot`, `check-style`, `verify`; everything else forwards to the built compiler |
-| `mana.mana` | Compiler entry point; imports every `compiler/` module |
-| `compiler/*.mana` | The compiler, one operation per file, at most 400 lines each |
-| `std/*.mana` | Bundled library modules |
-| `bootstrap/mana-<os>-<arch>.s` | Generated assembly snapshot per target; never edited by hand; exempt from style limits |
-| `examples/*.mana` | Runnable programs `verify` executes |
-| `tests/<kind>/<name>.mana`, `.expect` | Test cases; `.expect` pins exit status, stdout, and stderr exactly |
-| `tests/verify.sh` | The full verification chain |
-| `.mana/` | Build output and caches; disposable except `.mana/ids` once it exists |
-| `docs/` | Design pages; reading order in `README.md` |
+- `mana`: POSIX shell launcher for `bootstrap`, `snapshot`, `check-style`,
+  `bench`, and `verify`; every other command forwards to the built
+  compiler.
+- `mana.mana`: compiler entry point; imports every `compiler/` module.
+- `compiler/*.mana`: the compiler, one operation per file, at most 400
+  lines each.
+- `std/*.mana`: bundled library modules, one singular domain name each.
+  `std/prelude.mana` defines the implicit scope.
+- `std/<module>/*.mana`: submodules of `std/<module>.mana`: `json/parse`,
+  `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`,
+  the `compress/` deflate modules, and the `tls/` TLS 1.3 modules.
+- `std/crypto/*.mana`: the public `crypto` namespace, one primitive per
+  module.
+- `std/os/*.mana`: OS and FFI bindings (`sys`, `net`, `sqlite`, `mem`,
+  `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
+  `target`, `entropy`, `trust`).
+- `std/os/<variant>/`: per-target files that mirror `std/`; `win` is the
+  Windows variant and `mac` the macOS variant.
+- `std/rt/*.mana`: the runtime in Mana; OS primitives it calls are in
+  `std/os/{sys,args,thread,platform}.mana` and their `win` and `mac`
+  variants.
+- `apps/<name>/`: application corpus, one `mana.toml` project each;
+  `verify` checks every one.
+- `bench/*.mana`: the programs `mana bench` builds and runs.
+- `bootstrap/mana-<os>-<arch>.s`: generated assembly snapshot per target.
+  Never edited by hand; exempt from style limits.
+- `examples/*.mana`: runnable programs that `verify` executes.
+- `tests/<kind>/<name>.mana` and `.expect`: test cases; `.expect` pins
+  exit status, stdout, and stderr exactly.
+- `tests/verify.sh`: the full verification chain. `tests/gate.sh`: the
+  land gate.
+- `.mana/`: build output, caches, and local scripts; disposable except
+  `.mana/ids` once it exists.
+- `docs/`: design pages; the authority table is in `README.md`.
 
 ## Owners
 
 | Responsibility | Owner under `compiler/` unless stated |
 | --- | --- |
-| Commands and build invocation | `driver.mana`, root `mana` launcher |
-| Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana` |
-| Syntax and parsing | `syntax.mana`, `parser.mana`, `parse_declarations.mana`, `parse_blocks.mana`, `parse_types.mana`, `parse_strings.mana`, `parse_patterns.mana` |
-| Names and declaration headers | `symbols.mana`, `name_index.mana`, `names.mana`, `declarations.mana` |
-| Types and generic instances | `type_model.mana`, `type_intern.mana`, `resolve_types.mana`, `types.mana` |
-| Specialization | `generics.mana`, `functions.mana` |
-| Expressions and control flow | `checker.mana`, `expressions.mana`, `conditions.mana`, `literals.mana`, `statements.mana`, `matching.mana`, `tuples.mana`, `methods.mana`, `method_calls.mana`, `loops.mana` |
-| Calls and intrinsic signatures | `calls.mana`, `intrinsics.mana` |
-| Authority, loans, moves | `authority.mana`; binding, place, and flow records in `model.mana` |
-| Errors and error sets | `errors.mana` |
-| Numbers and operators | `numbers.mana`, `operators.mana` |
-| Checked representation | `ir.mana`; native output in `tgen*.mana`, linking in `link.mana` |
+| Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, root `mana` |
+| Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana` |
+| Syntax and parsing | `syntax.mana`, `parser.mana`, `parse_*.mana` |
+| Names and declaration headers | `name_index.mana`, `names.mana`, `declarations.mana` |
+| Attributes (`@lang`, `@noalloc`, `@os`, and others) | `attributes.mana` |
+| Types and generic instances | `types.mana`, `type_model.mana`, `generics.mana`, `functions.mana`, `infer.mana` |
+| Traits, impls, derives, lang items | `traits.mana`, `derive_traits.mana`, `lang_items.mana` |
+| Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana` |
+| Methods and loops | `methods.mana`, `method_calls.mana`, `loops.mana`, `for_loop.mana` |
+| Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana` |
+| Place paths and overlap | `places.mana` |
+| Loans | `loans.mana`, `deferred_loans.mana` |
+| Authority and moves | `authority.mana`, `field_moves.mana`, `origin.mana` |
+| Regions and views | `return_region.mana`, `view_types.mana`, `view_stores.mana` |
+| Thread boundaries | `sendable.mana` |
+| Canonical formatting (`mana fmt`) | `format.mana`, `format_*.mana` |
+| Errors and error sets | `errors.mana`, `error_from.mana` |
+| Numbers, literals, operators | `numbers.mana`, `literals.mana`, `operators.mana`, `operator_kind.mana` |
+| Checked representation | `ir.mana` |
+| Native code generation | `tgen*.mana` |
+| Registers, condition codes, call convention, binary operators | `tgen_reg.mana`, `tgen_gpr.mana`, `tgen_cond.mana`, `tgen_conv.mana`, `tgen_binop.mana` |
+| Typed instructions and operands for backend passes | `tgen_ins.mana`, `tgen_operand.mana`, `tgen_op.mana` |
+| Operand text parser | `tgen_parse.mana` |
+| Assembler and byte encoding | `asm*.mana`, `asm_bytes.mana` |
+| Object files and linking | `obj.mana` (ELF), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
 | Diagnostics and inspection | `diagnostics.mana`, `inspection.mana`, `inspect_*.mana` |
-| Runtime and OS bridge | `std/tgen_rt.c`, `std/tgen_thread.c`, `std/*.mana` |
-| Repeatable proof | `mana test` (`compiler/test_*.mana`), `tests/verify.sh` |
+| Runtime cells and text | `std/rt/cells.mana`, `std/rt/text.mana`, `std/rt/` |
+| OS bridge | `std/os/`: `ffi.mana` (C strings), `errno.mana` (error kinds), `bytes.mana` (byte buffers), `heap.mana` (C allocator), `socket_abi.mana` (socket constants) |
+| Shared parser state for `json` and `toml` | `std/cursor.mana`, `std/document.mana` |
+| Repeatable proof | `test_*.mana`, `tests/verify.sh` |
 
 New behavior extends the owner. Do not add a second parser, checker, type
 table, or emitter for a tool; the CLI, editor, and agents consume the same
@@ -45,48 +82,68 @@ semantic results.
 
 ## Commands
 
-The table below is the one statement of the commands. `README.md` repeats
-it verbatim.
+This is the full command list. `README.md` lists the everyday subset.
 
-| Command | Effect |
-| --- | --- |
-| `./mana bootstrap` | Assemble `bootstrap/mana-<os>-<arch>.s` with `cc` into `.mana/build/mana` |
-| `./mana build mana.mana -o .mana/build/mana` | Rebuild the compiler with Mana into the path `snapshot` reads |
-| `./mana build file.mana -o out` | Build a program |
-| `./mana run file.mana [-- args]` | Build and run |
-| `./mana check file.mana [--json]` | Diagnostics only; exit 1 on any error |
-| `./mana inspect file.mana --json` | Syntax, types, bindings, IR, spans |
-| `./mana emit file.mana -o out` | Write the assembly without linking it |
-| `./mana check-style` | Width, indentation, whitespace, and file length over authored files |
-| `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` from `.mana/build/mana` |
-| `./mana test [filter...]` | Run the test cases; `--bless` rewrites failing `.expect` files |
-| `./mana test --repeat` | Run twice in different orders; a case whose output changes fails as flaky |
-| `./mana test --self` | Run `tests/engine/`: known-bad cases the runner must catch for the stated reason |
-| `./mana test --spec` | Print the spec sections each case proves and the sections with no case |
-| `./mana test --compare a b` | Compare two `.mana/test/digests.txt` files, one per target; any difference fails |
-| `./mana test --prove file:from-to` | Swap operators and literals on those lines; each mutant that builds must fail a case |
-| `./mana test --expect-fail --with base` | Every selected case must fail with the base compiler |
-| `sh tests/gate.sh <base>` | Land gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit |
-| `./mana verify` | The gate: style, bootstrap, three stages, snapshot comparison, examples, cases |
+- `./mana bootstrap`: assemble and link `bootstrap/mana-<os>-<arch>.s`
+  with `cc` into `.mana/build/mana`.
+- `./mana build mana.mana -o .mana/build/mana`: rebuild the compiler with
+  Mana into the path `snapshot` reads.
+- `./mana init NAME`: create a project with `mana.toml`, `src/`, and
+  `tests/accept/`.
+- `./mana build file.mana -o out`: build a program; with no file, build the
+  nearest `mana.toml` entry. `--target` selects the target.
+- `./mana run file.mana [-- args]`: build and run; with no file, run the
+  project entry.
+- `./mana check file.mana [--json]`: diagnostics only; exit 1 on any
+  error.
+- `./mana holes file.mana [--json]`: list `todo` holes.
+- `./mana allocs file.mana`: list the allocation sites in user files.
+- `./mana inspect file.mana --json`: syntax, types, bindings, IR, spans.
+- `./mana emit file.mana -o out`: write the assembly without linking it.
+- `./mana fmt file.mana [--check]`: format in place; `--check` only
+  reports.
+- `./mana bench`: build and run every program in `bench/`.
+- `./mana check-style`: width, indentation, whitespace, and file length
+  over authored files.
+- `./mana snapshot`: regenerate `bootstrap/mana-<os>-<arch>.s` from
+  `.mana/build/mana`.
+- `./mana test [filter...]`: run the test cases, or a project's `tests/`.
+  `--bless` rewrites failing `.expect` files.
+- `./mana test --repeat`: run twice in different orders; a case whose
+  output changes fails as flaky.
+- `./mana test --self`: run `tests/engine/`, known-bad cases the runner
+  must catch for the stated reason.
+- `./mana test --spec`: print the spec sections each case proves and the
+  sections with no case.
+- `./mana test --compare a b`: compare two `.mana/test/digests.txt` files,
+  one per target; any difference fails.
+- `./mana test --prove file:from-to`: swap operators and literals on those
+  lines; each mutant that builds must fail a case.
+- `./mana test --expect-fail --with base`: every selected case must fail
+  with the base compiler.
+- `sh tests/gate.sh <base>`: land gate: verify, fail-first for `fix`
+  commits, mutation of changed lines, bless audit.
+- `./mana verify`: the gate: style, bootstrap, three stages, snapshot
+  comparison, examples, cases.
 
 `snapshot` reads whatever binary is at `.mana/build/mana`. Build the new
 compiler to that exact path before running it, or the snapshot is stale.
 
 `verify` runs `check-style`, then `bootstrap`, then emits the compiler and
 compares it with `bootstrap/mana-<os>-<arch>.s`, builds stage 2 with the
-bootstrap and stage 3 with stage 2 and compares their emitted assembly,
-runs both examples, and runs `stage2 test`. A pass prints
+bootstrap and stage 3 with stage 2 and compares their object files,
+runs the examples, checks the apps, and runs `stage2 test`. A pass prints
 `verification passed`.
 
 The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS) and
 x86-64 (Linux) assembly with typed layouts: scalars in frame slots, records
 and enums inline, strings, lists, and closure environments as refcounted
-heap buffers. `tgen_isa.mana` and `tgen_asm.mana` hold the per-target
-instructions.
+heap buffers. `tgen_isa.mana`, `tgen_asm.mana`, and `tgen_entry.mana` hold the
+per-target instructions.
 
 ## New syntax lands in two steps
 
-The checked-in bootstrap must parse `compiler/*.mana` and `std/*.mana`. A
+The checked-in bootstrap must parse `compiler/*.mana` and `std/**/*.mana`. A
 new form is implemented in old syntax first, verified, and snapshotted; then
 the compiler, library, examples, and cases migrate to the new form,
 verified, and snapshotted again. Two snapshots, two commits.
@@ -94,32 +151,40 @@ verified, and snapshotted again. Two snapshots, two commits.
 ## Diagnostics
 
 Human form: `file:line:column: CODE: message`. JSON form: an array of
-`{code, severity, file, source, start, end, line, column, message}`. `start`
-and `end` are byte offsets in the file. Plan unit 10 adds `schema`,
-`related` spans, and a `fix` edit or a `no_fix` reason. `W_` codes are
+`{code, severity, file, source, start, end, line, column, message, related,
+fix}`. `start` and `end` are byte offsets in the file. `W_` codes are
 warnings and do not fail `check`.
 
 | Code | Meaning | Owner |
 | --- | --- | --- |
 | `E_LEX`, `E_PARSE` | Lexical or grammar error | `lexer.mana`, `parser.mana` |
 | `E_NAME`, `E_MODULE` | Unknown name; import or privacy error | `names.mana`, `modules.mana` |
-| `E_TYPE` | Type mismatch, unknown binding, invalid assignment | `types.mana`, `expressions.mana` |
+| `E_TYPE` | Type mismatch, unknown binding, invalid assignment | `expressions.mana` |
 | `E_CALL` | Arity, argument type, intrinsic misuse | `calls.mana` |
 | `E_AUTHORITY` | Authority violation | `authority.mana`, `calls.mana` |
 | `E_MATCH` | Non-exhaustive or malformed match | `matching.mana` |
-| `E_NUMBER` | Literal range or conversion | `numbers.mana` |
-| `E_ERROR`, `E_RETURN`, `E_ENTRY` | Error set, return path, missing `main` | `errors.mana`, `functions.mana` |
+| `E_NUMBER`, `E_LITERAL` | Literal range, conversion, constant overflow | `numbers.mana` |
+| `E_FORMAT` | Format spec in an f-string hole | `parse_strings.mana` |
+| `E_ERROR`, `E_ERROR_SET` | Error set rules | `errors.mana` |
+| `E_RETURN`, `E_ENTRY` | Return path; missing `main` | `functions.mana` |
 | `E_LAYOUT`, `E_IO` | Recursive inline layout; file read failure | `layouts.mana`, `driver.mana` |
-| `E_UNSUPPORTED` | Parsed form the checker does not implement yet (U1) | `checker.mana` |
-| `E_MOVE_FIELD` | Move out of a field (U2) | `authority.mana` |
-| `E_ERROR_SET`, `E_DERIVE` | Missing error set; missing `Display` derive (U3) | `errors.mana` |
-| `E_LITERAL` | Literal out of range for the expected type (U4) | `numbers.mana` |
-| `E_REGION_SOURCE`, `E_REGION_ESCAPE`, `E_LOAN_CONFLICT`, `E_VIEW_STORE` | Region rules R1 to R5 (U7) | `authority.mana` |
-| `E_NOALLOC` | Allocation under `@noalloc` (U7) | `authority.mana` |
-| `E_IMPL_OVERLAP`, `E_INFER` | Overlapping impls; ambiguous inference (U8) | `generics.mana` |
-| `E_CALL_ONCE` | Second call of an `own fn` (U9) | `calls.mana` |
-| `W_RENAMED` | Call through a `@renamed` alias (M12) | `names.mana` |
-| `W_VAR` | `var` binding never assigned or written (U4) | `authority.mana` |
+| `E_UNSUPPORTED` | Parsed form the checker does not implement | `checker.mana` |
+| `E_MOVE`, `E_MOVE_FIELD` | Use after move; field move | `diagnostics.mana`, `field_moves.mana` |
+| `E_LOAN`, `E_LOAN_CONFLICT` | Loan rules | `diagnostics.mana`, `deferred_loans.mana` |
+| `E_REGION*`, `E_VIEW*` | Region rules R1 to R9 | `return_region.mana`, `construct.mana` |
+| `E_NOALLOC` | Allocation under `@noalloc` | `noalloc.mana` |
+| `E_BOUND`, `E_IMPL` | Bound not met; impl signature | `traits.mana` |
+| `E_IMPL_OVERLAP` | Two applicable impls | `traits.mana` |
+| `E_INFER` | Ambiguous inference | `infer.mana` |
+| `E_DERIVE`, `E_LANG` | Derive target; lang item misuse | `lang_items.mana` |
+| `E_CALL_ONCE` | Second call of an `own fn` | `closures.mana` |
+| `E_UNSAFE` | Unsafe operation outside `unsafe` | `unsafe_context.mana` |
+| `E_SEND` | Non-`Send` value at a thread boundary | `sendable.mana` |
+| `E_TARGET` | `@link` or `@os` misuse; call excluded by `@os` | `functions.mana` |
+| `W_VAR` | `var` binding never assigned or written | `checker.mana` |
+| `W_UNUSED`, `W_IMPORT` | Unused binding or import in a user file | `warnings.mana` |
+| `W_SHADOW` | Local or parameter shadows a type, trait, or import | `warnings.mana` |
+| `W_RENAMED` | Call through a `@renamed` alias; planned for M12 | none yet |
 
 ## Adding a case
 
@@ -141,12 +206,14 @@ section must be empty. A section ending without a newline is written
 `--- stdout -n`. Modules a case imports are named `*_support.mana`; any other
 `.mana` file without an `.expect` fails the run. Write the expectation from
 the spec. `--bless` copies actual output into failing `.expect` files for
-review, never as proof. `spec:` names the heading anchor in `spec.md`,
-`surface.md`, or `regions.md` the case proves; `internal` is allowed only
-for `compiler/` and `tests/engine/` cases. `limit:` sets the run time limit
-in seconds (default 10). `tests/engine/` cases also carry `engine:`, the
-failure reason the runner must report. The programs in `surface.md` section 0 and `regions.md` are cases
-verbatim once their unit lands.
+review, never as proof.
+
+`spec:` names a `##` heading anchor in `spec.md`, `surface.md`, or
+`regions.md` that the case proves (`compiler/test_spec.mana` builds the
+anchors); `internal` is allowed only for `compiler/` and `tests/engine/`
+cases. Renaming one of those headings breaks every case that cites it.
+`limit:` sets the run time limit in seconds (default 10). `tests/engine/`
+cases also carry `engine:`, the failure reason the runner must report.
 
 A commit that changes an `.expect` file together with `compiler/` or `std/`
 carries a `Bless: <reason>` line. A mutant that no case can kill because it

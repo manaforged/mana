@@ -1,20 +1,55 @@
-import diagnostics.{FrontendError};
-import model.{token_text, Compiler, eat, look, need, peek, take, valid_name};
+import diagnostics.{Code, FrontendError};
+import identifiers.{valid_name};
+import model.{token_text, Compiler, Token, diagnostic, eat, look, need, peek, take};
+import parse_branches.{match_body};
 import parse_patterns.{pattern_value};
 import parse_types.{parse_type};
-import parser.{match_body, node, parse_expression, symbol};
-import syntax.{Authority, Range, Syntax, children};
+import parser.{authority_prefix, node, parse_expression, symbol};
+import syntax.{Syntax, children};
+import rt.text.{text_slice};
 
 pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     need(write compiler, "{")?;
+    let valued = compiler.value_block;
+    compiler.value_block = false;
+    let outer = compiler.tail_allowed;
     var statements = List[int]();
     while !eat(write compiler, "}") {
+        compiler.tail_allowed = valued;
         let statement = parse_statement(write compiler)?;
-        list_push(statements, own statement);
+        list_push(statements, statement);
     }
+    compiler.tail_allowed = outer;
     let range = children(write compiler.tree, statements);
-    return node(write compiler, own Syntax.Block(statements = range), token);
+    return node(write compiler, Syntax.Block(statements = range), token);
+}
+
+pub fn body_block(compiler: write Compiler, returns: bool) -> int ! FrontendError {
+    let outer = compiler.value_body;
+    compiler.value_body = returns;
+    let body = parse_block(write compiler);
+    compiler.value_body = outer;
+    return body?;
+}
+
+fn unended(compiler: Compiler, value: int) ! FrontendError {
+    let token = peek(compiler);
+    if token_text(compiler.symbols, token) != "}" {
+        return;
+    }
+    let span = list_get(compiler.tree.nodes, value).span;
+    let text = text_slice(list_get(compiler.sources, span.source).text, span.start, span.end);
+    let at = Token(symbol = token.symbol, span = span);
+    if compiler.value_body {
+        diagnostic(
+            Code.Return,
+            at,
+            "the body ends with '" + text + "' but does not return it; write 'return " + text
+                + ";'",
+        )?;
+    }
+    diagnostic(Code.Parse, at, "expected ';' after '" + text + "'")?;
 }
 
 fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
@@ -27,9 +62,9 @@ fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
     while !done {
         let condition = parse_expression(write compiler, 0)?;
         let yes = parse_block(write compiler)?;
-        list_push(conditions, own condition);
-        list_push(blocks, own yes);
-        list_push(tokens, own tok);
+        list_push(conditions, condition);
+        list_push(blocks, yes);
+        list_push(tokens, tok);
         if eat(write compiler, "else") {
             if eat(write compiler, "if") {
                 tok = compiler.position - 1;
@@ -45,7 +80,7 @@ fn conditional(compiler: write Compiler, token: int) -> int ! FrontendError {
     while index >= 0 {
         no = node(
             write compiler,
-            own Syntax.If(
+            Syntax.If(
                 condition = list_get(conditions, index),
                 yes = list_get(blocks, index),
                 no = no,
@@ -73,9 +108,25 @@ fn if_let(compiler: write Compiler, token: int) -> int ! FrontendError {
     }
     return node(
         write compiler,
-        own Syntax.IfLet(pattern = pattern, value = value, yes = yes, no = no),
+        Syntax.IfLet(pattern = pattern, value = value, yes = yes, no = no),
         token,
     );
+}
+
+fn while_let(compiler: write Compiler, token: int) -> int ! FrontendError {
+    let pattern = pattern_value(write compiler, token)?;
+    need(write compiler, "=")?;
+    let value = parse_expression(write compiler, 0)?;
+    let body = parse_block(write compiler)?;
+    let stop = node(write compiler, Syntax.Break, token);
+    let stop_range = children(write compiler.tree, [stop]);
+    let no = node(write compiler, Syntax.Block(statements = stop_range), token);
+    let kind = Syntax.IfLet(pattern = pattern, value = value, yes = body, no = no);
+    let test = node(write compiler, kind, token);
+    let range = children(write compiler.tree, [test]);
+    let repeat = node(write compiler, Syntax.Block(statements = range), token);
+    let always = node(write compiler, Syntax.Boolean(value = true), token);
+    return node(write compiler, Syntax.While(condition = always, body = repeat), token);
 }
 
 fn guard_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
@@ -86,7 +137,7 @@ fn guard_statement(compiler: write Compiler, token: int) -> int ! FrontendError 
     let fallback = parse_block(write compiler)?;
     return node(
         write compiler,
-        own Syntax.Guard(pattern = pattern, value = value, fallback = fallback),
+        Syntax.Guard(pattern = pattern, value = value, fallback = fallback),
         token,
     );
 }
@@ -98,7 +149,7 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
         while !done {
             let item = compiler.position;
             let name_id = symbol(write compiler)?;
-            list_push(bindings, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+            list_push(bindings, node(write compiler, Syntax.Name(symbol = name_id), item));
             done = eat(write compiler, ")");
             if !done {
                 need(write compiler, ",")?;
@@ -107,21 +158,16 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
     } else {
         let item = compiler.position;
         let name_id = symbol(write compiler)?;
-        list_push(bindings, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+        list_push(bindings, node(write compiler, Syntax.Name(symbol = name_id), item));
     }
     need(write compiler, "in")?;
-    var mode = Authority.Read;
-    if eat(write compiler, "own") {
-        mode = Authority.Own;
-    } else if eat(write compiler, "write") {
-        mode = Authority.Write;
-    }
+    let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
     let body = parse_block(write compiler)?;
     let range = children(write compiler.tree, bindings);
     return node(
         write compiler,
-        own Syntax.For(bindings = range, mode = mode, value = value, body = body),
+        Syntax.For(bindings = range, mode = mode, value = value, body = body),
         token,
     );
 }
@@ -160,7 +206,7 @@ fn tuple_assignment(compiler: write Compiler, token: int) -> int ! FrontendError
     while index < 2 {
         let item = compiler.position;
         let name_id = symbol(write compiler)?;
-        list_push(names, own node(write compiler, own Syntax.Name(symbol = name_id), item));
+        list_push(names, node(write compiler, Syntax.Name(symbol = name_id), item));
         index = index + 1;
         if index < 2 {
             need(write compiler, ",")?;
@@ -171,7 +217,7 @@ fn tuple_assignment(compiler: write Compiler, token: int) -> int ! FrontendError
     let value = parse_expression(write compiler, 0)?;
     need(write compiler, ";")?;
     let range = children(write compiler.tree, names);
-    return node(write compiler, own Syntax.TupleBinding(names = range, value = value), token);
+    return node(write compiler, Syntax.TupleBinding(names = range, value = value), token);
 }
 
 fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
@@ -182,7 +228,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
             value = parse_expression(write compiler, 0)?;
         }
         need(write compiler, ";")?;
-        return node(write compiler, own Syntax.Return(value = value), token);
+        return node(write compiler, Syntax.Return(value = value), token);
     }
     if eat(write compiler, "if") {
         if eat(write compiler, "let") {
@@ -191,34 +237,37 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         return conditional(write compiler, token)?;
     }
     if eat(write compiler, "while") {
+        if eat(write compiler, "let") {
+            return while_let(write compiler, token)?;
+        }
         let condition = parse_expression(write compiler, 0)?;
         let body = parse_block(write compiler)?;
-        return node(write compiler, own Syntax.While(condition = condition, body = body), token);
+        return node(write compiler, Syntax.While(condition = condition, body = body), token);
     }
     if eat(write compiler, "for") {
         return for_statement(write compiler, token)?;
     }
     if eat(write compiler, "match") {
-        return match_body(write compiler, token)?;
+        return match_body(write compiler, token, false)?;
     }
     if eat(write compiler, "guard") {
         return guard_statement(write compiler, token)?;
     }
     if eat(write compiler, "defer") {
         let body = parse_block(write compiler)?;
-        return node(write compiler, own Syntax.Defer(body = body), token);
+        return node(write compiler, Syntax.Defer(body = body), token);
     }
     if eat(write compiler, "unsafe") {
         let body = parse_block(write compiler)?;
-        return node(write compiler, own Syntax.Unsafe(body = body), token);
+        return node(write compiler, Syntax.Unsafe(body = body), token);
     }
     if eat(write compiler, "break") {
         need(write compiler, ";")?;
-        return node(write compiler, own Syntax.Break, token);
+        return node(write compiler, Syntax.Break, token);
     }
     if eat(write compiler, "continue") {
         need(write compiler, ";")?;
-        return node(write compiler, own Syntax.Continue, token);
+        return node(write compiler, Syntax.Continue, token);
     }
     if eat(write compiler, "let") || eat(write compiler, "var") {
         if tuple_binding(compiler) {
@@ -240,7 +289,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(
             write compiler,
-            own Syntax.Binding(name = n, mutable = m, hint = h, value = v, kw = kw),
+            Syntax.Binding(name = n, mutable = m, hint = h, value = v, kw = kw),
             token,
         );
     }
@@ -259,7 +308,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(
             write compiler,
-            own Syntax.Binding(
+            Syntax.Binding(
                 name = name_id,
                 mutable = mutable,
                 hint = hint,
@@ -273,7 +322,7 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
     if eat(write compiler, "=") {
         let value = parse_expression(write compiler, 0)?;
         need(write compiler, ";")?;
-        return node(write compiler, own Syntax.Assign(target = target, value = value), token);
+        return node(write compiler, Syntax.Assign(target = target, value = value), token);
     }
     let operator = compound(compiler);
     if operator >= 0 {
@@ -282,10 +331,14 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
         need(write compiler, ";")?;
         return node(
             write compiler,
-            own Syntax.CompoundAssign(target = target, operator = operator, value = value),
+            Syntax.CompoundAssign(target = target, operator = operator, value = value),
             token,
         );
     }
+    if compiler.tail_allowed && token_text(compiler.symbols, peek(compiler)) == "}" {
+        return node(write compiler, Syntax.Branch(value = target), token);
+    }
+    unended(compiler, target)?;
     need(write compiler, ";")?;
-    return node(write compiler, own Syntax.Evaluate(value = target), token);
+    return node(write compiler, Syntax.Evaluate(value = target), token);
 }

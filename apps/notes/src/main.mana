@@ -1,0 +1,82 @@
+import cli.{Command};
+import http.{HttpError};
+import process;
+import regex;
+import regex.{RegexError};
+import render;
+import server;
+import sqlite.{SqliteError};
+import store;
+
+@derive(Display)
+enum NotesError {
+    Usage(message: str);
+}
+
+@derive(Command)
+struct Args {
+    db: str = "notes.db";
+    tag: str;
+    json: bool;
+    port: int = 8080;
+    limit: int = 0;
+    words: List[str];
+}
+
+fn argument(words: List[str], index: int, name: str) -> str ! NotesError {
+    if index >= words.len() {
+        return .Err(NotesError.Usage(message = f"missing {name}"));
+    }
+    return copy(words[index]);
+}
+
+fn run() ! NotesError | SqliteError | HttpError | RegexError {
+    let args = Args.parse();
+    let words = args.words;
+    let command = argument(words, 0, "command")?;
+    if command == "serve" {
+        server.serve(args.db, args.port, args.limit)?;
+        return .Ok;
+    }
+    let db = store.open(args.db)?;
+    if command == "add" {
+        let text = argument(words, 1, "text")?;
+        let id = store.add(db, text, args.tag)?;
+        print(f"added {id}");
+    } else if command == "done" {
+        let id = argument(words, 1, "id")?.to_int() ?? 0;
+        if !store.complete(db, id)? {
+            return .Err(NotesError.Usage(message = f"no note {id}"));
+        }
+    } else if command == "list" {
+        let notes = store.list(db, args.tag)?;
+        if args.json {
+            print(render.to_json(notes));
+        } else {
+            for note in notes {
+                print(render.line(note));
+            }
+        }
+    } else if command == "search" {
+        let pattern = argument(words, 1, "pattern")?;
+        let compiled = regex.compile(pattern)?;
+        for note in store.list(db, "")? {
+            if compiled.is_match(note.text) {
+                print(render.line(note));
+            }
+        }
+    } else {
+        return .Err(NotesError.Usage(message = f"unknown command {command}"));
+    }
+    return .Ok;
+}
+
+fn main() {
+    match run() {
+        .Ok => {},
+        .Err(error) => {
+            eprint(f"notes: {error}");
+            process.exit(1);
+        },
+    }
+}

@@ -1,0 +1,82 @@
+import authority.{borrow};
+import view_types.{region_result};
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, Expr, Loan, Token, diagnostic_related};
+import source.{Span};
+import symbols.{spelling};
+import syntax.{Authority};
+import places.{path_name, paths_overlap};
+import loans.{live_loan, push_loan};
+
+pub fn borrow_deferred(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
+    if region_result(compiler, value) {
+        borrow(write compiler, value, Authority.Read, token)?;
+        return;
+    }
+    var index = 0;
+    while index < list_len(compiler.flow.loans) {
+        let loan = list_get(compiler.flow.loans, index);
+        let inner = index >= value.loans_from && index < value.loans_to;
+        if !inner && paths_overlap(compiler, loan.path, value.path)
+            && live_loan(compiler, loan, token.span.start) {
+            var swapped = loan;
+            swapped.span = token.span;
+            let at = Token(symbol = -1, span = loan.span);
+            loan_conflict(compiler, swapped, value.path, Authority.Write, at)?;
+        }
+        index = index + 1;
+    }
+    let loan = Loan(path = value.path, mode = Authority.Write, span = token.span, holder = -1);
+    push_loan(write compiler, loan);
+}
+
+fn next_use(compiler: Compiler, holder: int, token: Token) -> Span {
+    let name = list_get(compiler.bindings, holder).name;
+    var found = Span(source = -1, start = 0, end = 0);
+    for use in compiler.flow.uses {
+        if use.name == name && use.at > token.span.start
+            && (found.source < 0 || use.at < found.start) {
+            found = Span(source = token.span.source, start = use.at, end = use.end);
+        }
+    }
+    return found;
+}
+
+pub fn loan_conflict(
+    compiler: Compiler,
+    loan: Loan,
+    path: int,
+    mode: Authority,
+    token: Token,
+) ! FrontendError {
+    let held = path_name(compiler, loan.path);
+    let wanted = path_name(compiler, path);
+    var verb = "read";
+    if mode != Authority.Read {
+        verb = "change";
+    }
+    if loan.holder < 0 {
+        diagnostic_related(
+            Code.LoanConflict,
+            token,
+            "cannot " + verb + " " + wanted + " here: " + held + " is still borrowed by an "
+                + "earlier use; finish that use first or pass copy(" + held + ")",
+            loan.span,
+            "borrowed here",
+        )?;
+    }
+    let view = spelling(compiler.symbols, list_get(compiler.bindings, loan.holder).name);
+    var later = next_use(compiler, loan.holder, token);
+    if later.source < 0 {
+        later = loan.span;
+    }
+    diagnostic_related(
+        Code.LoanConflict,
+        token,
+        "cannot " + verb + " " + wanted + " here: '" + view + "' borrows " + held
+            + " and is used later; build " + view + " from copy(...) or move this line after "
+            + "the last use of " + view,
+        later,
+        "'" + view + "' is used here",
+    )?;
+}

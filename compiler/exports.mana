@@ -1,0 +1,130 @@
+import attributes.{Attribute, attribute_named, attribute_values};
+import option.{Option};
+import model.{Compiler};
+import target.{Os, os_named};
+import literals.{string_value};
+import symbols.{spelling};
+
+pub fn attribute_texts(compiler: Compiler, declaration: int, kind: Attribute) -> List[str] {
+    var found = List[str]();
+    for value in attribute_values(compiler, declaration, kind) {
+        found.push(symbol_text(compiler, value));
+    }
+    return found;
+}
+
+fn single_text(compiler: Compiler, declaration: int, kind: Attribute) -> str {
+    let texts = attribute_texts(compiler, declaration, kind);
+    if texts.len() != 1 {
+        return "";
+    }
+    return copy(texts[0]);
+}
+
+pub fn export_symbol(compiler: Compiler, declaration: int) -> str {
+    return single_text(compiler, declaration, Attribute.Export);
+}
+
+@derive(Eq)
+pub enum LibraryKind {
+    Dylib;
+    Framework;
+}
+
+pub struct Library {
+    pub name: str;
+    pub kind: LibraryKind;
+}
+
+fn library_kinds() -> List[(str, LibraryKind)] {
+    return [("dylib", .Dylib), ("framework", .Framework)];
+}
+
+pub fn library_kind(compiler: Compiler, declaration: int) -> Option[LibraryKind] {
+    let values = attribute_named(compiler, declaration, Attribute.Link, "kind");
+    if values.is_empty() {
+        return .Some(.Dylib);
+    }
+    if values.len() != 1 || values[0] < 0 {
+        return .None;
+    }
+    match list_get(compiler.tree.nodes, values[0]).kind {
+        .Name(symbol) => {
+            let text = spelling(compiler.symbols, symbol);
+            for (label, kind) in library_kinds() {
+                if label == text {
+                    return .Some(copy(kind));
+                }
+            }
+        },
+        _ => {},
+    }
+    return .None;
+}
+
+pub fn link_library(compiler: Compiler, declaration: int, os: Os) -> str {
+    let texts = attribute_texts(compiler, declaration, Attribute.Link);
+    if texts.is_empty() {
+        return "";
+    }
+    var index = 1;
+    while index < texts.len() {
+        if let .Some(named) = os_named(texts[index]) {
+            if named == os {
+                return copy(texts[0]);
+            }
+        }
+        index = index + 1;
+    }
+    if texts.len() == 1 {
+        return copy(texts[0]);
+    }
+    return "";
+}
+
+fn symbol_text(compiler: Compiler, value: int) -> str {
+    if value < 0 {
+        return "";
+    }
+    match list_get(compiler.tree.nodes, value).kind {
+        .String(symbol) => return string_value(spelling(compiler.symbols, symbol)),
+        _ => return "",
+    }
+}
+
+pub fn exported_functions(compiler: Compiler) -> List[int] {
+    var found = List[int]();
+    var index = 0;
+    while index < list_len(compiler.types.functions) {
+        let function = list_get(compiler.types.functions, index);
+        if function.arguments.count == 0 && !function.external
+            && export_symbol(compiler, function.declaration) != "" {
+            found.push(index);
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+fn has_library(found: List[Library], name: str) -> bool {
+    for library in found {
+        if library.name == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn linked_libraries(compiler: Compiler, os: Os) -> List[Library] {
+    var found = List[Library]();
+    for f in compiler.types.functions {
+        if f.external && f.foreign >= 0 {
+            let name = link_library(compiler, f.declaration, os);
+            if name != "" && !has_library(found, name) {
+                let kind = library_kind(compiler, f.declaration).unwrap_or(.Dylib);
+                found.push(Library(name = name, kind = kind));
+            }
+        }
+    }
+    return found;
+}

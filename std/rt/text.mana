@@ -1,0 +1,236 @@
+import encoding.{HexCase, hex_digit};
+import option.{Option};
+import os.mem.{alloc, free};
+
+@lang(text_len)
+@noalloc
+pub extern fn text_len(value: str) -> int;
+
+@lang(text_byte)
+@noalloc
+pub extern fn text_byte(value: str, index: int) -> int;
+
+@noalloc
+fn boundary(byte: int) -> bool {
+    return byte >= 128 && byte < 192;
+}
+
+pub fn text_slice(value: str, start: int, end: int) -> str {
+    let n = text_len(value);
+    if start < 0 || end < start || end > n {
+        panic("invalid text range");
+    }
+    unsafe {
+        let p = str_bytes(value);
+        if start > 0 && boundary(int(ptr_read(ptr_add(p, start)))) {
+            panic("slice offset is not a character boundary");
+        }
+        if end < n && boundary(int(ptr_read(ptr_add(p, end)))) {
+            panic("slice offset is not a character boundary");
+        }
+        return str_from_bytes(ptr_add(p, start), end - start);
+    }
+}
+
+@noalloc
+pub(std) fn text_find(value: str, needle: str, start: int) -> int {
+    let n = text_len(value);
+    let m = text_len(needle);
+    var at = start;
+    if at < 0 {
+        panic("negative text position");
+    }
+    if at > n {
+        at = n;
+    }
+    if m == 0 {
+        return at;
+    }
+    unsafe {
+        let p = str_bytes(value);
+        let q = str_bytes(needle);
+        var i = at;
+        while i + m <= n {
+            var j = 0;
+            while j < m && ptr_read(ptr_add(p, i + j)) == ptr_read(ptr_add(q, j)) {
+                j = j + 1;
+            }
+            if j == m {
+                return i;
+            }
+            i = i + 1;
+        }
+    }
+    return -1;
+}
+
+pub fn text_append(value: write str, suffix: str) {
+    value = value + suffix;
+}
+
+pub fn text_char(value: int) -> str {
+    if value < 0 || value > 255 {
+        panic("byte out of range");
+    }
+    unsafe {
+        let addr = alloc(1);
+        let buf: Ptr[u8] = ptr_cast(addr);
+        ptr_write(buf, u8(value));
+        let s = str_from_bytes(buf, 1);
+        free(addr);
+        return s;
+    }
+}
+
+pub(std) fn text_parse_int(value: str) -> Option[int] {
+    unsafe {
+        let p = str_bytes(value);
+        let n = text_len(value);
+        var i = 0;
+        var ws = true;
+        while i < n && ws {
+            let b = int(ptr_read(ptr_add(p, i)));
+            if b.is_ascii_whitespace() {
+                i = i + 1;
+            } else {
+                ws = false;
+            }
+        }
+        var negative = false;
+        if i < n {
+            let b = int(ptr_read(ptr_add(p, i)));
+            if b == 43 || b == 45 {
+                negative = b == 45;
+                i = i + 1;
+            }
+        }
+        if i >= n {
+            return .None;
+        }
+        var lim = "9223372036854775807";
+        if negative {
+            lim = "9223372036854775808";
+        }
+        while i < n - 1 && int(ptr_read(ptr_add(p, i))) == 48 {
+            i = i + 1;
+        }
+        let start = i;
+        var j = start;
+        while j < n {
+            let b = int(ptr_read(ptr_add(p, j)));
+            if b < 48 || b > 57 {
+                return .None;
+            }
+            j = j + 1;
+        }
+        if n - start > 19 {
+            return .None;
+        }
+        if n - start == 19 && text_compare(text_slice(value, start, n), lim) > 0 {
+            return .None;
+        }
+        var v = 0;
+        while i < n {
+            v = v * 10 - (int(ptr_read(ptr_add(p, i))) - 48);
+            i = i + 1;
+        }
+        if negative {
+            return .Some(v);
+        }
+        return .Some(0 - v);
+    }
+}
+
+pub(std) fn text_quote(value: str) -> str {
+    unsafe {
+        let n = text_len(value);
+        let addr = alloc(n * 6 + 3);
+        let buf: Ptr[u8] = ptr_cast(addr);
+        let p = str_bytes(value);
+        var w = 0;
+        var i = 0;
+        ptr_write(buf, u8(34));
+        w = w + 1;
+        while i < n {
+            let c = int(ptr_read(ptr_add(p, i)));
+            if c == 34 || c == 92 {
+                ptr_write(ptr_add(buf, w), u8(92));
+                ptr_write(ptr_add(buf, w + 1), u8(c));
+                w = w + 2;
+            } else if c == 10 || c == 13 || c == 9 {
+                var e = 110;
+                if c == 13 {
+                    e = 114;
+                } else if c == 9 {
+                    e = 116;
+                }
+                ptr_write(ptr_add(buf, w), u8(92));
+                ptr_write(ptr_add(buf, w + 1), u8(e));
+                w = w + 2;
+            } else if c < 32 {
+                ptr_write(ptr_add(buf, w), u8(92));
+                ptr_write(ptr_add(buf, w + 1), u8(117));
+                ptr_write(ptr_add(buf, w + 2), u8(48));
+                ptr_write(ptr_add(buf, w + 3), u8(48));
+                ptr_write(ptr_add(buf, w + 4), u8(hex_digit(c >> 4, .Lower)));
+                ptr_write(ptr_add(buf, w + 5), u8(hex_digit(c, .Lower)));
+                w = w + 6;
+            } else {
+                ptr_write(ptr_add(buf, w), u8(c));
+                w = w + 1;
+            }
+            i = i + 1;
+        }
+        ptr_write(ptr_add(buf, w), u8(34));
+        w = w + 1;
+        let s = str_from_bytes(buf, w);
+        free(addr);
+        return s;
+    }
+}
+
+pub fn text_compare(left: str, right: str) -> int {
+    var i = 0;
+    while i < text_len(left) && i < text_len(right) && text_byte(left, i) == text_byte(right, i) {
+        i += 1;
+    }
+    if i < text_len(left) && i < text_len(right) {
+        return text_byte(left, i) - text_byte(right, i);
+    }
+    return text_len(left) - text_len(right);
+}
+
+pub(std) fn text_replace(value: str, before: str, after: str) -> str {
+    if text_len(before) == 0 {
+        return copy(value);
+    }
+    var result = "";
+    var start = 0;
+    var found = text_find(value, before, start);
+    while found >= 0 {
+        text_append(write result, text_slice(value, start, found));
+        text_append(write result, after);
+        start = found + text_len(before);
+        found = text_find(value, before, start);
+    }
+    text_append(write result, text_slice(value, start, text_len(value)));
+    return result;
+}
+
+pub(std) fn ascii_shift(value: str, low: int, high: int, delta: int) -> str {
+    var out = "";
+    var start = 0;
+    var index = 0;
+    let n = text_len(value);
+    while index < n {
+        let byte = text_byte(value, index);
+        if byte >= low && byte <= high {
+            text_append(write out, text_slice(value, start, index));
+            text_append(write out, text_char(byte + delta));
+            start = index + 1;
+        }
+        index = index + 1;
+    }
+    text_append(write out, text_slice(value, start, n));
+    return out;
+}

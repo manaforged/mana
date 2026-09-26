@@ -1,9 +1,11 @@
-import diagnostics.{FrontendError};
-import fs.{path_join};
-import model.{Compiler, Module, Token, diagnostic};
+import declarations.{constant_index};
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, Module, Token, diagnostic, local_index};
 import name_index.{find};
 import option.{Option};
-import symbols.{find as symbol_find, spelling};
+import path.{join as path_join};
+import symbols.{spelling};
+import syntax.{Syntax, child};
 
 pub fn module_index(modules: List[Module], file: str) -> Option[int] {
     var index = 0;
@@ -16,7 +18,7 @@ pub fn module_index(modules: List[Module], file: str) -> Option[int] {
     return Option[int].None;
 }
 
-fn import_index(compiler: Compiler, scope: int, name: int) -> int {
+pub fn import_index(compiler: Compiler, scope: int, name: int) -> int {
     var index = 0;
     while index < list_len(list_get(compiler.modules, scope).imports) {
         if list_get(list_get(compiler.modules, scope).imports, index).name == name {
@@ -95,19 +97,20 @@ pub fn resolve_name(
             if id >= 0 {
                 if !list_get(compiler.declarations, id).exported {
                     diagnostic(
-                        "E_NAME",
+                        Code.Name,
                         token,
                         "private declaration: " + spelling(compiler.symbols, name),
                     )?;
                 }
+                std_access(compiler, scope, id, name, token)?;
                 return id;
             }
         }
-        diagnostic("E_NAME", token, "unknown symbol: " + spelling(compiler.symbols, name))?;
+        diagnostic(Code.Name, token, "unknown symbol: " + spelling(compiler.symbols, name))?;
     }
     let imported = list_get(list_get(compiler.modules, scope).imports, index);
     if imported.symbol < 0 {
-        diagnostic("E_NAME", token, "module requires a qualified member")?;
+        diagnostic(Code.Name, token, "module requires a qualified member")?;
     }
     return imported_name(compiler, scope, imported.target, imported.symbol, token)?;
 }
@@ -122,55 +125,121 @@ pub fn imported_name(
     let id = find(compiler.names, target, name);
     if id < 0 {
         diagnostic(
-            "E_NAME",
+            Code.Name,
             token,
             "unknown imported symbol: " + spelling(compiler.symbols, name),
         )?;
     }
     if target != scope && !list_get(compiler.declarations, id).exported {
-        diagnostic("E_NAME", token, "private declaration: " + spelling(compiler.symbols, name))?;
+        diagnostic(Code.Name, token, "private declaration: " + spelling(compiler.symbols, name))?;
+    }
+    if target != scope {
+        std_access(compiler, scope, id, name, token)?;
     }
     return id;
 }
 
-pub fn std_decl(compiler: Compiler, file: str, name: str) -> int {
-    let path = path_join(path_join(compiler.sysroot, "std"), file);
-    var scope = -1;
-    match own module_index(compiler.modules, path) {
-        .Some(value = found) => {
-            scope = found;
-        },
-        .None => {},
+pub fn std_scope(compiler: Compiler, scope: int) -> bool {
+    let path = copy(list_get(compiler.sources, scope).path);
+    return path.starts_with(path_join(compiler.sysroot, "std") + "/");
+}
+
+fn std_access(compiler: Compiler, scope: int, id: int, name: int, token: Token) ! FrontendError {
+    if list_get(compiler.declarations, id).std_only && !std_scope(compiler, scope) {
+        diagnostic(
+            Code.Name,
+            token,
+            "std-internal declaration: " + spelling(compiler.symbols, name),
+        )?;
     }
-    if scope < 0 {
-        return -1;
-    }
-    return find(compiler.names, scope, symbol_find(compiler.symbols, name));
 }
 
 pub fn resolve_symbol(compiler: Compiler, scope: int, id: int) -> int ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     let token = list_get(compiler.tokens, node.token);
     match node.kind {
-        .Name(symbol = name) => {
-            return resolve_name(compiler, scope, name, token)?;
-        },
+        .Name(name) => return resolve_name(compiler, scope, name, token)?,
+        .Direct(declaration, arguments = _) => return declaration,
         .Field(value = base, name = member) => {
             var target = -1;
             match list_get(compiler.tree.nodes, base).kind {
-                .Name(symbol = name) => {
+                .Name(name) => {
                     target = module_alias(compiler, scope, name);
                 },
                 _ => {},
             }
             if target < 0 {
-                diagnostic("E_NAME", token, "unknown module in qualified name")?;
+                diagnostic(Code.Name, token, "unknown module in qualified name")?;
             }
             return imported_name(compiler, scope, target, member, token)?;
         },
-        _ => {
-            diagnostic("E_NAME", token, "expected a declaration name")?;
-        },
+        _ => diagnostic(Code.Name, token, "expected a declaration name")?,
     }
     return -1;
+}
+
+pub fn field_access(compiler: Compiler, type_id: int, field_id: int, token: Token) ! FrontendError {
+    let field = list_get(compiler.types.fields, field_id);
+    if field.exported {
+        return;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration, arguments = _) => {
+            if list_get(compiler.declarations, declaration).scope != compiler.flow.scope {
+                diagnostic(
+                    Code.Name,
+                    token,
+                    "private field: " + spelling(compiler.symbols, field.name),
+                )?;
+            }
+        },
+        _ => {},
+    }
+}
+
+pub fn method_head(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Field(value = base, name = _) => return value_head(compiler, base),
+        _ => {},
+    }
+    return false;
+}
+
+fn value_head(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Name(name) => {
+            return local_index(compiler, name) >= 0 || constant_index(compiler, name) >= 0;
+        },
+        .Field(value = base, name = _) => return value_head(compiler, base),
+        .Apply(value = base, arguments = _) => return value_head(compiler, base),
+        .Index(value = base, index = _) => return value_head(compiler, base),
+        _ => return true,
+    }
+}
+
+pub fn settle_apply(compiler: write Compiler, id: int) {
+    var head = -1;
+    var index = -1;
+    let kind = list_get(compiler.tree.nodes, id).kind;
+    match kind {
+        .Apply(value = base, arguments = nodes) => {
+            settle_apply(write compiler, base);
+            if nodes.count == 1 && value_head(compiler, base) {
+                let only = child(compiler.tree, nodes, 0);
+                if !method_head(compiler, base) || value_head(compiler, only) {
+                    head = base;
+                    index = only;
+                }
+            }
+        },
+        .Call(value = base, arguments = _) => settle_apply(write compiler, base),
+        .Field(value = base, name = _) => settle_apply(write compiler, base),
+        .Index(value = base, index = _) => settle_apply(write compiler, base),
+        _ => {},
+    }
+    if index >= 0 {
+        var entry = list_get(compiler.tree.nodes, id);
+        entry.kind = Syntax.Index(value = head, index = index);
+        list_set(compiler.tree.nodes, id, entry);
+    }
 }

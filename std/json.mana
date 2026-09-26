@@ -1,11 +1,14 @@
-import json_parse.{parse_document};
+import document.{Document};
+import json.parse.{parse_document};
 import option.{Option};
-import text.{text_quote};
+import rt.text.{text_quote};
 
-@derive(Display)
 pub enum JsonError {
+    @display("json {line}:{column}: {message}")
     Syntax(line: int, column: int, message: str);
+    @display("json {line}:{column}: nesting exceeds depth limit {limit}")
     Depth(line: int, column: int, limit: int);
+    @display("json: input of {size} bytes exceeds size limit {limit}")
     Size(limit: int, size: int);
 }
 
@@ -19,15 +22,15 @@ pub enum Json {
 }
 
 pub struct JsonLimits {
-    depth: int = 128;
-    bytes: int = 67108864;
+    pub depth: int = 128;
+    pub bytes: int = 67108864;
 }
 
 pub fn parse(text: str) -> Json ! JsonError {
     return parse_document(text, JsonLimits())?;
 }
 
-pub fn parse_limited(text: str, limits: JsonLimits) -> Json ! JsonError {
+pub fn parse_with(text: str, limits: JsonLimits) -> Json ! JsonError {
     return parse_document(text, limits)?;
 }
 
@@ -39,23 +42,17 @@ pub fn encode(value: Json) -> str {
 
 fn encode_into(out: write str, value: Json) {
     match value {
-        .Null => {
-            out.append("null");
-        },
-        .Bool(value = flag) => {
+        .Null => out.append("null"),
+        .Bool(flag) => {
             if flag {
                 out.append("true");
             } else {
                 out.append("false");
             }
         },
-        .Number(value = digits) => {
-            out.append(digits);
-        },
-        .String(value = content) => {
-            out.append(text_quote(content));
-        },
-        .Array(items = items) => {
+        .Number(digits) => out.append(digits),
+        .String(content) => out.append(text_quote(content)),
+        .Array(items) => {
             out.append("[");
             var i = 0;
             while i < items.len() {
@@ -67,7 +64,7 @@ fn encode_into(out: write str, value: Json) {
             }
             out.append("]");
         },
-        .Object(fields = fields) => {
+        .Object(fields) => {
             out.append("{");
             var first = true;
             for (key, item) in fields {
@@ -84,98 +81,79 @@ fn encode_into(out: write str, value: Json) {
     }
 }
 
-fn int_in_range(digits: str) -> bool {
-    var start = 0;
-    var limit = "9223372036854775807";
-    if digits.byte(0) == 45 {
-        start = 1;
-        limit = "9223372036854775808";
+pub trait JsonKey {
+    fn json_in(self, value: Json) -> ref(value) Option[ref Json];
+}
+
+impl JsonKey for str {
+    fn json_in(self, value: Json) -> ref(value) Option[ref Json] {
+        return value.field(self);
     }
-    let count = digits.len() - start;
-    if count == 0 || count > 19 {
-        return false;
+}
+
+impl JsonKey for int {
+    fn json_in(self, value: Json) -> ref(value) Option[ref Json] {
+        return value.item(self);
     }
-    var i = start;
-    while i < digits.len() {
-        let byte = digits.byte(i);
-        if byte < 48 || byte > 57 {
-            return false;
+}
+
+impl Document for Json {
+    fn as_map(self) -> ref(self) Option[ref Map[str, Json]] {
+        match self {
+            .Object(fields) => return .Some(fields),
+            _ => return .None,
         }
-        i += 1;
     }
-    if count < 19 {
-        return true;
-    }
-    i = 0;
-    while i < 19 {
-        let byte = digits.byte(start + i);
-        if byte != limit.byte(i) {
-            return byte < limit.byte(i);
+
+    fn as_list(self) -> ref(self) Option[ref List[Json]] {
+        match self {
+            .Array(items) => return .Some(items),
+            _ => return .None,
         }
-        i += 1;
     }
-    return true;
+}
+
+impl Index[str, ref Json] for Json {
+    fn index(self, key: str) -> ref(self) Json {
+        match self.at(key) {
+            .Some(found) => return found,
+            .None => panic("json has no value at this key"),
+        }
+    }
+}
+
+impl Index[int, ref Json] for Json {
+    fn index(self, key: int) -> ref Json {
+        match self.at(key) {
+            .Some(found) => return found,
+            .None => panic("json has no value at this key"),
+        }
+    }
 }
 
 impl Json {
-    pub fn get(self, key: str) -> Option[ref Json] {
-        match self {
-            .Object(fields = fields) => {
-                return fields.at(key);
-            },
-            _ => {
-                return .None;
-            },
-        }
-    }
-
-    pub fn at(self, index: int) -> Option[ref Json] {
-        match self {
-            .Array(items = items) => {
-                if index < 0 || index >= items.len() {
-                    return .None;
-                }
-                return .Some(items[index]);
-            },
-            _ => {
-                return .None;
-            },
-        }
+    pub fn at[K: JsonKey](self, key: K) -> ref(self) Option[ref Json] {
+        return key.json_in(self);
     }
 
     pub fn as_bool(self) -> Option[bool] {
         match self {
-            .Bool(value = flag) => {
-                return .Some(flag);
-            },
-            _ => {
-                return .None;
-            },
+            .Bool(flag) => return .Some(flag),
+            _ => return .None,
         }
     }
 
     pub fn as_int(self) -> Option[int] {
         match self {
-            .Number(value = digits) => {
-                if int_in_range(digits) {
-                    return digits.to_int();
-                }
-                return .None;
-            },
-            _ => {
-                return .None;
-            },
+            .Number(digits) => return digits.to_int(),
+            _ => return .None,
         }
     }
 
     pub fn as_str(self) -> Option[str] {
         match self {
-            .String(value = content) => {
-                return .Some(copy(content));
-            },
-            _ => {
-                return .None;
-            },
+            .String(content) => return .Some(copy(content)),
+            _ => return .None,
         }
     }
 }

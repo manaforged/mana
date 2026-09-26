@@ -1,0 +1,262 @@
+import asm.{Asm, RelocKind, asm_error};
+import asm_enc.{emit_rm, fits32, fits8, rel, rex_rm};
+import asm_ops.{reg_code, value, width};
+import tgen_op.{Op};
+import tgen_operand.{ArgKind, Operand};
+import asm_bytes.{put, put16, put32, put64};
+import tgen_mnemonic.{mnemonic};
+
+fn grp_of(op: Op) -> int {
+    match op {
+        .Add => return 0,
+        .Or => return 1,
+        .Adc => return 2,
+        .Sbb => return 3,
+        .And => return 4,
+        .Sub => return 5,
+        .Xor => return 6,
+        .Cmp => return 7,
+        _ => return -1,
+    }
+}
+
+pub fn enc_alu(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    let grp = grp_of(op);
+    if grp < 0 {
+        return false;
+    }
+    if list_len(ops) != 2 {
+        asm_error(write g, "arity: " + mnemonic(op));
+        return true;
+    }
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    if b.kind == ArgKind.Imm {
+        if width(a) == 0 {
+            asm_error(write g, "size: " + mnemonic(op));
+            return true;
+        }
+        if width(a) == 1 {
+            if a.kind == ArgKind.Reg && reg_code(a) == 0 {
+                put(write out, grp * 8 + 4);
+                put(write out, value(b));
+                return true;
+            }
+            rex_rm(write out, false, grp, a);
+            put(write out, 128);
+            emit_rm(write g, write out, i, a, grp);
+            put(write out, value(b));
+            return true;
+        }
+        if fits8(value(b)) {
+            if width(a) == 2 {
+                put(write out, 102);
+            }
+            rex_rm(write out, width(a) == 8, grp, a);
+            put(write out, 131);
+            emit_rm(write g, write out, i, a, grp);
+            put(write out, value(b));
+            return true;
+        }
+        if a.kind == ArgKind.Reg && reg_code(a) == 0 {
+            if width(a) == 8 {
+                rex_rm(write out, true, 0, a);
+            } else if width(a) == 2 {
+                put(write out, 102);
+            }
+            put(write out, grp * 8 + 5);
+            if width(a) == 2 {
+                put16(write out, value(b));
+            } else {
+                put32(write out, value(b));
+            }
+            return true;
+        }
+        if width(a) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(a) == 8, grp, a);
+        put(write out, 129);
+        emit_rm(write g, write out, i, a, grp);
+        if width(a) == 2 {
+            put16(write out, value(b));
+        } else {
+            put32(write out, value(b));
+        }
+        return true;
+    }
+    if b.kind == ArgKind.Reg || b.kind == ArgKind.Mem {
+        var rm = copy(a);
+        var reg = copy(b);
+        var code = grp * 8 + 1;
+        if a.kind == ArgKind.Reg && b.kind == ArgKind.Mem {
+            rm = copy(b);
+            reg = copy(a);
+            code = grp * 8 + 3;
+        }
+        if width(reg) == 1 {
+            code = code - 1;
+        }
+        if width(reg) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(reg) == 8, reg_code(reg), rm);
+        put(write out, code);
+        emit_rm(write g, write out, i, rm, reg_code(reg));
+        return true;
+    }
+    asm_error(write g, "operands: " + mnemonic(op));
+    return true;
+}
+
+pub fn enc_test(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    if op != Op.Test {
+        return false;
+    }
+    if list_len(ops) != 2 {
+        asm_error(write g, "arity: test");
+        return true;
+    }
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    if b.kind == ArgKind.Imm {
+        if width(a) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(a) == 8, 0, a);
+        put(write out, if width(a) == 1 { 246 } else { 247 });
+        emit_rm(write g, write out, i, a, 0);
+        if width(a) == 1 {
+            put(write out, value(b));
+        } else if width(a) == 2 {
+            put16(write out, value(b));
+        } else {
+            put32(write out, value(b));
+        }
+        return true;
+    }
+    if width(b) == 2 {
+        put(write out, 102);
+    }
+    rex_rm(write out, width(b) == 8, reg_code(b), a);
+    put(write out, if width(b) == 1 { 132 } else { 133 });
+    emit_rm(write g, write out, i, a, reg_code(b));
+    return true;
+}
+
+pub fn enc_mov(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    if op != Op.Mov && op != Op.Movabs && op != Op.Lea {
+        return false;
+    }
+    if list_len(ops) != 2 {
+        asm_error(write g, "arity: " + mnemonic(op));
+        return true;
+    }
+    let a = copy(list_get(ops, 0));
+    let b = copy(list_get(ops, 1));
+    if op == Op.Lea {
+        rex_rm(write out, width(a) == 8, reg_code(a), b);
+        put(write out, 141);
+        emit_rm(write g, write out, i, b, reg_code(a));
+        return true;
+    }
+    if op == Op.Movabs {
+        if b.kind == ArgKind.Sym {
+            rex_rm(write out, true, 0, a);
+            if reg_code(a) == 0 {
+                put(write out, 161);
+            } else {
+                put(write out, 184 + (reg_code(a) & 7));
+            }
+            rel(write g, i, list_len(out), RelocKind.Abs64, b.name, 0);
+            put64(write out, 0);
+            return true;
+        }
+        rex_rm(write out, true, 0, a);
+        put(write out, 184 + (reg_code(a) & 7));
+        put64(write out, value(b));
+        return true;
+    }
+    if b.kind == ArgKind.Imm {
+        if a.kind == ArgKind.Reg {
+            if width(a) == 8 {
+                if fits32(value(b)) {
+                    rex_rm(write out, true, 0, a);
+                    put(write out, 199);
+                    emit_rm(write g, write out, i, a, 0);
+                    put32(write out, value(b));
+                } else {
+                    rex_rm(write out, true, 0, a);
+                    put(write out, 184 + (reg_code(a) & 7));
+                    put64(write out, value(b));
+                }
+                return true;
+            }
+            if width(a) == 2 {
+                put(write out, 102);
+            }
+            rex_rm(write out, false, 0, a);
+            if width(a) == 1 {
+                put(write out, 176 + (reg_code(a) & 7));
+                put(write out, value(b));
+            } else {
+                put(write out, 184 + (reg_code(a) & 7));
+                if width(a) == 2 {
+                    put16(write out, value(b));
+                } else {
+                    put32(write out, value(b));
+                }
+            }
+            return true;
+        }
+        if width(a) == 0 {
+            asm_error(write g, "size: mov");
+            return true;
+        }
+        if width(a) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(a) == 8, 0, a);
+        put(write out, if width(a) == 1 { 198 } else { 199 });
+        emit_rm(write g, write out, i, a, 0);
+        if width(a) == 1 {
+            put(write out, value(b));
+        } else if width(a) == 2 {
+            put16(write out, value(b));
+        } else {
+            put32(write out, value(b));
+        }
+        return true;
+    }
+    if b.kind == ArgKind.Reg {
+        var rm = copy(a);
+        var reg = copy(b);
+        var code = 137;
+        if a.kind == ArgKind.Reg && b.kind == ArgKind.Mem {
+            rm = copy(b);
+            reg = copy(a);
+            code = 139;
+        }
+        if width(reg) == 1 {
+            code = code - 1;
+        }
+        if width(reg) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(reg) == 8, reg_code(reg), rm);
+        put(write out, code);
+        emit_rm(write g, write out, i, rm, reg_code(reg));
+        return true;
+    }
+    if b.kind == ArgKind.Mem && a.kind == ArgKind.Reg {
+        if width(a) == 2 {
+            put(write out, 102);
+        }
+        rex_rm(write out, width(a) == 8, reg_code(a), b);
+        put(write out, if width(a) == 1 { 138 } else { 139 });
+        emit_rm(write g, write out, i, b, reg_code(a));
+        return true;
+    }
+    asm_error(write g, "operands: mov");
+    return true;
+}

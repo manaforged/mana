@@ -1,31 +1,17 @@
-import sqlite_ffi.{
-    sqlite3_bind_double,
-    sqlite3_bind_int64,
-    sqlite3_bind_null,
-    sqlite3_bind_text,
-    sqlite3_changes,
-    sqlite3_close_v2,
-    sqlite3_column_bytes,
-    sqlite3_column_count,
-    sqlite3_column_double,
-    sqlite3_column_int64,
-    sqlite3_column_name,
-    sqlite3_column_text,
-    sqlite3_column_type,
-    sqlite3_errmsg,
-    sqlite3_errstr,
-    sqlite3_exec,
-    sqlite3_finalize,
-    sqlite3_get_autocommit,
-    sqlite3_last_insert_rowid,
-    sqlite3_open_v2,
-    sqlite3_prepare_v2,
-    sqlite3_reset,
-    sqlite3_sql,
+import os.mem.{alloc};
+import option.{Option};
+import utf8.{decode_lossy_raw};
+import os.sqlite.{
+    sqlite3_bind_double, sqlite3_bind_int64, sqlite3_bind_null, sqlite3_bind_text, sqlite3_changes,
+    sqlite3_close_v2, sqlite3_column_bytes, sqlite3_column_count, sqlite3_column_double,
+    sqlite3_column_int64, sqlite3_column_name, sqlite3_column_text, sqlite3_column_type,
+    sqlite3_errmsg, sqlite3_errstr, sqlite3_exec, sqlite3_finalize, sqlite3_get_autocommit,
+    sqlite3_last_insert_rowid, sqlite3_open_v2, sqlite3_prepare_v2, sqlite3_reset, sqlite3_sql,
     sqlite3_step,
 };
-import sys.{cstr, exit, free, malloc, strlen};
-import text.{text_byte, text_len, text_number, text_slice};
+import os.ffi.{c_text, cstr};
+import os.sys.{free};
+import rt.text.{text_byte, text_len, text_slice};
 
 const OPEN_READ_WRITE_CREATE: int = 6;
 const MISUSE: int = 21;
@@ -34,9 +20,9 @@ const DONE: int = 101;
 const NULL: int = 5;
 const TRANSIENT: int = -1;
 
-@derive(Display)
 pub enum SqliteError {
-    Failure(operation: str, code: int, message: str);
+    @display("{operation}: {message}")
+    Sqlite(operation: str, code: int, message: str);
 }
 
 pub struct Db {
@@ -48,44 +34,23 @@ pub struct Stmt {
     db: usize;
 }
 
-pub fn message(error: SqliteError) -> str {
-    match error {
-        .Failure(operation = operation, code = code, message = text) => {
-            return operation + ": " + text + " (" + text_number(code) + ")";
-        },
-    }
-}
-
-fn c_text(address: usize) -> str {
-    unsafe {
-        if address == usize(0) {
-            return "";
-        }
-        let p: Ptr[u8] = ptr_cast(address);
-        return str_from_bytes(p, strlen(p));
-    }
-}
-
 fn failure(db: usize, operation: str, code: int) -> SqliteError {
     unsafe {
-        var text = c_text(sqlite3_errstr(code));
+        var text = c_text(ptr_cast(sqlite3_errstr(code)));
         if db != usize(0) {
-            text = c_text(sqlite3_errmsg(db));
+            text = c_text(ptr_cast(sqlite3_errmsg(db)));
         }
-        return .Failure(operation = operation, code = code, message = text);
+        return .Sqlite(operation = operation, code = code, message = text);
     }
 }
 
 fn misuse(operation: str, text: str) -> SqliteError {
-    return .Failure(operation = operation, code = MISUSE, message = text);
+    return .Sqlite(operation = operation, code = MISUSE, message = text);
 }
 
 fn slot() -> Ptr[usize] {
     unsafe {
-        let block = malloc(usize(8));
-        if block == usize(0) {
-            exit(1);
-        }
+        let block = alloc(8);
         let cell: Ptr[usize] = ptr_cast(block);
         ptr_write(cell, usize(0));
         return cell;
@@ -157,20 +122,6 @@ pub fn open(path: str) -> Db ! SqliteError {
     }
 }
 
-pub fn close(db: write Db) ! SqliteError {
-    if db.handle == usize(0) {
-        return .Ok;
-    }
-    unsafe {
-        let code = sqlite3_close_v2(db.handle);
-        if code != 0 {
-            return .Err(failure(db.handle, "close", code));
-        }
-    }
-    db.handle = usize(0);
-    return .Ok;
-}
-
 impl Drop for Db {
     fn drop(write self) {
         unsafe {
@@ -181,101 +132,151 @@ impl Drop for Db {
     }
 }
 
-pub fn exec(db: Db, sql: str) ! SqliteError {
-    live(db, "exec")?;
-    unsafe {
-        let c = cstr(sql);
-        let code = sqlite3_exec(db.handle, c, usize(0), usize(0), usize(0));
-        free(c);
-        if code != 0 {
-            return .Err(failure(db.handle, "exec", code));
+impl Db {
+    pub fn close(own self) ! SqliteError {
+        if self.handle == usize(0) {
+            return .Ok;
+        }
+        unsafe {
+            let code = sqlite3_close_v2(self.handle);
+            if code != 0 {
+                return .Err(failure(self.handle, "close", code));
+            }
+        }
+        self.handle = usize(0);
+        return .Ok;
+    }
+
+    pub fn exec(self, sql: str) ! SqliteError {
+        live(self, "exec")?;
+        unsafe {
+            let c = cstr(sql);
+            let code = sqlite3_exec(self.handle, c, usize(0), usize(0), usize(0));
+            free(c);
+            if code != 0 {
+                return .Err(failure(self.handle, "exec", code));
+            }
+        }
+        return .Ok;
+    }
+
+    pub fn prepare(self, sql: str) -> Stmt ! SqliteError {
+        live(self, "prepare")?;
+        unsafe {
+            let c = cstr(sql);
+            let cell = slot();
+            let code = sqlite3_prepare_v2(self.handle, c, text_len(sql), cell, usize(0));
+            free(c);
+            let handle = ptr_read(cell);
+            release(cell);
+            if code != 0 {
+                return .Err(failure(self.handle, "prepare", code));
+            }
+            if handle == usize(0) {
+                return .Err(misuse("prepare", "no statement"));
+            }
+            let used = text_len(c_text(ptr_cast(sqlite3_sql(handle))));
+            if used < text_len(sql) && !blank(text_slice(sql, used, text_len(sql))) {
+                sqlite3_finalize(handle);
+                return .Err(misuse("prepare", "prepare takes one statement"));
+            }
+            return Stmt(handle = handle, db = self.handle);
         }
     }
+
+    pub fn changes(self) -> int {
+        if self.handle == usize(0) {
+            return 0;
+        }
+        unsafe {
+            return sqlite3_changes(self.handle);
+        }
+    }
+
+    pub fn last_insert_rowid(self) -> int {
+        if self.handle == usize(0) {
+            return 0;
+        }
+        unsafe {
+            return sqlite3_last_insert_rowid(self.handle);
+        }
+    }
+
+    pub fn transaction[T](write self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError {
+        self.exec("BEGIN")?;
+        match own body(self) {
+            .Ok(value) => {
+                match own self.exec("COMMIT") {
+                    .Ok => return value,
+                    .Err(error) => {
+                        rollback(self)?;
+                        return .Err(error);
+                    },
+                }
+            },
+            .Err(error) => {
+                rollback(self)?;
+                return .Err(error);
+            },
+        }
+    }
+}
+
+fn rollback(db: Db) ! SqliteError {
+    unsafe {
+        if sqlite3_get_autocommit(db.handle) != 0 {
+            return .Ok;
+        }
+    }
+    db.exec("ROLLBACK")?;
     return .Ok;
 }
 
-pub fn prepare(db: Db, sql: str) -> Stmt ! SqliteError {
-    live(db, "prepare")?;
-    unsafe {
-        let c = cstr(sql);
-        let cell = slot();
-        let code = sqlite3_prepare_v2(db.handle, c, text_len(sql), cell, usize(0));
-        free(c);
-        let handle = ptr_read(cell);
-        release(cell);
-        if code != 0 {
-            return .Err(failure(db.handle, "prepare", code));
+pub trait Bind {
+    fn bind_code(self, stmt: Stmt, index: int) -> int;
+}
+
+impl Bind for int {
+    fn bind_code(self, stmt: Stmt, index: int) -> int {
+        unsafe {
+            return sqlite3_bind_int64(stmt.handle, index, self);
         }
-        if handle == usize(0) {
-            return .Err(misuse("prepare", "no statement"));
+    }
+}
+
+impl Bind for f64 {
+    fn bind_code(self, stmt: Stmt, index: int) -> int {
+        unsafe {
+            return sqlite3_bind_double(stmt.handle, index, self);
         }
-        let used = text_len(c_text(sqlite3_sql(handle)));
-        if used < text_len(sql) && !blank(text_slice(sql, used, text_len(sql))) {
-            sqlite3_finalize(handle);
-            return .Err(misuse("prepare", "prepare takes one statement"));
+    }
+}
+
+impl Bind for str {
+    fn bind_code(self, stmt: Stmt, index: int) -> int {
+        unsafe {
+            let c = cstr(self);
+            let code = sqlite3_bind_text(stmt.handle, index, c, text_len(self), TRANSIENT);
+            free(c);
+            return code;
         }
-        return Stmt(handle = handle, db = db.handle);
     }
 }
 
-pub fn bind_int(stmt: write Stmt, index: int, value: int) ! SqliteError {
-    prepared(stmt, "bind")?;
-    unsafe {
-        check(stmt, "bind", sqlite3_bind_int64(stmt.handle, index, value))?;
-    }
-    return .Ok;
-}
-
-pub fn bind_float(stmt: write Stmt, index: int, value: f64) ! SqliteError {
-    prepared(stmt, "bind")?;
-    unsafe {
-        check(stmt, "bind", sqlite3_bind_double(stmt.handle, index, value))?;
-    }
-    return .Ok;
-}
-
-pub fn bind_str(stmt: write Stmt, index: int, value: str) ! SqliteError {
-    prepared(stmt, "bind")?;
-    unsafe {
-        let c = cstr(value);
-        let code = sqlite3_bind_text(stmt.handle, index, c, text_len(value), TRANSIENT);
-        free(c);
-        check(stmt, "bind", code)?;
-    }
-    return .Ok;
-}
-
-pub fn bind_null(stmt: write Stmt, index: int) ! SqliteError {
-    prepared(stmt, "bind")?;
-    unsafe {
-        check(stmt, "bind", sqlite3_bind_null(stmt.handle, index))?;
-    }
-    return .Ok;
-}
-
-pub fn step(stmt: write Stmt) -> bool ! SqliteError {
-    prepared(stmt, "step")?;
-    unsafe {
-        let code = sqlite3_step(stmt.handle);
-        if code == ROW {
-            return true;
+impl[T: Bind] Bind for Option[T] {
+    fn bind_code(self, stmt: Stmt, index: int) -> int {
+        match self {
+            .Some(value) => return value.bind_code(stmt, index),
+            .None => {
+                unsafe {
+                    return sqlite3_bind_null(stmt.handle, index);
+                }
+            },
         }
-        if code == DONE {
-            return false;
-        }
-        return .Err(failure(stmt.db, "step", code));
     }
 }
 
-pub fn reset(stmt: write Stmt) ! SqliteError {
-    prepared(stmt, "reset")?;
-    unsafe {
-        check(stmt, "reset", sqlite3_reset(stmt.handle))?;
-    }
-    return .Ok;
-}
-
-pub fn finalize(stmt: write Stmt) {
+fn finalize(stmt: write Stmt) {
     if stmt.handle == usize(0) {
         return;
     }
@@ -291,103 +292,85 @@ impl Drop for Stmt {
     }
 }
 
-pub fn column_count(stmt: Stmt) -> int {
-    if stmt.handle == usize(0) {
-        return 0;
+impl Stmt {
+    pub fn bind[T: Bind](write self, index: int, value: T) ! SqliteError {
+        prepared(self, "bind")?;
+        check(self, "bind", value.bind_code(self, index))?;
+        return .Ok;
     }
-    unsafe {
-        return sqlite3_column_count(stmt.handle);
-    }
-}
 
-pub fn column_name(stmt: Stmt, index: int) -> str {
-    let handle = column(stmt, index);
-    unsafe {
-        return c_text(sqlite3_column_name(handle, index));
-    }
-}
-
-pub fn column_null(stmt: Stmt, index: int) -> bool {
-    let handle = column(stmt, index);
-    unsafe {
-        return sqlite3_column_type(handle, index) == NULL;
-    }
-}
-
-pub fn column_int(stmt: Stmt, index: int) -> int {
-    let handle = column(stmt, index);
-    unsafe {
-        return sqlite3_column_int64(handle, index);
-    }
-}
-
-pub fn column_float(stmt: Stmt, index: int) -> f64 {
-    let handle = column(stmt, index);
-    unsafe {
-        return sqlite3_column_double(handle, index);
-    }
-}
-
-pub fn column_str(stmt: Stmt, index: int) -> str {
-    let handle = column(stmt, index);
-    unsafe {
-        let address = sqlite3_column_text(handle, index);
-        if address == usize(0) {
-            return "";
-        }
-        let p: Ptr[u8] = ptr_cast(address);
-        return str_from_bytes(p, sqlite3_column_bytes(handle, index));
-    }
-}
-
-pub fn changes(db: Db) -> int {
-    if db.handle == usize(0) {
-        return 0;
-    }
-    unsafe {
-        return sqlite3_changes(db.handle);
-    }
-}
-
-pub fn last_insert_rowid(db: Db) -> int {
-    if db.handle == usize(0) {
-        return 0;
-    }
-    unsafe {
-        return sqlite3_last_insert_rowid(db.handle);
-    }
-}
-
-fn rollback(db: Db) ! SqliteError {
-    unsafe {
-        if sqlite3_get_autocommit(db.handle) != 0 {
-            return .Ok;
-        }
-    }
-    exec(db, "ROLLBACK")?;
-    return .Ok;
-}
-
-pub fn transaction[T](
-    db: write Db,
-    body: fn(Db) -> Result[T, SqliteError],
-) -> T ! SqliteError {
-    exec(db, "BEGIN")?;
-    match own body(db) {
-        .Ok(value = value) => {
-            match own exec(db, "COMMIT") {
-                .Ok => {
-                    return value;
-                },
-                .Err(error = error) => {
-                    rollback(db)?;
-                    return .Err(error);
-                },
+    pub fn step(write self) -> bool ! SqliteError {
+        prepared(self, "step")?;
+        unsafe {
+            let code = sqlite3_step(self.handle);
+            if code == ROW {
+                return true;
             }
-        },
-        .Err(error = error) => {
-            rollback(db)?;
-            return .Err(error);
-        },
+            if code == DONE {
+                return false;
+            }
+            return .Err(failure(self.db, "step", code));
+        }
+    }
+
+    pub fn reset(write self) ! SqliteError {
+        prepared(self, "reset")?;
+        unsafe {
+            check(self, "reset", sqlite3_reset(self.handle))?;
+        }
+        return .Ok;
+    }
+
+    pub fn close(own self) {
+        finalize(write self);
+    }
+
+    pub fn column_count(self) -> int {
+        if self.handle == usize(0) {
+            return 0;
+        }
+        unsafe {
+            return sqlite3_column_count(self.handle);
+        }
+    }
+
+    pub fn column_name(self, index: int) -> str {
+        let handle = column(self, index);
+        unsafe {
+            return c_text(ptr_cast(sqlite3_column_name(handle, index)));
+        }
+    }
+
+    pub fn column_null(self, index: int) -> bool {
+        let handle = column(self, index);
+        unsafe {
+            return sqlite3_column_type(handle, index) == NULL;
+        }
+    }
+
+    pub fn int(self, index: int) -> int {
+        let handle = column(self, index);
+        unsafe {
+            return sqlite3_column_int64(handle, index);
+        }
+    }
+
+    pub fn float(self, index: int) -> f64 {
+        let handle = column(self, index);
+        unsafe {
+            return sqlite3_column_double(handle, index);
+        }
+    }
+
+    pub fn str(self, index: int) -> str {
+        let handle = column(self, index);
+        unsafe {
+            let address = sqlite3_column_text(handle, index);
+            if address == usize(0) {
+                return "";
+            }
+            let p: Ptr[u8] = ptr_cast(address);
+            return decode_lossy_raw(p, sqlite3_column_bytes(handle, index));
+        }
     }
 }

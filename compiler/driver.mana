@@ -1,114 +1,190 @@
 import ir.{checked_tree};
-import diagnostics.{Diagnostic, record, render};
+import diagnostics.{Diagnostic, FrontendError, is_warning, record, render};
 import source.{Source, Span};
-import symbols.{intern, symbols};
+import symbols.{Symbols, intern, symbols};
 import syntax.{Declaration, tree};
 import build.{build_native, emit_native};
 import checker.{check};
+import alloc_report.{allocs_report};
+import asm_cmd.{asm_command};
+import cli.{Cli, CliOption};
+import command_line.{command_args};
 import inspection.{holes_report, inspect};
 import layouts.{layout_json, type_layouts};
 import format.{format_command};
 import test_command.{test_command};
-import fs.{fs_exists, path_absolute, path_join, path_stem};
-import io.{IOError, io_message};
+import fs.{is_file};
+import path.{absolute as path_absolute, join as path_join};
+import option.{Option};
+import project.{init_project, resolve_target};
+import target.{Target, host_target, target_named, target_names};
+import io.{IOError};
 import model.{
-    Binding, Compiler, Constant, CopyFact, FunctionState, Loan, Local, Method, Module, NameUse,
-    TraitImpl, Place, Token,
+    AllocSite, Binding, Compiler, Constant, CopyFact, DropHold, FunctionState, Loan, Local, Method,
+    Module, NameUse, TraitImpl, Place, Token,
 };
 import name_index.{name_index};
 import type_model.{types};
-import modules.{load_source};
-import process.{process_args, process_error, process_exit, process_run, process_sysroot};
-import text.{text_len, text_starts};
+import modules.{load_source, os_variant};
+import process.{
+    args as process_args, error as process_error, exit as process_exit, run as process_run,
+    sysroot as process_sysroot,
+};
+import rt.text.{text_len};
 
+@derive(Eq)
 enum Command {
     Check;
     Inspect;
     Layout;
     Holes;
+    Allocs;
     Emit;
     Build;
-    Run(arguments: List[str]);
+    Run;
+    Format;
+    Init;
+    Test;
+    Asm;
 }
 
-fn parse_command(command: str, arguments: own List[str]) -> Command ! IOError {
-    if command == "check" {
-        return Command.Check;
-    }
-    if command == "inspect" {
-        return Command.Inspect;
-    }
-    if command == "layout" {
-        return Command.Layout;
-    }
-    if command == "holes" {
-        return Command.Holes;
-    }
-    if command == "emit" {
-        return Command.Emit;
-    }
-    if command == "build" {
-        return Command.Build;
-    }
-    if command == "run" {
-        return Command.Run(arguments = arguments);
-    }
-    return .Err(IOError.InvalidInput(message = "unknown command: " + command));
+struct Entry {
+    name: str;
+    command: Command;
+    json: bool = false;
+    target: bool = false;
 }
 
-fn dispatch(
-    action: own Command,
-    compiler: Compiler,
-    root: str,
-    output: str,
-    json: bool,
-    target: int,
-) ! IOError {
-    match own action {
-        Command.Check => {
-            if json {
+fn commands() -> List[Entry] {
+    return [
+        Entry(name = "check", command = .Check, json = true, target = true),
+        Entry(name = "inspect", command = .Inspect, json = true),
+        Entry(name = "layout", command = .Layout),
+        Entry(name = "holes", command = .Holes, json = true),
+        Entry(name = "allocs", command = .Allocs),
+        Entry(name = "emit", command = .Emit, target = true),
+        Entry(name = "build", command = .Build, target = true),
+        Entry(name = "run", command = .Run),
+        Entry(name = "fmt", command = .Format),
+        Entry(name = "init", command = .Init),
+        Entry(name = "test", command = .Test),
+        Entry(name = "asm", command = .Asm),
+    ];
+}
+
+fn command_named(name: str) -> Entry ! IOError {
+    for entry in commands() {
+        if entry.name == name {
+            return copy(entry);
+        }
+    }
+    return .Err(IOError.InvalidInput(message = "unknown command: " + name));
+}
+
+struct Request {
+    source: str;
+    source_set: bool;
+    output: str;
+    root: str;
+    json: bool;
+    target: Option[Target];
+    program: List[str];
+}
+
+fn command_spec(entry: Entry) -> Cli {
+    var options = [
+        CliOption(name = "output", short = "o", takes_value = true),
+        CliOption(name = "sysroot", takes_value = true),
+    ];
+    if entry.json {
+        options.push(CliOption(name = "json"));
+    }
+    if entry.target {
+        options.push(CliOption(name = "target", takes_value = true));
+    }
+    return Cli(program = "mana " + entry.name, options = options, positional = "SOURCE");
+}
+
+fn request(entry: Entry, arguments: List[str]) -> Request ! IOError {
+    var words: List[str] = [];
+    var program: List[str] = [];
+    var index = 0;
+    while index < arguments.len() && arguments[index] != "--" {
+        words.push(copy(arguments[index]));
+        index += 1;
+    }
+    if index < arguments.len() && entry.command != Command.Run {
+        return .Err(IOError.InvalidInput(message = "unexpected argument: --"));
+    }
+    index += 1;
+    while index < arguments.len() {
+        program.push(copy(arguments[index]));
+        index += 1;
+    }
+    let parsed = command_args(command_spec(entry), words, 2)?;
+    let sources = parsed.positionals();
+    if sources.len() > 1 {
+        return .Err(IOError.InvalidInput(message = "unexpected argument: " + sources[1]));
+    }
+    var target: Option[Target] = .None;
+    if let .Some(name) = parsed.value("target") {
+        target = target_named(name);
+        if target.is_none() {
+            return .Err(IOError.InvalidInput(message = "unknown target: " + name));
+        }
+    }
+    var source = "mana.mana";
+    if sources.len() == 1 {
+        source = copy(sources[0]);
+    }
+    return Request(
+        source = source,
+        source_set = sources.len() == 1,
+        output = parsed.value("output") ?? "",
+        root = parsed.value("sysroot") ?? process_sysroot(),
+        json = parsed.flag("json"),
+        target = target,
+        program = program,
+    );
+}
+
+fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
+    let output = chosen.output;
+    match entry.command {
+        .Check => {
+            if chosen.json {
                 print("{\"schema\":1,\"diagnostics\":[]}");
             } else {
                 print("ok");
             }
         },
-        Command.Inspect => {
-            print(inspect(compiler));
-        },
-        Command.Layout => {
-            print(layout_json(compiler, type_layouts(compiler)));
-        },
-        Command.Holes => {
-            print(holes_report(compiler));
-        },
-        Command.Emit => {
-            print(emit_native(compiler, output, target)?);
-        },
-        Command.Build => {
-            build_native(compiler, root, output)?;
+        .Inspect => print(inspect(compiler)),
+        .Layout => print(layout_json(compiler, type_layouts(compiler))),
+        .Holes => print(holes_report(compiler)),
+        .Allocs => print(allocs_report(compiler)),
+        .Emit => print(emit_native(compiler, output, chosen.target)?),
+        .Build => {
+            build_native(compiler, chosen.root, output, chosen.target)?;
             print(output);
         },
-        Command.Run(arguments = arguments) => {
-            build_native(compiler, root, output)?;
-            var invocation = List[str]();
-            list_push(invocation, own copy(output));
-            var index = 0;
-            while index < list_len(arguments) {
-                list_push(invocation, own copy(list_get(arguments, index)));
-                index = index + 1;
-            }
+        .Run => {
+            build_native(compiler, chosen.root, output, .None)?;
+            var invocation = [copy(output)];
+            invocation.extend(copy(chosen.program));
             process_exit(process_run(invocation)?);
         },
+        _ => {},
     }
 }
 
 fn usage() {
     print("mana bootstrap");
     print("mana snapshot|check-style|verify");
+    print("mana init NAME");
     print("mana build [source.mana] [-o executable] [--sysroot path]");
     print("mana run [source.mana] [-- program arguments]");
-    print("mana check|inspect|layout|holes|emit [source.mana] [--json] [--target macos|linux]\n"
-        + "mana fmt [--check] file.mana...\n"
+    print("mana check|inspect|layout|holes|allocs|emit [source.mana] [--json]\n"
+        + "          [--target " + target_names() + "]\n" + "mana fmt [--check] file.mana...\n"
         + "mana test [--bless] [--spec] [--repeat] [--self] [--compare a b]\n"
         + "          [--expect-fail] [--prove file:from-to]... [--jobs n]\n"
         + "          [--with compiler] [filter...]");
@@ -117,14 +193,14 @@ fn usage() {
 pub fn main() {
     match own execute() {
         .Ok => {},
-        .Err(error = error) => {
-            process_error(io_message(error));
+        .Err(error) => {
+            process_error(f"{error}");
             match error {
-                .InvalidInput(message = _) => {
+                .InvalidInput(_) => {
                     usage();
                     process_exit(2);
                 },
-                _ => { process_exit(1); },
+                _ => process_exit(1),
             }
         },
     }
@@ -132,143 +208,88 @@ pub fn main() {
 
 fn execute() ! IOError {
     let arguments = process_args();
-    if list_len(arguments) < 2
-        || list_get(arguments, 1) == "--help"
-        || list_get(arguments, 1) == "-h" {
+    if arguments.len() < 2 || arguments[1] == "--help" || arguments[1] == "-h" {
         usage();
         return;
     }
-    let command = copy(list_get(arguments, 1));
-    if command == "--version" {
+    if arguments[1] == "--version" {
         print("mana 0.1.0");
         return;
     }
-    if command == "fmt" { format_command(arguments)?; return; }
-    if command == "test" { test_command(arguments)?; return; }
-    var source = "mana.mana";
-    var output = "";
-    var root = process_sysroot();
-    var target = -1;
-    var json = false;
-    var source_set = false;
-    var index = 2;
-    var run_args = List[str]();
-    while index < list_len(arguments) {
-        let argument = copy(list_get(arguments, index));
-        if argument == "--json"
-            && (command == "inspect" || command == "check" || command == "holes") {
-            json = true;
-            index = index + 1;
-        } else if argument == "--" && command == "run" {
-            index = index + 1;
-            while index < list_len(arguments) {
-                list_push(run_args, own copy(list_get(arguments, index)));
-                index = index + 1;
-            }
-        } else {
-            if argument == "--target" {
-                index = index + 1;
-                if index >= list_len(arguments) {
-                    return .Err(IOError.InvalidInput(message = "missing value for --target"));
-                }
-                let tname = list_get(arguments, index);
-                if tname == "macos" {
-                    target = 0;
-                } else if tname == "linux" {
-                    target = 1;
-                } else {
-                    return .Err(IOError.InvalidInput(message = "unknown target: " + tname));
-                }
-            } else if argument == "-o" || argument == "--sysroot" {
-                index = index + 1;
-                if index >= list_len(arguments) {
-                    return .Err(IOError.InvalidInput(message = "missing value for " + argument));
-                }
-                if argument == "-o" {
-                    output = copy(list_get(arguments, index));
-                } else {
-                    root = copy(list_get(arguments, index));
-                }
-            } else if text_starts(argument, "-") {
-                return .Err(IOError.InvalidInput(message = "unknown option: " + argument));
-            } else {
-                if source_set {
-                    return .Err(IOError.InvalidInput(message = "unexpected argument: " + argument));
-                }
-                source = argument;
-                source_set = true;
-            }
-            index = index + 1;
-        }
+    let entry = command_named(arguments[1])?;
+    match entry.command {
+        .Format => format_command(arguments)?,
+        .Init => init_project(arguments)?,
+        .Test => test_command(arguments)?,
+        .Asm => asm_command(arguments)?,
+        _ => compile(entry, request(entry, arguments)?)?,
     }
-    root = path_absolute(root)?;
-    if output == "" {
-        output = path_join(".mana/build", path_stem(source));
+}
+
+struct Loaded {
+    tokens: List[Token];
+    modules: List[Module];
+    sources: List[Source];
+    spellings: Symbols;
+    extra: List[Diagnostic];
+}
+
+fn load_failed(error: own FrontendError, loaded: Loaded, json: bool) -> Never {
+    var diagnostics = List[Diagnostic]();
+    record(write diagnostics, own error);
+    diagnostics.extend(copy(loaded.extra));
+    render(diagnostics, loaded.sources, json);
+    process_exit(1);
+}
+
+fn load(path: str, root: str, search: str, variant: str, loaded: write Loaded, json: bool) -> int {
+    match own load_source(
+        path,
+        root,
+        search,
+        variant,
+        write loaded.extra,
+        write loaded.modules,
+        write loaded.tokens,
+        write loaded.sources,
+        write loaded.spellings,
+    ) {
+        .Ok(module) => return module,
+        .Err(error) => load_failed(own error, loaded, json),
     }
-    output = path_absolute(output)?;
-    if output == path_absolute(source)? || output + ".s" == path_absolute(source)? {
+}
+
+fn compile(entry: Entry, request: Request) ! IOError {
+    var variant = host_target().std_variant();
+    if let .Some(found) = request.target {
+        variant = found.std_variant();
+    }
+    let resolved = resolve_target(request.source, request.source_set, request.output)?;
+    let source = copy(resolved.source);
+    var chosen = copy(request);
+    chosen.root = path_absolute(request.root)?;
+    chosen.output = path_absolute(resolved.output)?;
+    let input = path_absolute(source)?;
+    if chosen.output == input || chosen.output + ".s" == input {
         return .Err(IOError.InvalidInput(message = "output would overwrite the input source"));
     }
-    let action = parse_command(command, own run_args)?;
-    var tokens = List[Token]();
-    var modules = List[Module]();
-    var sources = List[Source]();
+    let root = copy(chosen.root);
     var spellings = symbols();
-    intern(write spellings, "Ok");
-    intern(write spellings, "Err");
-    intern(write spellings, "value");
-    intern(write spellings, "error");
-    intern(write spellings, "0");
-    intern(write spellings, "1");
-    match own load_source(
-        source,
-        root,
-        write modules,
-        write tokens,
-        write sources,
-        write spellings,
-    ) {
-        .Ok(value = _) => {},
-        .Err(error = error) => {
-            var diagnostics = List[Diagnostic]();
-            record(write diagnostics, own error);
-            render(diagnostics, sources, json);
-            process_exit(1);
-        },
+    for word in ["value", "error", "0", "1"] {
+        intern(write spellings, word);
     }
-    let prelude = path_join(path_join(root, "std"), "prelude.mana");
+    var loaded = Loaded(tokens = [], modules = [], sources = [], spellings = spellings, extra = []);
+    load(source, root, resolved.search, variant, write loaded, chosen.json);
+    let prelude = os_variant(path_join(path_join(root, "std"), "prelude.mana"), root, variant);
     var implicit_scope = -1;
-    if fs_exists(prelude)? {
-        match own load_source(
-            prelude,
-            root,
-            write modules,
-            write tokens,
-            write sources,
-            write spellings,
-        ) {
-            .Ok(value = prelude_module) => {
-                implicit_scope = prelude_module;
-            },
-            .Err(error = error) => {
-                var diagnostics = List[Diagnostic]();
-                record(write diagnostics, own error);
-                render(diagnostics, sources, json);
-                process_exit(1);
-            },
-        }
+    if is_file(prelude) {
+        implicit_scope = load(prelude, root, "", variant, write loaded, chosen.json);
     }
-    let end = text_len(list_get(sources, 0).text);
-    list_push(
-        tokens,
-        own Token(
-            symbol = -1,
-            span = Span(source = 0, start = end, end = end),
-        ),
-    );
+    let end = text_len(loaded.sources[0].text);
+    loaded.tokens.push(Token(symbol = -1, span = Span(source = 0, start = end, end = end)));
     var compiler = Compiler(
-        sources = sources,
-        symbols = spellings,
+        sources = loaded.sources,
+        symbols = loaded.spellings,
         tree = tree(),
         declarations = List[Declaration](),
         diagnostics = List[Diagnostic](),
@@ -290,10 +311,10 @@ fn execute() ! IOError {
         types = types(),
         entry = -1,
         places = List[Place](),
-        modules = modules,
+        modules = loaded.modules,
         bindings = List[Binding](),
         sysroot = copy(root),
-        tokens = tokens,
+        tokens = loaded.tokens,
         position = 0,
         copies = List[CopyFact](),
         holes = List[Token](),
@@ -303,32 +324,25 @@ fn execute() ! IOError {
         impls = List[TraitImpl](),
         implicit = implicit_scope,
         drop_fns = List[int](),
-        drop_holds = List[int](),
+        display_fns = List[int](),
+        allocs = List[AllocSite](),
+        drop_holds = List[DropHold](),
     );
     check(write compiler);
-    if list_len(compiler.diagnostics) > 0 {
-        if command == "holes" {
+    if compiler.diagnostics.len() > 0 {
+        if entry.command == Command.Holes {
             print(holes_report(compiler));
         } else {
-            render(compiler.diagnostics, compiler.sources, json);
+            render(compiler.diagnostics, compiler.sources, chosen.json);
         }
-        var diag = 0;
-        var failed = false;
-        while diag < list_len(compiler.diagnostics) {
-            if text_starts(list_get(compiler.diagnostics, diag).code, "E_") {
-                failed = true;
+        for diagnostic in compiler.diagnostics {
+            if !is_warning(diagnostic.code) {
+                process_exit(1);
             }
-            diag = diag + 1;
         }
-        if failed {
-            process_exit(1);
-        }
-        if command == "check" || command == "holes" {
+        if entry.command == Command.Check || entry.command == Command.Holes {
             return;
         }
     }
-    if target >= 0 && command != "emit" {
-        return .Err(IOError.InvalidInput(message = "--target requires emit"));
-    }
-    dispatch(own action, compiler, root, output, json, target)?;
+    dispatch(entry, compiler, chosen)?;
 }

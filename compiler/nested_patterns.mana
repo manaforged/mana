@@ -1,0 +1,218 @@
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, diagnostic};
+import parser.{node};
+import symbols.{intern, spelling};
+import syntax.{Authority, Range, Syntax, child, children};
+
+struct ArmParts {
+    type_name: int;
+    variant: int;
+    fields: Range;
+    body: int;
+    token: int;
+}
+
+fn arm_parts(compiler: Compiler, id: int) -> ArmParts {
+    let arm = list_get(compiler.tree.nodes, id);
+    match arm.kind {
+        .Arm(type_name, variant, fields, body) => {
+            return ArmParts(
+                type_name = type_name,
+                variant = variant,
+                fields = fields,
+                body = body,
+                token = arm.token,
+            );
+        },
+        _ => {
+            return ArmParts(
+                type_name = -1,
+                variant = -1,
+                fields = fields_none(),
+                body = -1,
+                token = 0,
+            );
+        },
+    }
+}
+
+fn fields_none() -> Range {
+    return Range(start = 0, count = 0);
+}
+
+fn nested_of(compiler: Compiler, fields: Range) -> int {
+    var index = 0;
+    while index < fields.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, fields, index)).kind {
+            .Pattern(field = _, binding = _, nested) => {
+                if nested >= 0 {
+                    return nested;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn plain_binding(compiler: Compiler, fields: Range) -> int {
+    if fields.count != 1 {
+        return -1;
+    }
+    match list_get(compiler.tree.nodes, child(compiler.tree, fields, 0)).kind {
+        .Pattern(field = _, binding, nested) => {
+            if nested < 0 && spelling(compiler.symbols, binding) != "_" {
+                return binding;
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+fn same_variant(left: ArmParts, right: ArmParts) -> bool {
+    return left.variant >= 0 && left.variant == right.variant;
+}
+
+fn wrap_body(compiler: write Compiler, sample: int, inner: int, token: int) -> int {
+    match list_get(compiler.tree.nodes, sample).kind {
+        .Branch(_) => {
+            return node(write compiler, Syntax.Branch(value = inner), token);
+        },
+        _ => {
+            let range = children(write compiler.tree, [inner]);
+            return node(write compiler, Syntax.Block(statements = range), token);
+        },
+    }
+}
+
+fn inner_arm(compiler: write Compiler, nested: int, body: int, token: int) -> int {
+    match list_get(compiler.tree.nodes, nested).kind {
+        .PatternValue(type_name, variant, fields) => {
+            return node(
+                write compiler,
+                Syntax.Arm(
+                    type_name = type_name,
+                    variant = variant,
+                    fields = fields,
+                    body = body,
+                ),
+                token,
+            );
+        },
+        _ => return -1,
+    }
+}
+
+fn wildcard_arm(compiler: write Compiler, body: int, token: int) -> int {
+    return node(
+        write compiler,
+        Syntax.Arm(type_name = -1, variant = -1, fields = fields_none(), body = body),
+        token,
+    );
+}
+
+pub fn flatten_arms(compiler: write Compiler, arms: Range) -> Range ! FrontendError {
+    var parts = List[ArmParts]();
+    var any = false;
+    var index = 0;
+    while index < arms.count {
+        let part = arm_parts(compiler, child(compiler.tree, arms, index));
+        if nested_of(compiler, part.fields) >= 0 {
+            any = true;
+        }
+        list_push(parts, part);
+        index = index + 1;
+    }
+    if !any {
+        return arms;
+    }
+    var result = List[int]();
+    var handled = List[bool]();
+    while list_len(handled) < arms.count {
+        list_push(handled, false);
+    }
+    index = 0;
+    while index < arms.count {
+        let part = list_get(parts, index);
+        if !list_get(handled, index) {
+            if nested_of(compiler, part.fields) < 0 {
+                list_push(result, child(compiler.tree, arms, index));
+            } else {
+                list_push(result, merged_arm(write compiler, parts, write handled, index)?);
+            }
+        }
+        index = index + 1;
+    }
+    return children(write compiler.tree, result);
+}
+
+fn merged_arm(
+    compiler: write Compiler,
+    parts: List[ArmParts],
+    handled: write List[bool],
+    first: int,
+) -> int ! FrontendError {
+    let head = list_get(parts, first);
+    if head.fields.count != 1 {
+        let token = list_get(compiler.tokens, head.token);
+        diagnostic(Code.Unsupported, token, "a nested pattern needs a one-field variant")?;
+    }
+    var outer_field = -1;
+    match list_get(compiler.tree.nodes, child(compiler.tree, head.fields, 0)).kind {
+        .Pattern(field, binding = _, nested = _) => {
+            outer_field = field;
+        },
+        _ => {},
+    }
+    var temp = intern(write compiler.symbols, "nested$" + first.to_str());
+    var inner = List[int]();
+    var closed = false;
+    var index = first;
+    while index < list_len(parts) && !closed {
+        let part = list_get(parts, index);
+        if same_variant(part, head) {
+            list_set(handled, index, true);
+            let nested = nested_of(compiler, part.fields);
+            if nested >= 0 {
+                list_push(inner, inner_arm(write compiler, nested, part.body, part.token));
+            } else {
+                let binding = plain_binding(compiler, part.fields);
+                if binding >= 0 {
+                    temp = binding;
+                }
+                list_push(inner, wildcard_arm(write compiler, part.body, part.token));
+                closed = true;
+            }
+        } else if part.variant < 0 {
+            list_push(inner, wildcard_arm(write compiler, part.body, part.token));
+            closed = true;
+        }
+        index = index + 1;
+    }
+    let subject = node(write compiler, Syntax.Name(symbol = temp), head.token);
+    let arm_range = children(write compiler.tree, inner);
+    let inner_match = node(
+        write compiler,
+        Syntax.Match(value = subject, mode = Authority.Read, arms = arm_range),
+        head.token,
+    );
+    let body = wrap_body(write compiler, head.body, inner_match, head.token);
+    let pattern = node(
+        write compiler,
+        Syntax.Pattern(field = outer_field, binding = temp, nested = -1),
+        head.token,
+    );
+    let fields = children(write compiler.tree, [pattern]);
+    return node(
+        write compiler,
+        Syntax.Arm(
+            type_name = head.type_name,
+            variant = head.variant,
+            fields = fields,
+            body = body,
+        ),
+        head.token,
+    );
+}

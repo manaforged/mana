@@ -1,0 +1,132 @@
+import fs;
+import fs.{exists as fs_exists, is_file, mkdir as fs_mkdir, read_str as fs_read};
+import io.{IOError};
+import option.{Option};
+import path.{absolute as path_absolute, join as path_join, parent as path_parent};
+import path.{stem as path_stem};
+import toml;
+import toml.{Toml};
+
+pub struct Project {
+    pub root: str;
+    name: str;
+    version: str;
+    entry: str;
+}
+
+pub struct Target {
+    pub source: str;
+    pub output: str;
+    pub search: str;
+}
+
+fn manifest_error(message: str) -> IOError {
+    return IOError.InvalidInput(message = "mana.toml: " + message);
+}
+
+fn manifest_text(table: Toml, key: str) -> Option[str] {
+    return table.at(key)?.as_str();
+}
+
+fn load_project(root: str) -> Project ! IOError {
+    let text = fs_read(path_join(root, "mana.toml"))?;
+    let document = match toml.parse(text) {
+        .Ok(parsed) => parsed,
+        .Err(error) => return .Err(manifest_error(f"{error}")),
+    };
+    let package = match document.at("package") {
+        .Some(table) => copy(table),
+        .None => return .Err(manifest_error("missing [package] table")),
+    };
+    let name = manifest_text(package, "name") ?? "";
+    if name == "" {
+        return .Err(manifest_error("package.name is required"));
+    }
+    return Project(
+        root = copy(root),
+        name = name,
+        version = manifest_text(package, "version") ?? "0.1.0",
+        entry = manifest_text(package, "entry") ?? "src/main.mana",
+    );
+}
+
+pub fn find_project(start: str) -> Option[Project] ! IOError {
+    var dir = path_absolute(start)?;
+    var searching = true;
+    while searching {
+        if is_file(path_join(dir, "mana.toml")) {
+            return .Some(load_project(dir)?);
+        }
+        let parent = copy(path_parent(dir) ?? "");
+        if parent == dir || parent == "" {
+            searching = false;
+        } else {
+            dir = parent;
+        }
+    }
+    return .None;
+}
+
+pub fn resolve_target(source: str, source_set: bool, output: str) -> Target ! IOError {
+    var start = ".";
+    if source_set {
+        start = copy(path_parent(path_absolute(source)?) ?? "");
+    }
+    match find_project(start)? {
+        .Some(project) => {
+            var file = source;
+            if !source_set {
+                file = path_join(project.root, project.entry);
+            }
+            var built = output;
+            if built == "" && !source_set {
+                built = path_join(project.root, ".mana/build/" + project.name);
+            }
+            if built == "" {
+                built = path_join(".mana/build", path_stem(file) ?? "");
+            }
+            let search = copy(path_parent(path_join(project.root, project.entry)) ?? "");
+            return Target(source = file, output = built, search = search);
+        },
+        .None => {
+            var built = output;
+            if built == "" {
+                built = path_join(".mana/build", path_stem(source) ?? "");
+            }
+            return Target(source = copy(source), output = built, search = "");
+        },
+    }
+}
+
+fn starter_files(name: str) -> List[(str, str)] {
+    let manifest = f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
+        + "entry = \"src/main.mana\"\n";
+    let greet = "pub fn greeting(name: str) -> str {\n    return f\"hello, {name}\";\n}\n";
+    let main = "import greet;\n\nfn main() {\n    print(greet.greeting(\"" + name + "\"));\n}\n";
+    let case = "import greet;\n\nfn main() {\n    print(greet.greeting(\"test\"));\n}\n";
+    let expect = "case: run\nstatus: 0\n--- stdout\nhello, test\n--- stderr\n";
+    return [
+        ("mana.toml", manifest),
+        (".gitignore", ".mana/\n"),
+        ("src/main.mana", main),
+        ("src/greet.mana", greet),
+        ("tests/accept/greeting.mana", case),
+        ("tests/accept/greeting.expect", expect),
+    ];
+}
+
+pub fn init_project(arguments: List[str]) ! IOError {
+    if arguments.len() != 3 {
+        return .Err(IOError.InvalidInput(message = "usage: mana init NAME"));
+    }
+    let name = arguments[2];
+    if fs_exists(name)? {
+        return .Err(IOError.InvalidInput(message = "already exists: " + name));
+    }
+    fs_mkdir(path_join(name, "src"))?;
+    fs_mkdir(path_join(name, "tests/accept"))?;
+    for (file, contents) in starter_files(name) {
+        fs.write_str(path_join(name, file), contents)?;
+    }
+    print(f"created {name}: mana run, mana test");
+}

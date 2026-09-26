@@ -1,0 +1,111 @@
+import crypto.subtle.{constant_time_eq};
+import fs.{is_file};
+import os.trust.{platform_verify, system_root_files};
+import time.{system_now};
+import alert.{TlsFailure, failure};
+import hostname.{host_matches};
+import pem.{read_pem};
+import signature.{verify_certificate_signature};
+import x509.{Certificate, parse_certificate};
+
+const MAX_CHAIN_DEPTH: int = 10;
+
+pub(std) fn load_roots(path: str) -> List[Certificate] ! TlsFailure {
+    var out: List[Certificate] = [];
+    for block in read_pem(path)? {
+        if block.label == "CERTIFICATE" {
+            match own parse_certificate(block.der) {
+                .Ok(certificate) => out.push(own certificate),
+                .Err(_) => {},
+            }
+        }
+    }
+    return out;
+}
+
+fn system_roots() -> List[Certificate] ! TlsFailure {
+    for path in system_root_files() {
+        if is_file(path) {
+            return load_roots(path)?;
+        }
+    }
+    return .Err(failure(.InternalError, "no system trust roots found"));
+}
+
+fn issued_by(child: Certificate, issuer: Certificate) -> bool {
+    if !constant_time_eq(child.issuer, issuer.subject) {
+        return false;
+    }
+    guard .Some(algorithm) = child.signature_algorithm else {
+        return false;
+    }
+    match verify_certificate_signature(algorithm, issuer.spki, child.tbs, child.signature) {
+        .Ok => return true,
+        .Err(_) => return false,
+    }
+}
+
+fn check_time(certificate: Certificate, now: int) ! TlsFailure {
+    if now < certificate.not_before || now > certificate.not_after {
+        return .Err(failure(.CertificateExpired, "certificate expired or not yet valid"));
+    }
+}
+
+fn is_trusted(certificate: Certificate, roots: Slice[Certificate]) -> bool {
+    for root in roots {
+        if constant_time_eq(root.der, certificate.der) || issued_by(certificate, root) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub(std) fn verify_chain(
+    presented: Slice[Certificate],
+    roots: Slice[Certificate],
+    now: int,
+) ! TlsFailure {
+    var current = copy(presented[0]);
+    var depth = 0;
+    while depth < MAX_CHAIN_DEPTH {
+        check_time(current, now)?;
+        if is_trusted(current, roots) {
+            return .Ok;
+        }
+        var found = false;
+        var index = 1;
+        while index < presented.len() && !found {
+            let candidate = presented[index];
+            if candidate.is_ca && candidate.can_sign_certificates && issued_by(current, candidate) {
+                current = copy(candidate);
+                found = true;
+            }
+            index += 1;
+        }
+        if !found {
+            return .Err(failure(.UnknownCa, "unknown certificate authority"));
+        }
+        depth += 1;
+    }
+    return .Err(failure(.UnknownCa, "certificate chain too long"));
+}
+
+pub(std) fn verify_peer(chain: Slice[List[u8]], host: str, roots_path: str) ! TlsFailure {
+    var presented: List[Certificate] = [];
+    for der in chain {
+        presented.push(parse_certificate(der)?);
+    }
+    if !host_matches(presented[0], host) {
+        return .Err(failure(.BadCertificate, "hostname mismatch"));
+    }
+    if roots_path.len() > 0 {
+        verify_chain(presented, load_roots(roots_path)?, system_now().unix_seconds())?;
+        return .Ok;
+    }
+    match platform_verify(chain, host) {
+        .Verified => return .Ok,
+        .Rejected(message) => return .Err(failure(.BadCertificate, copy(message))),
+        .Unavailable => {},
+    }
+    verify_chain(presented, system_roots()?, system_now().unix_seconds())?;
+}

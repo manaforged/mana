@@ -1,0 +1,310 @@
+import target.{Isa};
+import intrinsic_kind.{Intrinsic};
+import option.{Option};
+import tgen.{Tgen, tdirective, temit, temit_alias, temit_cond, tlabel};
+import tgen_aes.{arm_aes, arm_ghash, x86_aes, x86_ghash};
+import tgen_probe.{CpuFeature, probe, x86_answer};
+import tgen_cond.{Cond};
+import tgen_op.{Op};
+import tgen_emit.{imm_list};
+import tgen_operand.{
+    Operand,
+    hex_imm,
+    imm,
+    imm_hash,
+    imm_mem,
+    indirect,
+    mem,
+    reg_arg,
+    reg_list,
+    rip,
+    sized,
+    sym_arg,
+};
+import tgen_loc.{arranged, vector, xmm};
+import tgen_gpr.{Gpr};
+import tgen_reg.{Reg};
+
+@derive(Eq)
+pub enum Routine {
+    Sha256;
+    Aes;
+    Ghash;
+}
+
+impl Routine {
+    pub fn symbol(self) -> str {
+        match self {
+            .Sha256 => return "tgen_sha256_hw",
+            .Aes => return "tgen_aes_hw",
+            .Ghash => return "tgen_ghash_hw",
+        }
+    }
+}
+
+pub fn routine_of(kind: Intrinsic) -> Option[Routine] {
+    match kind {
+        .Sha256Hw => return .Some(.Sha256),
+        .AesHw => return .Some(.Aes),
+        .GhashHw => return .Some(.Ghash),
+        _ => return .None,
+    }
+}
+
+fn round_constants() -> List[int] {
+    return [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+}
+
+fn constants(g: write Tgen) {
+    tdirective(write g, .P2align, [imm(4)]);
+    tlabel(write g, "Ltgen_sha_k");
+    let constants = round_constants();
+    var index = 0;
+    while index < 64 {
+        let row = [
+            constants[index],
+            constants[index + 1],
+            constants[index + 2],
+            constants[index + 3],
+        ];
+        tdirective(write g, .Long, imm_list(row));
+        index += 4;
+    }
+}
+
+fn sha_feature() -> CpuFeature {
+    return CpuFeature(leaf = 7, reg = .Rbx, mask = 536870912);
+}
+
+fn schedule(index: int) -> Operand {
+    return reg_arg(arranged(16 + index % 4, 4, 4));
+}
+
+fn arm_rounds(g: write Tgen) {
+    let q1 = vector(1, 16, 0);
+    var group = 0;
+    while group < 16 {
+        let words = arranged(4, 4, 4);
+        temit(write g, Op.Ld1, [reg_list(words, 1), indirect(Reg.X5.x()), imm_hash(16)]);
+        temit(write g, Op.Add, [reg_arg(words), reg_arg(words), schedule(group)]);
+        if group < 12 {
+            temit(write g, Op.Sha256su0, [schedule(group), schedule(group + 1)]);
+        }
+        temit(write g, Op.Mov, [reg_arg(arranged(5, 16, 1)), reg_arg(arranged(0, 16, 1))]);
+        temit(write g, Op.Sha256h, [reg_arg(vector(0, 16, 0)), reg_arg(q1), reg_arg(words)]);
+        temit(write g, Op.Sha256h2, [reg_arg(q1), reg_arg(vector(5, 16, 0)), reg_arg(words)]);
+        if group < 12 {
+            temit(
+                write g,
+                Op.Sha256su1,
+                [schedule(group), schedule(group + 2), schedule(group + 3)]
+            );
+        }
+        group += 1;
+    }
+}
+
+fn arm_sha256(g: write Tgen) {
+    let x2 = Reg.X2.x();
+    let q16 = vector(16, 16, 0);
+    let q17 = vector(17, 16, 0);
+    let x0 = Reg.X0.x();
+    probe(write g, "tgen_sha256_hw", "Ltgen_sha", sha_feature());
+    temit(write g, Op.Cbz, [reg_arg(x2), sym_arg("Ltgen_sha_done", Isa.Arm64)]);
+    temit(write g, Op.Ldp, [reg_arg(q16), reg_arg(q17), indirect(x0)]);
+    temit(
+        write g,
+        Op.Uzp1,
+        [reg_arg(arranged(0, 4, 4)), reg_arg(arranged(16, 4, 4)), reg_arg(arranged(17, 4, 4))]
+    );
+    temit(write g, Op.Ldp, [reg_arg(q16), reg_arg(q17), imm_mem(x0, 32)]);
+    temit(
+        write g,
+        Op.Uzp1,
+        [reg_arg(arranged(1, 4, 4)), reg_arg(arranged(16, 4, 4)), reg_arg(arranged(17, 4, 4))]
+    );
+    tlabel(write g, "Ltgen_sha_loop");
+    temit(write g, Op.Adr, [reg_arg(Reg.X5.x()), sym_arg("Ltgen_sha_k", Isa.Arm64)]);
+    temit(write g, Op.Ld1, [reg_list(arranged(16, 16, 1), 4), indirect(Reg.X1.x()), imm_hash(64)]);
+    var reg = 16;
+    while reg < 20 {
+        let block = arranged(reg, 16, 1);
+        temit(write g, Op.Rev32, [reg_arg(block), reg_arg(block)]);
+        reg += 1;
+    }
+    temit(write g, Op.Mov, [reg_arg(arranged(2, 16, 1)), reg_arg(arranged(0, 16, 1))]);
+    temit(write g, Op.Mov, [reg_arg(arranged(3, 16, 1)), reg_arg(arranged(1, 16, 1))]);
+    arm_rounds(write g);
+    temit(
+        write g,
+        Op.Add,
+        [reg_arg(arranged(0, 4, 4)), reg_arg(arranged(0, 4, 4)), reg_arg(arranged(2, 4, 4))]
+    );
+    temit(
+        write g,
+        Op.Add,
+        [reg_arg(arranged(1, 4, 4)), reg_arg(arranged(1, 4, 4)), reg_arg(arranged(3, 4, 4))]
+    );
+    temit(write g, Op.Subs, [reg_arg(x2), reg_arg(x2), imm_hash(1)]);
+    temit_cond(write g, Op.BCond, Cond.Ne, [sym_arg("Ltgen_sha_loop", Isa.Arm64)]);
+    temit(write g, Op.Uxtl, [reg_arg(arranged(16, 2, 8)), reg_arg(arranged(0, 2, 4))]);
+    temit(write g, Op.Uxtl2, [reg_arg(arranged(17, 2, 8)), reg_arg(arranged(0, 4, 4))]);
+    temit(write g, Op.Stp, [reg_arg(q16), reg_arg(q17), indirect(x0)]);
+    temit(write g, Op.Uxtl, [reg_arg(arranged(16, 2, 8)), reg_arg(arranged(1, 2, 4))]);
+    temit(write g, Op.Uxtl2, [reg_arg(arranged(17, 2, 8)), reg_arg(arranged(1, 4, 4))]);
+    temit(write g, Op.Stp, [reg_arg(q16), reg_arg(q17), imm_mem(x0, 32)]);
+    tlabel(write g, "Ltgen_sha_done");
+    temit(write g, Op.Mov, [reg_arg(x0), imm_hash(1)]);
+    temit(write g, Op.Ret, []);
+    constants(write g);
+}
+
+fn message(index: int) -> Operand {
+    return reg_arg(xmm(3 + index % 4));
+}
+
+fn x86_rounds(g: write Tgen) {
+    let xmm0 = xmm(0);
+    let xmm2 = xmm(2);
+    let xmm1 = xmm(1);
+    let xmm7 = xmm(7);
+    var group = 0;
+    while group < 16 {
+        if group < 4 {
+            temit(write g, Op.Movdqu, [reg_arg(xmm0), sized(mem(Gpr.Rsi.loc(8), 16 * group), 16)]);
+            temit(write g, Op.Pshufb, [reg_arg(xmm0), reg_arg(xmm(8))]);
+            temit(write g, Op.Movdqa, [message(group), reg_arg(xmm0)]);
+        } else {
+            temit(write g, Op.Movdqa, [reg_arg(xmm0), message(group)]);
+        }
+        temit(write g, Op.Paddd, [reg_arg(xmm0), sized(mem(Gpr.Rax.loc(8), 16 * group), 16)]);
+        temit(write g, Op.Sha256rnds2, [reg_arg(xmm2), reg_arg(xmm1)]);
+        if group >= 3 && group <= 14 {
+            temit(write g, Op.Movdqa, [reg_arg(xmm7), message(group)]);
+            temit(write g, Op.Palignr, [reg_arg(xmm7), message(group + 3), imm(4)]);
+            temit(write g, Op.Paddd, [message(group + 1), reg_arg(xmm7)]);
+            temit(write g, Op.Sha256msg2, [message(group + 1), message(group)]);
+        }
+        temit(write g, Op.Pshufd, [reg_arg(xmm0), reg_arg(xmm0), hex_imm(0x0E)]);
+        temit(write g, Op.Sha256rnds2, [reg_arg(xmm1), reg_arg(xmm2)]);
+        if group >= 1 && group <= 12 {
+            temit(write g, Op.Sha256msg1, [message(group + 3), message(group)]);
+        }
+        group += 1;
+    }
+}
+
+fn x86_load_state(g: write Tgen) {
+    let xmm1 = xmm(1);
+    let rdi = Gpr.Rdi.loc(8);
+    let xmm3 = xmm(3);
+    let xmm2 = xmm(2);
+    let xmm7 = xmm(7);
+    temit(write g, Op.Movdqu, [reg_arg(xmm1), sized(indirect(rdi), 16)]);
+    temit(write g, Op.Movdqu, [reg_arg(xmm3), sized(mem(rdi, 16), 16)]);
+    temit(write g, Op.Shufps, [reg_arg(xmm1), reg_arg(xmm3), hex_imm(0x88)]);
+    temit(write g, Op.Movdqu, [reg_arg(xmm2), sized(mem(rdi, 32), 16)]);
+    temit(write g, Op.Movdqu, [reg_arg(xmm3), sized(mem(rdi, 48), 16)]);
+    temit(write g, Op.Shufps, [reg_arg(xmm2), reg_arg(xmm3), hex_imm(0x88)]);
+    temit(write g, Op.Pshufd, [reg_arg(xmm1), reg_arg(xmm1), hex_imm(0xB1)]);
+    temit(write g, Op.Pshufd, [reg_arg(xmm2), reg_arg(xmm2), hex_imm(0x1B)]);
+    temit(write g, Op.Movdqa, [reg_arg(xmm7), reg_arg(xmm1)]);
+    temit(write g, Op.Palignr, [reg_arg(xmm1), reg_arg(xmm2), imm(8)]);
+    temit(write g, Op.Pblendw, [reg_arg(xmm2), reg_arg(xmm7), hex_imm(0xF0)]);
+    temit(write g, Op.Movdqa, [reg_arg(xmm(8)), sized(rip("Ltgen_sha_mask"), 16)]);
+    temit(write g, Op.Lea, [reg_arg(Gpr.Rax.loc(8)), rip("Ltgen_sha_k")]);
+}
+
+fn x86_store_half(g: write Tgen, from: int, off: int) {
+    let xmm4 = xmm(4);
+    let xmm3 = xmm(3);
+    let rdi = Gpr.Rdi.loc(8);
+    let low = if off > 0 {
+        mem(rdi, off)
+    } else { indirect(rdi) };
+    temit(write g, Op.Movdqa, [reg_arg(xmm4), reg_arg(xmm(from))]);
+    temit(write g, Op.Punpckldq, [reg_arg(xmm4), reg_arg(xmm3)]);
+    temit(write g, Op.Punpckhdq, [reg_arg(xmm(from)), reg_arg(xmm3)]);
+    temit(write g, Op.Movdqu, [sized(low, 16), reg_arg(xmm4)]);
+    temit(write g, Op.Movdqu, [sized(mem(rdi, off + 16), 16), reg_arg(xmm(from))]);
+}
+
+fn x86_sha256(g: write Tgen) {
+    let xmm9 = xmm(9);
+    let xmm1 = xmm(1);
+    let xmm10 = xmm(10);
+    let xmm2 = xmm(2);
+    let xmm7 = xmm(7);
+    let xmm3 = xmm(3);
+    probe(write g, "tgen_sha256_hw", "Ltgen_sha", sha_feature());
+    x86_load_state(write g);
+    tlabel(write g, "Ltgen_sha_loop");
+    temit(write g, Op.Movdqa, [reg_arg(xmm9), reg_arg(xmm1)]);
+    temit(write g, Op.Movdqa, [reg_arg(xmm10), reg_arg(xmm2)]);
+    x86_rounds(write g);
+    temit(write g, Op.Paddd, [reg_arg(xmm1), reg_arg(xmm9)]);
+    temit(write g, Op.Paddd, [reg_arg(xmm2), reg_arg(xmm10)]);
+    temit(write g, Op.Add, [reg_arg(Gpr.Rsi.loc(8)), imm(64)]);
+    temit(write g, Op.Dec, [reg_arg(Gpr.Rdx.loc(8))]);
+    temit_alias(write g, Op.Jcc, "nz", [sym_arg("Ltgen_sha_loop", Isa.X64)]);
+    temit(write g, Op.Pshufd, [reg_arg(xmm1), reg_arg(xmm1), hex_imm(0x1B)]);
+    temit(write g, Op.Pshufd, [reg_arg(xmm2), reg_arg(xmm2), hex_imm(0xB1)]);
+    temit(write g, Op.Movdqa, [reg_arg(xmm7), reg_arg(xmm1)]);
+    temit(write g, Op.Pblendw, [reg_arg(xmm1), reg_arg(xmm2), hex_imm(0xF0)]);
+    temit(write g, Op.Palignr, [reg_arg(xmm2), reg_arg(xmm7), imm(8)]);
+    temit(write g, Op.Pxor, [reg_arg(xmm3), reg_arg(xmm3)]);
+    x86_store_half(write g, 1, 0);
+    x86_store_half(write g, 2, 32);
+    x86_answer(write g, "Ltgen_sha");
+    tdirective(write g, .P2align, [imm(4)]);
+    tlabel(write g, "Ltgen_sha_mask");
+    tdirective(write g, .Byte, imm_list([3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12]));
+    constants(write g);
+}
+
+pub fn request(routines: write List[Routine], routine: Routine) {
+    for seen in routines {
+        if seen == routine {
+            return;
+        }
+    }
+    routines.push(routine);
+}
+
+pub fn emit_routine(g: write Tgen, routine: Routine) {
+    let arm = g.target.isa == Isa.Arm64;
+    match routine {
+        .Sha256 => {
+            if arm {
+                arm_sha256(write g);
+            } else {
+                x86_sha256(write g);
+            }
+        },
+        .Aes => {
+            if arm {
+                arm_aes(write g);
+            } else {
+                x86_aes(write g);
+            }
+        },
+        .Ghash => {
+            if arm {
+                arm_ghash(write g);
+            } else {
+                x86_ghash(write g);
+            }
+        },
+    }
+}

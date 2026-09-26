@@ -1,0 +1,223 @@
+import asm.{Asm, asm_error};
+import asm_enc.{emit_rm, rex_rm};
+import asm_ops.{is_vec, reg_code, value, width};
+import option.{Option};
+import tgen_mnemonic.{mnemonic};
+import tgen_op.{Op};
+import tgen_operand.{ArgKind, Operand};
+import asm_bytes.{put};
+
+fn sse_op(
+    g: write Asm,
+    out: write List[u8],
+    i: int,
+    pre: int,
+    mid: int,
+    code: int,
+    reg: Operand,
+    rm: Operand,
+    w: bool,
+) {
+    if pre != 0 {
+        put(write out, pre);
+    }
+    rex_rm(write out, w, reg_code(reg), rm);
+    put(write out, 15);
+    if mid != 0 {
+        put(write out, mid);
+    }
+    put(write out, code);
+    emit_rm(write g, write out, i, rm, reg_code(reg));
+}
+
+struct SseForm {
+    op: Op;
+    pre: int;
+    mid: int;
+    code: int;
+    imm: bool;
+}
+
+fn form(op: Op, pre: int, mid: int, code: int, imm: bool) -> SseForm {
+    return SseForm(op = op, pre = pre, mid = mid, code = code, imm = imm);
+}
+
+fn sse_forms() -> List[SseForm] {
+    return [
+        form(Op.Addss, 243, 0, 88, false),
+        form(Op.Addsd, 242, 0, 88, false),
+        form(Op.Subss, 243, 0, 92, false),
+        form(Op.Subsd, 242, 0, 92, false),
+        form(Op.Mulss, 243, 0, 89, false),
+        form(Op.Mulsd, 242, 0, 89, false),
+        form(Op.Divss, 243, 0, 94, false),
+        form(Op.Divsd, 242, 0, 94, false),
+        form(Op.Sqrtss, 243, 0, 81, false),
+        form(Op.Sqrtsd, 242, 0, 81, false),
+        form(Op.Minss, 243, 0, 93, false),
+        form(Op.Minsd, 242, 0, 93, false),
+        form(Op.Maxss, 243, 0, 95, false),
+        form(Op.Maxsd, 242, 0, 95, false),
+        form(Op.Ucomiss, 0, 0, 46, false),
+        form(Op.Ucomisd, 102, 0, 46, false),
+        form(Op.Comiss, 0, 0, 47, false),
+        form(Op.Comisd, 102, 0, 47, false),
+        form(Op.Pxor, 102, 0, 239, false),
+        form(Op.Paddd, 102, 0, 254, false),
+        form(Op.Punpckldq, 102, 0, 98, false),
+        form(Op.Punpckhdq, 102, 0, 106, false),
+        form(Op.Pshufb, 102, 56, 0, false),
+        form(Op.Sha256rnds2, 0, 56, 203, false),
+        form(Op.Sha256msg1, 0, 56, 204, false),
+        form(Op.Sha256msg2, 0, 56, 205, false),
+        form(Op.Pshufd, 102, 0, 112, true),
+        form(Op.Palignr, 102, 58, 15, true),
+        form(Op.Pblendw, 102, 58, 14, true),
+        form(Op.Shufps, 0, 0, 198, true),
+        form(Op.Shufpd, 102, 0, 198, true),
+        form(Op.Aesenc, 102, 56, 220, false),
+        form(Op.Aesenclast, 102, 56, 221, false),
+        form(Op.Pclmulqdq, 102, 58, 68, true),
+        form(Op.Por, 102, 0, 235, false),
+    ];
+}
+
+fn enc_form(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    for found in sse_forms() {
+        if found.op != op {
+            continue;
+        }
+        let arity = if found.imm { 3 } else { 2 };
+        if list_len(ops) != arity {
+            asm_error(write g, "arity: " + mnemonic(op));
+            return true;
+        }
+        let reg = copy(list_get(ops, 0));
+        let rm = copy(list_get(ops, 1));
+        sse_op(write g, write out, i, found.pre, found.mid, found.code, reg, rm, false);
+        if found.imm {
+            put(write out, value(copy(list_get(ops, 2))));
+        }
+        return true;
+    }
+    return false;
+}
+
+fn convert_form(op: Op) -> Option[(int, int)] {
+    match op {
+        .Cvtss2sd => return .Some((243, 90)),
+        .Cvtsd2ss => return .Some((242, 90)),
+        .Cvtss2si => return .Some((243, 45)),
+        .Cvtsd2si => return .Some((242, 45)),
+        .Cvttss2si => return .Some((243, 44)),
+        .Cvttsd2si => return .Some((242, 44)),
+        _ => return .None,
+    }
+}
+
+fn enc_convert(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    match convert_form(op) {
+        .Some(found) => {
+            let a = copy(list_get(ops, 0));
+            let b = copy(list_get(ops, 1));
+            let code = found.1;
+            sse_op(write g, write out, i, found.0, 0, code, a, b, width(a) == 8 && code != 90);
+            return true;
+        },
+        .None => return false,
+    }
+}
+
+fn shift_form(op: Op) -> Option[(int, int)] {
+    match op {
+        .Psrldq => return .Some((115, 3)),
+        .Pslldq => return .Some((115, 7)),
+        .Psrld => return .Some((114, 2)),
+        .Pslld => return .Some((114, 6)),
+        _ => return .None,
+    }
+}
+
+fn enc_shift(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    match shift_form(op) {
+        .Some(found) => {
+            let rm = copy(list_get(ops, 0));
+            put(write out, 102);
+            rex_rm(write out, false, found.1, rm);
+            put(write out, 15);
+            put(write out, found.0);
+            emit_rm(write g, write out, i, rm, found.1);
+            put(write out, value(copy(list_get(ops, 1))));
+            return true;
+        },
+        .None => return false,
+    }
+}
+
+pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    if enc_form(write g, write out, i, op, ops) || enc_convert(write g, write out, i, op, ops)
+        || enc_shift(write g, write out, i, op, ops) {
+        return true;
+    }
+    if op == Op.Cvtsi2ss || op == Op.Cvtsi2sd {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        sse_op(
+            write g,
+            write out,
+            i,
+            if op == Op.Cvtsi2sd { 242 } else { 243 },
+            0,
+            42,
+            a,
+            b,
+            width(b) == 8,
+        );
+        return true;
+    }
+    if op == Op.Movsd || op == Op.Movss {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        let pre = if op == Op.Movsd { 242 } else { 243 };
+        if b.kind == ArgKind.Mem || b.kind == ArgKind.Reg {
+            if a.kind == ArgKind.Mem {
+                sse_op(write g, write out, i, pre, 0, 17, b, a, false);
+            } else {
+                sse_op(write g, write out, i, pre, 0, 16, a, b, false);
+            }
+        }
+        return true;
+    }
+    if op == Op.Movdqa || op == Op.Movdqu {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        let pre = if op == Op.Movdqa { 102 } else { 243 };
+        if a.kind == ArgKind.Mem {
+            sse_op(write g, write out, i, pre, 0, 127, b, a, false);
+        } else {
+            sse_op(write g, write out, i, pre, 0, 111, a, b, false);
+        }
+        return true;
+    }
+    if op == Op.Movq {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if is_vec(a) {
+            sse_op(write g, write out, i, 102, 0, 110, a, b, width(b) == 8);
+        } else {
+            sse_op(write g, write out, i, 102, 0, 126, b, a, width(a) == 8);
+        }
+        return true;
+    }
+    if op == Op.Movd {
+        let a = copy(list_get(ops, 0));
+        let b = copy(list_get(ops, 1));
+        if is_vec(a) {
+            sse_op(write g, write out, i, 102, 0, 110, a, b, false);
+        } else {
+            sse_op(write g, write out, i, 102, 0, 126, b, a, false);
+        }
+        return true;
+    }
+    return false;
+}

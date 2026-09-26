@@ -1,19 +1,46 @@
+import exports.{export_symbol, exported_functions};
+import target.{Isa, Os, Target, host_target};
+import io.{IOError};
+import tgen_w64.{link_imports};
+import option.{Option};
 import ir.{CheckedFunction};
 import layouts.{field_offset, size_of, typed_layouts};
 import model.{Compiler};
-import process.{process_platform};
-import text.{text_append, text_number};
-import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tputs, tunimpl};
-import tgen_a64 as a64;
+import lang_items.{LangItem, lang_constant, lang_function};
+import tgen_pool.{Pool, new_pool, pool_label};
+import tgen_directive.{Directive};
+import tgen_emit.{render};
+import tgen_ins.{Ins, labeled};
+import tgen_operand.{imm, name_arg, string_arg};
+import tgen_promote.{promote};
+import tgen_routines.{emit_routine};
+import tgen.{
+    SlotMode,
+    Tgen,
+    bslot,
+    lay_frame,
+    reach,
+    repr_ty,
+    scalar_ty,
+    tcall,
+    tdirective,
+    tlabel,
+    tunimpl,
+    where_row,
+};
 import tgen_asm as asm;
+import tgen_entry.{Wheres};
+import tgen_entry as stub;
 import tgen_isa as isa;
 import tgen_expr.{slot_address, slot_off};
-import tgen_ops.{float_type};
 import tgen_own.{drop_at, emit_helpers, holds, owning, zero_bytes};
 import tgen_clos.{closure_fn};
 import tgen_scan.{tscan};
 import tgen_show.{show_symbol, showable};
 import tgen_stmt.{stmt};
+import scalars.{is_float, is_scalar, scalar_id};
+import tgen_reg.{Reg};
+import tgen_conv.{arg_cursor, native_conv};
 
 pub fn reset(g: write Tgen) {
     g.byref = List[int]();
@@ -21,53 +48,41 @@ pub fn reset(g: write Tgen) {
     g.loops = List[int]();
     g.breaks = List[str]();
     g.continues = List[str]();
-    g.slots = List[int]();
-    g.smode = List[int]();
-    g.sty = List[int]();
-    g.loff = List[int]();
+    g.slots = [];
     g.pool = List[int]();
     g.palign = List[int]();
     g.poff = List[int]();
     g.wheresrc = -1;
     g.wlline = -1;
+    g.kept = false;
 }
 
 pub fn spill(compiler: Compiler, g: write Tgen, start: int) {
-    var ints = start;
-    var floats = 0;
-    var k = 0;
+    let conv = native_conv(g.target);
+    var cursor = arg_cursor(start);
     var j = 0;
     while j < g.pcount {
         let name = g.pstart + j;
         let slot = bslot(compiler, write g, name);
         let off = slot_off(g, slot);
         let ty = repr_ty(compiler, list_get(compiler.bindings, name).type_id);
-        let fl = !slot_address(g, slot) && float_type(ty);
-        if fl && floats >= 8 || !fl && ints >= isa.int_args(g) {
-            stack_param(compiler, write g, slot, off, ty, k);
-            k = k + 1;
-            if fl {
-                floats = floats + 1;
-            } else {
-                ints = ints + 1;
-            }
+        let fl = !slot_address(g, slot) && is_float(ty);
+        let at = conv.next(write cursor, fl);
+        if at.reg < 0 {
+            stack_param(compiler, write g, slot, off, ty, at.stack);
             j = j + 1;
             continue;
         }
         if slot_address(g, slot) {
-            isa.arg_out(write g, ints, off, 3);
-            ints = ints + 1;
+            isa.arg_out(write g, at.reg, off, scalar_id(.Int));
         } else if !scalar_ty(compiler, ty) {
-            isa.mov(write g, "x10", "x" + text_number(ints));
+            isa.mov(write g, Reg.X10, conv.ints[at.reg]);
             let size = size_of(g.lay, ty);
             isa.copy_in(write g, off, size);
-            ints = ints + 1;
-        } else if float_type(ty) {
-            isa.farg_out(write g, floats, off, ty);
-            floats = floats + 1;
+        } else if is_float(ty) {
+            isa.farg_out(write g, at.reg, off, ty);
         } else {
-            isa.arg_out(write g, ints, off, ty);
-            ints = ints + 1;
+            isa.arg_out(write g, at.reg, off, ty);
         }
         j = j + 1;
     }
@@ -75,28 +90,28 @@ pub fn spill(compiler: Compiler, g: write Tgen, start: int) {
 
 fn stack_param(compiler: Compiler, g: write Tgen, slot: int, off: int, ty: int, k: int) {
     if slot_address(g, slot) {
-        asm.stack_arg(write g, "x9", k);
-        isa.store(write g, off, "x9", 3);
+        asm.stack_arg(write g, Reg.X9, k);
+        isa.store(write g, off, Reg.X9, scalar_id(.Int));
     } else if !scalar_ty(compiler, ty) {
-        asm.stack_arg(write g, "x10", k);
+        asm.stack_arg(write g, Reg.X10, k);
         let size = size_of(g.lay, ty);
         isa.copy_in(write g, off, size);
-    } else if ty == 11 {
-        asm.stack_arg(write g, "x9", k);
-        isa.store(write g, off, "x9", 9);
-    } else if ty == 12 {
-        asm.stack_arg(write g, "x9", k);
-        isa.store(write g, off, "x9", 3);
+    } else if is_scalar(ty, .F32) {
+        asm.stack_arg(write g, Reg.X9, k);
+        isa.store(write g, off, Reg.X9, 9);
+    } else if is_scalar(ty, .F64) {
+        asm.stack_arg(write g, Reg.X9, k);
+        isa.store(write g, off, Reg.X9, scalar_id(.Int));
     } else {
-        asm.stack_arg(write g, "x9", k);
-        isa.store(write g, off, "x9", ty);
+        asm.stack_arg(write g, Reg.X9, k);
+        isa.store(write g, off, Reg.X9, ty);
     }
 }
 
 fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     let f = list_get(compiler.types.functions, fid);
     reset(write g);
-    g.fnname = "tgen_f" + text_number(fid);
+    g.fnname = "tgen_f" + fid.to_str();
     g.pstart = cf.parameters.start;
     g.pcount = cf.parameters.count;
     var j = 0;
@@ -107,10 +122,13 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     }
     tscan(compiler, write g, cf.body, 0);
     while list_len(g.poff) < list_len(g.pool) {
-        list_push(g.poff, own 0);
+        list_push(g.poff, 0);
     }
     let laid = lay_frame(compiler, write g);
-    let frame = laid + 16;
+    var frame = laid + 16;
+    if g.kept {
+        frame = laid + 32;
+    }
     g.frame = frame;
     g.ret_off = laid;
     g.ok_ty = f.result;
@@ -118,24 +136,24 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     if f.error >= 0 {
         g.out_ty = f.output;
     }
-    g.sret = g.out_ty != 0 && !scalar_ty(compiler, g.out_ty);
+    g.sret = !is_scalar(g.out_ty, .Void) && !scalar_ty(compiler, g.out_ty);
     let name = copy(g.fnname);
-    var saved = "";
-    if frame >= 4096 && g.arch == 0 {
-        saved = take(write g.out);
-    }
-    asm.prologue(write g, name, frame);
+    let saved = g.out.take();
+    let exported = export_symbol(compiler, f.declaration);
+    asm.prologue(write g, name, exported, frame);
     clear_owned(compiler, write g);
     var start = 0;
-    if g.sret && g.arch == 1 {
+    if g.sret && g.target.isa == Isa.X64 {
         start = 1;
     }
     spill(compiler, write g, start);
     if f.error >= 0 {
         isa.zero_tag_out(write g);
     }
+    pool_mark(write g, laid + 16);
     stmt(compiler, write g, cf.body, 0);
-    tputs(write g, "L" + name + "_ep:\n");
+    tlabel(write g, "L" + name + "_ep");
+    pool_release(write g, laid + 16);
     release_owned(compiler, write g);
     if !g.sret && f.result != 0 {
         let at = g.ret_off;
@@ -143,17 +161,14 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
         isa.result_from(write g, at, rt);
     }
     asm.teardown(write g, frame);
-    if frame >= 4096 && g.arch == 0 {
-        let body = take(write g.out);
-        g.out = take(write saved);
-        text_append(write g.out, a64.legalize(body));
-    }
+    end_body(write g, own saved, frame);
 }
 
-fn take(text: write str) -> str {
-    let taken = text;
-    text = "";
-    return taken;
+pub fn end_body(g: write Tgen, saved: own List[Ins], frame: int) {
+    promote(write g, frame);
+    let body = g.out.take();
+    g.out = saved;
+    g.out.extend(own body);
 }
 
 fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
@@ -169,21 +184,56 @@ fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
             show = show_symbol(write g, repr_ty(compiler, f.error));
         }
     }
-    asm.entry_stub(write g, entry, f.error >= 0, size, eoff, show);
+    var start_cell = -1;
+    match lang_constant(compiler, LangItem.ThreadStartCell) {
+        .Some(cell) => {
+            start_cell = cell;
+        },
+        .None => {
+            if g.target.os == Os.Windows {
+                tunimpl(write g, "thread start cell lang item");
+            }
+        },
+    }
+    var start = "";
+    let thread_main = lang_function(compiler, LangItem.ThreadMain);
+    if thread_main >= 0 {
+        reach(write g, thread_main);
+        start = "tgen_f" + thread_main.to_str();
+    }
+    let wheres = Wheres(
+        table = lang_constant(compiler, LangItem.WhereTableCell) ?? -1,
+        count = lang_constant(compiler, LangItem.WhereCountCell) ?? -1,
+    );
+    stub.entry_stub(write g, entry, f.error >= 0, size, eoff, show, start_cell, start, wheres);
 }
 
 fn owned_local(compiler: Compiler, g: Tgen, slot: int) -> bool {
-    return list_get(g.smode, slot) == 0 && owning(compiler, list_get(g.sty, slot));
+    return g.slots[slot].mode == SlotMode.Value && owning(compiler, g.slots[slot].ty);
+}
+
+pub fn pool_mark(g: write Tgen, at: int) {
+    if g.kept {
+        tcall(write g, "tgen_pool_mark");
+        isa.result_to(write g, at, scalar_id(.Int));
+    }
+}
+
+pub fn pool_release(g: write Tgen, at: int) {
+    if g.kept {
+        isa.load(write g, Reg.X0, at, scalar_id(.Int));
+        tcall(write g, "tgen_pool_release");
+    }
 }
 
 pub fn clear_owned(compiler: Compiler, g: write Tgen) {
     var i = 0;
     while i < list_len(g.slots) {
-        let name = list_get(g.slots, i);
+        let name = g.slots[i].name;
         let is_param = name >= g.pstart && name < g.pstart + g.pcount;
         if !is_param && owned_local(compiler, g, i) {
-            let off = list_get(g.loff, i);
-            let size = size_of(g.lay, list_get(g.sty, i));
+            let off = g.slots[i].off;
+            let size = size_of(g.lay, g.slots[i].ty);
             zero_bytes(write g, off, size);
         }
         i = i + 1;
@@ -193,37 +243,35 @@ pub fn clear_owned(compiler: Compiler, g: write Tgen) {
 pub fn release_owned(compiler: Compiler, g: write Tgen) {
     var i = 0;
     while i < list_len(g.slots) {
-        if owned_local(compiler, g, i) && !holds(compiler, list_get(g.sty, i)) {
-            let off = list_get(g.loff, i);
-            let ty = list_get(g.sty, i);
+        if owned_local(compiler, g, i) && !holds(compiler, g.slots[i].ty) {
+            let off = g.slots[i].off;
+            let ty = g.slots[i].ty;
             drop_at(compiler, write g, off, ty);
         }
         i = i + 1;
     }
 }
 
+fn pool_lines(g: write Tgen, pool: Pool, kind: Directive) {
+    var i = 0;
+    while i < pool.values.len() {
+        g.out.push(labeled(pool_label(pool, i), kind, [name_arg(pool.values[i])]));
+        i = i + 1;
+    }
+}
+
 fn pools(g: write Tgen) {
     asm.const_section(write g);
+    let texts = copy(g.texts);
     var i = 0;
-    while i < list_len(g.texts) {
-        let line = list_get(g.labs, i) + ": .asciz \"" + list_get(g.texts, i) + "\"\n";
-        tputs(write g, line);
+    while i < texts.values.len() {
+        g.out.push(labeled(pool_label(texts, i), .Asciz, [string_arg(texts.values[i])]));
         i = i + 1;
     }
-    tputs(write g, ".balign 8\n");
-    i = 0;
-    while i < list_len(g.doubles) {
-        let line = list_get(g.dlabs, i) + ": .double " + list_get(g.doubles, i) + "\n";
-        tputs(write g, line);
-        i = i + 1;
-    }
-    tputs(write g, ".balign 4\n");
-    i = 0;
-    while i < list_len(g.floats) {
-        let line = list_get(g.flabs, i) + ": .float " + list_get(g.floats, i) + "\n";
-        tputs(write g, line);
-        i = i + 1;
-    }
+    tdirective(write g, .Balign, [imm(8)]);
+    pool_lines(write g, copy(g.doubles), .Double);
+    tdirective(write g, .Balign, [imm(4)]);
+    pool_lines(write g, copy(g.floats), .Float);
 }
 
 fn lookup(compiler: Compiler) -> List[int] {
@@ -240,35 +288,32 @@ fn lookup(compiler: Compiler) -> List[int] {
     return lut;
 }
 
-pub fn typed(compiler: Compiler, target: int) -> str {
-    var arch = 1;
-    if target >= 0 {
-        arch = target;
-    } else if process_platform() == "macos" {
-        arch = 0;
+pub fn typed(compiler: Compiler, chosen: Option[Target]) -> str ! IOError {
+    let cpu = (chosen ?? host_target()).isa;
+    return render(typed_ins(compiler, chosen)?, cpu);
+}
+
+pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOError {
+    var target = host_target();
+    if let .Some(found) = chosen {
+        target = found;
     }
     var g = Tgen(
-        out = "",
-        arch = arch,
+        out = [],
+        target = target,
         labels = 0,
         lay = typed_layouts(compiler),
         reach = List[int](),
         queue = List[int](),
-        texts = List[str](),
-        labs = List[str](),
-        doubles = List[str](),
-        dlabs = List[str](),
-        floats = List[str](),
-        flabs = List[str](),
+        texts = new_pool("Ls"),
+        doubles = new_pool("Ld"),
+        floats = new_pool("Lf"),
         fnname = "",
         defers = List[int](),
         loops = List[int](),
         breaks = List[str](),
         continues = List[str](),
-        slots = List[int](),
-        smode = List[int](),
-        sty = List[int](),
-        loff = List[int](),
+        slots = [],
         pstart = 0,
         pcount = 0,
         pool = List[int](),
@@ -286,15 +331,31 @@ pub fn typed(compiler: Compiler, target: int) -> str {
         shows = List[int](),
         byref = List[int](),
         helped = [0, 0, 0],
+        kept = false,
+        wheres = [],
+        closures = [],
+        lut = lookup(compiler),
+        routines = [],
+        inline_depth = 0,
+        unsupported = List[str](),
     );
-    let lut = lookup(compiler);
+    let lut = copy(g.lut);
     let entry = compiler.entry;
     entry_stub(compiler, write g, entry);
     while list_len(g.reach) <= entry {
-        list_push(g.reach, own 0);
+        list_push(g.reach, 0);
     }
-    list_set(g.reach, entry, own 1);
-    list_push(g.queue, own entry);
+    list_set(g.reach, entry, 1);
+    list_push(g.queue, entry);
+    for exported in exported_functions(compiler) {
+        while list_len(g.reach) <= exported {
+            list_push(g.reach, 0);
+        }
+        if list_get(g.reach, exported) == 0 {
+            list_set(g.reach, exported, 1);
+            list_push(g.queue, exported);
+        }
+    }
     var qi = 0;
     while qi < list_len(g.queue) {
         let fid = list_get(g.queue, qi);
@@ -309,9 +370,29 @@ pub fn typed(compiler: Compiler, target: int) -> str {
         }
         qi = qi + 1;
         if qi == list_len(g.queue) {
+            where_row(write g, "", 0);
             emit_helpers(compiler, write g);
         }
     }
+    for routine in copy(g.routines) {
+        emit_routine(write g, routine);
+    }
+    where_row(write g, "", 0);
     pools(write g);
-    return copy(g.out);
+    match lang_constant(compiler, LangItem.StaticCells) {
+        .Some(cells) => asm.statics(write g, cells),
+        .None => tunimpl(write g, "static cells lang item"),
+    }
+    asm.where_table(write g);
+    if g.target.os == Os.Windows {
+        link_imports(compiler, write g);
+    }
+    if !g.unsupported.is_empty() {
+        var message = "";
+        for line in g.unsupported {
+            message = message + line + "\n";
+        }
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    return g.out.take();
 }

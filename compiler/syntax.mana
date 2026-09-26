@@ -1,16 +1,17 @@
 import source.{Span};
 
 pub struct Range {
-    start: int;
-    count: int;
+    pub start: int;
+    pub count: int;
 }
 
 pub struct PatternHead {
-    type_name: int;
-    variant: int;
-    fields: Range;
+    pub type_name: int;
+    pub variant: int;
+    pub fields: Range;
 }
 
+@derive(Eq)
 pub enum Authority {
     Read;
     Write;
@@ -26,7 +27,14 @@ pub enum Syntax {
     Apply(value: int, arguments: Range);
     Index(value: int, index: int);
     Call(value: int, arguments: Range);
-    Method(name: int, value: int, exported: bool, parameters: Range, bounds: Range);
+    Method(
+        name: int,
+        value: int,
+        exported: bool,
+        parameters: Range,
+        bounds: Range,
+        attributes: Range,
+    );
     Argument(name: int, value: int, mode: Authority);
     Unary(operator: int, value: int);
     Binary(operator: int, left: int, right: int);
@@ -36,19 +44,22 @@ pub enum Syntax {
     FHole(value: int);
     Character(symbol: int);
     ListLiteral(elements: Range);
+    Repeat(value: int, count: int);
     TupleValue(elements: Range);
     TupleField(value: int, name: int);
     Prefixed(mode: Authority, value: int);
     Shorthand(name: int, arguments: Range);
-    Closure(parameters: Range, result: int, authority: Authority, body: int);
+    Closure(parameters: Range, result: int, authority: Authority, body: int, moves: Range);
     FunctionType(parameters: Range, result: int, authority: Authority);
     Todo;
     Bounds(start: int, end: int);
     RefType(value: int, regions: Range, writable: bool);
     NeverType;
+    SelfType;
     UnitType;
     TupleType(elements: Range);
     Bound(name: int, traits: Range);
+    ConstParameter(name: int, type_name: int);
     ErrorUnion(members: Range);
     Attribute(name: int, arguments: Range);
     Impl(target: int, trait_name: int, methods: Range);
@@ -73,26 +84,32 @@ pub enum Syntax {
     While(condition: int, body: int);
     Match(value: int, mode: Authority, arms: Range);
     Arm(type_name: int, variant: int, fields: Range, body: int);
-    Pattern(field: int, binding: int);
+    Pattern(field: int, binding: int, nested: int);
+    Rest;
     PatternValue(type_name: int, variant: int, fields: Range);
-    Parameter(name: int, type_name: int, mode: Authority);
+    Parameter(name: int, type_name: int, mode: Authority, receiver: bool);
     Member(name: int, type_name: int, default: int, exported: bool);
-    Variant(name: int, fields: Range);
+    Variant(name: int, fields: Range, attributes: Range);
     Record(fields: Range);
     Enumeration(variants: Range);
     Function(parameters: Range, result: int, error: int, body: int);
     Unsafe(body: int);
+    Lowered(value: int, type_id: int, path: int, borrowed: bool);
+    Direct(declaration: int, arguments: Range);
+    TraitCall(trait_id: int, target: int, arguments: Range);
 }
 
 pub struct SyntaxNode {
-    kind: Syntax;
-    span: Span;
-    token: int;
+    pub kind: Syntax;
+    pub span: Span;
+    pub token: int;
 }
 
 pub struct Tree {
-    nodes: List[SyntaxNode];
+    pub nodes: List[SyntaxNode];
     edges: List[int];
+    pub order: List[int] = [];
+    pub indexed: int = 0;
 }
 
 pub fn tree() -> Tree {
@@ -101,7 +118,7 @@ pub fn tree() -> Tree {
 
 pub fn add(tree: write Tree, kind: own Syntax, span: Span, token: int) -> int {
     let id = list_len(tree.nodes);
-    list_push(tree.nodes, own SyntaxNode(kind = kind, span = span, token = token));
+    list_push(tree.nodes, SyntaxNode(kind = kind, span = span, token = token));
     return id;
 }
 
@@ -109,7 +126,7 @@ pub fn children(tree: write Tree, nodes: List[int]) -> Range {
     let range = Range(start = list_len(tree.edges), count = list_len(nodes));
     var index = 0;
     while index < list_len(nodes) {
-        list_push(tree.edges, own list_get(nodes, index));
+        list_push(tree.edges, list_get(nodes, index));
         index = index + 1;
     }
     return range;
@@ -119,29 +136,60 @@ pub fn child(tree: Tree, range: Range, index: int) -> int {
     return list_get(tree.edges, range.start + index);
 }
 
+pub fn owned_prefix(tree: Tree, id: int) -> int {
+    match list_get(tree.nodes, id).kind {
+        .Prefixed(mode, value) => {
+            if mode == Authority.Own {
+                return value;
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+pub fn field_of(tree: Tree, id: int, base: int) -> bool {
+    match list_get(tree.nodes, id).kind {
+        .Field(value, name = _) => return value == base,
+        _ => {},
+    }
+    return false;
+}
+
+pub fn argument_value(tree: Tree, id: int) -> int {
+    match list_get(tree.nodes, id).kind {
+        .Argument(name = _, value, mode = _) => return value,
+        _ => return -1,
+    }
+}
+
+pub fn stronger(left: Authority, right: Authority) -> Authority {
+    if rank(right) > rank(left) {
+        return right;
+    }
+    return left;
+}
+
 pub fn rank(mode: Authority) -> int {
     match mode {
-        .Read => {
-            return 0;
-        },
-        .Write => {
-            return 1;
-        },
-        .Own => {
-            return 2;
-        },
+        .Read => return 0,
+        .Write => return 1,
+        .Own => return 2,
     }
 }
 
 pub struct Declaration {
-    name: int;
-    name_token: int;
-    attributes: Range;
-    bounds: Range;
-    parameters: Range;
-    value: int;
-    scope: int;
-    exported: bool;
-    external: bool;
-    foreign: int;
+    pub name: int;
+    pub name_token: int;
+    pub attributes: Range;
+    pub bounds: Range;
+    pub parameters: Range;
+    pub value: int;
+    pub scope: int;
+    pub exported: bool;
+    pub std_only: bool;
+    pub external: bool;
+    pub foreign: int;
+    pub unsafe_fn: bool;
+    pub self_impl: int = -1;
 }

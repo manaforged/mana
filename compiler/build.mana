@@ -1,17 +1,42 @@
-import fs.{fs_mkdir, fs_write, path_parent};
+import fs;
+import fs.{mkdir as fs_mkdir};
+import path.{parent as path_parent};
 import io.{IOError};
-import link.{link_native};
+import exports.{linked_libraries};
+import link.{link_native, link_windows};
 import model.{Compiler};
-import tgen_fn.{typed};
+import option.{Option};
+import target.{Os, Target, host_target};
+import tgen_fn.{typed, typed_ins};
 
-pub fn emit_native(compiler: Compiler, output: str, target: int) -> str ! IOError {
-    fs_mkdir(path_parent(output))?;
+fn output_dir(output: str) ! IOError {
+    if let .Some(dir) = path_parent(output) {
+        fs_mkdir(dir)?;
+    }
+}
+
+pub fn emit_native(compiler: Compiler, output: str, target: Option[Target]) -> str ! IOError {
+    output_dir(output)?;
     let file = output + ".s";
-    fs_write(file, typed(compiler, target))?;
+    fs.write_str(file, typed(compiler, target)?)?;
     return file;
 }
 
-pub fn build_native(compiler: Compiler, root: str, output: str) ! IOError {
-    emit_native(compiler, output, -1)?;
-    link_native(root, output, compiler.sources)?;
+pub fn build_native(compiler: Compiler, root: str, output: str, target: Option[Target]) ! IOError {
+    output_dir(output)?;
+    let lines = typed_ins(compiler, target)?;
+    match target {
+        .Some(found) => {
+            if found.os != Os.Windows {
+                return .Err(IOError.InvalidInput(
+                    message = "build supports only the host or --target windows",
+                ));
+            }
+            link_windows(output, lines)?;
+        },
+        .None => {
+            let libraries = linked_libraries(compiler, host_target().os);
+            link_native(root, output, libraries, lines)?;
+        },
+    }
 }

@@ -1,269 +1,267 @@
-import tgen_lit.{li as arm_li, li_text};
-import text.{text_append, text_byte, text_find, text_len, text_number, text_slice};
+import tgen_lit.{li as arm_li, li_bits};
+import scalars.{is_bool, is_char, is_scalar};
+import target.{Isa};
+import tgen_ins.{Ins, InsRole, ins_text, mentions};
+import tgen_operand.{
+    ArgKind,
+    MemSep,
+    Operand,
+    imm,
+    imm_hash,
+    imm_mem,
+    index_mem,
+    indirect,
+    name_arg,
+    pre_index,
+    reg_arg,
+};
+import tgen_emit.{directive, label, make, make_role, rewrite};
+import tgen_loc.{Loc, RegKind, frame_pointer, link_register, stack_pointer};
+import tgen_op.{Op};
+import tgen_reg.{Reg, reg_at};
 
-fn puts(out: write str, s: str) {
-    text_append(write out, s);
+fn load_op(reg: Reg, ty: int) -> (Op, Loc) {
+    if is_scalar(ty, .F32) {
+        return (Op.Ldr, reg.float(Isa.Arm64, 4));
+    }
+    if is_scalar(ty, .F64) {
+        return (Op.Ldr, reg.float(Isa.Arm64, 8));
+    }
+    if is_scalar(ty, .I8) {
+        return (Op.Ldrsb, reg.x());
+    }
+    if is_scalar(ty, .I16) {
+        return (Op.Ldrsh, reg.x());
+    }
+    if is_scalar(ty, .I32) {
+        return (Op.Ldrsw, reg.x());
+    }
+    if is_bool(ty) || is_scalar(ty, .U8) {
+        return (Op.Ldrb, reg.w());
+    }
+    if is_scalar(ty, .U16) {
+        return (Op.Ldrh, reg.w());
+    }
+    if is_scalar(ty, .U32) || is_char(ty) {
+        return (Op.Ldr, reg.w());
+    }
+    return (Op.Ldr, reg.x());
 }
 
-fn tail(reg: str) -> str {
-    return text_slice(reg, 1, text_len(reg));
+fn store_op(reg: Reg, ty: int) -> (Op, Loc) {
+    if is_scalar(ty, .F32) {
+        return (Op.Str, reg.float(Isa.Arm64, 4));
+    }
+    if is_scalar(ty, .F64) {
+        return (Op.Str, reg.float(Isa.Arm64, 8));
+    }
+    if is_bool(ty) || is_scalar(ty, .I8) || is_scalar(ty, .U8) {
+        return (Op.Strb, reg.w());
+    }
+    if is_scalar(ty, .I16) || is_scalar(ty, .U16) {
+        return (Op.Strh, reg.w());
+    }
+    if is_scalar(ty, .I32) || is_scalar(ty, .U32) || is_char(ty) {
+        return (Op.Str, reg.w());
+    }
+    return (Op.Str, reg.x());
 }
 
-fn ftail(reg: str) -> str {
-    if reg == "x9" {
-        return "16";
-    }
-    if reg == "x10" {
-        return "17";
-    }
-    return tail(reg);
+fn ins(op: Op, args: own List[Operand]) -> Ins {
+    return make(op, own args, Isa.Arm64);
 }
 
-fn load_op(reg: str, ty: int) -> str {
-    let t = tail(reg);
-    if ty == 11 {
-        return "ldr s" + ftail(reg);
-    }
-    if ty == 12 {
-        return "ldr d" + ftail(reg);
-    }
-    if ty == 4 {
-        return "ldrsb x" + t;
-    }
-    if ty == 5 {
-        return "ldrsh x" + t;
-    }
-    if ty == 6 {
-        return "ldrsw x" + t;
-    }
-    if ty == 1 || ty == 7 {
-        return "ldrb w" + t;
-    }
-    if ty == 8 {
-        return "ldrh w" + t;
-    }
-    if ty == 9 || ty == 14 {
-        return "ldr w" + t;
-    }
-    return "ldr x" + t;
+fn frame(op: Op, args: own List[Operand]) -> Ins {
+    return make_role(InsRole.Frame, op, own args, Isa.Arm64);
 }
 
-fn store_op(reg: str, ty: int) -> str {
-    let t = tail(reg);
-    if ty == 11 {
-        return "str s" + ftail(reg);
-    }
-    if ty == 12 {
-        return "str d" + ftail(reg);
-    }
-    if ty == 1 || ty == 4 || ty == 7 {
-        return "strb w" + t;
-    }
-    if ty == 5 || ty == 8 {
-        return "strh w" + t;
-    }
-    if ty == 6 || ty == 9 || ty == 14 {
-        return "str w" + t;
-    }
-    return "str x" + t;
+fn frame_as(role: InsRole, op: Op, args: own List[Operand]) -> Ins {
+    return make_role(role, op, own args, Isa.Arm64);
 }
 
-pub fn lit(out: write str, reg: str, text: str) {
-    li_text(write out, reg, text);
+fn access(out: write List[Ins], kind: (Op, Loc), base: Loc, off: int) {
+    out.push(ins(kind.0, [reg_arg(kind.1), imm_mem(base, off)]));
 }
 
-pub fn addr(out: write str, reg: str, off: int) {
+pub fn lit(out: write List[Ins], reg: Reg, value: int) {
+    li_bits(write out, reg.x(), value);
+}
+
+pub fn addr(out: write List[Ins], reg: Reg, off: int) {
+    let x20 = Reg.X20.x();
+    let name = reg.x();
     if off < 4096 && off >= 0 {
-        puts(write out, "add " + reg + ", x20, #" + text_number(off) + "\n");
+        out.push(ins(Op.Add, [reg_arg(name), reg_arg(x20), imm_hash(off)]));
         return;
     }
-    arm_li(write out, reg, off);
-    puts(write out, "add " + reg + ", x20, " + reg + "\n");
+    arm_li(write out, name, off);
+    out.push(ins(Op.Add, [reg_arg(name), reg_arg(x20), reg_arg(name)]));
 }
 
-pub fn fload(out: write str, reg: str, off: int, ty: int) {
-    puts(write out, load_op(reg, ty) + ", [x20, #" + text_number(off) + "]\n");
+pub fn fload(out: write List[Ins], reg: Reg, off: int, ty: int) {
+    access(write out, load_op(reg, ty), Reg.X20.x(), off);
 }
 
-pub fn fstore(out: write str, off: int, reg: str, ty: int) {
-    puts(write out, store_op(reg, ty) + ", [x20, #" + text_number(off) + "]\n");
+pub fn fstore(out: write List[Ins], off: int, reg: Reg, ty: int) {
+    access(write out, store_op(reg, ty), Reg.X20.x(), off);
 }
 
-pub fn pload(out: write str, dst: str, base: str, off: int, ty: int) {
-    puts(write out, load_op(dst, ty) + ", [" + base + ", #"
-        + text_number(off) + "]\n");
+pub fn pload(out: write List[Ins], dst: Reg, base: Reg, off: int, ty: int) {
+    access(write out, load_op(dst, ty), base.x(), off);
 }
 
-pub fn pstore(out: write str, base: str, off: int, reg: str, ty: int) {
-    puts(write out, store_op(reg, ty) + ", [" + base + ", #"
-        + text_number(off) + "]\n");
+pub fn pstore(out: write List[Ins], base: Reg, off: int, reg: Reg, ty: int) {
+    access(write out, store_op(reg, ty), base.x(), off);
 }
 
-pub fn frame_copy(out: write str, dst: int, src: int, size: int) {
+fn width(left: int, from_off: int, to_off: int) -> int {
+    var w = 8;
+    while w > 1 && (w > left || from_off % w != 0 || to_off % w != 0) {
+        w = w / 2;
+    }
+    return w;
+}
+
+fn copy_ops(w: int) -> ((Op, Loc), (Op, Loc)) {
+    let x9 = Reg.X9.x();
+    let w9 = Reg.X9.w();
+    if w == 8 {
+        return ((Op.Ldr, x9), (Op.Str, x9));
+    }
+    if w == 4 {
+        return ((Op.Ldr, w9), (Op.Str, w9));
+    }
+    if w == 2 {
+        return ((Op.Ldrh, w9), (Op.Strh, w9));
+    }
+    return ((Op.Ldrb, w9), (Op.Strb, w9));
+}
+
+fn copy_bytes(out: write List[Ins], from: Loc, from_off: int, to: Loc, to_off: int, size: int) {
     var i = 0;
-    while i + 8 <= size {
-        puts(write out, "ldr x9, [x20, #" + text_number(src + i) + "]\n"
-            + "str x9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 8;
-    }
-    while i + 4 <= size {
-        puts(write out, "ldr w9, [x20, #" + text_number(src + i) + "]\n"
-            + "str w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 4;
-    }
-    while i + 2 <= size {
-        puts(write out, "ldrh w9, [x20, #" + text_number(src + i) + "]\n"
-            + "strh w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 2;
-    }
     while i < size {
-        puts(write out, "ldrb w9, [x20, #" + text_number(src + i) + "]\n"
-            + "strb w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 1;
+        let w = width(size - i, from_off + i, to_off + i);
+        let ops = copy_ops(w);
+        access(write out, ops.0, from, from_off + i);
+        access(write out, ops.1, to, to_off + i);
+        i = i + w;
     }
 }
 
-pub fn ptr_copy_in(out: write str, dst: int, size: int) {
-    var i = 0;
-    while i + 8 <= size {
-        puts(write out, "ldr x9, [x10, #" + text_number(i) + "]\n"
-            + "str x9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 8;
-    }
-    while i + 4 <= size {
-        puts(write out, "ldr w9, [x10, #" + text_number(i) + "]\n"
-            + "str w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 4;
-    }
-    while i + 2 <= size {
-        puts(write out, "ldrh w9, [x10, #" + text_number(i) + "]\n"
-            + "strh w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 2;
-    }
-    while i < size {
-        puts(write out, "ldrb w9, [x10, #" + text_number(i) + "]\n"
-            + "strb w9, [x20, #" + text_number(dst + i) + "]\n");
-        i = i + 1;
-    }
+pub fn frame_copy(out: write List[Ins], dst: int, src: int, size: int) {
+    let x20 = Reg.X20.x();
+    copy_bytes(write out, x20, src, x20, dst, size);
 }
 
-pub fn prologue(out: write str, name: str, frame: int) {
-    puts(write out, ".p2align 2\n_" + name + ":\n"
-        + "stp x29, x30, [sp, #-16]!\nmov x29, sp\n"
-        + "stp x20, x21, [sp, #-16]!\n");
-    if frame > 0 {
-        if frame < 4096 {
-            puts(write out, "sub sp, sp, #" + text_number(frame) + "\n");
-        } else {
-            arm_li(write out, "x9", frame);
-            puts(write out, "sub sp, sp, x9\n");
+pub fn ptr_copy_in(out: write List[Ins], dst: int, size: int) {
+    copy_bytes(write out, Reg.X10.x(), 0, Reg.X20.x(), dst, size);
+}
+
+pub fn frame_to_x10(out: write List[Ins], src: int, size: int) {
+    copy_bytes(write out, Reg.X20.x(), src, Reg.X10.x(), 0, size);
+}
+
+fn stack_frame(out: write List[Ins], role: InsRole, op: Op, size: int) {
+    let x9 = Reg.X9.x();
+    let sp = stack_pointer();
+    if size < 4096 {
+        out.push(frame_as(role, op, [reg_arg(sp), reg_arg(sp), imm_hash(size)]));
+        return;
+    }
+    arm_li(write out, x9, size);
+    out.push(frame_as(role, op, [reg_arg(sp), reg_arg(sp), reg_arg(x9)]));
+}
+
+pub fn prologue(out: write List[Ins], name: str, exported: str, size: int) {
+    let x21 = Reg.X21.x();
+    out.push(directive(.P2align, [imm(2)]));
+    if exported != "" {
+        out.push(directive(.Globl, [name_arg("_" + exported)]));
+        out.push(label("_" + exported));
+    }
+    out.push(label("_" + name));
+    let sp = stack_pointer();
+    let fp = frame_pointer();
+    let x20 = Reg.X20.x();
+    out.push(frame(Op.Stp, [reg_arg(fp), reg_arg(link_register()), pre_index(sp, -16)]));
+    out.push(frame(Op.Mov, [reg_arg(fp), reg_arg(sp)]));
+    out.push(frame(Op.Stp, [reg_arg(x20), reg_arg(x21), pre_index(sp, -16)]));
+    if size > 0 {
+        stack_frame(write out, InsRole.FrameAlloc, Op.Sub, size);
+    }
+    out.push(frame_as(InsRole.FrameBase, Op.Mov, [reg_arg(x20), reg_arg(sp)]));
+    out.push(frame(Op.Mov, [reg_arg(x21), reg_arg(Reg.X8.x())]));
+}
+
+pub fn teardown(out: write List[Ins], size: int) {
+    if size > 0 {
+        stack_frame(write out, InsRole.FrameFree, Op.Add, size);
+    }
+    let stack = indirect(stack_pointer());
+    let saved = [reg_arg(Reg.X20.x()), reg_arg(Reg.X21.x()), copy(stack), imm_hash(16)];
+    out.push(frame_as(InsRole.FrameRestore, Op.Ldp, own saved));
+    let link = [reg_arg(frame_pointer()), reg_arg(link_register()), copy(stack), imm_hash(16)];
+    out.push(frame(Op.Ldp, own link));
+    out.push(frame(Op.Ret, []));
+}
+
+pub fn arg_in(out: write List[Ins], i: int, off: int, ty: int) {
+    access(write out, load_op(reg_at(i), ty), Reg.X20.x(), off);
+}
+
+pub fn arg_out(out: write List[Ins], i: int, off: int, ty: int) {
+    access(write out, store_op(reg_at(i), ty), Reg.X20.x(), off);
+}
+
+pub fn farg_in(out: write List[Ins], i: int, off: int, ty: int) {
+    access(write out, load_op(reg_at(i), ty), Reg.X20.x(), off);
+}
+
+pub fn farg_out(out: write List[Ins], i: int, off: int, ty: int) {
+    access(write out, store_op(reg_at(i), ty), Reg.X20.x(), off);
+}
+
+fn far_offset(line: Ins) -> (int, int) {
+    let x20 = Reg.X20.x();
+    let x16 = Reg.X16.x();
+    if mentions(line.args, 0, x16) {
+        return (-1, 0);
+    }
+    var index = 0;
+    while index < line.args.len() {
+        let arg = line.args[index];
+        let based = arg.reg.kind == RegKind.General && arg.reg.num == x20.num;
+        if arg.kind == ArgKind.Mem && based && arg.sep == MemSep.Imm && arg.disp >= 4096 {
+            return (index, arg.disp);
         }
-    }
-    puts(write out, "mov x20, sp\nmov x21, x8\n");
-}
-
-pub fn teardown(out: write str, frame: int) {
-    if frame > 0 {
-        if frame < 4096 {
-            puts(write out, "add sp, sp, #" + text_number(frame) + "\n");
-        } else {
-            arm_li(write out, "x9", frame);
-            puts(write out, "add sp, sp, x9\n");
+        if arg.kind == ArgKind.Reg && based && arg.reg.bytes == 8 && index + 1 < line.args.len() {
+            let next = line.args[index + 1];
+            if next.kind == ArgKind.Imm && next.disp >= 4096 {
+                return (index + 1, next.disp);
+            }
         }
+        index += 1;
     }
-    puts(write out, "ldp x20, x21, [sp], #16\nldp x29, x30, [sp], #16\nret\n");
+    return (-1, 0);
 }
 
-pub fn arg_in(out: write str, i: int, off: int, ty: int) {
-    puts(write out, load_op("x" + text_number(i), ty) + ", [x20, #"
-        + text_number(off) + "]\n");
-}
-
-pub fn arg_out(out: write str, i: int, off: int, ty: int) {
-    puts(write out, store_op("x" + text_number(i), ty) + ", [x20, #"
-        + text_number(off) + "]\n");
-}
-
-pub fn farg_in(out: write str, i: int, off: int, ty: int) {
-    puts(write out, load_op("d" + text_number(i), ty) + ", [x20, #"
-        + text_number(off) + "]\n");
-}
-
-pub fn farg_out(out: write str, i: int, off: int, ty: int) {
-    puts(write out, store_op("d" + text_number(i), ty) + ", [x20, #"
-        + text_number(off) + "]\n");
-}
-
-pub fn store_where(out: write str, lab: str, pos: int) {
-    text_append(write out, "adrp x0, _tgen_where@TLVPPAGE\n"
-        + "ldr x0, [x0, _tgen_where@TLVPPAGEOFF]\nldr x16, [x0]\nblr x16\n");
-    if text_len(lab) > 0 {
-        text_append(write out, "adrp x16, ");
-        text_append(write out, lab);
-        text_append(write out, "@PAGE\nadd x16, x16, ");
-        text_append(write out, lab);
-        text_append(write out, "@PAGEOFF\nstr x16, [x0]\n");
-    }
-    text_append(write out, "mov x16, #");
-    text_append(write out, text_number(pos % 65536));
-    text_append(write out, "\nmovk x16, #");
-    text_append(write out, text_number((pos / 65536) % 65536));
-    text_append(write out, ", lsl #16\nstr x16, [x0, #8]\n");
-}
-
-pub fn li(out: write str, reg: str, v: int) {
-    arm_li(write out, reg, v);
-}
-
-pub fn frame_to_x10(out: write str, src: int, size: int) {
-    var i = 0;
-    while i + 8 <= size {
-        puts(write out, "ldr x9, [x20, #" + text_number(src + i) + "]\n"
-            + "str x9, [x10, #" + text_number(i) + "]\n");
-        i = i + 8;
-    }
-    while i < size {
-        puts(write out, "ldrb w9, [x20, #" + text_number(src + i) + "]\n"
-            + "strb w9, [x10, #" + text_number(i) + "]\n");
-        i = i + 1;
-    }
-}
-
-pub fn legalize(body: str) -> str {
-    var result = "";
-    var start = 0;
-    let n = text_len(body);
-    while start < n {
-        var end = text_find(body, "\n", start);
-        if end < 0 {
-            end = n;
-        } else {
-            end = end + 1;
+pub fn legalize(lines: own List[Ins]) -> List[Ins] {
+    var out = List[Ins].with_capacity(lines.len());
+    for line in lines {
+        let far = far_offset(line);
+        if far.0 < 0 {
+            out.push(copy(line));
+            continue;
         }
-        let line = text_slice(body, start, end);
-        text_append(write result, legal_line(line));
-        start = end;
+        let far_arg = line.args[far.0];
+        if far_arg.writeback {
+            panic("far frame offset with writeback: " + ins_text(line, Isa.Arm64));
+        }
+        let x16 = Reg.X16.x();
+        arm_li(write out, x16, far.1);
+        let mem = far_arg.kind == ArgKind.Mem;
+        let arg = if mem { index_mem(far_arg.reg, x16) } else { reg_arg(x16) };
+        out.push(rewrite(line, far.0, own arg));
     }
-    return result;
-}
-
-fn legal_line(line: str) -> str {
-    let at = text_find(line, "x20, #", 0);
-    if at < 0 || text_find(line, "x16", 0) >= 0 {
-        return line;
-    }
-    var stop = at + 6;
-    var off = 0;
-    while stop < text_len(line) && text_byte(line, stop) >= 48 && text_byte(line, stop) <= 57 {
-        off = off * 10 + text_byte(line, stop) - 48;
-        stop = stop + 1;
-    }
-    if off < 4096 {
-        return line;
-    }
-    var fixed = "";
-    arm_li(write fixed, "x16", off);
-    text_append(write fixed, text_slice(line, 0, at) + "x20, x16"
-        + text_slice(line, stop, text_len(line)));
-    return fixed;
+    return out;
 }

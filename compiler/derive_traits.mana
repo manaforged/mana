@@ -1,0 +1,389 @@
+import const_generics.{const_parameter};
+import diagnostics.{Code, FrontendError};
+import impl_checks.{sole_method};
+import lang_items.{LangItem, derive_node, lang_decl, ordering_variant};
+import model.{Compiler, diagnostic};
+import parser.{node};
+import symbols.{intern};
+import synth;
+import syntax.{Authority, Declaration, Range, Syntax, child, children};
+
+const HASH_MASK: str = "4294967295";
+
+struct Gen {
+    at: int;
+    mine: int;
+    theirs: int;
+    method: int;
+}
+
+struct Shape {
+    variants: List[int];
+    fields: List[Range];
+    record: bool;
+}
+
+pub fn derive_traits(compiler: write Compiler) ! FrontendError {
+    let total = list_len(compiler.declarations);
+    var index = 0;
+    while index < total {
+        for item in [LangItem.Eq, LangItem.Ord, LangItem.Hash] {
+            let derived = derive_node(compiler, index, item);
+            if derived >= 0 {
+                derive_one(write compiler, index, derived, item)?;
+            }
+        }
+        index = index + 1;
+    }
+}
+
+fn shape(compiler: Compiler, value: int) -> Shape {
+    var result = Shape(variants = [], fields = [], record = false);
+    match list_get(compiler.tree.nodes, value).kind {
+        .Record(fields) => {
+            result.record = true;
+            result.variants.push(-1);
+            result.fields.push(fields);
+        },
+        .Enumeration(variants) => {
+            var index = 0;
+            while index < variants.count {
+                match list_get(compiler.tree.nodes, child(compiler.tree, variants, index)).kind {
+                    .Variant(name, fields, ..) => {
+                        result.variants.push(name);
+                        result.fields.push(fields);
+                    },
+                    _ => {},
+                }
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return result;
+}
+
+pub fn member_names(compiler: Compiler, fields: Range) -> List[int] {
+    var names = List[int]();
+    var index = 0;
+    while index < fields.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, fields, index)).kind {
+            .Member(name, type_name = _, default = _, exported = _) => names.push(name),
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return names;
+}
+
+pub fn target_type(compiler: write Compiler, item: Declaration, at: int) -> int {
+    let base = synth.name(write compiler, item.name, at);
+    if item.parameters.count == 0 {
+        return base;
+    }
+    var values = List[int]();
+    var index = 0;
+    while index < item.parameters.count {
+        values.push(synth.name(write compiler, child(compiler.tree, item.parameters, index), at));
+        index = index + 1;
+    }
+    let range = children(write compiler.tree, values);
+    return node(write compiler, Syntax.Apply(value = base, arguments = range), at);
+}
+
+pub fn bounds(compiler: write Compiler, item: Declaration, derived: int, at: int) -> Range {
+    var values = List[int]();
+    var index = 0;
+    while index < item.parameters.count {
+        let traits = children(write compiler.tree, [derived]);
+        let name = child(compiler.tree, item.parameters, index);
+        if !const_parameter(compiler, item, name) {
+            values.push(node(write compiler, Syntax.Bound(name = name, traits = traits), at));
+        }
+        index = index + 1;
+    }
+    return children(write compiler.tree, values);
+}
+
+fn derive_one(compiler: write Compiler, owner: int, derived: int, item: LangItem) ! FrontendError {
+    let declaration = copy(list_get(compiler.declarations, owner));
+    let at = declaration.name_token;
+    let token = list_get(compiler.tokens, at);
+    let method_name = sole_method(compiler, lang_decl(compiler, item));
+    if method_name < 0 {
+        diagnostic(Code.Derive, token, "a derived trait needs exactly one method")?;
+    }
+    let form = shape(compiler, declaration.value);
+    if list_len(form.variants) == 0 && !form.record {
+        diagnostic(Code.Derive, token, "derive needs a struct or an enum")?;
+    }
+    let target = target_type(write compiler, declaration, at);
+    let g = Gen(
+        at = at,
+        mine = intern(write compiler.symbols, "self"),
+        theirs = intern(write compiler.symbols, "other"),
+        method = method_name,
+    );
+    var parameters = [synth.parameter(write compiler, g.mine, -1, at)];
+    let result = trait_result(compiler, lang_decl(compiler, item), target);
+    var body = -1;
+    match item {
+        .Eq => {
+            parameters.push(synth.parameter(write compiler, g.theirs, target, at));
+            body = pairwise(write compiler, g, form, false);
+        },
+        .Ord => {
+            parameters.push(synth.parameter(write compiler, g.theirs, target, at));
+            body = pairwise(write compiler, g, form, true);
+        },
+        _ => {
+            body = hashing(write compiler, g, form);
+        },
+    }
+    let function = synth.function(write compiler, parameters, result, body, at);
+    let method = synth.method_item(write compiler, method_name, function, at);
+    let range = bounds(write compiler, declaration, derived, at);
+    synth.push_impl(write compiler, declaration, target, derived, [method], range, at);
+}
+
+pub fn trait_result(compiler: Compiler, trait_id: int, target: int) -> int {
+    let value = list_get(compiler.declarations, trait_id).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .TraitBody(methods) => {
+            match list_get(compiler.tree.nodes, child(compiler.tree, methods, 0)).kind {
+                .Method(
+                    name = _,
+                    value = function,
+                    exported = _,
+                    parameters = _,
+                    bounds = _,
+                    attributes = _,
+                ) => {
+                    match list_get(compiler.tree.nodes, function).kind {
+                        .Function(parameters = _, result, error = _, body = _) => {
+                            return result;
+                        },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return target;
+}
+
+fn local(compiler: write Compiler, prefix: str, index: int) -> int {
+    return intern(write compiler.symbols, prefix + "$" + index.to_str());
+}
+
+fn patterns(compiler: write Compiler, g: Gen, names: List[int], prefix: str) -> List[int] {
+    var out = List[int]();
+    var index = 0;
+    while index < names.len() {
+        let label = local(write compiler, prefix, index);
+        out.push(synth.pattern(write compiler, names[index], label, g.at));
+        index = index + 1;
+    }
+    return out;
+}
+
+fn operand(
+    compiler: write Compiler,
+    g: Gen,
+    record: bool,
+    left: bool,
+    name: int,
+    index: int,
+) -> int {
+    var owner = g.theirs;
+    var prefix = "r";
+    if left {
+        owner = g.mine;
+        prefix = "l";
+    }
+    if record {
+        let base = synth.name(write compiler, owner, g.at);
+        return synth.field(write compiler, base, name, g.at);
+    }
+    return synth.name(write compiler, local(write compiler, prefix, index), g.at);
+}
+
+fn integer(compiler: write Compiler, g: Gen, value: int) -> int {
+    return synth.number(write compiler, value.to_str(), g.at);
+}
+
+fn order(compiler: write Compiler, g: Gen, sign: int) -> int {
+    return synth.shorthand(write compiler, ordering_variant(compiler, sign), [], g.at);
+}
+
+fn exit_with(compiler: write Compiler, g: Gen, value: int) -> int {
+    let leave = synth.returns(write compiler, value, g.at);
+    return synth.block(write compiler, [leave], g.at);
+}
+
+fn guard(compiler: write Compiler, g: Gen, low: int, high: int, result: int) -> int {
+    let less = synth.binary(write compiler, "<", low, high, g.at);
+    let exit = exit_with(write compiler, g, order(write compiler, g, result));
+    return synth.when(write compiler, less, exit, g.at);
+}
+
+fn compared(
+    compiler: write Compiler,
+    g: Gen,
+    names: List[int],
+    record: bool,
+    ordered: bool,
+) -> List[int] {
+    var statements = List[int]();
+    var equal = synth.boolean(write compiler, true, g.at);
+    var index = 0;
+    while index < names.len() {
+        let name = names[index];
+        let mine = operand(write compiler, g, record, true, name, index);
+        let theirs = operand(write compiler, g, record, false, name, index);
+        if ordered {
+            statements.push(guard (write compiler, g, mine, theirs, -1));
+            let mine_again = operand(write compiler, g, record, true, name, index);
+            let theirs_again = operand(write compiler, g, record, false, name, index);
+            statements.push(guard (write compiler, g, theirs_again, mine_again, 1));
+        } else {
+            let same = synth.binary(write compiler, "==", mine, theirs, g.at);
+            equal = synth.binary(write compiler, "&&", equal, same, g.at);
+        }
+        index = index + 1;
+    }
+    var last = equal;
+    if ordered {
+        last = order(write compiler, g, 0);
+    }
+    statements.push(synth.returns(write compiler, last, g.at));
+    return statements;
+}
+
+fn variant_arm(compiler: write Compiler, g: Gen, form: Shape, index: int, ordered: bool) -> int {
+    let names = member_names(compiler, form.fields[index]);
+    let variant = form.variants[index];
+    let same = compared(write compiler, g, names, false, ordered);
+    let inner_body = synth.block(write compiler, same, g.at);
+    let theirs = patterns(write compiler, g, names, "r");
+    var inner = [synth.arm(write compiler, variant, theirs, inner_body, g.at)];
+    if form.variants.len() > 1 {
+        var fallback = synth.boolean(write compiler, false, g.at);
+        if ordered {
+            fallback = order(write compiler, g, 0);
+        }
+        inner.push(synth.arm(write compiler, -1, [], exit_with(write compiler, g, fallback), g.at));
+    }
+    let other = synth.name(write compiler, g.theirs, g.at);
+    let nested = synth.matching(write compiler, other, Authority.Read, inner, g.at);
+    let outer_body = synth.block(write compiler, [nested], g.at);
+    let mine = patterns(write compiler, g, names, "l");
+    return synth.arm(write compiler, variant, mine, outer_body, g.at);
+}
+
+fn pairwise(compiler: write Compiler, g: Gen, form: Shape, ordered: bool) -> int {
+    if form.record {
+        let names = member_names(compiler, form.fields[0]);
+        let statements = compared(write compiler, g, names, true, ordered);
+        return synth.block(write compiler, statements, g.at);
+    }
+    var statements = List[int]();
+    if ordered {
+        statements = ranks(write compiler, g, form);
+    }
+    var outer = List[int]();
+    var index = 0;
+    while index < form.variants.len() {
+        outer.push(variant_arm(write compiler, g, form, index, ordered));
+        index = index + 1;
+    }
+    let subject = synth.name(write compiler, g.mine, g.at);
+    statements.push(synth.matching(write compiler, subject, Authority.Read, outer, g.at));
+    return synth.block(write compiler, statements, g.at);
+}
+
+fn rank_of(compiler: write Compiler, g: Gen, form: Shape, subject: int, target: int) -> int {
+    let blank = intern(write compiler.symbols, "_");
+    var arms = List[int]();
+    var index = 0;
+    while index < form.variants.len() {
+        var ignored = List[int]();
+        for name in member_names(compiler, form.fields[index]) {
+            ignored.push(synth.pattern(write compiler, name, blank, g.at));
+        }
+        let place = synth.name(write compiler, target, g.at);
+        let store = synth.assign(write compiler, place, integer(write compiler, g, index), g.at);
+        let body = synth.block(write compiler, [store], g.at);
+        arms.push(synth.arm(write compiler, form.variants[index], ignored, body, g.at));
+        index = index + 1;
+    }
+    let value = synth.name(write compiler, subject, g.at);
+    return synth.matching(write compiler, value, Authority.Read, arms, g.at);
+}
+
+fn ranks(compiler: write Compiler, g: Gen, form: Shape) -> List[int] {
+    let mine = intern(write compiler.symbols, "_rank$l");
+    let theirs = intern(write compiler.symbols, "_rank$r");
+    var statements = [
+        synth.binding(write compiler, mine, true, integer(write compiler, g, 0), g.at),
+        synth.binding(write compiler, theirs, true, integer(write compiler, g, 0), g.at),
+    ];
+    statements.push(rank_of(write compiler, g, form, g.mine, mine));
+    statements.push(rank_of(write compiler, g, form, g.theirs, theirs));
+    let low = synth.name(write compiler, mine, g.at);
+    let high = synth.name(write compiler, theirs, g.at);
+    statements.push(guard (write compiler, g, low, high, -1));
+    let high_again = synth.name(write compiler, theirs, g.at);
+    let low_again = synth.name(write compiler, mine, g.at);
+    statements.push(guard (write compiler, g, high_again, low_again, 1));
+    return statements;
+}
+
+fn hashed(
+    compiler: write Compiler,
+    g: Gen,
+    names: List[int],
+    record: bool,
+    seed: int,
+) -> List[int] {
+    let total = intern(write compiler.symbols, "_hash$total");
+    let start = integer(write compiler, g, seed);
+    var statements = [synth.binding(write compiler, total, true, start, g.at)];
+    var index = 0;
+    while index < names.len() {
+        let value = operand(write compiler, g, record, true, names[index], index);
+        let mask = synth.number(write compiler, HASH_MASK, g.at);
+        let current = synth.name(write compiler, total, g.at);
+        let low = synth.binary(write compiler, "&", current, mask, g.at);
+        let scaled = synth.binary(write compiler, "*", low, integer(write compiler, g, 31), g.at);
+        let part = synth.method(write compiler, value, g.method, [], g.at);
+        let combined = synth.binary(write compiler, "^", scaled, part, g.at);
+        let place = synth.name(write compiler, total, g.at);
+        statements.push(synth.assign(write compiler, place, combined, g.at));
+        index = index + 1;
+    }
+    statements.push(synth.returns(write compiler, synth.name(write compiler, total, g.at), g.at));
+    return statements;
+}
+
+fn hashing(compiler: write Compiler, g: Gen, form: Shape) -> int {
+    if form.record {
+        let names = member_names(compiler, form.fields[0]);
+        return synth.block(write compiler, hashed(write compiler, g, names, true, 17), g.at);
+    }
+    var arms = List[int]();
+    var index = 0;
+    while index < form.variants.len() {
+        let names = member_names(compiler, form.fields[index]);
+        let statements = hashed(write compiler, g, names, false, index);
+        let body = synth.block(write compiler, statements, g.at);
+        let mine = patterns(write compiler, g, names, "l");
+        arms.push(synth.arm(write compiler, form.variants[index], mine, body, g.at));
+        index = index + 1;
+    }
+    let subject = synth.name(write compiler, g.mine, g.at);
+    let chosen = synth.matching(write compiler, subject, Authority.Read, arms, g.at);
+    return synth.block(write compiler, [chosen], g.at);
+}

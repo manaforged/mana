@@ -1,21 +1,105 @@
+import intrinsic_kind.{Intrinsic, intrinsic_text};
+import ir.{is_place};
 import layouts.{size_of};
 import model.{Compiler};
 import source.{Span};
-import syntax.{Range};
+import syntax.{Authority, Range, rank};
 import tgen.{Tgen, emit_where, tcall, tfst, toff, tunimpl, value_ty, view_ptr};
 import tgen_isa as isa;
 import tgen_call.{arg_mode, arg_node, ty_of};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue};
 import tgen_own.{fn_pointer};
-import types.{element_type};
+import tgen_pointer.{inline_list_at};
+import tgen_seq.{element_address};
+import types.{element_type, list_type};
+import tgen_reg.{Reg};
+import scalars.{scalar_id};
+
 pub fn element_size(compiler: Compiler, g: Tgen, list: int) -> int {
     return size_of(g.lay, element_type(compiler, value_ty(compiler, ty_of(compiler, list))));
+}
+
+pub fn element_view(compiler: Compiler, id: int) -> int {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Argument(value = v, mode = mode, field = _) => {
+            if rank(mode) != 0 {
+                return -1;
+            }
+            return element_view(compiler, v);
+        },
+        .Intrinsic(kind = kind, arguments = args) => {
+            let source = arg_node(compiler, args, 0);
+            if kind == Intrinsic.ListGet && arg_mode(compiler, source) == Authority.Read
+                && is_place(compiler, source) && !view_ptr(compiler, node.type_id) {
+                return id;
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+pub fn element_read(compiler: Compiler, g: write Tgen, id: int, base: int) {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Intrinsic(kind = _, arguments = args) => {
+            let source = arg_node(compiler, args, 0);
+            let at = toff(g, base);
+            if !list_type(compiler, value_ty(compiler, ty_of(compiler, source))) {
+                element_address(compiler, write g, args, at, base + 1, node.span);
+                isa.load(write g, Reg.X10, at, scalar_id(.Int));
+                return;
+            }
+            rvalue(compiler, write g, arg_node(compiler, args, 1), at, base + 1);
+            emit_where(compiler, write g, node.span);
+            place_addr(compiler, write g, source, Reg.X0);
+            isa.load(write g, Reg.X1, at, scalar_id(.Int));
+            inline_list_at(write g, element_size(compiler, g, source));
+            isa.result_mov(write g, Reg.X10);
+        },
+        _ => {},
+    }
+}
+
+fn list_append(
+    compiler: Compiler,
+    g: write Tgen,
+    kind: Intrinsic,
+    args: Range,
+    size: int,
+    base: int,
+) {
+    let list = arg_node(compiler, args, 0);
+    let source = arg_node(compiler, args, 1);
+    let element = element_type(compiler, value_ty(compiler, ty_of(compiler, list)));
+    let inner = base + args.count + 1;
+    let st = toff(g, base + 1);
+    operand(compiler, write g, source, st, inner);
+    let fill = kind == Intrinsic.ListFill;
+    if fill {
+        rvalue(compiler, write g, arg_node(compiler, args, 2), toff(g, base + 2), inner);
+    }
+    place_addr(compiler, write g, list, Reg.X0);
+    operand_addr(compiler, write g, source, st, Reg.X1);
+    if fill {
+        isa.load(write g, Reg.X2, toff(g, base + 2), scalar_id(.Int));
+        isa.li(write g, Reg.X3, 0);
+    } else {
+        isa.pload(write g, Reg.X2, Reg.X1, 8, scalar_id(.Int));
+        isa.pload(write g, Reg.X1, Reg.X1, 0, scalar_id(.Int));
+        isa.li(write g, Reg.X3, size);
+    }
+    isa.li(write g, Reg.X4, size);
+    fn_pointer(compiler, write g, Reg.X5, element, false);
+    tcall(write g, "tgen_list_append");
+    operand_done(compiler, write g, source, st);
 }
 
 pub fn list_op(
     compiler: Compiler,
     g: write Tgen,
-    name: str,
+    kind: Intrinsic,
     args: Range,
     ty: int,
     dst: int,
@@ -27,99 +111,116 @@ pub fn list_op(
     let size = element_size(compiler, g, list);
     let lt = toff(g, base);
     let inner = base + args.count + 1;
-    if arg_mode(compiler, list) == 0 {
+    if arg_mode(compiler, list) == Authority.Read {
         operand(compiler, write g, list, lt, inner);
     }
-    if name == "list_len" {
-        operand_addr(compiler, write g, list, lt, "x10");
-        isa.pload(write g, "x9", "x10", 8, 3);
-        tfst(write g, dst, 3);
-    } else if name == "list_get" {
+    if kind == Intrinsic.ListLen || kind == Intrinsic.ListCapacity {
+        var offset = 8;
+        if kind == Intrinsic.ListCapacity {
+            offset = 16;
+        }
+        operand_addr(compiler, write g, list, lt, Reg.X10);
+        isa.pload(write g, Reg.X9, Reg.X10, offset, scalar_id(.Int));
+        tfst(write g, dst, scalar_id(.Int));
+    } else if kind == Intrinsic.ListReserve {
+        let ct = toff(g, base + 1);
+        rvalue(compiler, write g, arg_node(compiler, args, 1), ct, inner);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.load(write g, Reg.X1, ct, scalar_id(.Int));
+        isa.li(write g, Reg.X2, size);
+        fn_pointer(compiler, write g, Reg.X3, element, false);
+        tcall(write g, "tgen_list_reserve");
+    } else if kind == Intrinsic.ListFill || kind == Intrinsic.ListAppend {
+        list_append(compiler, write g, kind, args, size, base);
+    } else if kind == Intrinsic.ListTake {
+        place_addr(compiler, write g, list, Reg.X1);
+        isa.addr(write g, Reg.X0, dst);
+        tcall(write g, "tgen_list_take");
+    } else if kind == Intrinsic.ListGet {
         let it = toff(g, base + 1);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
         emit_where(compiler, write g, span);
         if view_ptr(compiler, ty) {
-            place_addr(compiler, write g, list, "x0");
-            isa.li(write g, "x1", size);
-            fn_pointer(compiler, write g, "x2", element, false);
+            place_addr(compiler, write g, list, Reg.X0);
+            isa.li(write g, Reg.X1, size);
+            fn_pointer(compiler, write g, Reg.X2, element, false);
             tcall(write g, "tgen_list_unique");
         }
-        operand_addr(compiler, write g, list, lt, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.li(write g, "x2", size);
-        tcall(write g, "tgen_list_at");
+        operand_addr(compiler, write g, list, lt, Reg.X0);
+        isa.load(write g, Reg.X1, it, scalar_id(.Int));
+        inline_list_at(write g, size);
         if view_ptr(compiler, ty) {
-            isa.result_to(write g, dst, 3);
+            isa.result_to(write g, dst, scalar_id(.Int));
         } else {
-            isa.result_mov(write g, "x10");
+            isa.result_mov(write g, Reg.X10);
             copy_in(compiler, write g, dst, element);
         }
-    } else if name == "list_push" {
+    } else if kind == Intrinsic.ListPush {
         let it = toff(g, base + 1);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
-        place_addr(compiler, write g, list, "x0");
-        isa.addr(write g, "x1", it);
-        isa.li(write g, "x2", size);
-        fn_pointer(compiler, write g, "x3", element, false);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.addr(write g, Reg.X1, it);
+        isa.li(write g, Reg.X2, size);
+        fn_pointer(compiler, write g, Reg.X3, element, false);
         tcall(write g, "tgen_list_push");
-    } else if name == "list_pop" {
+    } else if kind == Intrinsic.ListPop {
         emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.li(write g, "x1", size);
-        fn_pointer(compiler, write g, "x2", element, true);
-        fn_pointer(compiler, write g, "x3", element, false);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.li(write g, Reg.X1, size);
+        fn_pointer(compiler, write g, Reg.X2, element, true);
+        fn_pointer(compiler, write g, Reg.X3, element, false);
         tcall(write g, "tgen_list_pop");
-    } else if name == "list_set" {
+    } else if kind == Intrinsic.ListSet {
         let it = toff(g, base + 1);
         let vt = toff(g, base + 2);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
         rvalue(compiler, write g, arg_node(compiler, args, 2), vt, inner);
         emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.addr(write g, "x2", vt);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, true);
-        fn_pointer(compiler, write g, "x5", element, false);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.load(write g, Reg.X1, it, scalar_id(.Int));
+        isa.addr(write g, Reg.X2, vt);
+        isa.li(write g, Reg.X3, size);
+        fn_pointer(compiler, write g, Reg.X4, element, true);
+        fn_pointer(compiler, write g, Reg.X5, element, false);
         tcall(write g, "tgen_list_set");
-    } else if name == "list_swap" {
+    } else if kind == Intrinsic.ListSwap {
         let it = toff(g, base + 1);
         let jt = toff(g, base + 2);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
         rvalue(compiler, write g, arg_node(compiler, args, 2), jt, inner);
         emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.load(write g, "x2", jt, 3);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, false);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.load(write g, Reg.X1, it, scalar_id(.Int));
+        isa.load(write g, Reg.X2, jt, scalar_id(.Int));
+        isa.li(write g, Reg.X3, size);
+        fn_pointer(compiler, write g, Reg.X4, element, false);
         tcall(write g, "tgen_list_swap");
-    } else if name == "list_insert" {
+    } else if kind == Intrinsic.ListInsert {
         let it = toff(g, base + 1);
         let vt = toff(g, base + 2);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
         rvalue(compiler, write g, arg_node(compiler, args, 2), vt, inner);
         emit_where(compiler, write g, span);
-        place_addr(compiler, write g, list, "x0");
-        isa.load(write g, "x1", it, 3);
-        isa.addr(write g, "x2", vt);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, false);
+        place_addr(compiler, write g, list, Reg.X0);
+        isa.load(write g, Reg.X1, it, scalar_id(.Int));
+        isa.addr(write g, Reg.X2, vt);
+        isa.li(write g, Reg.X3, size);
+        fn_pointer(compiler, write g, Reg.X4, element, false);
         tcall(write g, "tgen_list_insert");
-    } else if name == "list_remove" {
+    } else if kind == Intrinsic.ListRemove {
         let it = toff(g, base + 1);
         rvalue(compiler, write g, arg_node(compiler, args, 1), it, inner);
         emit_where(compiler, write g, span);
-        isa.addr(write g, "x0", dst);
-        place_addr(compiler, write g, list, "x1");
-        isa.load(write g, "x2", it, 3);
-        isa.li(write g, "x3", size);
-        fn_pointer(compiler, write g, "x4", element, false);
+        isa.addr(write g, Reg.X0, dst);
+        place_addr(compiler, write g, list, Reg.X1);
+        isa.load(write g, Reg.X2, it, scalar_id(.Int));
+        isa.li(write g, Reg.X3, size);
+        fn_pointer(compiler, write g, Reg.X4, element, false);
         tcall(write g, "tgen_list_remove");
     } else {
-        tunimpl(write g, "intrinsic " + name);
+        tunimpl(write g, "intrinsic " + intrinsic_text(kind));
     }
-    if arg_mode(compiler, list) == 0 {
+    if arg_mode(compiler, list) == Authority.Read {
         operand_done(compiler, write g, list, lt);
     }
 }

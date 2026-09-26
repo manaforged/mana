@@ -1,12 +1,13 @@
 import authority.{own_value};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import ir.{Operation, append, edges};
 import model.{Block, Compiler, Expr, Token, bind, diagnostic, local_index};
-import symbols.{spelling};
+import symbols.{intern, spelling};
 import syntax.{Authority, Range, child};
 import type_display.{type_name};
 import type_model.{never_id};
 import types.{record_type};
+import generics.{check_pair};
 
 pub fn tuple_bind(
     compiler: write Compiler,
@@ -19,7 +20,7 @@ pub fn tuple_bind(
         while poisoned < names.count {
             let name_node = list_get(compiler.tree.nodes, child(compiler.tree, names, poisoned));
             match name_node.kind {
-                .Name(symbol = symbol) => {
+                .Name(symbol) => {
                     bind(write compiler, symbol, never_id(), false, Authority.Own, token);
                 },
                 _ => {},
@@ -28,35 +29,37 @@ pub fn tuple_bind(
         }
         return Block(id = -1, returns = false);
     }
-    if names.count != 2 {
-        diagnostic("E_TYPE", token, "a tuple has two elements")?;
-    }
+    check_pair(names.count, token)?;
     if !record_type(compiler, value.type_id)
         || list_get(compiler.types.values, value.type_id).fields.count != 2 {
         diagnostic(
-            "E_TYPE",
+            Code.Type,
             token,
             "tuple destructuring needs a 2-tuple, got " + type_name(compiler, value.type_id),
         )?;
     }
-    let stored = own_value(write compiler, value, token)?;
-    let fields = list_get(compiler.types.values, value.type_id).fields;
     var statements = List[int]();
+    let stored = pair_source(
+        write compiler,
+        write statements,
+        own_value(write compiler, value, token)?,
+        value.type_id,
+        token,
+    );
+    let fields = list_get(compiler.types.values, value.type_id).fields;
     var index = 0;
     while index < names.count {
         let name_node = list_get(compiler.tree.nodes, child(compiler.tree, names, index));
         var binding_name = -1;
         match name_node.kind {
-            .Name(symbol = symbol) => {
+            .Name(symbol) => {
                 binding_name = symbol;
             },
-            _ => {
-                diagnostic("E_TYPE", token, "tuple binding needs a name")?;
-            },
+            _ => diagnostic(Code.Type, token, "tuple binding needs a name")?,
         }
         if local_index(compiler, binding_name) >= 0 {
             diagnostic(
-                "E_TYPE",
+                Code.Type,
                 token,
                 "binding already exists: " + spelling(compiler.symbols, binding_name),
             )?;
@@ -65,7 +68,7 @@ pub fn tuple_bind(
         let field = list_get(compiler.types.fields, field_id);
         let member = append(
             write compiler,
-            own Operation.Field(value = stored, name = field_id, owned = true),
+            Operation.Field(value = stored, name = field_id, owned = true),
             field.type_id,
             token,
         );
@@ -79,14 +82,40 @@ pub fn tuple_bind(
         );
         let statement = append(
             write compiler,
-            own Operation.Bind(name = name_id, value = member),
+            Operation.Bind(name = name_id, value = member),
             field.type_id,
             token,
         );
-        list_push(statements, own statement);
+        list_push(statements, statement);
         index = index + 1;
     }
     let range = edges(write compiler, statements);
-    let id = append(write compiler, own Operation.Block(statements = range), 0, token);
+    let id = append(write compiler, Operation.Block(statements = range), 0, token);
     return Block(id = id, returns = false);
+}
+
+fn plain_read(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.checked.nodes, id).kind {
+        .Local(name = _) => return true,
+        _ => return false,
+    }
+}
+
+fn pair_source(
+    compiler: write Compiler,
+    statements: write List[int],
+    stored: int,
+    type_id: int,
+    token: Token,
+) -> int {
+    if plain_read(compiler, stored) {
+        return stored;
+    }
+    let pair_name = intern(write compiler.symbols, "_pair");
+    let pair = bind(write compiler, pair_name, type_id, false, Authority.Own, token);
+    list_push(
+        statements,
+        append(write compiler, Operation.Bind(name = pair, value = stored), type_id, token),
+    );
+    return append(write compiler, Operation.Local(name = pair), type_id, token);
 }

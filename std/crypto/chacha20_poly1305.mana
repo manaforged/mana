@@ -1,0 +1,91 @@
+import aead.{Aead};
+import chacha20.{ChaCha20};
+import error.{CryptoError};
+import os.bytes.{Endian, push_word};
+import poly1305.{Poly1305};
+import subtle.{constant_time_eq};
+
+pub struct ChaCha20Poly1305 {
+    key: List[u8];
+}
+
+fn authenticate(
+    key: Slice[u8],
+    nonce: Slice[u8],
+    ciphertext: Slice[u8],
+    aad: Slice[u8],
+) -> List[u8] {
+    var cipher = ChaCha20.new(key, nonce, 0);
+    let one_time = cipher.keystream(32);
+    var mac = Poly1305.new(one_time);
+    mac.update_padded(aad);
+    mac.update_padded(ciphertext);
+    var lengths: List[u8] = [];
+    push_word(write lengths, u64(aad.len()), 8, .Little);
+    push_word(write lengths, u64(ciphertext.len()), 8, .Little);
+    mac.update_padded(lengths);
+    return mac.finish();
+}
+
+fn stream(key: Slice[u8], nonce: Slice[u8], input: Slice[u8]) -> List[u8] {
+    let out = List[u8].filled(input.len(), u8(0));
+    var cipher = ChaCha20.new(key, nonce, 1);
+    unsafe {
+        cipher.apply(slice_ptr(input), slice_ptr(slice_of(out)), input.len());
+    }
+    return out;
+}
+
+impl ChaCha20Poly1305 {
+    pub fn new(key: Slice[u8]) -> ChaCha20Poly1305 ! CryptoError {
+        if key.len() != 32 {
+            return .Err(CryptoError.KeySize(size = key.len()));
+        }
+        return ChaCha20Poly1305(key = key.to_list());
+    }
+}
+
+impl Aead for ChaCha20Poly1305 {
+    fn nonce_size(self) -> int {
+        return 12;
+    }
+
+    fn tag_size(self) -> int {
+        return 16;
+    }
+
+    fn seal(
+        self,
+        nonce: Slice[u8],
+        plaintext: Slice[u8],
+        aad: Slice[u8],
+    ) -> List[u8] ! CryptoError {
+        if nonce.len() != 12 {
+            return .Err(CryptoError.NonceSize(size = nonce.len()));
+        }
+        var out = stream(self.key, nonce, plaintext);
+        let tag = authenticate(self.key, nonce, out, aad);
+        out.extend(own tag);
+        return out;
+    }
+
+    fn open(
+        self,
+        nonce: Slice[u8],
+        ciphertext: Slice[u8],
+        aad: Slice[u8],
+    ) -> List[u8] ! CryptoError {
+        if nonce.len() != 12 {
+            return .Err(CryptoError.NonceSize(size = nonce.len()));
+        }
+        if ciphertext.len() < 16 {
+            return .Err(CryptoError.Authentication);
+        }
+        let body = ciphertext.slice(0, ciphertext.len() - 16);
+        let expected = authenticate(self.key, nonce, body, aad);
+        if !constant_time_eq(expected, ciphertext.slice(body.len(), ciphertext.len())) {
+            return .Err(CryptoError.Authentication);
+        }
+        return stream(self.key, nonce, body);
+    }
+}

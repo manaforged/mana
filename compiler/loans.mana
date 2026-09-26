@@ -1,0 +1,99 @@
+import bindings.{live_holder, scope_holder};
+import drops.{holds_drop};
+import model.{Compiler, Loan};
+import source.{Span};
+import syntax.{Authority};
+import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
+import view_types.{holds_view};
+import authority.{trivial_type};
+
+pub fn push_loan(compiler: write Compiler, loan: own Loan) {
+    if loan.path >= 0 {
+        list_push(compiler.flow.loans, loan);
+    }
+}
+
+pub fn loan_mode(compiler: Compiler, type_id: int) -> Authority {
+    var held = type_id;
+    if view_type(compiler, type_id) {
+        if view_writable(compiler, type_id) {
+            return Authority.Write;
+        }
+        held = view_inner(compiler, type_id);
+    }
+    if write_view_payload(compiler, held) {
+        return Authority.Write;
+    }
+    return Authority.Read;
+}
+
+pub fn live_loan(compiler: Compiler, loan: Loan, at: int) -> bool {
+    return loan.holder < 0 || loan.scoped && scope_holder(compiler, loan.holder, loan.span.start)
+        || live_holder(compiler, loan.holder, loan.span.start, at, list_len(compiler.flow.loans));
+}
+
+pub fn end_loans(compiler: write Compiler, base: int) {
+    var kept = base;
+    var index = base;
+    while index < list_len(compiler.flow.loans) {
+        let loan = list_get(compiler.flow.loans, index);
+        if loan.holder >= 0 && live_loan(compiler, loan, -1) {
+            list_set(compiler.flow.loans, kept, loan);
+            kept = kept + 1;
+        }
+        index = index + 1;
+    }
+    while list_len(compiler.flow.loans) > kept {
+        list_pop(compiler.flow.loans);
+    }
+}
+
+pub fn unheld_loans(compiler: Compiler, base: int) -> List[Loan] {
+    var found = List[Loan]();
+    var index = base;
+    while index < list_len(compiler.flow.loans) {
+        let loan = list_get(compiler.flow.loans, index);
+        if loan.holder < 0 {
+            list_push(found, loan);
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+pub fn assign_holder(compiler: write Compiler, base: int, binding: int) {
+    var index = base;
+    while index < list_len(compiler.flow.loans) {
+        var loan = list_get(compiler.flow.loans, index);
+        if loan.holder < 0 {
+            loan.holder = binding;
+            list_set(compiler.flow.loans, index, loan);
+        }
+        index = index + 1;
+    }
+}
+
+fn should_loan(compiler: Compiler, type_id: int, path: int) -> bool {
+    if path < 0 {
+        return false;
+    }
+    if holds_view(compiler, type_id) {
+        return true;
+    }
+    let root = list_get(compiler.places, path).root;
+    let container = list_get(compiler.bindings, root).type_id;
+    return list_type(compiler, container) && element_type(compiler, container) == type_id
+        && !trivial_type(compiler, type_id);
+}
+
+pub fn hold_path(compiler: write Compiler, binding: int, path: int, span: Span) {
+    let type_id = list_get(compiler.bindings, binding).type_id;
+    let scoped = holds_drop(write compiler, type_id);
+    if should_loan(compiler, type_id, path) {
+        let mode = loan_mode(compiler, type_id);
+        push_loan(
+            write compiler,
+            Loan(path = path, mode = mode, span = span, holder = binding, scoped = scoped),
+        );
+    }
+}

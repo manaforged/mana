@@ -1,0 +1,64 @@
+import authority.{check_access};
+import diagnostics.{Code, FrontendError};
+import drops.{holds_drop};
+import ir.{Operation, append};
+import model.{Compiler, CopyFact, Expr, Token, diagnostic};
+import noalloc.{note_alloc};
+import syntax.{Authority};
+import type_display.{type_name};
+import scalars.{is_str};
+import types.{element_type, list_type, view_inner, view_type};
+
+fn record_copy(compiler: write Compiler, type_id: int, token: Token) {
+    let function = compiler.flow.function;
+    list_push(
+        compiler.copies,
+        CopyFact(function = function, type_id = type_id, token = token, may_allocate = true),
+    );
+}
+
+pub fn materialize_str(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
+    check_access(compiler, value, Authority.Read, token)?;
+    record_copy(write compiler, 2, token);
+    note_alloc(write compiler, token, "string copy")?;
+    return append(write compiler, Operation.Copy(value = value.id), 2, token);
+}
+
+pub fn materialize_view(
+    compiler: write Compiler,
+    value: Expr,
+    token: Token,
+) -> int ! FrontendError {
+    let inner = view_inner(compiler, value.type_id);
+    if holds_drop(write compiler, inner) {
+        let name = type_name(compiler, inner);
+        let message = "a view of " + name + " cannot be stored; it holds a Drop value";
+        diagnostic(Code.Type, token, message)?;
+    }
+    check_access(compiler, value, Authority.Read, token)?;
+    record_copy(write compiler, inner, token);
+    note_alloc(write compiler, token, "copy of " + type_name(compiler, inner))?;
+    return append(write compiler, Operation.Copy(value = value.id), inner, token);
+}
+
+pub fn text_list(compiler: Compiler, from: int, to: int) -> bool {
+    if !list_type(compiler, from) || !list_type(compiler, to) {
+        return false;
+    }
+    let element = element_type(compiler, from);
+    let wanted = element_type(compiler, to);
+    return is_str(wanted) && view_type(compiler, element)
+        && view_inner(compiler, element) == wanted;
+}
+
+pub fn materialize_list(
+    compiler: write Compiler,
+    value: Expr,
+    to: int,
+    token: Token,
+) -> int ! FrontendError {
+    check_access(compiler, value, Authority.Read, token)?;
+    record_copy(write compiler, to, token);
+    note_alloc(write compiler, token, "copy of " + type_name(compiler, to))?;
+    return append(write compiler, Operation.Copy(value = value.id), to, token);
+}

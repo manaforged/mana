@@ -1,107 +1,71 @@
-import text.{text_len, text_number, text_slice};
-import tgen.{Tgen, tputs};
+import tgen_op.{Op};
+import target.{Isa};
+import tgen.{Tgen, tcset, temit, temit_alias, temit_cond};
 import tgen_a64 as a64;
 import tgen_x64 as x64;
+import scalars.{is_float, is_scalar};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg, result_reg};
+import tgen_lit.{li as arm_li};
+import tgen_gpr.{Gpr};
+import tgen_loc.{Loc, vector, xmm, zero as zero_reg};
+import tgen_operand.{
+    imm,
+    imm_hash,
+    imm_mem,
+    indirect,
+    mem,
+    page,
+    page_mem,
+    page_off,
+    reg_arg,
+    rip,
+    sized,
+    sym_arg,
+};
 
-pub fn xr(reg: str) -> str {
-    if reg == "x9" {
-        return "rax";
-    }
-    if reg == "x10" {
-        return "r10";
-    }
-    if reg == "x11" {
-        return "r11";
-    }
-    if reg == "x19" {
-        return "rbx";
-    }
-    if reg == "x20" {
-        return "r15";
-    }
-    if reg == "x21" {
-        return "r14";
-    }
-    if reg == "x22" {
-        return "r12";
-    }
-    if reg == "x1" {
-        return "rsi";
-    }
-    if reg == "x2" {
-        return "rdx";
-    }
-    if reg == "x3" {
-        return "rcx";
-    }
-    if reg == "x4" {
-        return "r8";
-    }
-    if reg == "x5" {
-        return "r9";
-    }
-    return "rdi";
-}
-
-fn xf(reg: str) -> str {
-    if reg == "x9" {
-        return "xmm8";
-    }
-    if reg == "x10" {
-        return "xmm9";
-    }
-    return "xmm" + text_slice(reg, 1, text_len(reg));
-}
-
-fn xreg(reg: str, ty: int) -> str {
-    if ty == 11 || ty == 12 {
-        return xf(reg);
-    }
-    return xr(reg);
-}
-
-pub fn addr(g: write Tgen, reg: str, off: int) {
-    if g.arch == 0 {
+pub fn addr(g: write Tgen, reg: Reg, off: int) {
+    if g.target.isa == Isa.Arm64 {
         a64.addr(write g.out, reg, off);
         return;
     }
-    x64.addr(write g.out, xr(reg), off);
+    x64.addr(write g.out, reg, off);
 }
 
-pub fn load(g: write Tgen, reg: str, off: int, ty: int) {
-    if g.arch == 0 {
+pub fn load(g: write Tgen, reg: Reg, off: int, ty: int) {
+    if g.target.isa == Isa.Arm64 {
         a64.fload(write g.out, reg, off, ty);
         return;
     }
-    x64.fload(write g.out, xreg(reg, ty), off, ty);
+    x64.fload(write g.out, reg, off, ty);
 }
 
-pub fn store(g: write Tgen, off: int, reg: str, ty: int) {
-    if g.arch == 0 {
+pub fn store(g: write Tgen, off: int, reg: Reg, ty: int) {
+    if g.target.isa == Isa.Arm64 {
         a64.fstore(write g.out, off, reg, ty);
         return;
     }
-    x64.fstore(write g.out, off, xreg(reg, ty), ty);
+    x64.fstore(write g.out, off, reg, ty);
 }
 
-pub fn pload(g: write Tgen, dst: str, base: str, off: int, ty: int) {
-    if g.arch == 0 {
+pub fn pload(g: write Tgen, dst: Reg, base: Reg, off: int, ty: int) {
+    if g.target.isa == Isa.Arm64 {
         a64.pload(write g.out, dst, base, off, ty);
         return;
     }
-    x64.pload(write g.out, xreg(dst, ty), xr(base), off, ty);
+    x64.pload(write g.out, dst, base, off, ty);
 }
 
-pub fn pstore(g: write Tgen, base: str, off: int, reg: str, ty: int) {
-    if g.arch == 0 {
+pub fn pstore(g: write Tgen, base: Reg, off: int, reg: Reg, ty: int) {
+    if g.target.isa == Isa.Arm64 {
         a64.pstore(write g.out, base, off, reg, ty);
         return;
     }
-    x64.pstore(write g.out, xr(base), off, xreg(reg, ty), ty);
+    x64.pstore(write g.out, base, off, reg, ty);
 }
 
 pub fn frame_copy(g: write Tgen, dst: int, src: int, size: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.frame_copy(write g.out, dst, src, size);
         return;
     }
@@ -109,7 +73,7 @@ pub fn frame_copy(g: write Tgen, dst: int, src: int, size: int) {
 }
 
 pub fn copy_in(g: write Tgen, dst: int, size: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.ptr_copy_in(write g.out, dst, size);
         return;
     }
@@ -117,226 +81,214 @@ pub fn copy_in(g: write Tgen, dst: int, size: int) {
 }
 
 pub fn copy_out(g: write Tgen, src: int, size: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.frame_to_x10(write g.out, src, size);
         return;
     }
     x64.frame_to_r10(write g.out, src, size);
 }
 
-pub fn li(g: write Tgen, reg: str, v: int) {
-    if g.arch == 0 {
-        a64.li(write g.out, reg, v);
+pub fn lit(g: write Tgen, reg: Reg, value: int, ty: int) {
+    if g.target.isa == Isa.Arm64 {
+        a64.lit(write g.out, reg, value);
         return;
     }
-    x64.li(write g.out, xr(reg), v);
+    x64.lit(write g.out, reg, value, ty);
 }
 
-pub fn small(g: write Tgen, reg: str, v: int) {
-    if g.arch == 0 {
-        tputs(write g, "mov " + reg + ", #" + text_number(v) + "\n");
+pub fn li(g: write Tgen, reg: Reg, v: int) {
+    if g.target.isa == Isa.Arm64 {
+        arm_li(write g.out, reg.x(), v);
         return;
     }
-    tputs(write g, "mov " + xr(reg) + ", " + text_number(v) + "\n");
+    x64.li(write g.out, reg, v);
 }
 
-pub fn mov(g: write Tgen, dst: str, src: str) {
-    if g.arch == 0 {
-        tputs(write g, "mov " + dst + ", " + src + "\n");
+pub fn mov(g: write Tgen, dst: Reg, src: Reg) {
+    let isa = g.target.isa;
+    temit(write g, Op.Mov, [reg_arg(dst.loc(isa, 8)), reg_arg(src.loc(isa, 8))]);
+}
+
+pub fn add_imm(g: write Tgen, reg: Reg, value: int) {
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Add, [reg_arg(reg.x()), reg_arg(reg.x()), imm_hash(value)]);
         return;
     }
-    tputs(write g, "mov " + xr(dst) + ", " + xr(src) + "\n");
+    temit(write g, Op.Add, [reg_arg(reg.gpr().loc(8)), imm(value)]);
 }
 
-pub fn add_imm(g: write Tgen, reg: str, imm: int) {
-    if g.arch == 0 {
-        tputs(write g, "add " + reg + ", " + reg + ", #" + text_number(imm) + "\n");
+pub fn lea(g: write Tgen, dst: Reg, base: Reg, off: int) {
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Add, [reg_arg(dst.x()), reg_arg(base.x()), imm_hash(off)]);
         return;
     }
-    tputs(write g, "add " + xr(reg) + ", " + text_number(imm) + "\n");
+    temit(write g, Op.Lea, [reg_arg(dst.gpr().loc(8)), mem(base.gpr().loc(8), off)]);
 }
 
-pub fn lea(g: write Tgen, dst: str, base: str, off: int) {
-    if g.arch == 0 {
-        tputs(write g, "add " + dst + ", " + base + ", #" + text_number(off) + "\n");
+pub fn deref(g: write Tgen, reg: Reg) {
+    let loc = reg.loc(g.target.isa, 8);
+    let op = if g.target.isa == Isa.Arm64 { Op.Ldr } else { Op.Mov };
+    temit(write g, op, [reg_arg(loc), indirect(loc)]);
+}
+
+pub fn branch_tag(g: write Tgen, base: Reg, tag: int, cond: Cond, target: str) {
+    let w9 = Reg.X9.w();
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Ldr, [reg_arg(w9), indirect(base.x())]);
+        temit(write g, Op.Cmp, [reg_arg(w9), imm_hash(tag)]);
+        temit_cond(write g, Op.BCond, cond, [sym_arg(target, Isa.Arm64)]);
         return;
     }
-    tputs(write g, "lea " + xr(dst) + ", [" + xr(base) + "+" + text_number(off) + "]\n");
-}
-
-pub fn deref(g: write Tgen, reg: str) {
-    if g.arch == 0 {
-        tputs(write g, "ldr " + reg + ", [" + reg + "]\n");
-        return;
-    }
-    tputs(write g, "mov " + xr(reg) + ", [" + xr(reg) + "]\n");
-}
-
-pub fn branch_tag(g: write Tgen, base: str, tag: int, cond: str, target: str) {
-    if g.arch == 0 {
-        tputs(write g, "ldr w9, [" + base + "]\ncmp w9, #" + text_number(tag) + "\nb." + cond
-            + " " + target + "\n");
-        return;
-    }
-    tputs(write g, "mov eax, dword ptr [" + xr(base) + "]\ncmp eax, " + text_number(tag) + "\nj"
-        + cond_x64(cond) + " " + target + "\n");
-}
-
-pub fn cond_x64(cond: str) -> str {
-    if cond == "eq" {
-        return "e";
-    }
-    if cond == "ne" {
-        return "ne";
-    }
-    if cond == "lt" {
-        return "l";
-    }
-    if cond == "le" {
-        return "le";
-    }
-    if cond == "gt" {
-        return "g";
-    }
-    return "ge";
+    let eax = Gpr.Rax.loc(4);
+    temit(write g, Op.Mov, [reg_arg(eax), sized(indirect(base.gpr().loc(8)), 4)]);
+    temit(write g, Op.Cmp, [reg_arg(eax), imm(tag)]);
+    temit_cond(write g, Op.Jcc, cond, [sym_arg(target, Isa.X64)]);
 }
 
 pub fn zero_tag_out(g: write Tgen) {
-    if g.arch == 0 {
-        tputs(write g, "str wzr, [x21]\n");
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Str, [reg_arg(zero_reg(4)), indirect(Reg.X21.x())]);
         return;
     }
-    tputs(write g, "mov dword ptr [r14], 0\n");
+    temit(write g, Op.Mov, [sized(indirect(Gpr.R14.loc(8)), 4), imm(0)]);
 }
 
 pub fn zero(g: write Tgen, off: int, size: int) {
+    let x20 = Reg.X20.x();
+    let r15 = Gpr.R15.loc(8);
     var i = 0;
     while i + 8 <= size {
-        if g.arch == 0 {
-            tputs(write g, "str xzr, [x20, #" + text_number(off + i) + "]\n");
+        if g.target.isa == Isa.Arm64 {
+            temit(write g, Op.Str, [reg_arg(zero_reg(8)), imm_mem(x20, off + i)]);
         } else {
-            tputs(write g, "mov qword ptr [r15+" + text_number(off + i) + "], 0\n");
+            temit(write g, Op.Mov, [sized(mem(r15, off + i), 8), imm(0)]);
         }
         i = i + 8;
     }
     while i < size {
-        if g.arch == 0 {
-            tputs(write g, "strb wzr, [x20, #" + text_number(off + i) + "]\n");
+        if g.target.isa == Isa.Arm64 {
+            temit(write g, Op.Strb, [reg_arg(zero_reg(4)), imm_mem(x20, off + i)]);
         } else {
-            tputs(write g, "mov byte ptr [r15+" + text_number(off + i) + "], 0\n");
+            temit(write g, Op.Mov, [sized(mem(r15, off + i), 1), imm(0)]);
         }
         i = i + 1;
     }
 }
 
-pub fn label_addr(g: write Tgen, reg: str, lab: str) {
-    if g.arch == 0 {
-        tputs(write g, "adrp " + reg + ", " + lab + "@PAGE\nadd " + reg + ", " + reg + ", " + lab
-            + "@PAGEOFF\n");
-        return;
-    }
-    tputs(write g, "lea " + xr(reg) + ", [rip+" + lab + "]\n");
+pub fn page_addr(g: write Tgen, reg: Loc, name: str) {
+    temit(write g, Op.Adrp, [reg_arg(reg), page(name, Isa.Arm64)]);
+    temit(write g, Op.Add, [reg_arg(reg), reg_arg(reg), page_off(name, Isa.Arm64)]);
 }
 
-pub fn fn_addr(g: write Tgen, reg: str, sym: str) {
-    if g.arch == 0 {
-        tputs(write g, "adrp " + reg + ", _" + sym + "@PAGE\nadd " + reg + ", " + reg + ", _" + sym
-            + "@PAGEOFF\n");
+pub fn page_load(g: write Tgen, dst: Loc, base: Loc, name: str) {
+    temit(write g, Op.Adrp, [reg_arg(base), page(name, Isa.Arm64)]);
+    temit(write g, Op.Ldr, [reg_arg(dst), page_mem(base, name)]);
+}
+
+pub fn label_addr(g: write Tgen, reg: Reg, lab: str) {
+    if g.target.isa == Isa.Arm64 {
+        page_addr(write g, reg.x(), lab);
         return;
     }
-    tputs(write g, "lea " + xr(reg) + ", [rip+" + sym + "]\n");
+    temit(write g, Op.Lea, [reg_arg(reg.gpr().loc(8)), rip(lab)]);
+}
+
+pub fn fn_addr(g: write Tgen, reg: Reg, sym: str) {
+    if g.target.isa == Isa.Arm64 {
+        page_addr(write g, reg.x(), g.target.symbol(sym));
+        return;
+    }
+    temit(write g, Op.Lea, [reg_arg(reg.gpr().loc(8)), rip(sym)]);
 }
 
 pub fn float_lit(g: write Tgen, lab: str, ty: int) {
-    if g.arch == 0 {
-        var r = "d16";
-        if ty == 11 {
-            r = "s16";
-        }
-        tputs(write g, "adrp x9, " + lab + "@PAGE\nldr " + r + ", [x9, " + lab + "@PAGEOFF]\n");
+    let x9 = Reg.X9.x();
+    if g.target.isa == Isa.Arm64 {
+        let bytes = if is_scalar(ty, .F32) { 4 } else { 8 };
+        page_load(write g, Reg.X9.float(Isa.Arm64, bytes), x9, lab);
         return;
     }
-    var ins = "movsd";
-    if ty == 11 {
-        ins = "movss";
-    }
-    tputs(write g, ins + " xmm8, [rip+" + lab + "]\n");
+    let ins = if is_scalar(ty, .F32) { Op.Movss } else { Op.Movsd };
+    temit(write g, ins, [reg_arg(Reg.X9.float(Isa.X64, 8)), rip(lab)]);
 }
 
 pub fn branch_bool(g: write Tgen, lab: str, taken: bool) {
-    if g.arch == 0 {
-        if taken {
-            tputs(write g, "cbnz w9, " + lab + "\n");
-        } else {
-            tputs(write g, "cbz w9, " + lab + "\n");
-        }
+    if g.target.isa == Isa.Arm64 {
+        let op = if taken { Op.Cbnz } else { Op.Cbz };
+        temit(write g, op, [reg_arg(Reg.X9.w()), sym_arg(lab, Isa.Arm64)]);
         return;
     }
-    if taken {
-        tputs(write g, "test al, al\njnz " + lab + "\n");
-    } else {
-        tputs(write g, "test al, al\njz " + lab + "\n");
-    }
+    let al = Gpr.Rax.loc(1);
+    temit(write g, Op.Test, [reg_arg(al), reg_arg(al)]);
+    temit_alias(write g, Op.Jcc, if taken { "nz" } else { "z" }, [sym_arg(lab, Isa.X64)]);
 }
 
 pub fn result_to(g: write Tgen, off: int, ty: int) {
-    if g.arch == 0 && (ty == 11 || ty == 12) {
+    if g.target.isa == Isa.Arm64 && (is_float(ty)) {
         a64.farg_out(write g.out, 0, off, ty);
         return;
     }
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.arg_out(write g.out, 0, off, ty);
         return;
     }
-    if ty == 11 || ty == 12 {
+    if is_float(ty) {
         x64.fresult_in(write g.out, off, ty);
         return;
     }
     x64.result_in(write g.out, off, ty);
 }
 
-pub fn result_mov(g: write Tgen, reg: str) {
-    if g.arch == 0 {
-        tputs(write g, "mov " + reg + ", x0\n");
-        return;
-    }
-    tputs(write g, "mov " + xr(reg) + ", rax\n");
+pub fn result_mov(g: write Tgen, reg: Reg) {
+    let isa = g.target.isa;
+    temit(write g, Op.Mov, [reg_arg(reg.loc(isa, 8)), reg_arg(result_reg(isa).loc(isa, 8))]);
 }
 
 pub fn result_not(g: write Tgen) {
-    if g.arch == 0 {
-        tputs(write g, "eor x0, x0, #1\n");
+    let x0 = Reg.X0.x();
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Eor, [reg_arg(x0), reg_arg(x0), imm_hash(1)]);
         return;
     }
-    tputs(write g, "xor eax, 1\n");
+    temit(write g, Op.Xor, [reg_arg(Gpr.Rax.loc(4)), imm(1)]);
 }
 
-pub fn result_cmp0(g: write Tgen, cond: str) {
-    if g.arch == 0 {
-        tputs(write g, "cmp x0, #0\ncset w0, " + cond + "\n");
+pub fn result_cmp0(g: write Tgen, cond: Cond) {
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Cmp, [reg_arg(Reg.X0.x()), imm_hash(0)]);
+        tcset(write g, Reg.X0.w(), cond);
         return;
     }
-    tputs(write g, "cmp rax, 0\nset" + cond_x64(cond) + " al\n");
+    temit(write g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), imm(0)]);
+    temit_cond(write g, Op.Set, cond, [reg_arg(Gpr.Rax.loc(1))]);
 }
 
 pub fn widen_f32_arg(g: write Tgen) {
-    if g.arch == 0 {
-        tputs(write g, "fcvt d0, s0\n");
+    let xmm0 = xmm(0);
+    if g.target.isa == Isa.Arm64 {
+        temit(write g, Op.Fcvt, [reg_arg(vector(0, 8, 0)), reg_arg(vector(0, 4, 0))]);
         return;
     }
-    tputs(write g, "cvtss2sd xmm0, xmm0\n");
+    temit(write g, Op.Cvtss2sd, [reg_arg(xmm0), reg_arg(xmm0)]);
 }
 
 pub fn madd(g: write Tgen) {
-    if g.arch == 0 {
-        tputs(write g, "madd x9, x10, x11, x9\n");
+    let r10 = Gpr.R10.loc(8);
+    if g.target.isa == Isa.Arm64 {
+        let x9 = Reg.X9.x();
+        temit(
+            write g,
+            Op.Madd,
+            [reg_arg(x9), reg_arg(Reg.X10.x()), reg_arg(Reg.X11.x()), reg_arg(x9)]
+        );
         return;
     }
-    tputs(write g, "imul r10, r11\nadd rax, r10\n");
+    temit(write g, Op.Imul, [reg_arg(r10), reg_arg(Gpr.R11.loc(8))]);
+    temit(write g, Op.Add, [reg_arg(Gpr.Rax.loc(8)), reg_arg(r10)]);
 }
 
 pub fn arg_in(g: write Tgen, i: int, off: int, ty: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.arg_in(write g.out, i, off, ty);
         return;
     }
@@ -344,7 +296,7 @@ pub fn arg_in(g: write Tgen, i: int, off: int, ty: int) {
 }
 
 pub fn arg_out(g: write Tgen, i: int, off: int, ty: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.arg_out(write g.out, i, off, ty);
         return;
     }
@@ -352,7 +304,7 @@ pub fn arg_out(g: write Tgen, i: int, off: int, ty: int) {
 }
 
 pub fn farg_in(g: write Tgen, i: int, off: int, ty: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.farg_in(write g.out, i, off, ty);
         return;
     }
@@ -360,28 +312,21 @@ pub fn farg_in(g: write Tgen, i: int, off: int, ty: int) {
 }
 
 pub fn farg_out(g: write Tgen, i: int, off: int, ty: int) {
-    if g.arch == 0 {
+    if g.target.isa == Isa.Arm64 {
         a64.farg_out(write g.out, i, off, ty);
         return;
     }
     x64.farg_out(write g.out, i, off, ty);
 }
 
-pub fn int_args(g: Tgen) -> int {
-    if g.arch == 0 {
-        return 8;
-    }
-    return 6;
-}
-
 pub fn result_from(g: write Tgen, off: int, ty: int) {
-    if g.arch == 0 && (ty == 11 || ty == 12) {
+    if g.target.isa == Isa.Arm64 && (is_float(ty)) {
         a64.farg_in(write g.out, 0, off, ty);
-    } else if g.arch == 0 {
+    } else if g.target.isa == Isa.Arm64 {
         a64.arg_in(write g.out, 0, off, ty);
-    } else if ty == 11 || ty == 12 {
+    } else if is_float(ty) {
         x64.farg_in(write g.out, 0, off, ty);
     } else {
-        x64.fload(write g.out, "rax", off, ty);
+        x64.fload(write g.out, Reg.X9, off, ty);
     }
 }

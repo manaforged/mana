@@ -1,0 +1,51 @@
+import os.bytes.{append};
+import digest.{Digest};
+import error.{CryptoError};
+import hmac.{Hmac, hmac};
+
+pub fn extract[H: Digest](salt: Slice[u8], ikm: Slice[u8]) -> List[u8] {
+    if salt.len() == 0 {
+        var zero: List[u8] = [];
+        while zero.len() < H.size() {
+            zero.push(u8(0));
+        }
+        return hmac[H](zero, ikm);
+    }
+    return hmac[H](salt, ikm);
+}
+
+pub fn expand[H: Digest](prk: Slice[u8], info: Slice[u8], length: int) -> List[u8] ! CryptoError {
+    if length < 0 || length > 255 * H.size() {
+        return .Err(CryptoError.OutputSize(size = length));
+    }
+    var out: List[u8] = [];
+    var previous: List[u8] = [];
+    var counter = 1;
+    while out.len() < length {
+        var mac = Hmac[H].new(prk);
+        mac.update(previous);
+        mac.update(info);
+        mac.update([u8(counter)]);
+        previous = mac.finish();
+        append(write out, previous);
+        counter += 1;
+    }
+    return out.slice(0, length).to_list();
+}
+
+pub fn expand_label[H: Digest](
+    secret: Slice[u8],
+    label: str,
+    context: Slice[u8],
+    length: int,
+) -> List[u8] ! CryptoError {
+    let name = "tls13 " + label;
+    if length < 0 || length > 65535 || name.len() > 255 || context.len() > 255 {
+        return .Err(CryptoError.OutputSize(size = length));
+    }
+    var info: List[u8] = [u8(length >> 8), u8(length & 255), u8(name.len())];
+    append(write info, name.bytes());
+    info.push(u8(context.len()));
+    append(write info, context);
+    return expand[H](secret, info, length)?;
+}

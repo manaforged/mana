@@ -1,10 +1,10 @@
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import model.{Compiler, contains, diagnostic};
 import symbols.{spelling};
 import syntax.{Range};
-import text.{text_number, text_quote};
 import type_display.{type_name};
 import types.{concrete, enum_type, record_type};
+import scalars.{is_str, scalar_width};
 
 fn fields_ready(compiler: Compiler, fields: Range, emitted: List[int]) -> bool {
     var index = 0;
@@ -48,13 +48,13 @@ pub fn layout_order(compiler: Compiler) -> List[int] ! FrontendError {
                     variant_index = variant_index + 1;
                 }
                 if ready {
-                    list_push(emitted, own index);
+                    list_push(emitted, index);
                 }
             }
             index = index + 1;
         }
         if before == list_len(emitted) {
-            diagnostic("E_LAYOUT", list_get(compiler.tokens, 0), "recursive inline type layout")?;
+            diagnostic(Code.Layout, list_get(compiler.tokens, 0), "recursive inline type layout")?;
         }
     }
     return emitted;
@@ -71,12 +71,7 @@ fn align_up(value: int, alignment: int) -> int {
     return (value + alignment - 1) / alignment * alignment;
 }
 
-fn measure_fields(
-    compiler: Compiler,
-    lay: write Layouts,
-    fields: Range,
-    base: int,
-) -> (int, int) {
+fn measure_fields(compiler: Compiler, lay: write Layouts, fields: Range, base: int) -> (int, int) {
     var offset = 0;
     var widest = 1;
     var index = 0;
@@ -105,10 +100,7 @@ fn measure_enum(compiler: Compiler, lay: write Layouts, type: int) -> (int, int)
     var palign = 1;
     var index = 0;
     while index < value.variants.count {
-        let variant = list_get(
-            compiler.types.variants,
-            value.variants.start + index,
-        );
+        let variant = list_get(compiler.types.variants, value.variants.start + index);
         let measured = measure_fields(compiler, write lay, variant.fields, 0);
         if measured.0 < 0 {
             return (-1, -1);
@@ -124,10 +116,7 @@ fn measure_enum(compiler: Compiler, lay: write Layouts, type: int) -> (int, int)
     let pbase = align_up(4, palign);
     index = 0;
     while index < value.variants.count {
-        let variant = list_get(
-            compiler.types.variants,
-            value.variants.start + index,
-        );
+        let variant = list_get(compiler.types.variants, value.variants.start + index);
         var field_index = 0;
         while field_index < variant.fields.count {
             let field_id = variant.fields.start + field_index;
@@ -158,38 +147,31 @@ fn compute(compiler: Compiler, lay: write Layouts, type_id: int) {
             size = 0;
             align = 1;
         },
-        .Primitive(code = code) => {
-            if code == 1 || code == 4 || code == 7 {
-                size = 1;
+        .Primitive(code) => {
+            size = scalar_width(code);
+            align = size;
+            if align == 0 {
                 align = 1;
-            } else if code == 5 || code == 8 {
-                size = 2;
-                align = 2;
-            } else if code == 6 || code == 9 || code == 11 || code == 14 {
-                size = 4;
-                align = 4;
-            } else if code == 0 || code == 13 {
-                size = 0;
-                align = 1;
-            } else if code == 2 {
-                size = 24;
-                align = 8;
-            } else {
-                size = 8;
+            }
+            if align > 8 {
                 align = 8;
             }
         },
-        .List(element = _) => {
+        .List(_) => {
             size = 24;
             align = 8;
         },
-        .Pointer(element = _) => {
+        .Pointer(_) => {
             size = 8;
             align = 8;
         },
-        .View(inner = inner, writable = writable, sources = _) => {
+        .Slice(_) => {
+            size = 16;
+            align = 8;
+        },
+        .View(inner, writable, sources = _) => {
             size = 8;
-            if inner == 2 {
+            if is_str(inner) {
                 size = 16;
             }
             align = 8;
@@ -199,11 +181,11 @@ fn compute(compiler: Compiler, lay: write Layouts, type_id: int) {
                 align = list_get(lay.align, inner);
             }
         },
-        .Fn(params = _, result = _, mode = _, views = _) => {
+        .Fn(params = _, result = _, mode = _, views = _, send = _) => {
             size = 16;
             align = 8;
         },
-        .Tuple(members = _) => {
+        .Tuple(_) => {
             let measured = measure_fields(compiler, write lay, type.fields, 0);
             size = measured.0;
             align = measured.1;
@@ -241,13 +223,13 @@ fn measure_all(compiler: Compiler, inline_views: bool) -> Layouts {
     );
     var index = 0;
     while index < list_len(compiler.types.values) {
-        list_push(lay.size, own -1);
-        list_push(lay.align, own -1);
+        list_push(lay.size, -1);
+        list_push(lay.align, -1);
         index = index + 1;
     }
     index = 0;
     while index < list_len(compiler.types.fields) {
-        list_push(lay.offset, own -1);
+        list_push(lay.offset, -1);
         index = index + 1;
     }
     index = 0;
@@ -278,14 +260,10 @@ fn fields_json(compiler: Compiler, lay: Layouts, fields: Range) -> str {
         if index > 0 {
             output = output + ",";
         }
-        output = output + "{\"name\":" + text_quote(spelling(
-            compiler.symbols,
-            field.name,
-        )) + ",\"type\":" + text_number(field.type_id)
-            + ",\"offset\":" + text_number(list_get(
-            lay.offset,
-            fields.start + index,
-        )) + "}";
+        let name = spelling(compiler.symbols, field.name).quote();
+        let offset = list_get(lay.offset, fields.start + index);
+        output = output + "{\"name\":" + name + ",\"type\":" + field.type_id.to_str()
+            + ",\"offset\":" + offset.to_str() + "}";
         index = index + 1;
     }
     return output + "]";
@@ -299,13 +277,11 @@ pub fn layout_json(compiler: Compiler, lay: Layouts) -> str {
         if index > 0 {
             output = output + ",";
         }
-        output = output + "{\"id\":" + text_number(index)
-            + ",\"name\":" + text_quote(type_name(compiler, index))
-            + ",\"size\":" + text_number(list_get(lay.size, index))
-            + ",\"align\":" + text_number(list_get(lay.align, index));
+        output = output + "{\"id\":" + index.to_str() + ",\"name\":"
+            + type_name(compiler, index).quote() + ",\"size\":" + list_get(lay.size, index).to_str()
+            + ",\"align\":" + list_get(lay.align, index).to_str();
         if type.fields.count > 0 {
-            output = output + ",\"fields\":"
-                + fields_json(compiler, lay, type.fields);
+            output = output + ",\"fields\":" + fields_json(compiler, lay, type.fields);
         }
         if type.variants.count > 0 {
             output = output + ",\"variants\":[";
@@ -318,10 +294,8 @@ pub fn layout_json(compiler: Compiler, lay: Layouts) -> str {
                 if variant_index > 0 {
                     output = output + ",";
                 }
-                output = output + "{\"name\":" + text_quote(spelling(
-                    compiler.symbols,
-                    variant.name,
-                )) + ",\"fields\":"
+                let name = spelling(compiler.symbols, variant.name).quote();
+                output = output + "{\"name\":" + name + ",\"fields\":"
                     + fields_json(compiler, lay, variant.fields) + "}";
                 variant_index = variant_index + 1;
             }

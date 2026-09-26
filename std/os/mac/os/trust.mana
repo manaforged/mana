@@ -1,0 +1,168 @@
+import os.ffi.{c_int, c_text, cstr};
+import os.mem.{alloc, fill_bytes, free, load_word, store_word};
+
+@link("CoreFoundation", kind = framework)
+extern "CFDataCreate" fn cf_data_create(allocator: int, bytes: Ptr[u8], length: int) -> int;
+@link("CoreFoundation", kind = framework)
+extern "CFArrayCreate" fn cf_array_create(
+    allocator: int,
+    values: int,
+    count: int,
+    callbacks: int,
+) -> int;
+@link("CoreFoundation", kind = framework)
+extern "CFStringCreateWithCString" fn cf_string_create(
+    allocator: int,
+    text: Ptr[u8],
+    encoding: int,
+) -> int;
+@link("CoreFoundation", kind = framework)
+extern "CFStringGetCString" fn cf_string_text(
+    string: int,
+    buffer: Ptr[u8],
+    size: int,
+    encoding: int,
+) -> int;
+@link("CoreFoundation", kind = framework)
+extern "CFErrorCopyDescription" fn cf_error_description(error: int) -> int;
+@link("CoreFoundation", kind = framework)
+extern "CFRelease" fn cf_release(object: int);
+@link("Security", kind = framework)
+extern "SecCertificateCreateWithData" fn sec_certificate_create(allocator: int, data: int) -> int;
+@link("Security", kind = framework)
+extern "SecPolicyCreateSSL" fn sec_policy_create_ssl(server: int, host: int) -> int;
+@link("Security", kind = framework)
+extern "SecTrustCreateWithCertificates" fn sec_trust_create(
+    certificates: int,
+    policies: int,
+    trust: int,
+) -> int;
+@link("Security", kind = framework)
+extern "SecTrustEvaluateWithError" fn sec_trust_evaluate(trust: int, error: int) -> int;
+
+const UTF8: int = 134217984;
+const MESSAGE_SIZE: int = 512;
+
+pub(std) enum PlatformTrust {
+    Unavailable;
+    Verified;
+    Rejected(message: str);
+}
+
+fn zeroed(size: int) -> int {
+    let block = alloc(size);
+    unsafe {
+        fill_bytes(block, 0, size);
+    }
+    return block;
+}
+
+fn release_block(block: int) {
+    unsafe {
+        free(block);
+    }
+}
+
+fn certificate_array(chain: Slice[List[u8]], values: int) -> int {
+    var index = 0;
+    while index < chain.len() {
+        unsafe {
+            let der = chain[index];
+            let data = cf_data_create(0, slice_ptr(slice_of(der)), der.len());
+            var certificate = 0;
+            if data != 0 {
+                certificate = sec_certificate_create(0, data);
+                cf_release(data);
+            }
+            if certificate == 0 {
+                return 0;
+            }
+            store_word(values, index, certificate);
+        }
+        index += 1;
+    }
+    unsafe {
+        return cf_array_create(0, values, chain.len(), 0);
+    }
+}
+
+fn release_values(values: int, count: int) {
+    var index = 0;
+    while index < count {
+        unsafe {
+            let value = load_word(values, index);
+            if value != 0 {
+                cf_release(value);
+            }
+        }
+        index += 1;
+    }
+    release_block(values);
+}
+
+fn error_message(error: int) -> str {
+    if error == 0 {
+        return "certificate rejected by the system";
+    }
+    var message = "certificate rejected by the system";
+    unsafe {
+        let description = cf_error_description(error);
+        if description != 0 {
+            let buffer = zeroed(MESSAGE_SIZE);
+            if cf_string_text(description, ptr_cast(buffer), MESSAGE_SIZE, UTF8) & 255 != 0 {
+                message = c_text(ptr_cast(buffer));
+            }
+            release_block(buffer);
+            cf_release(description);
+        }
+        cf_release(error);
+    }
+    return message;
+}
+
+fn evaluate(certificates: int, host: str) -> PlatformTrust {
+    let name = cstr(host);
+    let out = zeroed(16);
+    var result = PlatformTrust.Rejected(message = "cannot create a trust object");
+    unsafe {
+        let host_string = cf_string_create(0, name, UTF8);
+        free(int(usize(name)));
+        let policy = sec_policy_create_ssl(1, host_string);
+        if host_string != 0 {
+            cf_release(host_string);
+        }
+        if policy != 0 && c_int(sec_trust_create(certificates, policy, out)) == 0 {
+            let trust = load_word(out, 0);
+            if sec_trust_evaluate(trust, out + 8) & 255 != 0 {
+                result = .Verified;
+            } else {
+                result = .Rejected(message = error_message(load_word(out, 1)));
+            }
+            cf_release(trust);
+        }
+        if policy != 0 {
+            cf_release(policy);
+        }
+    }
+    release_block(out);
+    return result;
+}
+
+pub(std) fn platform_verify(chain: Slice[List[u8]], host: str) -> PlatformTrust {
+    let values = zeroed(8 * chain.len() + 8);
+    let certificates = certificate_array(chain, values);
+    if certificates == 0 {
+        release_values(values, chain.len());
+        return .Rejected(message = "malformed certificate");
+    }
+    let result = evaluate(certificates, host);
+    unsafe {
+        cf_release(certificates);
+    }
+    release_values(values, chain.len());
+    return result;
+}
+
+pub(std) fn system_root_files() -> List[str] {
+    return [];
+}

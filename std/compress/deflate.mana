@@ -1,0 +1,149 @@
+import os.bytes.{Endian};
+import compress.bit_writer.{BitWriter};
+import compress.checksum.{adler32_update, crc32_table, crc32_update};
+import compress.codes.{
+    CodeTables, DEFLATE_METHOD, GZIP_ID1, GZIP_ID2, GZIP_UNKNOWN_OS, MASK32, MAX_MATCH, MIN_MATCH,
+    Wrapper, ZLIB_CHECK, ZLIB_WINDOW_INFO, code_tables,
+};
+import compress.deflate_block.{Symbols, write_block, write_stored};
+import compress.levels.{Level, select_level};
+import compress.matcher.{Matcher};
+
+const LOOKAHEAD: int = MAX_MATCH + MIN_MATCH + 1;
+const STORED_BLOCK: int = 65535;
+
+pub(std) struct Deflater {
+    matcher: Matcher = Matcher();
+    symbols: Symbols = Symbols();
+    writer: BitWriter = BitWriter();
+    level: Level;
+    tables: CodeTables = code_tables();
+    wrapper: Wrapper;
+    crc_table: List[int] = crc32_table();
+    check: int = 0;
+    size: int = 0;
+    started: bool = false;
+    finished: bool = false;
+}
+
+impl Deflater {
+    pub fn new(wrapper: Wrapper, level: int) -> Deflater {
+        var check = 0;
+        match wrapper {
+            .Zlib => {
+                check = 1;
+            },
+            .Gzip => {},
+        }
+        return Deflater(level = select_level(level), wrapper = wrapper, check = check);
+    }
+
+    pub fn finished(self) -> bool {
+        return self.finished;
+    }
+
+    pub fn write(write self, data: Slice[u8], finish: bool) -> List[u8] {
+        if !self.started {
+            self.header();
+            self.started = true;
+        }
+        self.update_check(data);
+        self.matcher.feed(data);
+        if self.level.chain == 0 {
+            self.store(finish);
+        } else {
+            self.compress(finish);
+        }
+        if finish {
+            self.trailer();
+            self.finished = true;
+        }
+        self.matcher.trim();
+        return self.writer.take();
+    }
+
+    fn update_check(write self, data: Slice[u8]) {
+        self.size = self.size + data.len();
+        match self.wrapper {
+            .Zlib => {
+                self.check = adler32_update(self.check, data);
+            },
+            .Gzip => {
+                self.check = crc32_update(self.crc_table, self.check, data);
+            },
+        }
+    }
+
+    fn store(write self, finish: bool) {
+        while self.matcher.end() - self.matcher.block_start > STORED_BLOCK {
+            self.matcher.covered = self.matcher.block_start + STORED_BLOCK;
+            self.matcher.pos = self.matcher.covered;
+            write_stored(write self.writer, self.matcher.block(), false);
+            self.matcher.block_start = self.matcher.covered;
+        }
+        if finish {
+            self.matcher.skip_to_end();
+            write_stored(write self.writer, self.matcher.block(), true);
+            self.matcher.block_start = self.matcher.covered;
+        }
+    }
+
+    fn compress(write self, finish: bool) {
+        var stop = self.matcher.end();
+        if !finish {
+            stop = stop - LOOKAHEAD;
+        }
+        while true {
+            if self.level.deferred {
+                self.matcher.lazy(write self.symbols, stop, self.level, self.tables);
+            } else {
+                self.matcher.greedy(write self.symbols, stop, self.level, self.tables);
+            }
+            if self.matcher.pos >= stop {
+                break;
+            }
+            self.flush(false);
+        }
+        if finish {
+            self.matcher.settle(write self.symbols, self.tables);
+            self.flush(true);
+        }
+    }
+
+    fn flush(write self, last: bool) {
+        write_block(write self.writer, write self.symbols, self.matcher.block(), last, self.tables);
+        self.matcher.block_start = self.matcher.covered;
+    }
+
+    fn header(write self) {
+        match self.wrapper {
+            .Zlib => {
+                let method = (ZLIB_WINDOW_INFO << 4) | DEFLATE_METHOD;
+                var flags = self.level.zlib_flag << 6;
+                flags = flags + (ZLIB_CHECK - (method * 256 + flags) % ZLIB_CHECK) % ZLIB_CHECK;
+                self.writer.byte(method);
+                self.writer.byte(flags);
+            },
+            .Gzip => {
+                self.writer.byte(GZIP_ID1);
+                self.writer.byte(GZIP_ID2);
+                self.writer.byte(DEFLATE_METHOD);
+                self.writer.byte(0);
+                self.writer.word(0, .Little);
+                self.writer.byte(self.level.gzip_flag);
+                self.writer.byte(GZIP_UNKNOWN_OS);
+            },
+        }
+    }
+
+    fn trailer(write self) {
+        self.writer.align();
+        match self.wrapper {
+            .Zlib => self.writer.word(self.check, .Big),
+            .Gzip => {
+                self.writer.word(self.check, .Little);
+                self.writer.word(self.size & MASK32, .Little);
+            },
+        }
+    }
+}

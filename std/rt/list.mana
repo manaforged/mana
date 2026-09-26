@@ -1,0 +1,367 @@
+import os.mem.{
+    alloc_counted, byte_at, copy_bytes, fill_bytes, free, header, invoke, is_unique, load_word,
+    move_bytes, release_last, retain,
+};
+
+fn data(list: int) -> int {
+    unsafe {
+        return word_read(list);
+    }
+}
+
+fn length(list: int) -> int {
+    unsafe {
+        return word_read(list + 8);
+    }
+}
+
+fn capacity(list: int) -> int {
+    unsafe {
+        return word_read(list + 16);
+    }
+}
+
+fn put(address: int, index: int, value: int) {
+    unsafe {
+        word_write(address + index * 8, value);
+    }
+}
+
+fn clear(list: int) {
+    put(list, 0, 0);
+    put(list, 1, 0);
+    put(list, 2, 0);
+}
+
+fn check(index: int, count: int, message: str) {
+    if index < 0 || index >= count {
+        panic(message);
+    }
+}
+
+fn swap_bytes(left: int, right: int, size: int) {
+    unsafe {
+        let a: Ptr[u8] = ptr_cast(left);
+        let b: Ptr[u8] = ptr_cast(right);
+        var k = 0;
+        while k < size {
+            let held = ptr_read(ptr_add(a, k));
+            ptr_write(ptr_add(a, k), ptr_read(ptr_add(b, k)));
+            ptr_write(ptr_add(b, k), held);
+            k += 1;
+        }
+    }
+}
+
+@export("tgen_list_drop")
+fn rt_list_drop(list: int, size: int, drop: int) {
+    unsafe {
+        let p = data(list);
+        if p != 0 && release_last(header(p)) {
+            if drop != 0 {
+                var i = 0;
+                while i < length(list) {
+                    invoke(drop, p + i * size);
+                    i += 1;
+                }
+            }
+            free(header(p));
+        }
+        clear(list);
+    }
+}
+
+fn sole(p: int) -> bool {
+    unsafe {
+        return atomic_load(p - 8) == 1;
+    }
+}
+
+fn copy_item(target: int, source: int, size: int) {
+    unsafe {
+        unsafe {
+            if size == 8 {
+                word_write(target, word_read(source));
+                return;
+            }
+            if size == 16 {
+                word_write(target, word_read(source));
+                word_write(target + 8, word_read(source + 8));
+                return;
+            }
+            if size == 24 {
+                word_write(target, word_read(source));
+                word_write(target + 8, word_read(source + 8));
+                word_write(target + 16, word_read(source + 16));
+                return;
+            }
+        }
+        copy_bytes(target, source, size);
+    }
+}
+
+@export("tgen_list_unique")
+fn rt_list_unique(list: int, size: int, share: int) {
+    unsafe {
+        let p = data(list);
+        if p == 0 || sole(p) {
+            return;
+        }
+        let fresh = alloc_counted(capacity(list) * size);
+        copy_bytes(fresh, p, length(list) * size);
+        if share != 0 {
+            var i = 0;
+            while i < length(list) {
+                invoke(share, fresh + i * size);
+                i += 1;
+            }
+        }
+        release_last(header(p));
+        put(list, 0, fresh);
+    }
+}
+
+fn regrow(list: int, cap: int, size: int) {
+    unsafe {
+        let p = alloc_counted(cap * size);
+        let old = data(list);
+        if old != 0 {
+            copy_bytes(p, old, length(list) * size);
+            free(header(old));
+        }
+        put(list, 0, p);
+        put(list, 2, cap);
+    }
+}
+
+@export("tgen_list_push")
+pub(std) fn rt_list_push(list: int, item: int, size: int, share: int) {
+    let p = data(list);
+    if p != 0 && length(list) < capacity(list) && sole(p) {
+        copy_item(p + length(list) * size, item, size);
+        put(list, 1, length(list) + 1);
+        return;
+    }
+    rt_list_unique(list, size, share);
+    if length(list) >= capacity(list) {
+        var cap = 8;
+        if capacity(list) > 0 {
+            cap = capacity(list) * 2;
+        }
+        regrow(list, cap, size);
+    }
+    copy_item(data(list) + length(list) * size, item, size);
+    put(list, 1, length(list) + 1);
+}
+
+@export("tgen_list_reserve")
+fn rt_list_reserve(list: int, count: int, size: int, share: int) {
+    if count < 0 {
+        panic("negative list capacity");
+    }
+    rt_list_unique(list, size, share);
+    if length(list) + count <= capacity(list) {
+        return;
+    }
+    var cap = capacity(list);
+    if cap == 0 {
+        cap = 8;
+    }
+    while cap < length(list) + count {
+        cap = cap * 2;
+    }
+    regrow(list, cap, size);
+}
+
+@export("tgen_list_extend_raw")
+fn rt_list_extend_raw(list: int, bytes: int, count: int) -> int {
+    unsafe {
+        if count <= 0 {
+            return 0;
+        }
+        rt_list_reserve(list, count, 1, 0);
+        copy_bytes(data(list) + length(list), bytes, count);
+        put(list, 1, length(list) + count);
+        return 0;
+    }
+}
+
+@export("tgen_list_append")
+fn rt_list_append(list: int, source: int, count: int, stride: int, size: int, share: int) {
+    unsafe {
+        if count <= 0 {
+            return;
+        }
+        rt_list_reserve(list, count, size, share);
+        let at = data(list) + length(list) * size;
+        if stride == size {
+            copy_bytes(at, source, count * size);
+        } else if size == 1 {
+            fill_bytes(at, byte_at(source), count);
+        } else {
+            copy_item(at, source, size);
+            var done = 1;
+            while done < count {
+                let step = if done < count - done { done } else { count - done };
+                copy_bytes(at + done * size, at, step * size);
+                done += step;
+            }
+        }
+        if share != 0 {
+            var i = 0;
+            while i < count {
+                invoke(share, at + i * size);
+                i += 1;
+            }
+        }
+        put(list, 1, length(list) + count);
+    }
+}
+
+@export("tgen_list_take")
+fn rt_list_take(out: int, list: int) {
+    put(out, 0, data(list));
+    put(out, 1, length(list));
+    put(out, 2, capacity(list));
+    clear(list);
+}
+
+@export("tgen_array_fill")
+fn rt_array_fill(target: int, item: int, count: int, size: int) {
+    unsafe {
+        var i = 0;
+        while i < count {
+            copy_bytes(target + i * size, item, size);
+            i += 1;
+        }
+    }
+}
+
+@export("tgen_array_at")
+fn rt_array_at(p: int, index: int, count: int, size: int) -> int {
+    check(index, count, "index out of bounds");
+    return p + index * size;
+}
+
+@export("tgen_elem_set")
+fn rt_elem_set(slot: int, item: int, size: int, drop: int) {
+    unsafe {
+        invoke(drop, slot);
+        copy_item(slot, item, size);
+    }
+}
+
+@export("tgen_elems_swap")
+fn rt_elems_swap(p: int, count: int, first: int, second: int, size: int) {
+    check(first, count, "index out of bounds");
+    check(second, count, "index out of bounds");
+    if first != second {
+        swap_bytes(p + first * size, p + second * size, size);
+    }
+}
+
+@export("tgen_slice_range")
+fn rt_slice_range(slice: int, start: int, end: int, size: int) {
+    if start < 0 || end < start || end > length(slice) {
+        panic("slice range out of bounds");
+    }
+    put(slice, 0, data(slice) + start * size);
+    put(slice, 1, end - start);
+}
+
+@export("tgen_list_at")
+fn rt_list_at(list: int, index: int, size: int) -> int {
+    check(index, length(list), "list index out of bounds");
+    return data(list) + index * size;
+}
+
+@export("tgen_list_pop")
+fn rt_list_pop(list: int, size: int, drop: int, share: int) {
+    unsafe {
+        if length(list) == 0 {
+            panic("cannot pop empty list");
+        }
+        rt_list_unique(list, size, share);
+        put(list, 1, length(list) - 1);
+        invoke(drop, data(list) + length(list) * size);
+    }
+}
+
+@export("tgen_list_set")
+fn rt_list_set(list: int, index: int, item: int, size: int, drop: int, share: int) {
+    unsafe {
+        check(index, length(list), "list index out of bounds");
+        rt_list_unique(list, size, share);
+        invoke(drop, data(list) + index * size);
+        copy_item(data(list) + index * size, item, size);
+    }
+}
+
+@export("tgen_list_swap")
+fn rt_list_swap(list: int, first: int, second: int, size: int, share: int) {
+    check(first, length(list), "list index out of bounds");
+    check(second, length(list), "list index out of bounds");
+    if first == second {
+        return;
+    }
+    rt_list_unique(list, size, share);
+    swap_bytes(data(list) + first * size, data(list) + second * size, size);
+}
+
+@export("tgen_list_insert")
+fn rt_list_insert(list: int, index: int, item: int, size: int, share: int) {
+    unsafe {
+        if index < 0 || index > length(list) {
+            panic("list index out of bounds");
+        }
+        rt_list_push(list, item, size, share);
+        let p = data(list);
+        move_bytes(p + (index + 1) * size, p + index * size, (length(list) - 1 - index) * size);
+        copy_bytes(p + index * size, item, size);
+    }
+}
+
+@export("tgen_list_remove")
+fn rt_list_remove(out: int, list: int, index: int, size: int, share: int) {
+    unsafe {
+        check(index, length(list), "list index out of bounds");
+        rt_list_unique(list, size, share);
+        let p = data(list);
+        copy_item(out, p + index * size, size);
+        move_bytes(p + index * size, p + (index + 1) * size, (length(list) - index - 1) * size);
+        put(list, 1, length(list) - 1);
+    }
+}
+
+@export("tgen_env_new")
+fn rt_env_new(size: int, drop: int) -> int {
+    unsafe {
+        let block = alloc_counted(8 + size);
+        put(block, 0, drop);
+        fill_bytes(block + 8, 0, size);
+        return block + 8;
+    }
+}
+
+@export("tgen_fn_share")
+fn rt_fn_share(function: int) {
+    unsafe {
+        let env = load_word(function, 1);
+        if env != 0 {
+            retain(env - 16);
+        }
+    }
+}
+
+@export("tgen_fn_drop")
+fn rt_fn_drop(function: int) {
+    unsafe {
+        let env = load_word(function, 1);
+        if env != 0 && release_last(env - 16) {
+            invoke(load_word(env - 8, 0), env);
+            free(env - 16);
+        }
+        put(function, 0, 0);
+        put(function, 1, 0);
+    }
+}

@@ -1,11 +1,13 @@
 import authority.{merge_moves, merge_written};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import expressions.{expression};
 import ir.{Operation, append, checked};
 import model.{Block, Compiler, Expr, Local, Token, diagnostic, node_token};
 import statements.{block};
+import value_blocks.{tail_value, valued_block};
 import type_display.{type_name};
 import type_model.{never_id};
+import scalars.{is_bool};
 
 pub fn conditional(
     compiler: write Compiler,
@@ -15,15 +17,15 @@ pub fn conditional(
 ) -> Block ! FrontendError {
     if compiler.flow.depth >= 256 {
         let at = node_token(compiler, condition_id);
-        diagnostic("E_TYPE", at, "branch nesting exceeds the limit of 256")?;
+        diagnostic(Code.Type, at, "branch nesting exceeds the limit of 256")?;
     }
     compiler.flow.depth = compiler.flow.depth + 1;
     match own conditional_inner(write compiler, condition_id, yes, no) {
-        .Ok(value = done) => {
+        .Ok(done) => {
             compiler.flow.depth = compiler.flow.depth - 1;
             return done;
         },
-        .Err(error = failure) => {
+        .Err(failure) => {
             compiler.flow.depth = compiler.flow.depth - 1;
             return .Err(failure);
         },
@@ -38,9 +40,7 @@ fn conditional_inner(
 ) -> Block ! FrontendError {
     let token = node_token(compiler, condition_id);
     let condition = expression(write compiler, condition_id)?;
-    if condition.type_id != 1 && condition.type_id != never_id() {
-        diagnostic("E_TYPE", token, "if condition must be bool")?;
-    }
+    require_bool(compiler, condition, token)?;
     let before = copy(compiler.flow.locals);
     let then_block = block(write compiler, yes)?;
     let then_locals = copy(compiler.flow.locals);
@@ -52,7 +52,7 @@ fn conditional_inner(
     join_branches(write compiler, own then_locals, then_block.returns, else_block.returns);
     let id = append(
         write compiler,
-        own Operation.If(condition = condition.id, yes = then_block.id, no = else_block.id),
+        Operation.If(condition = condition.id, yes = then_block.id, no = else_block.id),
         0,
         token,
     );
@@ -76,23 +76,24 @@ pub fn join_branches(
 pub fn branch_value(compiler: write Compiler, token: Token, id: int) -> Expr ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
-        .Branch(value = body) => {
-            return expression(write compiler, body)?;
-        },
-        .Block(statements = _) => {
+        .Branch(body) => return expression(write compiler, body)?,
+        .Block(_) => {
+            if tail_value(compiler, id) >= 0 {
+                return valued_block(write compiler, token, id)?;
+            }
             let body = block(write compiler, id)?;
             if !body.returns {
                 diagnostic(
-                    "E_TYPE",
+                    Code.Type,
                     token,
-                    "a value branch needs one expression or a block that returns",
+                    "a value branch needs one expression, a block ending in its value, "
+                        + "or a block that returns",
                 )?;
             }
             return Expr(id = body.id, type_id = never_id(), path = -1, borrowed = false);
         },
-        _ => {
-            diagnostic("E_TYPE", token, "a value branch needs one expression")?;
-        },
+        .If(condition = _, yes = _, no = _) => return expression(write compiler, id)?,
+        _ => diagnostic(Code.Type, token, "a value branch needs one expression")?,
     }
     return Expr(id = -1, type_id = 0, path = -1, borrowed = false);
 }
@@ -105,12 +106,10 @@ pub fn conditional_value(
     no_id: int,
 ) -> Expr ! FrontendError {
     let condition = expression(write compiler, condition_id)?;
-    if condition.type_id != 1 {
-        diagnostic("E_TYPE", token, "if condition must be bool")?;
-    }
+    require_bool(compiler, condition, token)?;
     let yes = branch_value(write compiler, token, yes_id)?;
     if no_id < 0 {
-        diagnostic("E_TYPE", token, "a value if needs both branches")?;
+        diagnostic(Code.Type, token, "a value if needs both branches")?;
     }
     let no = branch_value(write compiler, token, no_id)?;
     var result_type = yes.type_id;
@@ -118,7 +117,7 @@ pub fn conditional_value(
         result_type = no.type_id;
     } else if no.type_id != never_id() && no.type_id != result_type {
         diagnostic(
-            "E_TYPE",
+            Code.Type,
             token,
             "branches differ: " + type_name(compiler, yes.type_id) + " and "
                 + type_name(compiler, no.type_id),
@@ -126,12 +125,14 @@ pub fn conditional_value(
     }
     return checked(
         write compiler,
-        own Operation.Conditional(
-            condition = condition.id,
-            yes = yes.id,
-            no = no.id,
-        ),
+        Operation.Conditional(condition = condition.id, yes = yes.id, no = no.id),
         result_type,
         token,
     );
+}
+
+fn require_bool(compiler: Compiler, condition: Expr, token: Token) ! FrontendError {
+    if !is_bool(condition.type_id) && condition.type_id != never_id() {
+        diagnostic(Code.Type, token, "if condition must be bool")?;
+    }
 }

@@ -1,0 +1,169 @@
+import der.{DER_INTEGER, DER_SEQUENCE, der_expect, der_unsigned, der_write};
+import error.{SignatureError};
+import hmac.{hmac};
+import limbs.{equal, is_zero, to_bytes, trim_bytes};
+import p256_curve.{Curve, P256_SIZE};
+import sha256.{Sha256};
+
+pub struct EcdsaSignature {
+    r: List[u8];
+    s: List[u8];
+}
+
+const MAX_SCALAR_SIZE: int = 48;
+
+fn fixed(data: Slice[u8]) -> List[u8] ! SignatureError {
+    let trimmed = trim_bytes(data);
+    if trimmed.len() > MAX_SCALAR_SIZE {
+        return .Err(.Format);
+    }
+    var out: List[u8] = [];
+    while out.len() + trimmed.len() < P256_SIZE {
+        out.push(u8(0));
+    }
+    out.extend(own trimmed);
+    return out;
+}
+
+fn der_integer(data: Slice[u8], at: int, limit: int) -> (List[u8], int) ! SignatureError {
+    match der_unsigned(data, at, limit) {
+        .Some(value) => return (fixed(data.slice(value.start, value.end))?, value.end),
+        .None => return .Err(.Format),
+    }
+}
+
+fn integer_body(value: Slice[u8]) -> List[u8] {
+    var body = trim_bytes(value);
+    if body.len() == 0 || int(body[0]) >= 128 {
+        body.insert(0, u8(0));
+    }
+    return body;
+}
+
+impl EcdsaSignature {
+    pub fn from_bytes(data: Slice[u8]) -> EcdsaSignature ! SignatureError {
+        if data.len() != 2 * P256_SIZE {
+            return .Err(.Format);
+        }
+        let r = data.slice(0, P256_SIZE).to_list();
+        let s = data.slice(P256_SIZE, 2 * P256_SIZE).to_list();
+        return EcdsaSignature(r = r, s = s);
+    }
+
+    pub fn from_der(data: Slice[u8]) -> EcdsaSignature ! SignatureError {
+        match der_expect(data, 0, data.len(), DER_SEQUENCE) {
+            .Some(outer) => {
+                if outer.end != data.len() {
+                    return .Err(.Format);
+                }
+                let (r, middle) = der_integer(data, outer.start, outer.end)?;
+                let (s, end) = der_integer(data, middle, outer.end)?;
+                if end != outer.end {
+                    return .Err(.Format);
+                }
+                return EcdsaSignature(r = r, s = s);
+            },
+            .None => return .Err(.Format),
+        }
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        var out = copy(self.r);
+        out.extend(copy(self.s));
+        return out;
+    }
+
+    pub fn to_der(self) -> List[u8] {
+        var body: List[u8] = [];
+        der_write(write body, DER_INTEGER, integer_body(self.r));
+        der_write(write body, DER_INTEGER, integer_body(self.s));
+        var out: List[u8] = [];
+        der_write(write out, DER_SEQUENCE, body);
+        return out;
+    }
+}
+
+pub(std) fn signature_scalars(signature: EcdsaSignature) -> (List[u8], List[u8]) {
+    return (copy(signature.r), copy(signature.s));
+}
+
+fn truncated(digest: Slice[u8]) -> Slice[u8] {
+    if digest.len() > P256_SIZE {
+        return digest.slice(0, P256_SIZE);
+    }
+    return digest;
+}
+
+fn joined(parts: List[List[u8]]) -> List[u8] {
+    var out: List[u8] = [];
+    for part in parts {
+        out.extend(copy(part));
+    }
+    return out;
+}
+
+pub(std) fn sign(curve: Curve, scalar: Slice[u8], digest: Slice[u8]) -> EcdsaSignature {
+    let e = curve.order.reduce(truncated(digest));
+    let d = curve.order.reduce(scalar);
+    let h1 = to_bytes(e, P256_SIZE);
+    var v: List[u8] = [];
+    var k: List[u8] = [];
+    while v.len() < P256_SIZE {
+        v.push(u8(1));
+        k.push(u8(0));
+    }
+    k = hmac[Sha256](k, joined([copy(v), [u8(0)], scalar.to_list(), copy(h1)]));
+    v = hmac[Sha256](k, v);
+    k = hmac[Sha256](k, joined([copy(v), [u8(1)], scalar.to_list(), copy(h1)]));
+    v = hmac[Sha256](k, v);
+    while true {
+        v = hmac[Sha256](k, v);
+        match curve.order.decode(v) {
+            .Some(nonce) => {
+                if is_zero(nonce) == 0 {
+                    let point = curve.multiply(curve.generator(), v);
+                    let r = curve.order.reduce(curve.affine_x(point));
+                    let inverse = curve.invert_scalar(nonce);
+                    let sum = curve.order.add(e, curve.order.multiply(r, d));
+                    let s = curve.order.multiply(inverse, sum);
+                    if is_zero(r) == 0 && is_zero(s) == 0 {
+                        let r_bytes = to_bytes(r, P256_SIZE);
+                        return EcdsaSignature(r = r_bytes, s = to_bytes(s, P256_SIZE));
+                    }
+                }
+            },
+            .None => {},
+        }
+        k = hmac[Sha256](k, joined([copy(v), [u8(0)]]));
+        v = hmac[Sha256](k, v);
+    }
+    return EcdsaSignature(r = [], s = []);
+}
+
+pub(std) fn verify(
+    curve: Curve,
+    public: Slice[u8],
+    digest: Slice[u8],
+    signature: EcdsaSignature,
+) ! SignatureError {
+    let q = curve.decode(public) ?? curve.identity();
+    let r = curve.order.decode(signature.r) ?? [];
+    let s = curve.order.decode(signature.s) ?? [];
+    if r.len() == 0 || s.len() == 0 || is_zero(r) == 1 || is_zero(s) == 1 {
+        return .Err(.Invalid);
+    }
+    let e = curve.order.reduce(truncated(digest));
+    let w = curve.invert_scalar(s);
+    let u1 = to_bytes(curve.order.multiply(e, w), P256_SIZE);
+    let u2 = to_bytes(curve.order.multiply(r, w), P256_SIZE);
+    let left = curve.multiply(curve.generator(), u1);
+    let right = curve.multiply(q, u2);
+    let point = curve.sum(left, right);
+    if curve.is_identity(point) {
+        return .Err(.Invalid);
+    }
+    let x = curve.order.reduce(curve.affine_x(point));
+    if equal(x, r) == 0 {
+        return .Err(.Invalid);
+    }
+}

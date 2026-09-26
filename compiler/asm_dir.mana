@@ -1,0 +1,161 @@
+import asm.{Asm, RelocKind, asm_error};
+import asm_bytes.{put, put16, put32, put64};
+import asm_enc.{rel};
+import rt.text.{text_byte, text_len};
+import target.{Isa};
+import tgen_directive.{Directive};
+import tgen_operand.{ArgKind, Operand, arg_text};
+
+fn esc_code(text: str, at: int, end: int) -> (int, int) {
+    let b = text_byte(text, at);
+    if b >= 48 && b <= 55 {
+        var v = 0;
+        var i = at;
+        while i < at + 3 && i < end {
+            let d = text_byte(text, i);
+            if d < 48 || d > 55 {
+                break;
+            }
+            v = v * 8 + d - 48;
+            i = i + 1;
+        }
+        return (v, i - 1);
+    }
+    if b == 120 && at + 2 < end {
+        var v = 0;
+        var i = at + 1;
+        while i < at + 3 && i < end {
+            let d = text_byte(text, i);
+            var x = -1;
+            if d >= 48 && d <= 57 {
+                x = d - 48;
+            } else if d >= 97 && d <= 102 {
+                x = d - 87;
+            } else if d >= 65 && d <= 70 {
+                x = d - 55;
+            }
+            if x < 0 {
+                break;
+            }
+            v = v * 16 + x;
+            i = i + 1;
+        }
+        return (v, i - 1);
+    }
+    let named = [(110, 10), (114, 13), (116, 9), (98, 8), (102, 12)];
+    for (letter, code) in named {
+        if b == letter {
+            return (code, at);
+        }
+    }
+    return (b, at);
+}
+
+fn esc_bytes(g: write Asm, args: List[Operand]) -> List[u8] {
+    var out = List[u8]();
+    if args.len() != 1 || args[0].kind != ArgKind.Str {
+        asm_error(write g, "bad string");
+        return out;
+    }
+    let text = args[0].name;
+    let end = text_len(text);
+    var i = 0;
+    while i < end {
+        var b = text_byte(text, i);
+        if b == 92 && i + 1 < end {
+            let found = esc_code(text, i + 1, end);
+            b = found.0;
+            i = found.1;
+        }
+        list_push(out, u8(b));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn number(args: List[Operand]) -> int {
+    if args.len() > 0 && args[0].kind == ArgKind.Imm {
+        return args[0].disp;
+    }
+    return 0;
+}
+
+pub fn dir_size(g: write Asm, dir: Directive, args: List[Operand]) -> int {
+    if dir == Directive.P2align || dir == Directive.Zero {
+        return number(args);
+    }
+    if dir == Directive.Balign {
+        var n = number(args);
+        var log = 0;
+        while n > 1 {
+            n = n >> 1;
+            log = log + 1;
+        }
+        return log;
+    }
+    if dir.text() {
+        var size = list_len(esc_bytes(write g, args));
+        if dir == Directive.Asciz {
+            size = size + 1;
+        }
+        return size;
+    }
+    return args.len() * dir.width();
+}
+
+fn put_wide(out: write List[u8], wide: int, v: int) {
+    if wide == 1 {
+        put(write out, v);
+    } else if wide == 2 {
+        put16(write out, v);
+    } else if wide == 4 {
+        put32(write out, v);
+    } else {
+        put64(write out, v);
+    }
+}
+
+fn put_datum(g: write Asm, out: write List[u8], dir: Directive, item: Operand, i: int) {
+    let wide = dir.width();
+    let text = arg_text(item, Isa.X64);
+    if dir == Directive.Double {
+        put64(write out, f64_bits(text.to_float() ?? 0.0));
+    } else if dir == Directive.Float {
+        put32(write out, f32_bits(f32(text.to_float() ?? 0.0)));
+    } else if item.kind == ArgKind.Imm {
+        put_wide(write out, wide, item.disp);
+    } else if wide == 8 {
+        rel(write g, i, list_len(out), RelocKind.Abs64, text, 0);
+        put64(write out, 0);
+    } else if wide == 4 {
+        rel(write g, i, list_len(out), RelocKind.Abs32, text, 0);
+        put32(write out, 0);
+    } else {
+        asm_error(write g, "bad datum: " + text);
+    }
+}
+
+pub fn dir_bytes(g: write Asm, dir: Directive, args: List[Operand], i: int) -> List[u8] {
+    var out = List[u8]();
+    if dir == Directive.Zero {
+        var n = number(args);
+        while n > 0 {
+            list_push(out, u8(0));
+            n = n - 1;
+        }
+        return out;
+    }
+    if dir.text() {
+        out = esc_bytes(write g, args);
+        if dir == Directive.Asciz {
+            list_push(out, u8(0));
+        }
+        return out;
+    }
+    if dir.width() > 0 || dir.real() {
+        for item in args {
+            put_datum(write g, write out, dir, item, i);
+        }
+    }
+    return out;
+}

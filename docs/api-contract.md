@@ -4,8 +4,8 @@ The rules every public function, method, and type in `core`, `alloc`,
 `sys`, and the official packages follows. The goal is one sentence: **a
 person or a model that learns one module can guess the next one.**
 
-The inventories are in [library-draft.md](library-draft.md). Spelling is
-in [surface.md](surface.md). This page owns the shape of an API: its
+The inventory is the set of `pub` signatures under `std/`. Spelling is in
+[surface.md](surface.md). This page owns the shape of an API: its
 names, its failure behavior, its authority, and what may change between
 versions. A module that breaks a rule here is a defect, even when it
 works.
@@ -32,7 +32,7 @@ before it invents a word.
 | `Type.from(x)` | Build from another type | Never fails; a fallible build is `Type.parse(x)` |
 | `parse` | Build from text | `-> T ! ParseError` with a location |
 | `read`, `write` | Move data across the OS boundary | Fallible, names an error set |
-| `open`, `close` | Acquire and release a resource | `close` is `Drop`; an explicit `close` returns the error |
+| `open`, `close` | Acquire and release a resource | `Drop` closes; `close` returns the error |
 
 Names are whole English words in `snake_case`. An abbreviation is legal
 only when at least three of the reference languages (Rust, Python,
@@ -48,8 +48,8 @@ No overloads.
 
 | Situation | Shape | Example |
 | --- | --- | --- |
-| The caller broke a rule the caller could have checked | Runtime failure with `file:line:col` | `items[9]` on three items, integer overflow |
-| The thing may simply not be there | `Option[T]` | `map.at(key)`, `text.find(x)`, `process.env(name)` |
+| The caller broke a checkable rule | Runtime failure at `file:line:col` | `items[9]` of three |
+| The thing may simply not be there | `Option[T]` | `map.at(key)`, `process.env(name)` |
 | The world outside the program refused | `-> T ! ErrorSet` | `fs.read(path)?` |
 
 Never a sentinel: no `-1`, no empty string, no `bool` that means
@@ -62,6 +62,16 @@ named for its domain (`IOError`, `ParseError`, `HttpError`). A variant
 carries the data the caller needs to act: the path, the index, the line.
 Every error enum derives `Display` and prints one line a person can read.
 Adding a variant is a breaking change.
+
+The error type lives in its public module (`json.JsonError`,
+`url.UrlError`). `Display` is the only formatter: one line, lower case,
+`operation path: reason`, then `: ` and the cause when the variant wraps
+one. A parser error leads with its location (`json 3:7: expected ':'`).
+An OS failure is an `Os(operation, code)` variant that renders the system
+text for `code`. An error from a lower module is a typed variant
+(`HttpError.Net(NetError)`), never a string; the outer set implements
+`From` for it so `?` converts. Errors from several modules combine through
+a union (`fn run() ! IOError | SqliteError`) and `?`.
 
 ## 3. Authority tells you what a call does
 
@@ -102,31 +112,57 @@ let response = http.send(Request(url = url, timeout = Duration.seconds(5)))?;
 ```
 
 No builders. No boolean parameters: a `bool` argument becomes an enum or
-a field with a name. No more than three positional parameters.
+a field with a name. No more than three positional parameters. Every
+field of an options struct is public.
 
 ## 6. Argument order and ranges
 
 The subject comes first, then what to do with it, then details:
 `(path, text)`, `(before, after)`, `(needle, start)`. A range is
 half-open, `start` inclusive and `end` exclusive, everywhere. `str`
-offsets and lengths are bytes, everywhere. Durations are `Duration`,
-never a bare number of seconds or milliseconds.
+offsets and lengths are bytes, everywhere.
 
-## 7. Modules are called qualified
+No public signature carries a time quantity as `int`. A span is
+`Duration`, a monotonic point is `Instant`, a wall-clock point is
+`SystemTime`, and no limit is `Option[Duration]` `.None`. A parameter
+named `timeout` is relative to the call.
+
+## 7. Bytes and text
+
+Bytes are the default; a `_str` suffix marks the UTF-8 form (`fs.read`,
+`fs.read_str`). Binary data is `List[u8]` and is read through
+`Slice[u8]` views; a `str` is always valid UTF-8. A `_str` reader rejects
+bytes that are not UTF-8 with `InvalidInput`. Text from the system
+(arguments, environment, directory names, SQLite text) is decoded lossily
+at the boundary.
+
+## 8. Handles and traits
+
+A free function acquires a handle (`net.connect`, `sqlite.open`); every
+other operation is a method on the handle. A handle has private fields and
+a `Drop` impl that releases it. `close(own self)` reports the release
+error; after it the handle cannot be used. No public signature carries an
+OS or engine handle.
+
+A protocol trait (`Iterator`, `Reader`, `Writer`, `Digest`) has one
+required method; the trait provides the rest once. A function over any
+implementation takes a bound: `fn f[R: Reader](source: write R)`.
+
+## 9. Modules are called qualified
 
 `import fs;` then `fs.read(path)`. A selected import is for types only:
 `import time.{Duration};`. The implicit scope is the list in `surface.md`
 section 12 and nothing else. A method on a built-in type never depends on
 what the file imports.
 
-## 8. The example is the documentation
+## 10. The example is the documentation
 
 Every `pub` function, method, and type has an `example` declaration that
 compiles and runs. The example shows the default call and one failure.
 `mana context` returns it with the signature. Prose explains a concept
 once per module; it never restates a signature.
 
-## 9. The whole library fits in a model's context
+## 11. The whole library fits in a model's context
 
 `mana api [module] --json` prints every public signature, its error set,
 its effects, its budgets, and its examples. The output for all of `core`,
@@ -135,7 +171,7 @@ reference a model reads; it is generated from source, so it cannot drift.
 A module that needs more words than its share is too large or too
 irregular.
 
-## 10. What may change
+## 12. What may change
 
 Before 1.0 a signature may change, only through a `rename` or a
 signature edit that leaves `@renamed` or a fix in the diagnostic, so old
@@ -147,7 +183,7 @@ signature, an error variant, an effect, or a budget within a major
 version. Adding a function is allowed. Adding an error variant, widening
 an effect row, or dropping `@noalloc` is breaking.
 
-## 11. How a module is accepted
+## 13. How a module is accepted
 
 1. It passes the mechanical checks: the name table, no sentinel returns,
    no `bool` parameters, an `example` on every `pub` item, an error enum
@@ -162,16 +198,23 @@ an effect row, or dropping `@noalloc` is breaking.
    becomes the name.
 4. The example corpus runs on every supported target.
 
+The `core`, `alloc`, and `sys` tiers together cover Python's most used
+modules: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
+`json`, `http`, `regex`, `random`, `hash`, `args`, `log`, `test`,
+`sqlite`, `tls`.
+
 ## Where the library stands against this page
 
-As of 2026-09-20:
+As of 2026-09-25:
 
 | Rule | Violation |
 | --- | --- |
-| 1 | `std/text.mana` exports prefixed free functions (`text_len`, `text_find`); `fs` and `process` keep prefixed `extern` twins beside the qualified forms |
-| 2 | `Map.get` aborts on a missing key; `to_int` returns `int` and aborts on bad input where the draft says `Option[int]`; `fs.exists` is fallible where the draft says `bool` |
-| 2 | Runtime failures print no location |
-| 7 | `Map` and `Set` need an import; `s.len()` fails without `import text` |
-| 8 | No `pub` function has an `example` |
-| 9 | `mana api` does not exist |
-| 11 | No lint, no guess test |
+| 1 | `std/rt/text.mana` exports prefixed free functions (`text_len`, `text_slice`) |
+| 10 | No `pub` function in `std/` has an `example` |
+| 11 | `mana api` does not exist |
+| 13 | No lint, no guess test |
+
+## Open
+
+- Whether `Iterator` adaptors take `fn(ref T)` or `fn(T)` for trivial `T`.
+- Operator traits (`Add`, `Index`) for user types.

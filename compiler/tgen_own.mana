@@ -1,12 +1,14 @@
 import layouts.{field_offset, size_of};
-import model.{Compiler};
+import model.{Compiler, DropHold};
 import syntax.{Range};
-import text.{text_number};
-import tgen.{Tgen, reach, repr_ty, tcall, tputs};
+import tgen.{Tgen, reach, repr_ty, tcall, tlabel};
 import tgen_asm as asm;
 import tgen_isa as isa;
 import tgen_show.{show_helper};
 import types.{element_type, enum_type, fn_type, list_type, view_type};
+import scalars.{is_str};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg};
 
 pub fn owning(compiler: Compiler, ty: int) -> bool {
     let t = repr_ty(compiler, ty);
@@ -42,7 +44,7 @@ fn owns_fields(compiler: Compiler, fields: Range) -> bool {
     return false;
 }
 
-fn remember(list: write List[int], ty: int) {
+pub fn remember(list: write List[int], ty: int) {
     var i = 0;
     while i < list_len(list) {
         if list_get(list, i) == ty {
@@ -50,17 +52,17 @@ fn remember(list: write List[int], ty: int) {
         }
         i = i + 1;
     }
-    list_push(list, own ty);
+    list_push(list, ty);
 }
 
 pub fn drop_symbol(g: write Tgen, ty: int) -> str {
     remember(write g.drops, ty);
-    return "tgen_drop_" + text_number(ty);
+    return "tgen_drop_" + ty.to_str();
 }
 
 pub fn share_symbol(g: write Tgen, ty: int) -> str {
     remember(write g.shares, ty);
-    return "tgen_share_" + text_number(ty);
+    return "tgen_share_" + ty.to_str();
 }
 
 fn drop_fn(compiler: Compiler, ty: int) -> int {
@@ -69,14 +71,14 @@ fn drop_fn(compiler: Compiler, ty: int) -> int {
 
 pub fn holds(compiler: Compiler, ty: int) -> bool {
     let t = repr_ty(compiler, ty);
-    return list_get(compiler.drop_holds, t) == 3;
+    return list_get(compiler.drop_holds, t) == DropHold.Holds;
 }
 
 pub fn drop_at(compiler: Compiler, g: write Tgen, off: int, ty: int) {
     if !owning(compiler, ty) {
         return;
     }
-    isa.addr(write g, "x0", off);
+    isa.addr(write g, Reg.X0, off);
     let sym = drop_symbol(write g, repr_ty(compiler, ty));
     tcall(write g, sym);
 }
@@ -93,14 +95,14 @@ pub fn share_at(compiler: Compiler, g: write Tgen, off: int, ty: int) {
     if !owning(compiler, ty) {
         return;
     }
-    isa.addr(write g, "x0", off);
+    isa.addr(write g, Reg.X0, off);
     let sym = share_symbol(write g, repr_ty(compiler, ty));
     tcall(write g, sym);
 }
 
-pub fn fn_pointer(compiler: Compiler, g: write Tgen, reg: str, ty: int, drop: bool) {
+pub fn fn_pointer(compiler: Compiler, g: write Tgen, reg: Reg, ty: int, drop: bool) {
     if !owning(compiler, ty) {
-        isa.small(write g, reg, 0);
+        isa.li(write g, reg, 0);
         return;
     }
     let t = repr_ty(compiler, ty);
@@ -124,7 +126,7 @@ fn each_field(compiler: Compiler, g: write Tgen, fields: Range, drop: bool) {
         let ty = repr_ty(compiler, list_get(compiler.types.fields, field).type_id);
         if owning(compiler, ty) {
             let off = field_offset(g.lay, field);
-            isa.lea(write g, "x0", "x19", off);
+            isa.lea(write g, Reg.X0, Reg.X19, off);
             var sym = "";
             if drop {
                 sym = drop_symbol(write g, ty);
@@ -138,11 +140,11 @@ fn each_field(compiler: Compiler, g: write Tgen, fields: Range, drop: bool) {
 }
 
 fn helper(compiler: Compiler, g: write Tgen, ty: int, drop: bool) {
-    var name = "tgen_share_" + text_number(ty);
+    var name = "tgen_share_" + ty.to_str();
     if drop {
-        name = "tgen_drop_" + text_number(ty);
+        name = "tgen_drop_" + ty.to_str();
     }
-    if ty == 2 {
+    if is_str(ty) {
         asm.fn_label(write g, name);
         if drop {
             asm.tail(write g, "tgen_str_drop");
@@ -168,8 +170,8 @@ fn helper(compiler: Compiler, g: write Tgen, ty: int, drop: bool) {
         }
         let element = element_type(compiler, ty);
         let size = size_of(g.lay, element);
-        isa.li(write g, "x1", size);
-        fn_pointer(compiler, write g, "x2", element, true);
+        isa.li(write g, Reg.X1, size);
+        fn_pointer(compiler, write g, Reg.X2, element, true);
         asm.tail(write g, "tgen_list_drop");
         return;
     }
@@ -178,18 +180,18 @@ fn helper(compiler: Compiler, g: write Tgen, ty: int, drop: bool) {
     let function = drop_fn(compiler, ty);
     if drop && function >= 0 {
         reach(write g, function);
-        isa.lea(write g, "x0", "x19", 0);
-        tcall(write g, "tgen_f" + text_number(function));
+        isa.lea(write g, Reg.X0, Reg.X19, 0);
+        tcall(write g, "tgen_f" + function.to_str());
     }
     let info = list_get(compiler.types.values, ty);
     if enum_type(compiler, ty) {
         var v = 0;
         while v < info.variants.count {
             let variant = list_get(compiler.types.variants, info.variants.start + v);
-            let skip = "Lh" + text_number(ty) + "_" + text_number(v) + name;
-            isa.branch_tag(write g, "x19", v, "ne", skip);
+            let skip = "Lh" + ty.to_str() + "_" + v.to_str() + name;
+            isa.branch_tag(write g, Reg.X19, v, Cond.Ne, skip);
             each_field(compiler, write g, variant.fields, drop);
-            tputs(write g, skip + ":\n");
+            tlabel(write g, skip);
             v = v + 1;
         }
     } else {
@@ -206,19 +208,19 @@ pub fn emit_helpers(compiler: Compiler, g: write Tgen) {
         if list_get(g.helped, 0) < list_len(g.shows) {
             let ty = list_get(g.shows, list_get(g.helped, 0));
             let next = list_get(g.helped, 0) + 1;
-            list_set(g.helped, 0, own next);
+            list_set(g.helped, 0, next);
             show_helper(compiler, write g, ty);
             more = true;
         } else if list_get(g.helped, 1) < list_len(g.drops) {
             let ty = list_get(g.drops, list_get(g.helped, 1));
             let next = list_get(g.helped, 1) + 1;
-            list_set(g.helped, 1, own next);
+            list_set(g.helped, 1, next);
             helper(compiler, write g, ty, true);
             more = true;
         } else if list_get(g.helped, 2) < list_len(g.shares) {
             let ty = list_get(g.shares, list_get(g.helped, 2));
             let next = list_get(g.helped, 2) + 1;
-            list_set(g.helped, 2, own next);
+            list_set(g.helped, 2, next);
             helper(compiler, write g, ty, false);
             more = true;
         }

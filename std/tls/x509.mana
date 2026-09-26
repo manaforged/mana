@@ -1,0 +1,243 @@
+import crypto.der.{DER_BIT_STRING, DER_OID, DER_SEQUENCE, DerValue, der_expect, der_read};
+import encoding.{hex};
+import option.{Option};
+import alert.{TlsFailure, failure};
+import signature.{SignatureAlgorithm};
+import utf8.{decode_lossy};
+
+const DER_BOOLEAN: int = 1;
+const DER_OCTET_STRING: int = 4;
+const DER_UTC_TIME: int = 23;
+const DER_GENERALIZED_TIME: int = 24;
+const DER_EXPLICIT_VERSION: int = 160;
+const DER_EXPLICIT_EXTENSIONS: int = 163;
+const SAN_DNS_NAME: int = 130;
+const SAN_IP_ADDRESS: int = 135;
+const KEY_CERT_SIGN: int = 4;
+const OID_KEY_USAGE: str = "551d0f";
+const OID_SUBJECT_ALT_NAME: str = "551d11";
+const OID_BASIC_CONSTRAINTS: str = "551d13";
+
+pub(std) struct Certificate {
+    pub der: List[u8];
+    pub tbs: List[u8];
+    pub spki: List[u8];
+    pub issuer: List[u8];
+    pub subject: List[u8];
+    pub not_before: int;
+    pub not_after: int;
+    pub signature_algorithm: Option[SignatureAlgorithm];
+    pub signature: List[u8];
+    pub dns_names: List[str];
+    pub ip_addresses: List[List[u8]];
+    pub is_ca: bool;
+    pub can_sign_certificates: bool;
+}
+
+fn signature_algorithms() -> List[(str, SignatureAlgorithm)] {
+    return [
+        ("2a864886f70d01010b", SignatureAlgorithm(kind = .RsaPkcs1, hash = .Sha256)),
+        ("2a864886f70d01010c", SignatureAlgorithm(kind = .RsaPkcs1, hash = .Sha384)),
+        ("2a864886f70d01010d", SignatureAlgorithm(kind = .RsaPkcs1, hash = .Sha512)),
+        ("2a8648ce3d040302", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha256)),
+        ("2a8648ce3d040303", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha384)),
+        ("2a8648ce3d040304", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha512)),
+    ];
+}
+
+fn known_extensions() -> List[str] {
+    return [
+        "551d0f", "551d11", "551d13", "551d25", "551d20", "551d23", "551d0e", "551d1f", "551d1e",
+        "551d24", "551d36", "2b06010505070101",
+    ];
+}
+
+fn bad_certificate() -> TlsFailure {
+    return failure(.BadCertificate, "malformed certificate");
+}
+
+fn element(data: Slice[u8], at: int, limit: int) -> DerValue ! TlsFailure {
+    guard .Some(value) = der_read(data, at, limit) else {
+        return .Err(bad_certificate());
+    }
+    return value;
+}
+
+fn expect(data: Slice[u8], at: int, limit: int, tag: int) -> DerValue ! TlsFailure {
+    guard .Some(value) = der_expect(data, at, limit, tag) else {
+        return .Err(bad_certificate());
+    }
+    return value;
+}
+
+fn digits(data: Slice[u8], at: int, count: int) -> int ! TlsFailure {
+    var value = 0;
+    var index = 0;
+    while index < count {
+        let byte = int(data[at + index]);
+        if byte < 48 || byte > 57 {
+            return .Err(bad_certificate());
+        }
+        value = value * 10 + byte - 48;
+        index += 1;
+    }
+    return value;
+}
+
+fn days_from_civil(year: int, month: int, day: int) -> int {
+    var y = year;
+    if month <= 2 {
+        y -= 1;
+    }
+    let era = y / 400;
+    let year_of_era = y - era * 400;
+    var shifted = month + 9;
+    if month > 2 {
+        shifted = month - 3;
+    }
+    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+fn parse_time(data: Slice[u8], value: DerValue) -> int ! TlsFailure {
+    var at = value.start;
+    var year = 0;
+    if value.tag == DER_UTC_TIME && value.end - value.start == 13 {
+        year = digits(data, at, 2)?;
+        year += 1900;
+        if year < 1950 {
+            year += 100;
+        }
+        at += 2;
+    } else if value.tag == DER_GENERALIZED_TIME && value.end - value.start == 15 {
+        year = digits(data, at, 4)?;
+        at += 4;
+    } else {
+        return .Err(bad_certificate());
+    }
+    if int(data[value.end - 1]) != 90 {
+        return .Err(bad_certificate());
+    }
+    let month = digits(data, at, 2)?;
+    let day = digits(data, at + 2, 2)?;
+    let clock = digits(data, at + 4, 2)? * 3600 + digits(data, at + 6, 2)? * 60
+        + digits(data, at + 8, 2)?;
+    return days_from_civil(year, month, day) * 86400 + clock;
+}
+
+fn algorithm(data: Slice[u8], value: DerValue) -> Option[SignatureAlgorithm] ! TlsFailure {
+    let oid = expect(data, value.start, value.end, DER_OID)?;
+    let name = hex(data.slice(oid.start, oid.end));
+    for (known, found) in signature_algorithms() {
+        if known == name {
+            return .Some(copy(found));
+        }
+    }
+    return .None;
+}
+
+fn read_names(data: Slice[u8], value: DerValue, certificate: write Certificate) ! TlsFailure {
+    let names = expect(data, value.start, value.end, DER_SEQUENCE)?;
+    var at = names.start;
+    while at < names.end {
+        let name = element(data, at, names.end)?;
+        let body = data.slice(name.start, name.end);
+        if name.tag == SAN_DNS_NAME {
+            certificate.dns_names.push(decode_lossy(body));
+        } else if name.tag == SAN_IP_ADDRESS {
+            certificate.ip_addresses.push(body.to_list());
+        }
+        at = name.end;
+    }
+}
+
+fn read_extension(
+    data: Slice[u8],
+    at: int,
+    limit: int,
+    certificate: write Certificate,
+) -> int ! TlsFailure {
+    let extension = expect(data, at, limit, DER_SEQUENCE)?;
+    let oid = expect(data, extension.start, extension.end, DER_OID)?;
+    let name = hex(data.slice(oid.start, oid.end));
+    var next = element(data, oid.end, extension.end)?;
+    var critical = false;
+    if next.tag == DER_BOOLEAN {
+        critical = next.end - next.start == 1 && int(data[next.start]) != 0;
+        next = element(data, next.end, extension.end)?;
+    }
+    if next.tag != DER_OCTET_STRING {
+        return .Err(bad_certificate());
+    }
+    if name == OID_SUBJECT_ALT_NAME {
+        read_names(data, next, write certificate)?;
+    } else if name == OID_BASIC_CONSTRAINTS {
+        let constraints = expect(data, next.start, next.end, DER_SEQUENCE)?;
+        if constraints.start < constraints.end {
+            let flag = element(data, constraints.start, constraints.end)?;
+            certificate.is_ca = flag.tag == DER_BOOLEAN && int(data[flag.start]) != 0;
+        }
+    } else if name == OID_KEY_USAGE {
+        let usage = expect(data, next.start, next.end, DER_BIT_STRING)?;
+        let bits = usage.end - usage.start > 1 && int(data[usage.start + 1]) & KEY_CERT_SIGN != 0;
+        certificate.can_sign_certificates = bits;
+    } else if critical && !known_extensions().contains(name) {
+        return .Err(failure(.UnsupportedCertificate, "unsupported critical extension"));
+    }
+    return extension.end;
+}
+
+pub(std) fn parse_certificate(der: Slice[u8]) -> Certificate ! TlsFailure {
+    let outer = expect(der, 0, der.len(), DER_SEQUENCE)?;
+    if outer.end != der.len() {
+        return .Err(bad_certificate());
+    }
+    let tbs = expect(der, outer.start, outer.end, DER_SEQUENCE)?;
+    var at = tbs.start;
+    let first = element(der, at, tbs.end)?;
+    if first.tag == DER_EXPLICIT_VERSION {
+        at = first.end;
+    }
+    let serial = element(der, at, tbs.end)?;
+    let inner_algorithm = expect(der, serial.end, tbs.end, DER_SEQUENCE)?;
+    let issuer = expect(der, inner_algorithm.end, tbs.end, DER_SEQUENCE)?;
+    let validity = expect(der, issuer.end, tbs.end, DER_SEQUENCE)?;
+    let start_time = element(der, validity.start, validity.end)?;
+    let end_time = element(der, start_time.end, validity.end)?;
+    let subject = expect(der, validity.end, tbs.end, DER_SEQUENCE)?;
+    let spki = expect(der, subject.end, tbs.end, DER_SEQUENCE)?;
+    let outer_algorithm = expect(der, tbs.end, outer.end, DER_SEQUENCE)?;
+    let signature = expect(der, outer_algorithm.end, outer.end, DER_BIT_STRING)?;
+    if signature.end != outer.end || signature.start == signature.end {
+        return .Err(bad_certificate());
+    }
+    var certificate = Certificate(
+        der = der.to_list(),
+        tbs = der.slice(outer.start, tbs.end).to_list(),
+        spki = der.slice(subject.end, spki.end).to_list(),
+        issuer = der.slice(inner_algorithm.end, issuer.end).to_list(),
+        subject = der.slice(validity.end, subject.end).to_list(),
+        not_before = parse_time(der, start_time)?,
+        not_after = parse_time(der, end_time)?,
+        signature_algorithm = algorithm(der, outer_algorithm)?,
+        signature = der.slice(signature.start + 1, signature.end).to_list(),
+        dns_names = [],
+        ip_addresses = [],
+        is_ca = false,
+        can_sign_certificates = true,
+    );
+    at = spki.end;
+    while at < tbs.end {
+        let field = element(der, at, tbs.end)?;
+        if field.tag == DER_EXPLICIT_EXTENSIONS {
+            let list = expect(der, field.start, field.end, DER_SEQUENCE)?;
+            var item = list.start;
+            while item < list.end {
+                item = read_extension(der, item, list.end, write certificate)?;
+            }
+        }
+        at = field.end;
+    }
+    return certificate;
+}

@@ -1,0 +1,245 @@
+import crypto.aead.{Aead};
+import crypto.aes_gcm.{AesGcm};
+import crypto.chacha20_poly1305.{ChaCha20Poly1305};
+import crypto.error.{CryptoError};
+import crypto.signature_hash.{SignatureHash};
+import option.{Option};
+import alert.{TlsFailure, failure};
+import protocol.{
+    CipherSuite, ContentType, MAX_PLAINTEXT, ProtocolVersion, code_of, content_types, value_of,
+    version_code,
+};
+import wire.{put_number};
+
+pub(std) enum RecordCipher {
+    Gcm(cipher: AesGcm);
+    ChaCha(cipher: ChaCha20Poly1305);
+}
+
+impl RecordCipher {
+    fn seal(self, nonce: Slice[u8], data: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError {
+        match self {
+            .Gcm(cipher) => return cipher.seal(nonce, data, aad)?,
+            .ChaCha(cipher) => return cipher.seal(nonce, data, aad)?,
+        }
+    }
+
+    fn open(self, nonce: Slice[u8], data: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError {
+        match self {
+            .Gcm(cipher) => return cipher.open(nonce, data, aad)?,
+            .ChaCha(cipher) => return cipher.open(nonce, data, aad)?,
+        }
+    }
+}
+
+pub(std) fn suite_hash(suite: CipherSuite) -> SignatureHash {
+    match suite {
+        .Aes256GcmSha384 => return .Sha384,
+        _ => return .Sha256,
+    }
+}
+
+fn key_size(suite: CipherSuite) -> int {
+    match suite {
+        .Aes128GcmSha256 => return 16,
+        _ => return 32,
+    }
+}
+
+fn record_cipher(suite: CipherSuite, key: Slice[u8]) -> RecordCipher ! CryptoError {
+    match suite {
+        .ChaCha20Poly1305Sha256 => return .ChaCha(cipher = ChaCha20Poly1305.new(key)?),
+        _ => return .Gcm(cipher = AesGcm.new(key)?),
+    }
+}
+
+const TAG_SIZE: int = 16;
+const SEQUENCE_SIZE: int = 8;
+
+pub(std) fn tls12_key_sizes(suite: CipherSuite) -> (int, int) {
+    match suite {
+        .ChaCha20Poly1305Sha256 => return (key_size(suite), 12),
+        _ => return (key_size(suite), 4),
+    }
+}
+
+pub(std) struct TrafficKey {
+    version: ProtocolVersion;
+    suite: CipherSuite;
+    secret: List[u8];
+    cipher: RecordCipher;
+    iv: List[u8];
+    sequence: int = 0;
+}
+
+pub(std) fn traffic_key(suite: CipherSuite, secret: Slice[u8]) -> TrafficKey ! CryptoError {
+    let hash = suite_hash(suite);
+    let empty: List[u8] = [];
+    let key = hash.expand_label(secret, "key", empty, key_size(suite))?;
+    let iv = hash.expand_label(secret, "iv", empty, 12)?;
+    return TrafficKey(
+        version = .Tls13,
+        suite = copy(suite),
+        secret = secret.to_list(),
+        cipher = record_cipher(suite, key)?,
+        iv = iv,
+    );
+}
+
+pub(std) fn tls12_traffic_key(
+    suite: CipherSuite,
+    key: Slice[u8],
+    iv: Slice[u8],
+) -> TrafficKey ! CryptoError {
+    let empty: List[u8] = [];
+    return TrafficKey(
+        version = .Tls12,
+        suite = copy(suite),
+        secret = empty,
+        cipher = record_cipher(suite, key)?,
+        iv = iv.to_list(),
+    );
+}
+
+pub(std) fn record_header(content: ContentType, length: int) -> List[u8] {
+    var out: List[u8] = [u8(code_of(content_types(), content))];
+    put_number(write out, version_code(.Tls12), 2);
+    put_number(write out, length, 2);
+    return out;
+}
+
+impl TrafficKey {
+    fn explicit_nonce(self) -> bool {
+        return self.version == ProtocolVersion.Tls12
+            && self.suite != CipherSuite.ChaCha20Poly1305Sha256;
+    }
+
+    fn sequence_bytes(self) -> List[u8] {
+        var out: List[u8] = [];
+        put_number(write out, self.sequence, SEQUENCE_SIZE);
+        return out;
+    }
+
+    fn additional_data(self, content: ContentType, length: int) -> List[u8] {
+        var out = self.sequence_bytes();
+        out.extend(record_header(content, length));
+        return out;
+    }
+
+    fn nonce(self) -> List[u8] {
+        if self.explicit_nonce() {
+            var out = copy(self.iv);
+            out.extend(self.sequence_bytes());
+            return out;
+        }
+        var out: List[u8] = [];
+        var index = 0;
+        while index < self.iv.len() {
+            let shift = 8 * (self.iv.len() - 1 - index);
+            var mask = 0;
+            if shift < 64 {
+                mask = (self.sequence >> shift) & 255;
+            }
+            out.push(u8(int(self.iv[index]) ^ mask));
+            index += 1;
+        }
+        return out;
+    }
+
+    pub fn secret(self) -> List[u8] {
+        return copy(self.secret);
+    }
+
+    fn seal_tls12(write self, content: ContentType, data: Slice[u8]) -> List[u8] ! CryptoError {
+        let aad = self.additional_data(copy(content), data.len());
+        let sealed = self.cipher.seal(self.nonce(), data, aad)?;
+        var record: List[u8] = [];
+        if self.explicit_nonce() {
+            record = record_header(content, SEQUENCE_SIZE + sealed.len());
+            record.extend(self.sequence_bytes());
+        } else {
+            record = record_header(content, sealed.len());
+        }
+        self.sequence += 1;
+        record.extend(own sealed);
+        return record;
+    }
+
+    fn open_tls12(
+        write self,
+        header: Slice[u8],
+        body: Slice[u8],
+    ) -> (ContentType, List[u8]) ! TlsFailure {
+        let found: Option[ContentType] = value_of(content_types(), int(header[0]));
+        guard .Some(content) = found else {
+            return .Err(failure(.UnexpectedMessage, "unknown record content type"));
+        }
+        var nonce = self.nonce();
+        var start = 0;
+        if self.explicit_nonce() {
+            start = SEQUENCE_SIZE;
+            if body.len() >= start {
+                nonce = copy(self.iv);
+                nonce.extend(body.slice(0, start).to_list());
+            }
+        }
+        if body.len() < start + TAG_SIZE {
+            return .Err(failure(.BadRecordMac, "record authentication failed"));
+        }
+        let sealed = body.slice(start, body.len());
+        let aad = self.additional_data(copy(content), sealed.len() - TAG_SIZE);
+        let plaintext = self.cipher.open(nonce, sealed, aad)?;
+        self.sequence += 1;
+        if plaintext.len() > MAX_PLAINTEXT {
+            return .Err(failure(.RecordOverflow, "record exceeds 16384 bytes"));
+        }
+        return (content, plaintext);
+    }
+
+    pub fn seal(write self, content: ContentType, data: Slice[u8]) -> List[u8] ! CryptoError {
+        if self.version == ProtocolVersion.Tls12 {
+            return self.seal_tls12(content, data)?;
+        }
+        var inner = data.to_list();
+        inner.push(u8(code_of(content_types(), content)));
+        var record = record_header(.ApplicationData, inner.len() + TAG_SIZE);
+        let sealed = self.cipher.seal(self.nonce(), inner, record)?;
+        self.sequence += 1;
+        record.extend(own sealed);
+        return record;
+    }
+
+    pub fn open(
+        write self,
+        header: Slice[u8],
+        body: Slice[u8],
+    ) -> (ContentType, List[u8]) ! TlsFailure {
+        if self.version == ProtocolVersion.Tls12 {
+            return self.open_tls12(header, body)?;
+        }
+        let inner = self.cipher.open(self.nonce(), body, header)?;
+        self.sequence += 1;
+        var end = inner.len();
+        while end > 0 && int(inner[end - 1]) == 0 {
+            end -= 1;
+        }
+        if end == 0 {
+            return .Err(failure(.UnexpectedMessage, "record has no content type"));
+        }
+        if end - 1 > MAX_PLAINTEXT {
+            return .Err(failure(.RecordOverflow, "record exceeds 16384 bytes"));
+        }
+        let found: Option[ContentType] = value_of(content_types(), int(inner[end - 1]));
+        guard .Some(content) = found else {
+            return .Err(failure(.UnexpectedMessage, "unknown record content type"));
+        }
+        return (content, inner.slice(0, end - 1).to_list());
+    }
+
+    pub fn next(self) -> TrafficKey ! CryptoError {
+        let hash = suite_hash(self.suite);
+        let empty: List[u8] = [];
+        let secret = hash.expand_label(self.secret, "traffic upd", empty, hash.size())?;
+        return traffic_key(self.suite, secret)?;
+    }
+}

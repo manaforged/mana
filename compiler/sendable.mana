@@ -1,0 +1,156 @@
+import attributes.{Attribute, has_attribute};
+import diagnostics.{Code, FrontendError};
+import ir.{edge};
+import model.{Compiler, Expr, Token, diagnostic};
+import type_display.{type_name};
+
+fn fields_send(
+    compiler: Compiler,
+    start: int,
+    count: int,
+    seen: write List[int],
+    allow_views: bool,
+) -> bool {
+    var index = 0;
+    while index < count {
+        let field = list_get(compiler.types.fields, start + index);
+        if !send_walk(compiler, field.type_id, write seen, allow_views) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn members_send(
+    compiler: Compiler,
+    start: int,
+    count: int,
+    seen: write List[int],
+    allow_views: bool,
+) -> bool {
+    var index = 0;
+    while index < count {
+        let member = list_get(compiler.types.arguments, start + index);
+        if !send_walk(compiler, member, write seen, allow_views) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn send_walk(compiler: Compiler, type_id: int, seen: write List[int], allow_views: bool) -> bool {
+    if type_id < 0 {
+        return true;
+    }
+    for visited in seen {
+        if visited == type_id {
+            return true;
+        }
+    }
+    seen.push(type_id);
+    let info = list_get(compiler.types.values, type_id);
+    match info.kind {
+        .View(inner, writable = _, sources = _) => {
+            return allow_views && send_walk(compiler, inner, write seen, allow_views);
+        },
+        .Slice(element) => {
+            return allow_views && send_walk(compiler, element, write seen, allow_views);
+        },
+        .List(element) => return send_walk(compiler, element, write seen, allow_views),
+        .Array(element, count = _) => {
+            return send_walk(compiler, element, write seen, allow_views);
+        },
+        .Tuple(members) => {
+            return members_send(compiler, members.start, members.count, write seen, allow_views);
+        },
+        .Union(members) => {
+            return members_send(compiler, members.start, members.count, write seen, allow_views);
+        },
+        .Result(value, error) => {
+            return send_walk(compiler, value, write seen, allow_views)
+                && send_walk(compiler, error, write seen, allow_views);
+        },
+        .Fn(params = _, result = _, mode = _, views, send) => {
+            return send && (allow_views || !views);
+        },
+        .Named(declaration, arguments = _) => {
+            if has_attribute(compiler, declaration, Attribute.NotSend) {
+                return false;
+            }
+            let fields = info.fields;
+            if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
+                return false;
+            }
+            var index = 0;
+            while index < info.variants.count {
+                let variant = list_get(compiler.types.variants, info.variants.start + index);
+                let fields = variant.fields;
+                if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
+                    return false;
+                }
+                index += 1;
+            }
+            return true;
+        },
+        _ => return true,
+    }
+}
+
+pub fn sendable(compiler: Compiler, type_id: int) -> bool {
+    var seen: List[int] = [];
+    return send_walk(compiler, type_id, write seen, false);
+}
+
+pub fn capture_sendable(compiler: Compiler, type_id: int) -> bool {
+    var seen: List[int] = [];
+    return send_walk(compiler, type_id, write seen, true);
+}
+
+fn closure_captures(compiler: Compiler, id: int) -> List[int] {
+    var types: List[int] = [];
+    if id < 0 {
+        return types;
+    }
+    match list_get(compiler.checked.nodes, id).kind {
+        .Closure(body = _, captures, params = _, moves = _) => {
+            var index = 0;
+            while index < captures.count {
+                match list_get(compiler.checked.nodes, edge(compiler, captures, index)).kind {
+                    .Local(name) => types.push(list_get(compiler.bindings, name).type_id),
+                    _ => {},
+                }
+                index += 1;
+            }
+        },
+        .Argument(value, mode = _, field = _) => return closure_captures(compiler, value),
+        .Move(value) => return closure_captures(compiler, value),
+        _ => {},
+    }
+    return types;
+}
+
+pub fn check_send_args(
+    compiler: Compiler,
+    declaration: int,
+    arguments: List[Expr],
+    token: Token,
+) ! FrontendError {
+    if !has_attribute(compiler, declaration, Attribute.Send) {
+        return;
+    }
+    for value in arguments {
+        for captured in closure_captures(compiler, value.id) {
+            if !sendable(compiler, captured) {
+                let message = "a " + type_name(compiler, captured)
+                    + " captured here cannot move to another thread";
+                diagnostic(Code.Send, token, message)?;
+            }
+        }
+        if !sendable(compiler, value.type_id) {
+            let message = type_name(compiler, value.type_id) + " cannot move to another thread";
+            diagnostic(Code.Send, token, message)?;
+        }
+    }
+}

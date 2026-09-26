@@ -1,0 +1,137 @@
+import os.sys.{exit_now, frame_start, strlen, sys_write};
+import rt.cells.{Cell, cell};
+import rt.io.{flush_output};
+import rt.text.{text_len};
+
+const ROW: int = 24;
+const SPAN: int = 16777216;
+
+struct Where {
+    path: int;
+    pos: int;
+}
+
+fn ewrite(data: Ptr[u8], count: int) {
+    unsafe {
+        sys_write(2, data, count);
+    }
+}
+
+fn etext(text: str) {
+    unsafe {
+        ewrite(str_bytes(text), text_len(text));
+    }
+}
+
+fn in_code(table: int, count: int, pc: int) -> bool {
+    unsafe {
+        return count >= 2 && pc > word_read(table) && pc <= word_read(table + (count - 1) * ROW);
+    }
+}
+
+fn where_at(table: int, count: int, pc: int) -> Where {
+    unsafe {
+        if !in_code(table, count, pc) {
+            return Where(path = 0, pos = 0);
+        }
+        var low = 0;
+        var high = count - 1;
+        while low < high {
+            let mid = (low + high + 1) / 2;
+            if word_read(table + mid * ROW) < pc {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let row = table + low * ROW;
+        return Where(path = word_read(row + 8), pos = word_read(row + 16));
+    }
+}
+
+fn locate() -> Where {
+    var table = 0;
+    var count = 0;
+    unsafe {
+        table = word_read(cell(.WhereTable));
+        count = word_read(cell(.WhereCount));
+    }
+    if table == 0 || count < 2 {
+        return Where(path = 0, pos = 0);
+    }
+    var frame = frame_start();
+    var depth = 0;
+    unsafe {
+        while frame != 0 && depth < 512 {
+            let found = where_at(table, count, word_read(frame + 8));
+            if found.pos != 0 {
+                return found;
+            }
+            let next = word_read(frame);
+            if next <= frame || next - frame > SPAN {
+                return Where(path = 0, pos = 0);
+            }
+            frame = next;
+            depth = depth + 1;
+        }
+    }
+    return Where(path = 0, pos = 0);
+}
+
+fn write_where(found: Where) {
+    unsafe {
+        let path: Ptr[u8] = ptr_cast(found.path);
+        etext(" at ");
+        ewrite(path, strlen(path));
+        etext(f":{found.pos / 65536}:{found.pos % 65536}");
+    }
+}
+
+fn fail(message: Ptr[u8], count: int, prefix: str, code: int, located: bool) {
+    flush_output();
+    var found = Where(path = 0, pos = 0);
+    if located {
+        found = locate();
+    }
+    if found.pos == 0 {
+        etext(prefix);
+    }
+    ewrite(message, count);
+    if found.pos != 0 {
+        write_where(found);
+    }
+    etext("\n");
+    unsafe {
+        exit_now(code);
+    }
+}
+
+@export("tgen_die")
+fn rt_die(message: Ptr[u8]) {
+    unsafe {
+        fail(message, strlen(message), "mana: ", 1, true);
+    }
+}
+
+@export("tgen_unimpl")
+fn rt_unimpl(what: Ptr[u8]) {
+    unsafe {
+        fail(what, strlen(what), "mana: ", 2, false);
+    }
+}
+
+@export("tgen_panic")
+fn rt_panic(message: int) {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(word_read(message));
+        fail(bytes, word_read(message + 8), "", 1, true);
+    }
+}
+
+@export("tgen_main_error")
+fn rt_main_error(message: int) {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(word_read(message));
+        fail(bytes, word_read(message + 8), "", 1, false);
+    }
+}

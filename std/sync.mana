@@ -1,0 +1,177 @@
+import os.sys.{free};
+import rt.thread.{
+    SyncKind, mutex_lock, mutex_unlock, rw_read, rw_unlock, rw_write, sync_free, sync_new,
+    sync_release, sync_share,
+};
+
+pub struct Mutex[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+@not_send
+pub struct Guard[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+pub struct RwLock[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+@not_send
+pub struct ReadGuard[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+@not_send
+pub struct WriteGuard[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+pub struct Shared[T] {
+    cell: int;
+    data: Ptr[T];
+}
+
+fn release[T](cell: int, data: Ptr[T]) {
+    unsafe {
+        if sync_release(cell) == 0 {
+            let value = ptr_take(data);
+            free(ptr_cast(data));
+            sync_free(cell);
+            drop_value(own value);
+        }
+    }
+}
+
+fn drop_value[T](value: own T) {}
+
+impl[T: Send] Mutex[T] {
+    pub fn new(value: own T) -> Mutex[T] {
+        unsafe {
+            return Mutex[T](cell = sync_new(SyncKind.Mutex), data = ptr_new(own value));
+        }
+    }
+}
+
+impl[T] Mutex[T] {
+    pub fn lock(self) -> Guard[T] {
+        mutex_lock(self.cell);
+        return Guard[T](cell = sync_share(self.cell), data = self.data);
+    }
+
+    pub fn share(self) -> Mutex[T] {
+        return Mutex[T](cell = sync_share(self.cell), data = self.data);
+    }
+}
+
+impl[T] Guard[T] {
+    pub fn value(write self) -> write ref T {
+        unsafe {
+            return ptr_ref(self.data);
+        }
+    }
+}
+
+impl[T] Drop for Guard[T] {
+    fn drop(write self) {
+        mutex_unlock(self.cell);
+        release(self.cell, self.data);
+    }
+}
+
+impl[T] Drop for Mutex[T] {
+    fn drop(write self) {
+        release(self.cell, self.data);
+    }
+}
+
+impl[T: Send] RwLock[T] {
+    pub fn new(value: own T) -> RwLock[T] {
+        unsafe {
+            return RwLock[T](cell = sync_new(SyncKind.RwLock), data = ptr_new(own value));
+        }
+    }
+}
+
+impl[T] RwLock[T] {
+    pub fn read(self) -> ReadGuard[T] {
+        rw_read(self.cell);
+        return ReadGuard[T](cell = sync_share(self.cell), data = self.data);
+    }
+
+    pub fn lock(self) -> WriteGuard[T] {
+        rw_write(self.cell);
+        return WriteGuard[T](cell = sync_share(self.cell), data = self.data);
+    }
+
+    pub fn share(self) -> RwLock[T] {
+        return RwLock[T](cell = sync_share(self.cell), data = self.data);
+    }
+}
+
+impl[T] ReadGuard[T] {
+    pub fn value(self) -> ref T {
+        unsafe {
+            return ptr_ref(self.data);
+        }
+    }
+}
+
+impl[T] WriteGuard[T] {
+    pub fn value(write self) -> write ref T {
+        unsafe {
+            return ptr_ref(self.data);
+        }
+    }
+}
+
+impl[T] Drop for ReadGuard[T] {
+    fn drop(write self) {
+        rw_unlock(self.cell);
+        release(self.cell, self.data);
+    }
+}
+
+impl[T] Drop for WriteGuard[T] {
+    fn drop(write self) {
+        rw_unlock(self.cell);
+        release(self.cell, self.data);
+    }
+}
+
+impl[T] Drop for RwLock[T] {
+    fn drop(write self) {
+        release(self.cell, self.data);
+    }
+}
+
+impl[T: Send] Shared[T] {
+    pub fn new(value: own T) -> Shared[T] {
+        unsafe {
+            return Shared[T](cell = sync_new(SyncKind.Mutex), data = ptr_new(own value));
+        }
+    }
+}
+
+impl[T] Shared[T] {
+    pub fn value(self) -> ref T {
+        unsafe {
+            return ptr_ref(self.data);
+        }
+    }
+
+    pub fn share(self) -> Shared[T] {
+        return Shared[T](cell = sync_share(self.cell), data = self.data);
+    }
+}
+
+impl[T] Drop for Shared[T] {
+    fn drop(write self) {
+        release(self.cell, self.data);
+    }
+}

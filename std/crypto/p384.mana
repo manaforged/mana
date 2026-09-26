@@ -1,0 +1,228 @@
+import der.{parse_spki};
+import encoding.{unhex};
+import subtle.{constant_time_eq};
+import ecdsa.{EcdsaSignature, signature_scalars};
+import error.{KeyError, SignatureError};
+import limbs.{equal, is_zero, small, to_bytes};
+import modulus.{Modulus};
+import option.{Option};
+
+const P384_FIELD: str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
+    + "ffffffff0000000000000000ffffffff";
+const P384_ORDER: str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf"
+    + "581a0db248b0a77aecec196accc52973";
+const P384_B: str = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875a"
+    + "c656398d8a2ed19d2a85c8edd3ec2aef";
+const P384_GX: str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38"
+    + "5502f25dbf55296c3a545e3872760ab7";
+const P384_GY: str = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c0"
+    + "0a60b1ce1d7e819d7a431d7c90ea0e5f";
+const OID_EC_PUBLIC_KEY: str = "2a8648ce3d0201";
+const OID_SECP384R1: str = "06052b81040022";
+
+pub(std) const P384_SIZE: int = 48;
+
+struct Point {
+    x: List[int];
+    y: List[int];
+    z: List[int];
+}
+
+struct Curve {
+    field: Modulus;
+    order: Modulus;
+    b: List[int];
+}
+
+fn constant(text: str) -> List[u8] {
+    return unhex(text).unwrap_or([]);
+}
+
+fn less_two(text: str) -> List[u8] {
+    var out = constant(text);
+    out[P384_SIZE - 1] = u8(int(out[P384_SIZE - 1]) - 2);
+    return out;
+}
+
+impl Curve {
+    fn new() -> Curve {
+        let field = Modulus.new(constant(P384_FIELD));
+        let b = field.to_montgomery(field.reduce(constant(P384_B)));
+        return Curve(field = field, order = Modulus.new(constant(P384_ORDER)), b = b);
+    }
+
+    fn mul(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        return self.field.montgomery(left, right);
+    }
+
+    fn add(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        return self.field.add(left, right);
+    }
+
+    fn sub(self, left: Slice[int], right: Slice[int]) -> List[int] {
+        return self.field.subtract(left, right);
+    }
+
+    fn identity(self) -> Point {
+        let zero = List[int].filled(self.field.count(), 0);
+        return Point(x = copy(zero), y = self.field.one(), z = zero);
+    }
+
+    fn affine(self, x: Slice[int], y: Slice[int]) -> Point {
+        let mx = self.field.to_montgomery(x);
+        let my = self.field.to_montgomery(y);
+        return Point(x = mx, y = my, z = self.field.one());
+    }
+
+    fn generator(self) -> Point {
+        let x = self.field.reduce(constant(P384_GX));
+        let y = self.field.reduce(constant(P384_GY));
+        return self.affine(x, y);
+    }
+
+    fn sum(self, p: Point, q: Point) -> Point {
+        let t0 = self.mul(p.x, q.x);
+        let t1 = self.mul(p.y, q.y);
+        let t2 = self.mul(p.z, q.z);
+        var t3 = self.mul(self.add(p.x, p.y), self.add(q.x, q.y));
+        var t4 = self.add(t0, t1);
+        t3 = self.sub(t3, t4);
+        t4 = self.mul(self.add(p.y, p.z), self.add(q.y, q.z));
+        var x3 = self.add(t1, t2);
+        t4 = self.sub(t4, x3);
+        x3 = self.mul(self.add(p.x, p.z), self.add(q.x, q.z));
+        var y3 = self.add(t0, t2);
+        y3 = self.sub(x3, y3);
+        var z3 = self.mul(self.b, t2);
+        x3 = self.sub(y3, z3);
+        z3 = self.add(x3, x3);
+        x3 = self.add(x3, z3);
+        z3 = self.sub(t1, x3);
+        x3 = self.add(t1, x3);
+        y3 = self.mul(self.b, y3);
+        var u1 = self.add(t2, t2);
+        let u2 = self.add(u1, t2);
+        y3 = self.sub(y3, u2);
+        y3 = self.sub(y3, t0);
+        u1 = self.add(y3, y3);
+        y3 = self.add(u1, y3);
+        u1 = self.add(t0, t0);
+        var u0 = self.add(u1, t0);
+        u0 = self.sub(u0, u2);
+        u1 = self.mul(t4, y3);
+        let u3 = self.mul(u0, y3);
+        y3 = self.mul(x3, z3);
+        y3 = self.add(y3, u3);
+        x3 = self.mul(t3, x3);
+        x3 = self.sub(x3, u1);
+        z3 = self.mul(t4, z3);
+        u1 = self.mul(t3, u0);
+        z3 = self.add(z3, u1);
+        return Point(x = x3, y = y3, z = z3);
+    }
+
+    fn multiply_public(self, point: Point, scalar: Slice[u8]) -> Point {
+        var acc = self.identity();
+        for byte in scalar {
+            var bit = 7;
+            while bit >= 0 {
+                acc = self.sum(acc, acc);
+                if (int(byte) >> bit) & 1 == 1 {
+                    acc = self.sum(acc, point);
+                }
+                bit -= 1;
+            }
+        }
+        return acc;
+    }
+
+    fn affine_x(self, point: Point) -> List[u8] {
+        let z = self.field.from_montgomery(point.z);
+        let inverse = self.field.power(z, less_two(P384_FIELD));
+        let x = self.field.multiply(self.field.from_montgomery(point.x), inverse);
+        return to_bytes(x, P384_SIZE);
+    }
+
+    fn decode(self, data: Slice[u8]) -> Option[Point] {
+        if data.len() != 2 * P384_SIZE + 1 || int(data[0]) != 4 {
+            return .None;
+        }
+        let x = self.field.decode(data.slice(1, P384_SIZE + 1))?;
+        let y = self.field.decode(data.slice(P384_SIZE + 1, 2 * P384_SIZE + 1))?;
+        let point = self.affine(x, y);
+        let three = self.field.to_montgomery(small(3, self.field.count()));
+        let slope = self.sub(self.mul(point.x, point.x), three);
+        let right = self.add(self.mul(slope, point.x), self.b);
+        let left = self.mul(point.y, point.y);
+        if is_zero(self.sub(left, right)) == 0 {
+            return .None;
+        }
+        return .Some(point);
+    }
+}
+
+fn matches(value: Slice[u8], expected: str) -> bool {
+    return constant_time_eq(value, constant(expected));
+}
+
+fn truncated(digest: Slice[u8]) -> Slice[u8] {
+    if digest.len() > P384_SIZE {
+        return digest.slice(0, P384_SIZE);
+    }
+    return digest;
+}
+
+pub struct P384PublicKey {
+    bytes: List[u8];
+}
+
+impl P384PublicKey {
+    pub fn from_bytes(data: Slice[u8]) -> P384PublicKey ! KeyError {
+        if data.len() != 2 * P384_SIZE + 1 || int(data[0]) != 4 {
+            return .Err(.Format);
+        }
+        if Curve.new().decode(data).is_none() {
+            return .Err(.NotOnCurve);
+        }
+        return P384PublicKey(bytes = data.to_list());
+    }
+
+    pub fn from_spki(data: Slice[u8]) -> P384PublicKey ! KeyError {
+        guard .Some(info) = parse_spki(data) else {
+            return .Err(.Format);
+        }
+        if !matches(info.algorithm, OID_EC_PUBLIC_KEY) || !matches(info.parameters, OID_SECP384R1) {
+            return .Err(.Format);
+        }
+        return P384PublicKey.from_bytes(info.key)?;
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        return copy(self.bytes);
+    }
+
+    pub fn verify(self, digest: Slice[u8], signature: EcdsaSignature) ! SignatureError {
+        let curve = Curve.new();
+        let (r_bytes, s_bytes) = signature_scalars(signature);
+        let q = curve.decode(self.bytes) ?? curve.identity();
+        let r = curve.order.decode(r_bytes) ?? [];
+        let s = curve.order.decode(s_bytes) ?? [];
+        if r.len() == 0 || s.len() == 0 || is_zero(r) == 1 || is_zero(s) == 1 {
+            return .Err(.Invalid);
+        }
+        let e = curve.order.reduce(truncated(digest));
+        let w = curve.order.power(s, less_two(P384_ORDER));
+        let u1 = to_bytes(curve.order.multiply(e, w), P384_SIZE);
+        let u2 = to_bytes(curve.order.multiply(r, w), P384_SIZE);
+        let left = curve.multiply_public(curve.generator(), u1);
+        let right = curve.multiply_public(q, u2);
+        let point = curve.sum(left, right);
+        if is_zero(point.z) == 1 {
+            return .Err(.Invalid);
+        }
+        let x = curve.order.reduce(curve.affine_x(point));
+        if equal(x, r) == 0 {
+            return .Err(.Invalid);
+        }
+    }
+}

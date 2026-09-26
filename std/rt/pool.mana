@@ -1,0 +1,90 @@
+import os.mem.{alloc, copy_bytes, fill_bytes, free, invoke, realloc};
+import os.thread.{slot_delete, slot_get, slot_new, slot_set};
+import rt.cells.{Cell, cell};
+
+const BASE: int = 0;
+const COUNT: int = 8;
+const CAPACITY: int = 16;
+const ENTRY: int = 16;
+
+fn pool_key() -> int {
+    unsafe {
+        let known = atomic_load(cell(.PoolKey));
+        if known != 0 {
+            return known - 1;
+        }
+        let fresh = slot_new();
+        let seen = atomic_cas(cell(.PoolKey), 0, fresh + 1);
+        if seen != 0 {
+            slot_delete(fresh);
+            return seen - 1;
+        }
+        return fresh;
+    }
+}
+
+fn pool() -> int {
+    let key = pool_key();
+    let found = slot_get(key);
+    if found != 0 {
+        return found;
+    }
+    unsafe {
+        let state = alloc(24);
+        fill_bytes(state, 0, 24);
+        slot_set(key, state);
+        return state;
+    }
+}
+
+@export("tgen_pool_mark")
+fn rt_pool_mark() -> int {
+    unsafe {
+        return word_read(pool() + COUNT);
+    }
+}
+
+@export("tgen_pool_keep")
+fn rt_pool_keep(value: int, size: int, dropfn: int) -> int {
+    unsafe {
+        let state = pool();
+        let kept = alloc(size);
+        copy_bytes(kept, value, size);
+        let count = word_read(state + COUNT);
+        let capacity = word_read(state + CAPACITY);
+        var base = word_read(state + BASE);
+        if count >= capacity {
+            var next = 16;
+            if capacity > 0 {
+                next = capacity * 2;
+            }
+            if base == 0 {
+                base = alloc(next * ENTRY);
+            } else {
+                base = realloc(base, next * ENTRY);
+            }
+            word_write(state + BASE, base);
+            word_write(state + CAPACITY, next);
+        }
+        word_write(base + count * ENTRY, kept);
+        word_write(base + count * ENTRY + 8, dropfn);
+        word_write(state + COUNT, count + 1);
+        return kept;
+    }
+}
+
+@export("tgen_pool_release")
+fn rt_pool_release(mark: int) {
+    unsafe {
+        let state = pool();
+        var count = word_read(state + COUNT);
+        let base = word_read(state + BASE);
+        while count > mark {
+            count = count - 1;
+            let entry = base + count * ENTRY;
+            invoke(word_read(entry + 8), word_read(entry));
+            free(word_read(entry));
+        }
+        word_write(state + COUNT, count);
+    }
+}

@@ -1,0 +1,128 @@
+import target.{Isa};
+import tgen_emit.{make};
+import tgen_gpr.{Gpr};
+import tgen_ins.{Ins, InsRole};
+import tgen_operand.{ArgKind, imm, imm_hash, reg_arg, with_base};
+import tgen_loc.{Loc, bit, stack_pointer};
+import tgen_op.{Op};
+import tgen_reg.{Reg, kept};
+
+struct Shape {
+    base: Loc;
+    stack: Loc;
+    forbidden: int;
+}
+
+fn shape(cpu: Isa) -> Shape {
+    var forbidden = 0;
+    for loc in kept(cpu) {
+        forbidden = forbidden | bit(loc);
+    }
+    if cpu == Isa.Arm64 {
+        return Shape(base = Reg.X20.x(), stack = stack_pointer(), forbidden = forbidden);
+    }
+    return Shape(base = Gpr.R15.loc(8), stack = Gpr.Rsp.loc(8), forbidden = forbidden);
+}
+
+pub fn leaf(lines: List[Ins]) -> bool {
+    for ins in lines {
+        if ins.op.call() && ins.role != InsRole.Trap {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn mask(ins: Ins) -> int {
+    var all = 0;
+    for arg in ins.args {
+        all = all | arg.mask;
+    }
+    return all;
+}
+
+fn frame_size(lines: List[Ins], stack: Loc) -> int {
+    for ins in lines {
+        let sized = ins.role.frame() && ins.op == Op.Sub && ins.args.len() >= 2;
+        if sized && ins.args[0].reg.kind == stack.kind && ins.args[0].reg.num == stack.num {
+            let last = ins.args[ins.args.len() - 1];
+            if last.kind != ArgKind.Imm {
+                return -1;
+            }
+            return last.disp;
+        }
+    }
+    return 0;
+}
+
+fn shrinkable(lines: List[Ins], found: Shape, size: int) -> bool {
+    if size < 0 || size % 16 != 0 || size >= 4096 || !leaf(lines) {
+        return false;
+    }
+    var opened = false;
+    var closed = false;
+    for ins in lines {
+        if ins.role.frame() {
+            opened = true;
+            closed = closed || ins.op == Op.Ret;
+        } else if mask(ins) & found.forbidden != 0 || ins.op == Op.Push || ins.op == Op.Pop {
+            return false;
+        }
+    }
+    return opened && closed;
+}
+
+fn rebase(ins: Ins, found: Shape, cpu: Isa) -> Ins {
+    let base = found.base;
+    if mask(ins) & bit(base) == 0 {
+        return copy(ins);
+    }
+    let stack = found.stack;
+    var out = copy(ins);
+    var index = 0;
+    while index < ins.args.len() {
+        if ins.args[index].reg == base {
+            out.args[index] = with_base(ins.args[index], stack);
+        }
+        index += 1;
+    }
+    return out;
+}
+
+fn step(cpu: Isa, op: Op, found: Shape, size: int) -> Ins {
+    if cpu == Isa.Arm64 {
+        return make(op, [reg_arg(found.stack), reg_arg(found.stack), imm_hash(size)], cpu);
+    }
+    return make(op, [reg_arg(found.stack), imm(size)], cpu);
+}
+
+pub fn shrink(lines: own List[Ins], cpu: Isa) -> List[Ins] {
+    let found = shape(cpu);
+    let size = frame_size(lines, found.stack);
+    if !shrinkable(lines, found, size) {
+        return lines;
+    }
+    let room = if cpu == Isa.X64 { size + 8 } else { size };
+    var out = List[Ins].with_capacity(lines.len());
+    var opened = false;
+    var body = false;
+    var closed = false;
+    for ins in lines {
+        if !ins.role.frame() {
+            body = body || opened;
+            out.push(rebase(ins, found, cpu));
+        } else if !opened {
+            opened = true;
+            if room > 0 {
+                out.push(step(cpu, Op.Sub, found, room));
+            }
+        } else if body && !closed {
+            closed = true;
+            if room > 0 {
+                out.push(step(cpu, Op.Add, found, room));
+            }
+            out.push(make(Op.Ret, [], cpu));
+        }
+    }
+    return out;
+}

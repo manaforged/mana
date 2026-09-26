@@ -1,55 +1,81 @@
 import symbols.{Symbols, spelling};
-import diagnostics.{FrontendError, read_io};
+import diagnostics.{Code, Diagnostic, FrontendError, read_io};
 import source.{Source, Span, source_lines};
-import fs.{fs_exists, fs_read, path_absolute, path_join, path_parent};
-import lexer.{lex_source};
-import model.{token_text, Import, Module, Token, diagnostic, identifier, valid_name};
+import fs.{is_file, read_str as fs_read};
+import path.{absolute as path_absolute, join as path_join, parent as path_parent};
+import lexer.{lex_all};
+import identifiers.{identifier, valid_name};
+import model.{token_text, Import, Module, Token, diagnostic};
 import names.{module_index};
-import text.{text_append};
+import rt.text.{text_append};
 
 fn source_token(tokens: List[Token], index: int, origin: Token) -> Token ! FrontendError {
     if index >= list_len(tokens) {
-        diagnostic("E_MODULE", origin, "incomplete import")?;
+        diagnostic(Code.Module, origin, "incomplete import")?;
     }
     return list_get(tokens, index);
+}
+
+fn submodule_visible(importer: str, imported: str) -> bool {
+    let owner = path_parent(imported) ?? "";
+    if !is_file(owner + ".mana") {
+        return true;
+    }
+    return importer == owner + ".mana" || importer.starts_with(owner + "/");
+}
+
+pub fn os_variant(imported: str, root: str, variant: str) -> str {
+    let std_root = path_join(root, "std") + "/";
+    if variant == "" || !imported.starts_with(std_root) {
+        return imported;
+    }
+    let rest = imported.slice(std_root.len(), imported.len());
+    let twin = path_join(path_join(path_join(root, "std"), path_join("os", variant)), rest);
+    if is_file(twin) {
+        return twin;
+    }
+    return imported;
 }
 
 pub fn load_source(
     path: str,
     root: str,
+    search: str,
+    variant: str,
+    extra: write List[Diagnostic],
     modules: write List[Module],
     output: write List[Token],
     sources: write List[Source],
     symbols: write Symbols,
 ) -> int ! FrontendError {
     let origin = Span(source = -1, start = 0, end = 0);
-    let absolute = read_io[str](own path_absolute(path), origin)?;
+    let absolute = read_io[str](path_absolute(path), origin)?;
     match own module_index(modules, absolute) {
-        .Some(value = existing) => {
-            return existing;
-        },
+        .Some(existing) => return existing,
         .None => {},
     }
     let module_id = list_len(modules);
-    list_push(modules, own Module(file = copy(absolute), imports = List[Import]()));
-    let source = read_io[str](own fs_read(absolute), origin)?;
+    list_push(modules, Module(file = copy(absolute), imports = List[Import]()));
+    let source = read_io[str](fs_read(absolute), origin)?;
     let lines = source_lines(source);
-    list_push(sources, own Source(path = copy(absolute), text = source, lines = lines));
+    list_push(sources, Source(path = copy(absolute), text = source, lines = lines));
     var trivia = List[Token]();
-    let tokens = lex_source(
+    let tokens = lex_all(
         list_get(sources, module_id).text,
         module_id,
         write symbols,
         write trivia,
+        write extra,
     )?;
     var imports = List[Import]();
+    let reported = extra.len();
     var index = 0;
     var depth = 0;
     while index < list_len(tokens) {
         let token = list_get(tokens, index);
         if token_text(symbols, token) == "import" && depth == 0 {
             if index > 0 && token_text(symbols, list_get(tokens, index - 1)) == "pub" {
-                diagnostic("E_MODULE", token, "pub requires a declaration, not an import")?;
+                diagnostic(Code.Module, token, "pub requires a declaration, not an import")?;
             }
             index = index + 1;
             var relative = "";
@@ -58,7 +84,7 @@ pub fn load_source(
             while scanning {
                 let part = source_token(tokens, index, token)?;
                 if !identifier(token_text(symbols, part)) {
-                    diagnostic("E_MODULE", part, "expected module name")?;
+                    diagnostic(Code.Module, part, "expected module name")?;
                 }
                 alias = part;
                 text_append(write relative, token_text(symbols, part));
@@ -76,13 +102,13 @@ pub fn load_source(
             if token_text(symbols, source_token(tokens, index, token)?) == "." {
                 index = index + 1;
                 if token_text(symbols, source_token(tokens, index, token)?) != "{" {
-                    diagnostic("E_MODULE", token, "expected named imports in braces")?;
+                    diagnostic(Code.Module, token, "expected named imports in braces")?;
                 }
                 index = index + 1;
                 while token_text(symbols, source_token(tokens, index, token)?) != "}" {
                     let symbol = source_token(tokens, index, token)?;
                     if !valid_name(token_text(symbols, symbol)) {
-                        diagnostic("E_MODULE", symbol, "expected imported declaration name")?;
+                        diagnostic(Code.Module, symbol, "expected imported declaration name")?;
                     }
                     index = index + 1;
                     var binding = symbol;
@@ -90,13 +116,13 @@ pub fn load_source(
                         index = index + 1;
                         binding = source_token(tokens, index, token)?;
                         if !valid_name(token_text(symbols, binding)) {
-                            diagnostic("E_MODULE", token, "expected import alias")?;
+                            diagnostic(Code.Module, token, "expected import alias")?;
                         }
                         index = index + 1;
                     }
                     list_push(
                         selected,
-                        own Import(
+                        Import(
                             name = binding.symbol,
                             target = -1,
                             symbol = symbol.symbol,
@@ -106,46 +132,71 @@ pub fn load_source(
                     let next = source_token(tokens, index, token)?;
                     if token_text(symbols, next) != "}" {
                         if token_text(symbols, next) != "," {
-                            diagnostic("E_MODULE", next, "expected ',' or '}' in import")?;
+                            diagnostic(Code.Module, next, "expected ',' or '}' in import")?;
                         }
                         index = index + 1;
                     }
                 }
                 index = index + 1;
                 if list_len(selected) == 0 {
-                    diagnostic("E_MODULE", token, "named import must contain a declaration")?;
+                    diagnostic(Code.Module, token, "named import must contain a declaration")?;
                 }
             } else {
                 if token_text(symbols, source_token(tokens, index, token)?) == "as" {
                     index = index + 1;
                     alias = source_token(tokens, index, token)?;
                     if !valid_name(token_text(symbols, alias)) {
-                        diagnostic("E_MODULE", token, "expected module alias")?;
+                        diagnostic(Code.Module, token, "expected module alias")?;
                     }
                     index = index + 1;
                 }
                 if !valid_name(token_text(symbols, alias)) {
-                    diagnostic("E_MODULE", token, "module name requires an import alias")?;
+                    diagnostic(Code.Module, token, "module name requires an import alias")?;
                 }
                 list_push(
                     selected,
-                    own Import(name = alias.symbol, target = -1, symbol = -1, span = alias.span),
+                    Import(name = alias.symbol, target = -1, symbol = -1, span = alias.span),
                 );
             }
             if token_text(symbols, source_token(tokens, index, token)?) != ";" {
-                diagnostic("E_MODULE", token, "expected ';' after import")?;
+                diagnostic(Code.Module, token, "expected ';' after import")?;
             }
             relative = relative + ".mana";
-            var imported = path_join(path_parent(absolute), relative);
-            if !read_io[bool](own fs_exists(imported), token.span)? {
+            var imported = path_join(path_parent(absolute) ?? "", relative);
+            if search != "" && !is_file(imported) {
+                imported = path_join(search, relative);
+            }
+            if !is_file(imported) {
                 imported = path_join(path_join(root, "std"), relative);
             }
-            if !read_io[bool](own fs_exists(imported), token.span)? {
-                diagnostic("E_MODULE", token, "module not found: " + relative)?;
+            if !is_file(imported) {
+                extra.push(Diagnostic(
+                    code = Code.Module,
+                    span = token.span,
+                    message = "module not found: " + relative,
+                    related_span = Span(source = -1, start = 0, end = 0),
+                    related_message = "",
+                ));
+                index = index + 1;
+                continue;
+            }
+            if !submodule_visible(absolute, imported) {
+                extra.push(Diagnostic(
+                    code = Code.Module,
+                    span = token.span,
+                    message = "private submodule: " + relative,
+                    related_span = Span(source = -1, start = 0, end = 0),
+                    related_message = "",
+                ));
+                index = index + 1;
+                continue;
             }
             let target = load_source(
-                imported,
+                os_variant(imported, root, variant),
                 root,
+                search,
+                variant,
+                write extra,
                 write modules,
                 write output,
                 write sources,
@@ -159,14 +210,14 @@ pub fn load_source(
                 while previous < list_len(imports) {
                     if list_get(imports, previous).name == item.name {
                         diagnostic(
-                            "E_MODULE",
+                            Code.Module,
                             token,
                             "duplicate import name: " + spelling(symbols, item.name),
                         )?;
                     }
                     previous = previous + 1;
                 }
-                list_push(imports, own item);
+                list_push(imports, item);
                 selected_index = selected_index + 1;
             }
         } else {
@@ -176,10 +227,14 @@ pub fn load_source(
             if token_text(symbols, token) == "}" {
                 depth = depth - 1;
             }
-            list_push(output, own token);
+            list_push(output, token);
         }
         index = index + 1;
     }
-    list_set(modules, module_id, own Module(file = copy(absolute), imports = imports));
+    if extra.len() > reported {
+        let first = extra.remove(reported);
+        return .Err(FrontendError.Reported(diagnostic = first));
+    }
+    list_set(modules, module_id, Module(file = copy(absolute), imports = imports));
     return module_id;
 }

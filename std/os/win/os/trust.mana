@@ -1,0 +1,229 @@
+import os.ffi.{c_int};
+import os.mem.{alloc};
+import os.sys.{free};
+
+@link("crypt32")
+extern "CertOpenStore" fn cert_open_store(
+    provider: int,
+    encoding: int,
+    crypt: int,
+    flags: int,
+    para: int,
+) -> int;
+@link("crypt32")
+extern "CertAddEncodedCertificateToStore" fn cert_add_encoded(
+    store: int,
+    encoding: int,
+    data: Ptr[u8],
+    size: int,
+    disposition: int,
+    context: Ptr[u8],
+) -> int;
+@link("crypt32")
+extern "CertGetCertificateChain" fn cert_get_chain(
+    engine: int,
+    context: int,
+    time: int,
+    store: int,
+    para: Ptr[u8],
+    flags: int,
+    reserved: int,
+    chain: Ptr[u8],
+) -> int;
+@link("crypt32")
+extern "CertVerifyCertificateChainPolicy" fn cert_verify_policy(
+    policy: int,
+    chain: int,
+    para: Ptr[u8],
+    status: Ptr[u8],
+) -> int;
+@link("crypt32")
+extern "CertFreeCertificateChain" fn cert_free_chain(chain: int);
+@link("crypt32")
+extern "CertFreeCertificateContext" fn cert_free_context(context: int) -> int;
+@link("crypt32")
+extern "CertCloseStore" fn cert_close_store(store: int, flags: int) -> int;
+
+const CERT_STORE_PROV_MEMORY: int = 2;
+const CERT_ENCODING: int = 65537;
+const CERT_STORE_ADD_ALWAYS: int = 4;
+const CERT_CHAIN_POLICY_SSL: int = 4;
+const AUTHTYPE_SERVER: int = 2;
+
+pub(std) enum PlatformTrust {
+    Unavailable;
+    Verified;
+    Rejected(message: str);
+}
+
+fn policy_errors() -> List[(int, str)] {
+    return [
+        (2148204815, "hostname mismatch"),
+        (2148204809, "unknown certificate authority"),
+        (2148204810, "unknown certificate authority"),
+        (2148204801, "certificate expired"),
+        (2148204812, "certificate revoked"),
+    ];
+}
+
+fn policy_message(code: int) -> str {
+    for (value, message) in policy_errors() {
+        if value == code {
+            return copy(message);
+        }
+    }
+    return "certificate rejected by the system: " + code.to_str();
+}
+
+fn zeroed(size: int) -> int {
+    unsafe {
+        let block = alloc(size);
+        let bytes: Ptr[u8] = ptr_cast(block);
+        var index = 0;
+        while index < size {
+            ptr_write(ptr_add(bytes, index), u8(0));
+            index += 1;
+        }
+        return block;
+    }
+}
+
+fn put_u32(block: int, offset: int, value: int) {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(block);
+        let word: Ptr[u32] = ptr_cast(ptr_add(bytes, offset));
+        ptr_write(word, u32(value));
+    }
+}
+
+fn put_word(block: int, offset: int, value: int) {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(block);
+        let word: Ptr[i64] = ptr_cast(ptr_add(bytes, offset));
+        ptr_write(word, value);
+    }
+}
+
+fn get_word(block: int) -> int {
+    unsafe {
+        let word: Ptr[i64] = ptr_cast(block);
+        return ptr_read(word);
+    }
+}
+
+fn get_u32(block: int, offset: int) -> int {
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(block);
+        let word: Ptr[u32] = ptr_cast(ptr_add(bytes, offset));
+        return int(ptr_read(word));
+    }
+}
+
+fn release(block: int) {
+    unsafe {
+        free(ptr_cast(block));
+    }
+}
+
+fn wide_text(text: str) -> int {
+    let block = zeroed(2 * text.len() + 2);
+    unsafe {
+        let bytes: Ptr[u8] = ptr_cast(block);
+        var index = 0;
+        while index < text.len() {
+            ptr_write(ptr_add(bytes, 2 * index), text.byte(index));
+            index += 1;
+        }
+    }
+    return block;
+}
+
+fn add_certificates(store: int, chain: Slice[List[u8]]) -> int {
+    var leaf = 0;
+    var index = 0;
+    while index < chain.len() {
+        let out = zeroed(8);
+        unsafe {
+            let der = chain[index];
+            let added = cert_add_encoded(
+                store,
+                CERT_ENCODING,
+                slice_ptr(slice_of(der)),
+                der.len(),
+                CERT_STORE_ADD_ALWAYS,
+                ptr_cast(out),
+            );
+            let context = get_word(out);
+            if index == 0 && c_int(added) != 0 {
+                leaf = context;
+            } else if context != 0 {
+                cert_free_context(context);
+            }
+        }
+        release(out);
+        index += 1;
+    }
+    return leaf;
+}
+
+fn check_policy(chain: int, host: str) -> PlatformTrust {
+    let name = wide_text(host);
+    let extra = zeroed(24);
+    put_u32(extra, 0, 24);
+    put_u32(extra, 4, AUTHTYPE_SERVER);
+    put_word(extra, 16, name);
+    let para = zeroed(16);
+    put_u32(para, 0, 16);
+    put_word(para, 8, extra);
+    let status = zeroed(24);
+    put_u32(status, 0, 24);
+    var ok = 0;
+    unsafe {
+        ok = cert_verify_policy(CERT_CHAIN_POLICY_SSL, chain, ptr_cast(para), ptr_cast(status));
+    }
+    let code = get_u32(status, 4);
+    release(name);
+    release(extra);
+    release(para);
+    release(status);
+    if c_int(ok) == 0 {
+        return .Rejected(message = "certificate policy check failed");
+    }
+    if code != 0 {
+        return .Rejected(message = policy_message(code));
+    }
+    return .Verified;
+}
+
+pub(std) fn platform_verify(chain: Slice[List[u8]], host: str) -> PlatformTrust {
+    unsafe {
+        let store = cert_open_store(CERT_STORE_PROV_MEMORY, 0, 0, 0, 0);
+        if store == 0 {
+            return .Rejected(message = "cannot open a certificate store");
+        }
+        let leaf = add_certificates(store, chain);
+        if leaf == 0 {
+            cert_close_store(store, 0);
+            return .Rejected(message = "malformed certificate");
+        }
+        let para = zeroed(32);
+        put_u32(para, 0, 32);
+        let out = zeroed(8);
+        let built = cert_get_chain(0, leaf, 0, store, ptr_cast(para), 0, 0, ptr_cast(out));
+        let context = get_word(out);
+        release(para);
+        release(out);
+        var result = PlatformTrust.Rejected(message = "cannot build a certificate chain");
+        if c_int(built) != 0 && context != 0 {
+            result = check_policy(context, host);
+            cert_free_chain(context);
+        }
+        cert_free_context(leaf);
+        cert_close_store(store, 0);
+        return result;
+    }
+}
+
+pub(std) fn system_root_files() -> List[str] {
+    return [];
+}

@@ -63,17 +63,27 @@ flow fact: it ends at its last use on every path, computed by liveness,
 not by text order. Flow-based liveness is the first unit of M2; it must
 land before the library corpus exists.
 
-OWN is whole value. `own user.name` is rejected. Moving a field out of
-its owner is rejected; `copy` it or replace it.
+OWN is whole value at a call. A direct field may move out of a value the
+scope owns; the value is then partially moved and cannot be used whole
+again. Moving a field out of a READ or WRITE place, or out of a type with
+its own `Drop`, is rejected; `copy` it or replace it.
 
 ### Call-site spelling
 
-A call names every argument authority above READ: `enqueue(own user)`,
-`rename(write user)`, `inspect(user)`. Receivers stay bare for WRITE
-(`users.push(own user)`) and name OWN (`own users.take()`). Every OWN
-and WRITE argument is spelled, temporaries included, so the rule is
-unconditional and greppable. This is Swift's `&` model with one more
-level; it is a readability decision, not an invariant.
+A call names every argument authority above READ on a named value:
+`enqueue(own user)`, `rename(write user)`, `inspect(user)`. Each `own`
+in source ends the life of a named binding at that call, so the rule
+stays greppable. A temporary (a literal, a call result, a constructor,
+`copy(...)`) can only move, so it passes bare: `queue.push(build_user())`.
+Trivial arguments pass bare. A view passed to an OWN parameter passes
+bare too: its binding stays alive, and the copy that materializes it is
+a recorded allocation fact that `mana allocs` lists (Invariant 6).
+Receivers stay bare for WRITE (`users.push(own user)`). One `own` before
+`x.m()` moves the receiver when `m` takes `own self`, in any position:
+`keep(own bag.take())`. Before a closure, `own` makes an `own fn`:
+`thread.spawn(own fn() { ... })`. The compiler rejects an `own` that
+moves no binding and shows the bare spelling. This is Swift's `&` model
+with one more level; it is a readability decision, not an invariant.
 
 ### Interior mutability
 
@@ -204,8 +214,8 @@ annotation where it breaks it: an effect summary on a trait, a summary
 on an `extern` line, a declared error set on every fallible function, a
 `Never` return type on a function that does not return.
 
-Targets, measured only after the native backend replaces the C++
-emitter: diagnostics after a small edit under 100 ms, incremental build
+Targets, measured on the native backend with the protocol in
+[roadmap.md](roadmap.md): diagnostics after a small edit under 100 ms, incremental build
 under 500 ms, no-op build instant, transaction revalidation proportional
 to the affected set.
 
@@ -266,8 +276,10 @@ There is one IO surface. `fs.read` has one signature. Inside a task
 scope the runtime decides whether a call parks the task or blocks a
 thread; outside one it blocks. There is no second module tree and no
 colored functions. This is Go's model; the scheduler is a runtime
-component, not an install. Wrapping a proven TLS or crypto
-implementation is allowed. Rewriting one is not a goal.
+component, not an install. TLS, crypto, and compression follow Go:
+one implementation in Mana on every target, proven against published
+vectors and independent peers, with chain verification by the OS where
+it offers a verifier.
 
 ## Pillar 10: Familiar by default
 
@@ -325,7 +337,7 @@ is introduced, is explicit and takes OWN of what it keeps.
 ## Not yet
 
 Earned with evidence, not scheduled: unrestricted macros, compiler
-plugins, build scripts, tracing GC, partial OWN, detached futures,
+plugins, build scripts, tracing GC, detached futures,
 statement-level merge, a distributed swarm server, effect syntax in
 ordinary source, type-level programming, ABI stability.
 
@@ -353,7 +365,6 @@ on its source. **authority**: READ, WRITE, or OWN; never "mode" or
 variant, or method is included; **entity id** for the persisted identity.
 **read set**: every fact consulted while checking. **trivial**: copies
 implicitly; **`Copy`**: the trait `copy(value)` requires. **milestone**
-for M0 to M14 on the roadmap; **unit** for U0 to U10 in the plan.
-**conformance cases** live in `tests/`; the **region corpus** is on the
-regions page. **roadmap** is `implementation-map.md`; **plan** is
-`implementation-plan.md`.
+for M0 to M14 on the roadmap. **conformance cases** live in `tests/`;
+the **region corpus** is on the regions page. **roadmap** is
+`roadmap.md`.

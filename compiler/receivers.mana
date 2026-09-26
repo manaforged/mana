@@ -1,0 +1,129 @@
+import diagnostics.{Code, FrontendError};
+import expressions.{expression};
+import model.{Compiler, Expr, Token, diagnostic};
+import synth.{argument};
+import symbols.{spelling};
+import syntax.{Authority, Range, Syntax, argument_value, child, children, owned_prefix};
+import rt.text.{text_slice};
+import authority.{moves_binding};
+import call_checks.{argument_text, spelled_own, unneeded_own};
+
+const RECEIVER_MOVED: int = -2;
+
+pub fn with_receiver(
+    compiler: write Compiler,
+    receiver: int,
+    mode: Authority,
+    arguments: Range,
+    token: int,
+) -> Range {
+    var nodes = List[int]();
+    list_push(nodes, argument(write compiler, -1, receiver, mode, token));
+    var index = 0;
+    while index < arguments.count {
+        list_push(nodes, child(compiler.tree, arguments, index));
+        index = index + 1;
+    }
+    return children(write compiler.tree, nodes);
+}
+
+fn chained(kind: Syntax) -> bool {
+    match kind {
+        .Call(value = _, arguments = _) => return true,
+        .Field(value = _, name = _) => return true,
+        .TupleField(value = _, name = _) => return true,
+        .Index(value = _, index = _) => return true,
+        .Propagate(_) => return true,
+        _ => return false,
+    }
+}
+
+fn called_root(compiler: Compiler, id: int) -> int {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Call(value, arguments = _) => {
+            match list_get(compiler.tree.nodes, value).kind {
+                .Field(value = base, name = _) => {
+                    if chained(list_get(compiler.tree.nodes, base).kind) {
+                        return called_root(compiler, base);
+                    }
+                    return base;
+                },
+                _ => return -1,
+            }
+        },
+        .Field(value, name = _) => return called_root(compiler, value),
+        .TupleField(value, name = _) => return called_root(compiler, value),
+        .Index(value, index = _) => return called_root(compiler, value),
+        .Propagate(value) => return called_root(compiler, value),
+        _ => return -1,
+    }
+}
+
+pub fn argument_expression(
+    compiler: write Compiler,
+    node: int,
+    spelled: write Authority,
+) -> Expr ! FrontendError {
+    let saved = compiler.owned_argument;
+    compiler.owned_argument = -1;
+    if spelled == Authority.Own {
+        compiler.owned_argument = node;
+    }
+    let value = expression(write compiler, argument_value(compiler.tree, node))?;
+    if compiler.owned_argument == RECEIVER_MOVED {
+        spelled = Authority.Read;
+    }
+    compiler.owned_argument = saved;
+    return value;
+}
+
+fn covered(compiler: Compiler, written: int) -> bool {
+    let node = compiler.owned_argument;
+    return node >= 0 && called_root(compiler, argument_value(compiler.tree, node)) == written;
+}
+
+fn receiver_text(compiler: Compiler, written: int, name: int) -> str {
+    var start = list_get(compiler.tree.nodes, written).span;
+    let inner = owned_prefix(compiler.tree, written);
+    if inner >= 0 {
+        start = list_get(compiler.tree.nodes, inner).span;
+    }
+    let span = list_get(compiler.tree.nodes, written).span;
+    let text = list_get(compiler.sources, span.source).text;
+    return text_slice(text, start.start, span.end) + "." + spelling(compiler.symbols, name) + "()";
+}
+
+pub fn check_receiver(
+    compiler: write Compiler,
+    written: int,
+    mode: Authority,
+    value: Expr,
+    name: int,
+    token: Token,
+) ! FrontendError {
+    let spelled = owned_prefix(compiler.tree, written) >= 0;
+    if spelled && mode != Authority.Own {
+        diagnostic(Code.Authority, token, "own is written only for an own self receiver")?;
+    }
+    let owner = compiler.owned_argument;
+    let taken = mode == Authority.Own && covered(compiler, written);
+    if taken {
+        compiler.owned_argument = RECEIVER_MOVED;
+    }
+    if mode != Authority.Own {
+        return;
+    }
+    if !moves_binding(compiler, value) {
+        if spelled && spelled_own(compiler, written) {
+            unneeded_own(write compiler, written, receiver_text(compiler, written, name));
+        }
+        if taken && spelled_own(compiler, owner) {
+            unneeded_own(write compiler, owner, argument_text(compiler, owner));
+        }
+        return;
+    }
+    if !spelled && !taken {
+        let receiver = receiver_text(compiler, written, name);
+        diagnostic(Code.Authority, token, "the receiver moves; write own " + receiver)?;
+    }
+}

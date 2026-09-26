@@ -1,0 +1,239 @@
+import io.{IOError, Reader};
+import str.{Builder};
+import os.bytes.{append};
+import option.{Option};
+import utf8.{decode_lossy};
+
+pub(std) struct Head {
+    pub first: str;
+    pub headers: Map[str, str];
+}
+
+pub(std) fn head_end(data: Slice[u8]) -> int {
+    var at = 0;
+    while at + 3 < data.len() {
+        if data[at] == 13 && data[at + 1] == 10 && data[at + 2] == 13 && data[at + 3] == 10 {
+            return at + 4;
+        }
+        at += 1;
+    }
+    return -1;
+}
+
+pub(std) fn parse_head(text: str) -> Option[Head] {
+    let lines = text.split("\r\n").to_list();
+    if lines.len() == 0 || lines[0] == "" {
+        return .None;
+    }
+    var headers: Map[str, str] = Map();
+    var index = 1;
+    while index < lines.len() {
+        let line = lines[index];
+        if line != "" {
+            guard .Some(colon) = line.find(":") else {
+                return .None;
+            }
+            let name = line.slice(0, colon).trim().lower();
+            let value = line.slice(colon + 1, line.len()).trim();
+            let previous = headers.at(name) ?? "";
+            if previous == "" {
+                headers.insert(own name, value);
+            } else {
+                headers.insert(own name, previous + ", " + value);
+            }
+        }
+        index += 1;
+    }
+    return .Some(Head(first = copy(lines[0]), headers = headers));
+}
+
+@derive(Eq)
+pub(std) enum Framing {
+    Pending;
+    Complete;
+    UntilClose;
+}
+
+fn bodiless(first: str) -> bool {
+    let words = first.split_whitespace().to_list();
+    if words.len() < 2 {
+        return true;
+    }
+    let status = words[1].to_int() ?? 0;
+    return status < 200 || status == 204 || status == 304;
+}
+
+pub(std) fn response_framing(raw: Slice[u8]) -> Framing {
+    let end = head_end(raw);
+    if end < 0 {
+        return .Pending;
+    }
+    guard .Some(head) = parse_head(decode_lossy(raw.slice(0, end - 4))) else {
+        return .Complete;
+    }
+    if bodiless(head.first) {
+        return .Complete;
+    }
+    let body = raw.slice(end, raw.len());
+    if chunked(head.headers) {
+        if decode_chunked(body).is_some() {
+            return .Complete;
+        }
+        return .Pending;
+    }
+    let length = content_length(head.headers);
+    if length < 0 {
+        return .UntilClose;
+    }
+    if body.len() >= length {
+        return .Complete;
+    }
+    return .Pending;
+}
+
+fn read_failed(error: own IOError, framing: Framing) -> Result[bool, IOError] {
+    match error {
+        .Net(failure) => {
+            match failure {
+                .Closed(_) => return .Ok(framing == Framing.UntilClose),
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return .Err(error);
+}
+
+pub(std) fn read_response[R: Reader](source: write R, max_body: int) -> List[u8] ! IOError {
+    var out: List[u8] = [];
+    while response_framing(out) != Framing.Complete {
+        var count = 0;
+        match own source.read(write out, 65536) {
+            .Ok(got) => {
+                count = got;
+            },
+            .Err(error) => {
+                if read_failed(own error, response_framing(out))? {
+                    return out;
+                }
+            },
+        }
+        if count == 0 {
+            if response_framing(out) == Framing.Pending && head_end(out) >= 0 {
+                return .Err(.InvalidInput(message = "truncated response body"));
+            }
+            return out;
+        }
+        if out.len() > max_body {
+            return .Err(.InvalidInput(message = "response too large"));
+        }
+    }
+    return out;
+}
+
+pub(std) fn content_length(headers: Map[str, str]) -> int {
+    match headers.at("content-length") {
+        .Some(text) => {
+            let parsed = text.to_int() ?? -2;
+            if parsed < 0 {
+                return -2;
+            }
+            return parsed;
+        },
+        .None => return -1,
+    }
+}
+
+pub(std) fn chunked(headers: Map[str, str]) -> bool {
+    return (headers.at("transfer-encoding") ?? "").lower().contains("chunked");
+}
+
+fn line_end(body: Slice[u8], from: int) -> int {
+    var at = from;
+    while at + 1 < body.len() {
+        if body[at] == 13 && body[at + 1] == 10 {
+            return at;
+        }
+        at += 1;
+    }
+    return -1;
+}
+
+pub(std) fn decode_chunked(body: Slice[u8]) -> Option[List[u8]] {
+    var out: List[u8] = [];
+    var at = 0;
+    while at < body.len() {
+        let end = line_end(body, at);
+        if end < 0 {
+            return .None;
+        }
+        var size = 0;
+        var index = at;
+        while index < end && int(body[index]).hex_value().is_some() {
+            size = size * 16 + (int(body[index]).hex_value() ?? 0);
+            index += 1;
+        }
+        if index == at {
+            return .None;
+        }
+        if size == 0 {
+            return .Some(out);
+        }
+        let start = end + 2;
+        if start + size > body.len() {
+            return .None;
+        }
+        append(write out, body.slice(start, start + size));
+        at = start + size + 2;
+    }
+    return .None;
+}
+
+fn reasons() -> List[(int, str)] {
+    return [
+        (200, "OK"),
+        (201, "Created"),
+        (204, "No Content"),
+        (301, "Moved Permanently"),
+        (302, "Found"),
+        (304, "Not Modified"),
+        (400, "Bad Request"),
+        (401, "Unauthorized"),
+        (403, "Forbidden"),
+        (404, "Not Found"),
+        (405, "Method Not Allowed"),
+        (413, "Content Too Large"),
+        (431, "Request Header Fields Too Large"),
+        (500, "Internal Server Error"),
+        (501, "Not Implemented"),
+        (503, "Service Unavailable"),
+    ];
+}
+
+pub(std) fn reason(status: int) -> str {
+    for (code, text) in reasons() {
+        if code == status {
+            return copy(text);
+        }
+    }
+    return "Status";
+}
+
+pub(std) fn write_message(first: str, headers: Map[str, str], body: Slice[u8]) -> List[u8] {
+    var head = Builder.new();
+    head.push(first);
+    head.push("\r\n");
+    for (name, value) in headers {
+        if name != "content-length" && name != "connection" {
+            head.push(name);
+            head.push(": ");
+            head.push(value);
+            head.push("\r\n");
+        }
+    }
+    head.push(f"content-length: {body.len()}\r\nconnection: close\r\n\r\n");
+    var out: List[u8] = [];
+    append(write out, head.finish().bytes());
+    append(write out, body);
+    return out;
+}

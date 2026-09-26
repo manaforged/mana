@@ -1,0 +1,279 @@
+import os.ffi.{c_int, c_text, cstr};
+import os.heap.{raw_alloc, raw_free};
+import os.platform.{last_error};
+import option.{Option};
+import os.target.{Os, target_os};
+import rt.io.{flush_output};
+
+pub(std) fn exit(code: int) -> int {
+    flush_output();
+    unsafe {
+        return c_exit(code);
+    }
+}
+
+pub(std) fn dir_next(dir: usize) -> usize {
+    unsafe {
+        let entry = c_readdir(dir);
+        if entry == usize(0) {
+            return entry;
+        }
+        if target_os() == Os.Macos {
+            return entry + usize(21);
+        }
+        return entry + usize(19);
+    }
+}
+
+pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
+    unsafe {
+        let info = raw_alloc(256);
+        if c_stat(path, info) != 0 {
+            raw_free(info);
+            return last_error();
+        }
+        var mode = word_read(info + 24) & 65535;
+        var size = word_read(info + 48);
+        var modified = word_read(info + 88);
+        if target_os() == Os.Macos {
+            mode = word_read(info + 4) & 65535;
+            size = word_read(info + 96);
+            modified = word_read(info + 48);
+        }
+        raw_free(info);
+        var kind = 3;
+        if mode & 61440 == 32768 {
+            kind = 1;
+        } else if mode & 61440 == 16384 {
+            kind = 2;
+        }
+        ptr_write(out, i64(size));
+        ptr_write(ptr_add(out, 1), i64(kind));
+        ptr_write(ptr_add(out, 2), i64(modified));
+        return 0;
+    }
+}
+
+pub(std) fn errno_text(code: int) -> str {
+    unsafe {
+        return c_text(strerror(code));
+    }
+}
+
+pub(std) fn env_value(name: str) -> Option[str] {
+    unsafe {
+        let c = cstr(name);
+        let found = getenv(c);
+        free(c);
+        if found == usize(0) {
+            return .None;
+        }
+        return .Some(c_text(ptr_cast(found)));
+    }
+}
+
+@noalloc
+pub extern "getpid" fn getpid() -> usize;
+@noalloc
+pub(std) extern "isatty" fn isatty(fd: usize) -> usize;
+pub(std) extern "malloc" fn malloc(size: usize) -> usize;
+@noalloc
+pub extern "free" fn free(p: Ptr[u8]);
+@noalloc
+extern "open" fn c_open(path: Ptr[u8], flags: int, mode: int) -> int;
+@noalloc
+extern "creat" fn c_creat(path: Ptr[u8], mode: int) -> int;
+@noalloc
+pub(std) extern "read" fn read(fd: int, buf: Ptr[u8], n: int) -> int;
+@noalloc
+pub(std) extern "write" fn sys_write(fd: int, buf: Ptr[u8], n: int) -> int;
+@noalloc
+extern "close" fn c_close(fd: int) -> int;
+@noalloc
+extern "socketpair" fn c_socketpair(domain: int, kind: int, protocol: int, fds: Ptr[u8]) -> int;
+@noalloc
+pub(std) extern "lseek" fn lseek(fd: int, off: int, whence: int) -> int;
+@noalloc
+extern "unlink" fn c_unlink(path: Ptr[u8]) -> int;
+@noalloc
+extern "rmdir" fn c_rmdir(path: Ptr[u8]) -> int;
+@noalloc
+extern "rename" fn c_rename(from: Ptr[u8], to: Ptr[u8]) -> int;
+@noalloc
+extern "access" fn c_access(path: Ptr[u8], mode: int) -> int;
+pub(std) extern "opendir" fn opendir(path: Ptr[u8]) -> usize;
+@noalloc
+extern "closedir" fn c_closedir(dir: usize) -> int;
+@noalloc
+extern "mkdir" fn c_mkdir(path: Ptr[u8], mode: int) -> int;
+pub(std) extern "getcwd" fn getcwd(buf: Ptr[u8], size: int) -> usize;
+@noalloc
+pub extern "getenv" fn getenv(name: Ptr[u8]) -> usize;
+extern "setenv" fn c_setenv(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int;
+@noalloc
+extern "dup2" fn c_dup2(old: int, new: int) -> int;
+@noalloc
+extern "alarm" fn c_alarm(seconds: int) -> int;
+@noalloc
+pub(std) extern "strlen" fn strlen(s: Ptr[u8]) -> int;
+@noalloc
+extern "strcmp" fn c_strcmp(a: Ptr[u8], b: Ptr[u8]) -> int;
+extern "strerror" fn strerror(code: int) -> Ptr[u8];
+extern "getcontext" fn c_getcontext(context: int) -> int;
+extern "readdir" fn c_readdir(dir: usize) -> usize;
+extern "stat" fn c_stat(path: Ptr[u8], info: int) -> int;
+extern "exit" fn c_exit(code: int) -> int;
+extern "fork" fn c_fork() -> int;
+extern "execvp" fn c_execvp(file: Ptr[u8], argv: Ptr[u8]) -> int;
+@noalloc
+extern "waitpid" fn c_waitpid(pid: int, status: Ptr[u8], flags: int) -> int;
+@noalloc
+pub extern "_exit" fn exit_now(code: int) -> int;
+@noalloc
+extern "gettimeofday" fn c_gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int;
+@noalloc
+extern "usleep" fn c_usleep(usecs: int) -> int;
+@noalloc
+extern "clock_gettime" fn c_clock_gettime(clock: int, spec: Ptr[u8]) -> int;
+
+pub(std) fn open(path: Ptr[u8], flags: int, mode: int) -> int {
+    unsafe {
+        return c_int(c_open(path, flags, mode));
+    }
+}
+
+pub(std) fn creat(path: Ptr[u8], mode: int) -> int {
+    unsafe {
+        return c_int(c_creat(path, mode));
+    }
+}
+
+pub(std) fn close(fd: int) -> int {
+    unsafe {
+        return c_int(c_close(fd));
+    }
+}
+
+pub(std) fn socketpair(domain: int, kind: int, protocol: int, fds: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_socketpair(domain, kind, protocol, fds));
+    }
+}
+
+pub(std) fn unlink(path: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_unlink(path));
+    }
+}
+
+pub(std) fn rmdir(path: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_rmdir(path));
+    }
+}
+
+pub(std) fn rename(from: Ptr[u8], to: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_rename(from, to));
+    }
+}
+
+pub(std) fn access(path: Ptr[u8], mode: int) -> int {
+    unsafe {
+        return c_int(c_access(path, mode));
+    }
+}
+
+pub(std) fn closedir(dir: usize) -> int {
+    unsafe {
+        return c_int(c_closedir(dir));
+    }
+}
+
+pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
+    unsafe {
+        return c_int(c_mkdir(path, mode));
+    }
+}
+
+pub fn setenv(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int {
+    unsafe {
+        return c_int(c_setenv(name, value, overwrite));
+    }
+}
+
+pub fn dup2(old: int, new: int) -> int {
+    unsafe {
+        return c_int(c_dup2(old, new));
+    }
+}
+
+pub(std) fn alarm(seconds: int) -> int {
+    unsafe {
+        return c_int(c_alarm(seconds));
+    }
+}
+
+pub(std) fn strcmp(a: Ptr[u8], b: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_strcmp(a, b));
+    }
+}
+
+pub fn fork() -> int {
+    unsafe {
+        return c_int(c_fork());
+    }
+}
+
+pub(std) fn execvp(file: Ptr[u8], argv: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_execvp(file, argv));
+    }
+}
+
+pub fn waitpid(pid: int, status: Ptr[u8], flags: int) -> int {
+    unsafe {
+        return c_int(c_waitpid(pid, status, flags));
+    }
+}
+
+pub(std) fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
+    unsafe {
+        return c_int(c_gettimeofday(tv, tz));
+    }
+}
+
+pub(std) fn usleep(usecs: int) -> int {
+    unsafe {
+        return c_int(c_usleep(usecs));
+    }
+}
+
+pub(std) fn monotonic(spec: Ptr[u8]) -> int {
+    var clock = 1;
+    if target_os() == Os.Macos {
+        clock = 6;
+    }
+    unsafe {
+        return c_int(c_clock_gettime(clock, spec));
+    }
+}
+
+pub(std) fn frame_start() -> int {
+    unsafe {
+        let context = raw_alloc(2048);
+        if context == 0 {
+            return 0;
+        }
+        var frame = 0;
+        if c_getcontext(context) == 0 {
+            frame = word_read(context + 120);
+            if target_os() == Os.Macos {
+                frame = word_read(word_read(context + 48) + 248);
+            }
+        }
+        raw_free(context);
+        return frame;
+    }
+}

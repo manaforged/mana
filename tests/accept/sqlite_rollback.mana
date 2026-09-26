@@ -2,34 +2,30 @@ import sqlite;
 import sqlite.{Db, SqliteError};
 
 fn count(db: Db) -> int ! SqliteError {
-    var query = sqlite.prepare(db, "SELECT count(*) FROM log")?;
-    sqlite.step(write query)?;
-    let total = sqlite.column_int(query, 0);
-    sqlite.finalize(write query);
+    var query = db.prepare("SELECT count(*) FROM log")?;
+    query.step()?;
+    let total = query.int(0);
+    own query.close();
     return total;
 }
 
 fn main() ! SqliteError {
     var db = sqlite.open(":memory:")?;
-    sqlite.exec(db, "CREATE TABLE log (line TEXT NOT NULL)")?;
-    let kept = sqlite.transaction[int](write db, fn(inner: Db) -> Result[int, SqliteError] {
-        sqlite.exec(inner, "INSERT INTO log VALUES ('kept')")?;
-        return Result[int, SqliteError].Ok(value = sqlite.changes(inner));
+    db.exec("CREATE TABLE log (line TEXT NOT NULL)")?;
+    let kept = db.transaction(fn(inner: Db) -> Result[int, SqliteError] {
+        inner.exec("INSERT INTO log VALUES ('kept')")?;
+        return Result[int, SqliteError].Ok(value = inner.changes());
     })?;
     let total = count(db)?;
     print(f"{kept} {total}");
-    match own sqlite.transaction[int](write db, fn(inner: Db) -> Result[int, SqliteError] {
-        sqlite.exec(inner, "INSERT INTO log VALUES ('dropped')")?;
-        sqlite.exec(inner, "INSERT INTO log VALUES (NULL)")?;
+    match own db.transaction(fn(inner: Db) -> Result[int, SqliteError] {
+        inner.exec("INSERT INTO log VALUES ('dropped')")?;
+        inner.exec("INSERT INTO log VALUES (NULL)")?;
         return Result[int, SqliteError].Ok(value = 0);
     }) {
-        .Ok(value = _) => {
-            print("unexpected commit");
-        },
-        .Err(error = error) => {
-            print(sqlite.message(error));
-        },
+        .Ok(_) => print("unexpected commit"),
+        .Err(error) => print(f"{error}"),
     }
     print(count(db)?);
-    sqlite.close(write db)?;
+    own db.close()?;
 }

@@ -1,0 +1,103 @@
+import os.errno.{interrupted};
+import io.{IOError, os_failure};
+import os.ffi.{cstr};
+import os.sys.{
+    alarm, creat, dup2, execvp, exit as sys_exit, exit_now, fork, free, malloc, waitpid,
+};
+import rt.text.{text_len};
+
+fn redirect(path: Ptr[u8], fd: int) {
+    unsafe {
+        let target = creat(path, 420);
+        if target < 0 {
+            exit_now(126);
+        }
+        dup2(target, fd);
+    }
+}
+
+pub(std) fn spawn_wait(arguments: List[str], out: str, err: str, seconds: int) -> int ! IOError {
+    unsafe {
+        let n = list_len(arguments);
+        if n == 0 || n > 62 {
+            return .Err(.InvalidInput(message = "spawn: bad argument count"));
+        }
+        let first = list_get(arguments, 0);
+        if text_len(first) == 0 {
+            return .Err(.InvalidInput(message = "spawn: empty program name"));
+        }
+        let block = malloc(usize((n + 1) * 8));
+        if block == usize(0) {
+            sys_exit(1);
+        }
+        let argv: Ptr[Ptr[u8]] = ptr_cast(block);
+        var i = 0;
+        while i < n {
+            ptr_write(ptr_add(argv, i), cstr(list_get(arguments, i)));
+            i = i + 1;
+        }
+        let nullp: Ptr[u8] = ptr_cast(0);
+        ptr_write(ptr_add(argv, n), nullp);
+        let out_path = cstr(out);
+        let err_path = cstr(err);
+        let pid = fork();
+        if pid < 0 {
+            free(out_path);
+            free(err_path);
+            i = 0;
+            while i < n {
+                free(ptr_read(ptr_add(argv, i)));
+                i = i + 1;
+            }
+            let av: Ptr[u8] = ptr_cast(argv);
+            free(av);
+            return .Err(os_failure("spawn", first));
+        }
+        if pid == 0 {
+            if text_len(out) > 0 {
+                redirect(out_path, 1);
+            }
+            if text_len(err) > 0 {
+                redirect(err_path, 2);
+            }
+            if seconds > 0 {
+                alarm(seconds);
+            }
+            let av: Ptr[u8] = ptr_cast(argv);
+            execvp(ptr_read(ptr_add(argv, 0)), av);
+            exit_now(127);
+        }
+        free(out_path);
+        free(err_path);
+        i = 0;
+        while i < n {
+            free(ptr_read(ptr_add(argv, i)));
+            i = i + 1;
+        }
+        let av: Ptr[u8] = ptr_cast(argv);
+        free(av);
+        let block2 = malloc(usize(8));
+        if block2 == usize(0) {
+            sys_exit(1);
+        }
+        let raw: Ptr[u8] = ptr_cast(block2);
+        var waited = waitpid(pid, raw, 0);
+        while waited < 0 && interrupted(sys_errno()) {
+            waited = waitpid(pid, raw, 0);
+        }
+        if waited < 0 {
+            free(raw);
+            return .Err(os_failure("wait", first));
+        }
+        let sp: Ptr[u32] = ptr_cast(raw);
+        let status = i64(ptr_read(sp));
+        free(raw);
+        if status % 128 == 0 {
+            return (status / 256) % 256;
+        }
+        if status % 128 != 0 {
+            return 128 + status % 128;
+        }
+        return .Err(.Os(operation = "wait", path = first, code = 5));
+    }
+}

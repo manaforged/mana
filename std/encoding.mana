@@ -1,0 +1,136 @@
+import str.{Builder};
+
+const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub enum EncodingError {
+    @display("decode: invalid input at offset {offset}")
+    Invalid(offset: int);
+}
+
+pub(std) enum HexCase {
+    Lower;
+    Upper;
+}
+
+pub(std) fn hex_digit(value: int, case: HexCase) -> int {
+    let digit = value & 15;
+    if digit < 10 {
+        return 48 + digit;
+    }
+    match case {
+        .Lower => return 87 + digit,
+        .Upper => return 55 + digit,
+    }
+}
+
+pub(std) fn push_hex(out: write Builder, byte: int, case: HexCase) {
+    out.push_byte(hex_digit(byte >> 4, case));
+    out.push_byte(hex_digit(byte, case));
+}
+
+pub fn hex(data: Slice[u8]) -> str {
+    var out = Builder.new();
+    var index = 0;
+    while index < data.len() {
+        push_hex(write out, int(data[index]), .Lower);
+        index += 1;
+    }
+    return out.finish();
+}
+
+pub fn unhex(text: str) -> List[u8] ! EncodingError {
+    if text.len() % 2 != 0 {
+        return .Err(.Invalid(offset = text.len()));
+    }
+    var out: List[u8] = [];
+    var index = 0;
+    while index < text.len() {
+        let high = text.byte(index).hex_value() ?? -1;
+        if high < 0 {
+            return .Err(.Invalid(offset = index));
+        }
+        let low = text.byte(index + 1).hex_value() ?? -1;
+        if low < 0 {
+            return .Err(.Invalid(offset = index + 1));
+        }
+        out.push(u8(high * 16 + low));
+        index += 2;
+    }
+    return out;
+}
+
+pub fn base64(data: Slice[u8]) -> str {
+    var out = Builder.new();
+    var index = 0;
+    let n = data.len();
+    while index < n {
+        let a = int(data[index]);
+        var b = 0;
+        var c = 0;
+        if index + 1 < n {
+            b = int(data[index + 1]);
+        }
+        if index + 2 < n {
+            c = int(data[index + 2]);
+        }
+        let group = a * 65536 + b * 256 + c;
+        out.push_byte(int(ALPHABET.byte(group / 262144 % 64)));
+        out.push_byte(int(ALPHABET.byte(group / 4096 % 64)));
+        if index + 1 < n {
+            out.push_byte(int(ALPHABET.byte(group / 64 % 64)));
+        } else {
+            out.push("=");
+        }
+        if index + 2 < n {
+            out.push_byte(int(ALPHABET.byte(group % 64)));
+        } else {
+            out.push("=");
+        }
+        index += 3;
+    }
+    return out.finish();
+}
+
+fn sextet(byte: int) -> int {
+    if byte >= 65 && byte <= 90 {
+        return byte - 65;
+    }
+    if byte >= 97 && byte <= 122 {
+        return byte - 71;
+    }
+    if byte >= 48 && byte <= 57 {
+        return byte + 4;
+    }
+    if byte == 43 {
+        return 62;
+    }
+    if byte == 47 {
+        return 63;
+    }
+    return -1;
+}
+
+pub fn unbase64(text: str) -> List[u8] ! EncodingError {
+    var out: List[u8] = [];
+    var group = 0;
+    var bits = 0;
+    var index = 0;
+    while index < text.len() {
+        let byte = int(text.byte(index));
+        if byte != 61 && byte != 10 && byte != 13 {
+            let value = sextet(byte);
+            if value < 0 {
+                return .Err(.Invalid(offset = index));
+            }
+            group = group * 64 + value;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push(u8((group >> bits) & 255));
+                group = group & ((1 << bits) - 1);
+            }
+        }
+        index += 1;
+    }
+    return out;
+}

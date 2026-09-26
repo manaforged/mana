@@ -1,0 +1,188 @@
+import target.{Isa, Os};
+import tgen.{Tgen, tdirective, temit, temit_alias, tlabel};
+import tgen_isa as isa;
+import tgen_asm as asm;
+import tgen_op.{Op};
+import tgen_reg.{Reg};
+import tgen_operand.{
+    imm,
+    imm_hash,
+    imm_mem,
+    indirect,
+    mem,
+    name_arg,
+    pre_index,
+    reg_arg,
+    rip,
+    sized,
+    string_arg,
+    sym_arg,
+};
+import tgen_loc.{frame_pointer, link_register, stack_pointer, zero};
+import tgen_gpr.{Gpr};
+
+pub struct Wheres {
+    pub table: int;
+    pub count: int;
+}
+
+fn store_wheres(g: write Tgen, wheres: Wheres) {
+    let x10 = Reg.X10.x();
+    let x9 = Reg.X9.x();
+    let r10 = Gpr.R10.loc(8);
+    let rax = Gpr.Rax.loc(8);
+    if wheres.table < 0 || wheres.count < 0 {
+        return;
+    }
+    let table = g.target.symbol("tgen_wtab");
+    let count = g.target.symbol("tgen_wtab_n");
+    if g.target.isa == Isa.Arm64 {
+        let statics = g.target.symbol("tgen_statics");
+        isa.page_addr(write g, x10, statics);
+        isa.page_addr(write g, x9, table);
+        temit(write g, Op.Str, [reg_arg(x9), imm_mem(x10, wheres.table * 8)]);
+        isa.page_load(write g, x9, x9, count);
+        temit(write g, Op.Str, [reg_arg(x9), imm_mem(x10, wheres.count * 8)]);
+        return;
+    }
+    temit(write g, Op.Lea, [reg_arg(r10), rip("tgen_statics")]);
+    temit(write g, Op.Lea, [reg_arg(rax), rip(table)]);
+    temit(write g, Op.Mov, [sized(mem(r10, wheres.table * 8), 8), reg_arg(rax)]);
+    temit(write g, Op.Mov, [reg_arg(rax), sized(rip(count), 8)]);
+    temit(write g, Op.Mov, [sized(mem(r10, wheres.count * 8), 8), reg_arg(rax)]);
+}
+
+pub fn entry_stub(
+    g: write Tgen,
+    entry: int,
+    fallible: bool,
+    size: int,
+    eoff: int,
+    show: str,
+    start_cell: int,
+    start: str,
+    wheres: Wheres,
+) {
+    let x9 = Reg.X9.x();
+    let x10 = Reg.X10.x();
+    let fp = frame_pointer();
+    let lr = link_register();
+    let sp = stack_pointer();
+    let w9 = Reg.X9.w();
+    let x0 = Reg.X0.x();
+    let rsp = Gpr.Rsp.loc(8);
+    let r10 = Gpr.R10.loc(8);
+    let rax = Gpr.Rax.loc(8);
+    let rdi = Gpr.Rdi.loc(8);
+    let rsi = Gpr.Rsi.loc(8);
+    let rbp = Gpr.Rbp.loc(8);
+    let eax = Gpr.Rax.loc(4);
+    let target = "tgen_f" + entry.to_str();
+    let starts = start_cell >= 0 && start != "";
+    let all = size + 32;
+    if g.target.isa == Isa.Arm64 {
+        asm.text_section_macho(write g);
+        tdirective(write g, .Globl, [name_arg("_tgen_entry")]);
+        tdirective(write g, .P2align, [imm(2)]);
+        tlabel(write g, "_tgen_entry");
+        if starts {
+            isa.page_addr(write g, x9, "_" + start);
+            isa.page_addr(write g, x10, "_tgen_statics");
+            temit(write g, Op.Str, [reg_arg(x9), imm_mem(x10, start_cell * 8)]);
+        }
+        store_wheres(write g, wheres);
+        if !fallible {
+            temit(write g, Op.B, [sym_arg("_" + target, Isa.Arm64)]);
+            return;
+        }
+        temit(write g, Op.Stp, [reg_arg(fp), reg_arg(lr), pre_index(sp, -16)]);
+        temit(write g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
+        temit(write g, Op.Sub, [reg_arg(sp), reg_arg(sp), imm_hash(all)]);
+        temit(write g, Op.Mov, [reg_arg(Reg.X8.x()), reg_arg(sp)]);
+        temit(write g, Op.Bl, [sym_arg("_" + target, Isa.Arm64)]);
+        temit(write g, Op.Ldr, [reg_arg(w9), indirect(sp)]);
+        temit(write g, Op.Cbz, [reg_arg(w9), sym_arg("1f", Isa.Arm64)]);
+        temit(write g, Op.Add, [reg_arg(x0), reg_arg(sp), imm_hash(size)]);
+        temit(write g, Op.Str, [reg_arg(zero(8)), indirect(x0)]);
+        temit(write g, Op.Str, [reg_arg(zero(8)), imm_mem(x0, 8)]);
+        temit(write g, Op.Str, [reg_arg(zero(8)), imm_mem(x0, 16)]);
+        if show != "" {
+            temit(write g, Op.Add, [reg_arg(Reg.X1.x()), reg_arg(sp), imm_hash(eoff)]);
+            temit(write g, Op.Bl, [sym_arg("_" + show, Isa.Arm64)]);
+        }
+        temit(write g, Op.Add, [reg_arg(x0), reg_arg(sp), imm_hash(size)]);
+        temit(write g, Op.Bl, [sym_arg("_tgen_main_error", Isa.Arm64)]);
+        tlabel(write g, "1");
+        temit(write g, Op.Add, [reg_arg(sp), reg_arg(sp), imm_hash(all)]);
+        temit(write g, Op.Ldp, [reg_arg(fp), reg_arg(lr), indirect(sp), imm_hash(16)]);
+        temit(write g, Op.Ret, []);
+        return;
+    }
+    if g.target.os == Os.Windows {
+        tdirective(write g, .IntelSyntax, [name_arg("noprefix")]);
+        tdirective(write g, .Text, []);
+        tdirective(write g, .Globl, [name_arg("mainCRTStartup")]);
+        tlabel(write g, "mainCRTStartup");
+        temit(write g, Op.And, [reg_arg(rsp), imm(-16)]);
+        store_wheres(write g, wheres);
+        if starts {
+            temit(write g, Op.Lea, [reg_arg(r10), rip("tgen_statics")]);
+            temit(write g, Op.Lea, [reg_arg(rax), rip("tgen_w64_thread")]);
+            temit(write g, Op.Mov, [sized(mem(r10, start_cell * 8), 8), reg_arg(rax)]);
+        }
+        temit(write g, Op.Sub, [reg_arg(rsp), imm(32)]);
+        temit(write g, Op.Call, [sym_arg("tgen_start", Isa.X64)]);
+        if starts {
+            tdirective(write g, .Globl, [name_arg("tgen_w64_thread")]);
+            tlabel(write g, "tgen_w64_thread");
+            temit(write g, Op.Mov, [reg_arg(rdi), reg_arg(Gpr.Rcx.loc(8))]);
+            temit(write g, Op.Jmp, [sym_arg(start, Isa.X64)]);
+        }
+        tdirective(write g, .Globl, [name_arg("tgen_entry")]);
+        tlabel(write g, "tgen_entry");
+    } else {
+        tdirective(write g, .IntelSyntax, [name_arg("noprefix")]);
+        let note = [name_arg(".note.GNU-stack"), string_arg(""), name_arg("@progbits")];
+        tdirective(write g, .Section, own note);
+        tdirective(write g, .Text, []);
+        tdirective(write g, .Globl, [name_arg("_start")]);
+        tlabel(write g, "_start");
+        if starts {
+            temit(write g, Op.Lea, [reg_arg(rax), rip(start)]);
+            temit(write g, Op.Lea, [reg_arg(r10), rip("tgen_statics")]);
+            temit(write g, Op.Mov, [sized(mem(r10, start_cell * 8), 8), reg_arg(rax)]);
+        }
+        store_wheres(write g, wheres);
+        temit(write g, Op.Mov, [reg_arg(rdi), indirect(rsp)]);
+        temit(write g, Op.Lea, [reg_arg(rsi), mem(rsp, 8)]);
+        temit(write g, Op.And, [reg_arg(rsp), imm(-16)]);
+        temit(write g, Op.Call, [sym_arg("tgen_start", Isa.X64)]);
+        tdirective(write g, .Globl, [name_arg("tgen_entry")]);
+        tlabel(write g, "tgen_entry");
+    }
+    if !fallible {
+        temit(write g, Op.Jmp, [sym_arg(target, Isa.X64)]);
+        return;
+    }
+    temit(write g, Op.Push, [reg_arg(rbp)]);
+    temit(write g, Op.Mov, [reg_arg(rbp), reg_arg(rsp)]);
+    temit(write g, Op.Sub, [reg_arg(rsp), imm(all)]);
+    temit(write g, Op.Mov, [reg_arg(rdi), reg_arg(rsp)]);
+    temit(write g, Op.Call, [sym_arg(target, Isa.X64)]);
+    temit(write g, Op.Mov, [reg_arg(eax), sized(indirect(rsp), 4)]);
+    temit(write g, Op.Test, [reg_arg(eax), reg_arg(eax)]);
+    temit_alias(write g, Op.Jcc, "z", [sym_arg("1f", Isa.X64)]);
+    temit(write g, Op.Lea, [reg_arg(rdi), mem(rsp, size)]);
+    temit(write g, Op.Mov, [sized(indirect(rdi), 8), imm(0)]);
+    temit(write g, Op.Mov, [sized(mem(rdi, 8), 8), imm(0)]);
+    temit(write g, Op.Mov, [sized(mem(rdi, 16), 8), imm(0)]);
+    if show != "" {
+        temit(write g, Op.Lea, [reg_arg(rsi), mem(rsp, eoff)]);
+        temit(write g, Op.Call, [sym_arg(show, Isa.X64)]);
+    }
+    temit(write g, Op.Lea, [reg_arg(rdi), mem(rsp, size)]);
+    temit(write g, Op.Call, [sym_arg("tgen_main_error", Isa.X64)]);
+    tlabel(write g, "1");
+    temit(write g, Op.Leave, []);
+    temit(write g, Op.Ret, []);
+}

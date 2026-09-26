@@ -1,0 +1,153 @@
+import os.bytes.{load_be64, store_be64};
+
+pub(std) struct Ghash {
+    h0: u64;
+    h1: u64;
+    h0r: u64;
+    h1r: u64;
+    y0: u64 = 0;
+    y1: u64 = 0;
+    hardware: bool;
+}
+
+fn bmul64(x: u64, y: u64) -> u64 {
+    let m0: u64 = 0x1111111111111111;
+    let m1: u64 = 0x2222222222222222;
+    let m2: u64 = 0x4444444444444444;
+    let m3: u64 = 0x8888888888888888;
+    let x0 = x & m0;
+    let x1 = x & m1;
+    let x2 = x & m2;
+    let x3 = x & m3;
+    let y0 = y & m0;
+    let y1 = y & m1;
+    let y2 = y & m2;
+    let y3 = y & m3;
+    let z0 = wrapping_mul(x0, y0) ^ wrapping_mul(x1, y3) ^ wrapping_mul(x2, y2)
+        ^ wrapping_mul(x3, y1);
+    let z1 = wrapping_mul(x0, y1) ^ wrapping_mul(x1, y0) ^ wrapping_mul(x2, y3)
+        ^ wrapping_mul(x3, y2);
+    let z2 = wrapping_mul(x0, y2) ^ wrapping_mul(x1, y1) ^ wrapping_mul(x2, y0)
+        ^ wrapping_mul(x3, y3);
+    let z3 = wrapping_mul(x0, y3) ^ wrapping_mul(x1, y2) ^ wrapping_mul(x2, y1)
+        ^ wrapping_mul(x3, y0);
+    return (z0 & m0) | (z1 & m1) | (z2 & m2) | (z3 & m3);
+}
+
+fn swap_bits(x: u64, mask: u64, shift: u64) -> u64 {
+    return (x & mask) << shift | ((x >> shift) & mask);
+}
+
+fn rev64(value: u64) -> u64 {
+    var x = swap_bits(value, 0x5555555555555555, 1);
+    x = swap_bits(x, 0x3333333333333333, 2);
+    x = swap_bits(x, 0x0f0f0f0f0f0f0f0f, 4);
+    x = swap_bits(x, 0x00ff00ff00ff00ff, 8);
+    x = swap_bits(x, 0x0000ffff0000ffff, 16);
+    return x << 32 | x >> 32;
+}
+
+impl Ghash {
+    pub fn new(key: Slice[u8], hardware: bool) -> Ghash {
+        unsafe {
+            let h1 = load_be64(slice_ptr(key));
+            let h0 = load_be64(ptr_add(slice_ptr(key), 8));
+            let h0r = rev64(h0);
+            let h1r = rev64(h1);
+            return Ghash(h0 = h0, h1 = h1, h0r = h0r, h1r = h1r, hardware = hardware);
+        }
+    }
+
+    fn hardware_blocks(write self, p: Ptr[u8], count: int) -> bool {
+        let state: List[int] = [0, 0, 0, 0];
+        unsafe {
+            let words = slice_ptr(slice_of(state));
+            let bytes: Ptr[u8] = ptr_cast(words);
+            store_be64(bytes, self.y1);
+            store_be64(ptr_add(bytes, 8), self.y0);
+            store_be64(ptr_add(bytes, 16), self.h1);
+            store_be64(ptr_add(bytes, 24), self.h0);
+            if !ghash_hw(words, p, count) {
+                return false;
+            }
+            self.y1 = load_be64(bytes);
+            self.y0 = load_be64(ptr_add(bytes, 8));
+        }
+        return true;
+    }
+
+    fn blocks(write self, p: Ptr[u8], count: int) {
+        let hardware = copy(self.hardware);
+        if count == 0 || hardware && self.hardware_blocks(p, count) {
+            return;
+        }
+        var index = 0;
+        while index < count {
+            self.block(ptr_add(p, index * 16));
+            index += 1;
+        }
+    }
+
+    fn block(write self, p: Ptr[u8]) {
+        let y1 = self.y1 ^ load_be64(p);
+        let y0 = self.y0 ^ load_be64(ptr_add(p, 8));
+        let y0r = rev64(y0);
+        let y1r = rev64(y1);
+        let z0 = bmul64(y0, self.h0);
+        let z1 = bmul64(y1, self.h1);
+        let z2 = bmul64(y0 ^ y1, self.h0 ^ self.h1) ^ z0 ^ z1;
+        var z0h = bmul64(y0r, self.h0r);
+        var z1h = bmul64(y1r, self.h1r);
+        var z2h = bmul64(y0r ^ y1r, self.h0r ^ self.h1r) ^ z0h ^ z1h;
+        z0h = rev64(z0h) >> 1;
+        z1h = rev64(z1h) >> 1;
+        z2h = rev64(z2h) >> 1;
+        var v0 = z0;
+        var v1 = z0h ^ z2;
+        var v2 = z1 ^ z2h;
+        var v3 = z1h;
+        v3 = v3 << 1 | v2 >> 63;
+        v2 = v2 << 1 | v1 >> 63;
+        v1 = v1 << 1 | v0 >> 63;
+        v0 = v0 << 1;
+        v2 = v2 ^ v0 ^ v0 >> 1 ^ v0 >> 2 ^ v0 >> 7;
+        v1 = v1 ^ v0 << 63 ^ v0 << 62 ^ v0 << 57;
+        v3 = v3 ^ v1 ^ v1 >> 1 ^ v1 >> 2 ^ v1 >> 7;
+        v2 = v2 ^ v1 << 63 ^ v1 << 62 ^ v1 << 57;
+        self.y0 = v2;
+        self.y1 = v3;
+    }
+
+    pub fn update_padded(write self, data: Slice[u8]) {
+        unsafe {
+            let full = data.len() / 16;
+            self.blocks(slice_ptr(data), full);
+            let at = full * 16;
+            if at < data.len() {
+                var last = data.slice(at, data.len()).to_list();
+                while last.len() < 16 {
+                    last.push(u8(0));
+                }
+                self.blocks(slice_ptr(slice_of(last)), 1);
+            }
+        }
+    }
+
+    pub fn update_lengths(write self, first: int, second: int) {
+        let lengths = List[u8].filled(16, u8(0));
+        unsafe {
+            store_be64(slice_ptr(slice_of(lengths)), u64(first) * 8);
+            store_be64(ptr_add(slice_ptr(slice_of(lengths)), 8), u64(second) * 8);
+        }
+        self.update_padded(lengths);
+    }
+
+    pub fn finish(self) -> List[u8] {
+        let out = List[u8].filled(16, u8(0));
+        unsafe {
+            store_be64(slice_ptr(slice_of(out)), self.y1);
+            store_be64(ptr_add(slice_ptr(slice_of(out)), 8), self.y0);
+        }
+        return out;
+    }
+}

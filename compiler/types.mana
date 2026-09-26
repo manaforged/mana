@@ -1,247 +1,86 @@
 import diagnostics.{FrontendError};
 import model.{Compiler, Token};
-import syntax.{child};
-import symbols.{spelling};
 import type_intern.{intern_type};
-import type_model.{TypeKind, argument, never_id};
+import type_model.{TypeKind, argument, type_children};
+import scalars.{scalar_id, scalar_name, scalar_named, scalar_of};
 
 pub fn primitive_name(type_id: int) -> str {
-    if type_id == 0 {
-        return "void";
+    guard .Some(scalar) = scalar_of(type_id) else {
+        return "";
     }
-    if type_id == 1 {
-        return "bool";
-    }
-    if type_id == 2 {
-        return "str";
-    }
-    if type_id == 3 {
-        return "int";
-    }
-    if type_id == 4 {
-        return "i8";
-    }
-    if type_id == 5 {
-        return "i16";
-    }
-    if type_id == 6 {
-        return "i32";
-    }
-    if type_id == 7 {
-        return "u8";
-    }
-    if type_id == 8 {
-        return "u16";
-    }
-    if type_id == 9 {
-        return "u32";
-    }
-    if type_id == 10 {
-        return "u64";
-    }
-    if type_id == 11 {
-        return "f32";
-    }
-    if type_id == 12 {
-        return "f64";
-    }
-    if type_id == 14 {
-        return "char";
-    }
-    if type_id == 15 {
-        return "usize";
-    }
-    return "";
+    return scalar_name(scalar);
 }
 
 pub fn primitive_id(name: str) -> int {
-    if name == "i64" { return 3; }
-    var index = 0;
-    while index < 16 {
-        if primitive_name(index) == name {
-            return index;
-        }
-        index = index + 1;
+    guard .Some(scalar) = scalar_named(name) else {
+        return -1;
     }
-    return -1;
-}
-
-pub fn integer_type(type_id: int) -> bool {
-    return type_id >= 3 && type_id <= 10 || type_id == 15;
-}
-
-pub fn numeric_type(type_id: int) -> bool {
-    return type_id >= 3 && type_id <= 12 || type_id == 15;
-}
-
-pub fn unsigned_type(type_id: int) -> bool {
-    return type_id >= 7 && type_id <= 10 || type_id == 15;
+    return scalar_id(scalar);
 }
 
 pub fn list_of(compiler: write Compiler, element: int, token: Token) -> int ! FrontendError {
-    return intern_type(write compiler.types, own TypeKind.List(element = element), token)?;
-}
-
-pub fn display_type(compiler: Compiler, type_id: int) -> bool {
-    if type_id < 13 {
-        return false;
-    }
-    match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = declaration, arguments = _) => {
-            return derives_display(compiler, declaration);
-        },
-        _ => {},
-    }
-    return false;
-}
-
-pub fn derives_display(compiler: Compiler, declaration: int) -> bool {
-    let attributes = list_get(compiler.declarations, declaration).attributes;
-    var index = 0;
-    while index < attributes.count {
-        let attribute = list_get(compiler.tree.nodes, child(compiler.tree, attributes, index));
-        match attribute.kind {
-            .Attribute(name = name, arguments = _) => {
-                if spelling(compiler.symbols, name) == "derive" {
-                    return true;
-                }
-            },
-            _ => {},
-        }
-        index = index + 1;
-    }
-    return false;
+    return intern_type(write compiler.types, TypeKind.List(element = element), token)?;
 }
 
 pub fn record_type(compiler: Compiler, type_id: int) -> bool {
     let kind = list_get(compiler.types.values, type_id).kind;
     match kind {
-        .Tuple(members = _) => {
-            return true;
-        },
-        .Named(declaration = declaration, arguments = _) => {
+        .Tuple(_) => return true,
+        .Array(element = _, count = _) => return true,
+        .Named(declaration, arguments = _) => {
             let node = list_get(compiler.declarations, declaration).value;
             match list_get(compiler.tree.nodes, node).kind {
-                .Record(fields = _) => {
-                    return true;
-                },
-                _ => {
-                    return false;
-                },
+                .Record(_) => return true,
+                _ => return false,
             }
         },
-        _ => {
-            return false;
-        },
+        _ => return false,
     }
 }
 
 pub fn enum_type(compiler: Compiler, type_id: int) -> bool {
     let kind = list_get(compiler.types.values, type_id).kind;
     match kind {
-        .Result(value = _, error = _) => {
-            return true;
-        },
-        .Union(members = _) => {
-            return true;
-        },
-        .Named(declaration = declaration, arguments = _) => {
+        .Result(value = _, error = _) => return true,
+        .Union(_) => return true,
+        .Named(declaration, arguments = _) => {
             let node = list_get(compiler.declarations, declaration).value;
             match list_get(compiler.tree.nodes, node).kind {
-                .Enumeration(variants = _) => {
-                    return true;
-                },
-                _ => {
-                    return false;
-                },
+                .Enumeration(_) => return true,
+                _ => return false,
             }
         },
-        _ => {
-            return false;
-        },
+        _ => return false,
     }
 }
 
 pub fn view_type(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .View(inner = _, writable = _, sources = _) => {
-            return true;
-        },
-        _ => {
-            return false;
-        },
+        .View(inner = _, writable = _, sources = _) => return true,
+        _ => return false,
     }
 }
 
 pub fn write_view_payload(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = _, arguments = arguments) => {
+        .Named(declaration = _, arguments) => {
             if arguments.count != 1 {
                 return false;
             }
             let inner = argument(compiler.types, arguments, 0);
             match list_get(compiler.types.values, inner).kind {
-                .View(inner = _, writable = writable, sources = _) => {
-                    return writable;
-                },
-                _ => {
-                    return false;
-                },
+                .View(inner = _, writable, sources = _) => return writable,
+                _ => return false,
             }
         },
-        _ => {
-            return false;
-        },
+        _ => return false,
     }
 }
 
 pub fn fn_type(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode = _, views = _) => {
-            return true;
-        },
-        _ => {
-            return false;
-        },
-    }
-}
-
-pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
-    if view_type(compiler, type_id) {
-        return true;
-    }
-    match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode = _, views = views) => {
-            return views;
-        },
-        .List(element = element) => {
-            return holds_view(compiler, element);
-        },
-        .Named(declaration = _, arguments = _) => {
-            let fields = list_get(compiler.types.values, type_id).fields;
-            var index = 0;
-            while index < fields.count {
-                let field = list_get(compiler.types.fields, fields.start + index);
-                if holds_view(compiler, field.type_id) {
-                    return true;
-                }
-                index = index + 1;
-            }
-            return false;
-        },
-        .Tuple(members = members) => {
-            var index = 0;
-            while index < members.count {
-                if holds_view(compiler, argument(compiler.types, members, index)) {
-                    return true;
-                }
-                index = index + 1;
-            }
-            return false;
-        },
-        _ => {
-            return false;
-        },
+        .Fn(params = _, result = _, mode = _, views = _, send = _) => return true,
+        _ => return false,
     }
 }
 
@@ -260,118 +99,56 @@ pub fn types_match(compiler: Compiler, left: int, right: int) -> bool {
             && view_writable(compiler, left) == view_writable(compiler, right);
     }
     if list_type(compiler, left) && list_type(compiler, right) {
-        return types_match(
-            compiler,
-            element_type(compiler, left),
-            element_type(compiler, right),
-        );
+        return types_match(compiler, element_type(compiler, left), element_type(compiler, right));
     }
     return false;
 }
 
 pub fn view_inner(compiler: Compiler, type_id: int) -> int {
     match list_get(compiler.types.values, type_id).kind {
-        .View(inner = inner, writable = _, sources = _) => {
-            return inner;
-        },
-        _ => {
-            return type_id;
-        },
+        .View(inner, writable = _, sources = _) => return inner,
+        _ => return type_id,
     }
 }
 
 pub fn view_writable(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .View(inner = _, writable = writable, sources = _) => {
-            return writable;
-        },
-        _ => {
-            return false;
-        },
-    }
-}
-
-pub fn named_name(compiler: Compiler, type_id: int) -> str {
-    match list_get(compiler.types.values, type_id).kind {
-        .Named(declaration = declaration, arguments = _) => {
-            return spelling(compiler.symbols, list_get(compiler.declarations, declaration).name);
-        },
-        _ => {
-            return "";
-        },
+        .View(inner = _, writable, sources = _) => return writable,
+        _ => return false,
     }
 }
 
 pub fn list_type(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .List(element = _) => {
-            return true;
-        },
-        _ => {
-            return false;
-        },
+        .List(_) => return true,
+        _ => return false,
     }
+}
+
+pub fn sequence_type(compiler: Compiler, type_id: int) -> bool {
+    return element_type(compiler, type_id) >= 0;
 }
 
 pub fn element_type(compiler: Compiler, type_id: int) -> int {
     match list_get(compiler.types.values, type_id).kind {
-        .List(element = element) => {
-            return element;
-        },
-        _ => {
-            return -1;
-        },
+        .List(element) => return element,
+        .Array(element, count = _) => return element,
+        .Slice(element) => return element,
+        _ => return -1,
     }
 }
 
 pub fn concrete(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
-        .Parameter(declaration = _, index = _) => {
-            return false;
-        },
-        .List(element = element) => {
-            return concrete(compiler, element);
-        },
-        .View(inner = inner, writable = _, sources = _) => {
-            return concrete(compiler, inner);
-        },
-        .Result(value = value, error = error) => {
-            return concrete(compiler, value) && concrete(compiler, error);
-        },
-        .Named(declaration = _, arguments = arguments) => {
-            var index = 0;
-            while index < arguments.count {
-                if !concrete(compiler, argument(compiler.types, arguments, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-            return true;
-        },
-        .Tuple(members = members) => {
-            var index = 0;
-            while index < members.count {
-                if !concrete(compiler, argument(compiler.types, members, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-            return true;
-        },
-        .Union(members = members) => {
-            var index = 0;
-            while index < members.count {
-                if !concrete(compiler, argument(compiler.types, members, index)) {
-                    return false;
-                }
-                index = index + 1;
-            }
-            return true;
-        },
-        _ => {
-            return true;
-        },
+        .Parameter(declaration = _, index = _) => return false,
+        _ => {},
     }
+    for item in type_children(compiler.types, type_id) {
+        if !concrete(compiler, item) {
+            return false;
+        }
+    }
+    return true;
 }
 
 pub fn variant_index(compiler: Compiler, type_id: int, name: int) -> int {

@@ -1,0 +1,233 @@
+import encoding.{unhex};
+import limbs.{equal_mask, nibble, small, to_bytes};
+import modulus.{Modulus};
+import p256_field.{P256Element};
+
+const P256_FIELD: str = "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
+const P256_ORDER: str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+const P256_B: str = "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b";
+const P256_GX: str = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296";
+const P256_GY: str = "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
+
+pub(std) const P256_SIZE: int = 32;
+
+pub(std) struct Point {
+    x: P256Element;
+    y: P256Element;
+    z: P256Element;
+}
+
+pub(std) struct Curve {
+    field: Modulus;
+    pub order: Modulus;
+    b: P256Element;
+    order_less_two: List[u8];
+}
+
+fn constant(text: str) -> List[u8] {
+    return unhex(text).unwrap_or([]);
+}
+
+fn less_two(text: str) -> List[u8] {
+    var out = constant(text);
+    out[P256_SIZE - 1] = u8(int(out[P256_SIZE - 1]) - 2);
+    return out;
+}
+
+impl Curve {
+    pub fn new() -> Curve {
+        let field = Modulus.new(constant(P256_FIELD));
+        let b = P256Element.from_limbs(field.to_montgomery(field.reduce(constant(P256_B))));
+        return Curve(
+            field = field,
+            order = Modulus.new(constant(P256_ORDER)),
+            b = b,
+            order_less_two = less_two(P256_ORDER),
+        );
+    }
+
+    pub fn invert_scalar(self, value: Slice[int]) -> List[int] {
+        return self.order.power(value, self.order_less_two);
+    }
+
+    fn mul(self, left: P256Element, right: P256Element) -> P256Element {
+        return left.mul(right);
+    }
+
+    fn add(self, left: P256Element, right: P256Element) -> P256Element {
+        return left.add(right);
+    }
+
+    fn sub(self, left: P256Element, right: P256Element) -> P256Element {
+        return left.sub(right);
+    }
+
+    fn element(self, value: Slice[int]) -> P256Element {
+        return P256Element.from_limbs(self.field.to_montgomery(value));
+    }
+
+    fn normal(self, value: P256Element) -> List[int] {
+        return self.field.from_montgomery(value.limbs());
+    }
+
+    pub fn identity(self) -> Point {
+        let zero = P256Element.from_limbs(List[int].filled(self.field.count(), 0));
+        let one = P256Element.from_limbs(self.field.one());
+        return Point(x = copy(zero), y = one, z = zero);
+    }
+
+    pub fn generator(self) -> Point {
+        let x = self.element(self.field.reduce(constant(P256_GX)));
+        let y = self.element(self.field.reduce(constant(P256_GY)));
+        return Point(x = x, y = y, z = P256Element.from_limbs(self.field.one()));
+    }
+
+    pub fn is_identity(self, point: Point) -> bool {
+        return point.z.is_zero() == 1;
+    }
+
+    pub fn sum(self, p: Point, q: Point) -> Point {
+        let t0 = self.mul(p.x, q.x);
+        let t1 = self.mul(p.y, q.y);
+        let t2 = self.mul(p.z, q.z);
+        var t3 = self.mul(self.add(p.x, p.y), self.add(q.x, q.y));
+        var t4 = self.add(t0, t1);
+        t3 = self.sub(t3, t4);
+        t4 = self.mul(self.add(p.y, p.z), self.add(q.y, q.z));
+        var x3 = self.add(t1, t2);
+        t4 = self.sub(t4, x3);
+        x3 = self.mul(self.add(p.x, p.z), self.add(q.x, q.z));
+        var y3 = self.add(t0, t2);
+        y3 = self.sub(x3, y3);
+        var z3 = self.mul(self.b, t2);
+        x3 = self.sub(y3, z3);
+        z3 = self.add(x3, x3);
+        x3 = self.add(x3, z3);
+        z3 = self.sub(t1, x3);
+        x3 = self.add(t1, x3);
+        y3 = self.mul(self.b, y3);
+        var u1 = self.add(t2, t2);
+        let u2 = self.add(u1, t2);
+        y3 = self.sub(y3, u2);
+        y3 = self.sub(y3, t0);
+        u1 = self.add(y3, y3);
+        y3 = self.add(u1, y3);
+        u1 = self.add(t0, t0);
+        var u0 = self.add(u1, t0);
+        u0 = self.sub(u0, u2);
+        u1 = self.mul(t4, y3);
+        let u3 = self.mul(u0, y3);
+        y3 = self.mul(x3, z3);
+        y3 = self.add(y3, u3);
+        x3 = self.mul(t3, x3);
+        x3 = self.sub(x3, u1);
+        z3 = self.mul(t4, z3);
+        u1 = self.mul(t3, u0);
+        z3 = self.add(z3, u1);
+        return Point(x = x3, y = y3, z = z3);
+    }
+
+    pub fn double(self, p: Point) -> Point {
+        var t0 = self.mul(p.x, p.x);
+        let t1 = self.mul(p.y, p.y);
+        var t2 = self.mul(p.z, p.z);
+        var t3 = self.mul(p.x, p.y);
+        t3 = self.add(t3, t3);
+        var z3 = self.mul(p.x, p.z);
+        z3 = self.add(z3, z3);
+        var y3 = self.mul(self.b, t2);
+        y3 = self.sub(y3, z3);
+        var x3 = self.add(y3, y3);
+        y3 = self.add(x3, y3);
+        x3 = self.sub(t1, y3);
+        y3 = self.add(t1, y3);
+        y3 = self.mul(x3, y3);
+        x3 = self.mul(x3, t3);
+        t3 = self.add(t2, t2);
+        t2 = self.add(t2, t3);
+        z3 = self.mul(self.b, z3);
+        z3 = self.sub(z3, t2);
+        z3 = self.sub(z3, t0);
+        t3 = self.add(z3, z3);
+        z3 = self.add(z3, t3);
+        t3 = self.add(t0, t0);
+        t0 = self.add(t3, t0);
+        t0 = self.sub(t0, t2);
+        t0 = self.mul(t0, z3);
+        y3 = self.add(y3, t0);
+        t0 = self.mul(p.y, p.z);
+        t0 = self.add(t0, t0);
+        z3 = self.mul(t0, z3);
+        x3 = self.sub(x3, z3);
+        z3 = self.mul(t0, t1);
+        z3 = self.add(z3, z3);
+        z3 = self.add(z3, z3);
+        return Point(x = x3, y = y3, z = z3);
+    }
+
+    pub fn multiply(self, point: Point, scalar: Slice[u8]) -> Point {
+        var table: List[Point] = [self.identity(), copy(point)];
+        var index = 2;
+        while index < 16 {
+            let next = self.sum(table[index - 1], point);
+            table.push(next);
+            index += 1;
+        }
+        var acc = self.identity();
+        var position = 0;
+        while position < scalar.len() * 2 {
+            if position > 0 {
+                var round = 0;
+                while round < 4 {
+                    acc = self.double(acc);
+                    round += 1;
+                }
+            }
+            let digit = nibble(scalar, position);
+            var entry = self.identity();
+            var slot = 0;
+            while slot < 16 {
+                let mask = equal_mask(slot, digit);
+                entry.x = P256Element.select(mask, table[slot].x, entry.x);
+                entry.y = P256Element.select(mask, table[slot].y, entry.y);
+                entry.z = P256Element.select(mask, table[slot].z, entry.z);
+                slot += 1;
+            }
+            acc = self.sum(acc, entry);
+            position += 1;
+        }
+        return acc;
+    }
+
+    pub fn affine_x(self, point: Point) -> List[u8] {
+        let inverse = point.z.invert();
+        return to_bytes(self.normal(point.x.mul(inverse)), P256_SIZE);
+    }
+
+    pub fn encode(self, point: Point) -> List[u8] {
+        let inverse = point.z.invert();
+        var out: List[u8] = [u8(4)];
+        out.extend(to_bytes(self.normal(point.x.mul(inverse)), P256_SIZE));
+        out.extend(to_bytes(self.normal(point.y.mul(inverse)), P256_SIZE));
+        return out;
+    }
+
+    pub fn decode(self, data: Slice[u8]) -> Option[Point] {
+        if data.len() != 2 * P256_SIZE + 1 || int(data[0]) != 4 {
+            return .None;
+        }
+        let x = self.field.decode(data.slice(1, P256_SIZE + 1))?;
+        let y = self.field.decode(data.slice(P256_SIZE + 1, 2 * P256_SIZE + 1))?;
+        let xm = self.element(x);
+        let ym = self.element(y);
+        let x2 = self.mul(xm, xm);
+        let three = self.element(small(3, self.field.count()));
+        let slope = self.sub(x2, three);
+        let right = self.add(self.mul(slope, xm), self.b);
+        let left = self.mul(ym, ym);
+        if self.sub(left, right).is_zero() == 0 {
+            return .None;
+        }
+        return .Some(Point(x = xm, y = ym, z = P256Element.from_limbs(self.field.one())));
+    }
+}

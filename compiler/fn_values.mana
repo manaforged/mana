@@ -1,12 +1,15 @@
-import closures.{closure_value, intern_fn};
-import diagnostics.{FrontendError};
+import closures.{closure_value, fn_mode, intern_fn, invoke_fn};
+import diagnostics.{Code, FrontendError};
 import functions.{specialize};
-import model.{Compiler, Expr, Token};
+import expressions.{local_value};
+import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
 import names.{visible_declaration};
 import parser.{node};
 import symbols.{intern};
+import synth;
 import syntax.{Authority, Range, Syntax, children};
-import text.{text_number};
+import types.{fn_type, view_inner, view_type, view_writable};
+import type_model.{parameter_at};
 
 pub fn function_named(compiler: Compiler, symbol: int) -> int {
     let declaration = visible_declaration(compiler, compiler.flow.scope, symbol);
@@ -18,12 +21,8 @@ pub fn function_named(compiler: Compiler, symbol: int) -> int {
         return -1;
     }
     match list_get(compiler.tree.nodes, item.value).kind {
-        .Function(parameters = _, result = _, error = _, body = _) => {
-            return declaration;
-        },
-        _ => {
-            return -1;
-        },
+        .Function(parameters = _, result = _, error = _, body = _) => return declaration,
+        _ => return -1,
     }
 }
 
@@ -34,6 +33,9 @@ pub fn function_value(
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
+    if list_get(compiler.declarations, declaration).unsafe_fn {
+        diagnostic(Code.Unsafe, token, "unsafe fn cannot be used as a value")?;
+    }
     let empty = Range(start = 0, count = 0);
     let function_id = specialize(write compiler, declaration, empty, token, -1)?;
     let function = list_get(compiler.types.functions, function_id);
@@ -42,42 +44,90 @@ pub fn function_value(
     var args = List[int]();
     var index = 0;
     while index < function.params.count {
-        let parameter = list_get(compiler.types.parameters, function.params.start + index);
-        list_push(types, own parameter.type_id);
-        let name = intern(write compiler.symbols, "fn$" + text_number(index));
+        let parameter = parameter_at(compiler.types, function.params, index);
+        list_push(types, parameter.type_id);
+        let name = intern(write compiler.symbols, "fn$" + index.to_str());
         let param = node(
             write compiler,
-            own Syntax.Parameter(name = name, type_name = -1, mode = parameter.mode),
+            Syntax.Parameter(
+                name = name,
+                type_name = -1,
+                mode = parameter.mode,
+                receiver = false,
+            ),
             token_id,
         );
-        list_push(params, own param);
-        let value = node(write compiler, own Syntax.Name(symbol = name), token_id);
-        let arg = node(
-            write compiler,
-            own Syntax.Argument(name = -1, value = value, mode = parameter.mode),
-            token_id,
-        );
-        list_push(args, own arg);
+        list_push(params, param);
+        let value = synth.name(write compiler, name, token_id);
+        let arg = synth.argument(write compiler, -1, value, parameter.mode, token_id);
+        list_push(args, arg);
         index = index + 1;
     }
-    let callee = node(write compiler, own Syntax.Name(symbol = symbol), token_id);
+    let callee = node(write compiler, Syntax.Name(symbol = symbol), token_id);
     let arguments = children(write compiler.tree, args);
     let call = Syntax.Call(value = callee, arguments = arguments);
-    let body = node(write compiler, own call, token_id);
+    let body = node(write compiler, call, token_id);
     let parameters = children(write compiler.tree, params);
     let closure = node(
         write compiler,
-        own Syntax.Closure(
+        Syntax.Closure(
             parameters = parameters,
             result = -1,
             authority = Authority.Read,
             body = body,
+            moves = Range(start = 0, count = 0),
         ),
         token_id,
     );
     let saved = compiler.expected;
-    compiler.expected = intern_fn(write compiler, types, function.output, 0, false, token)?;
+    let output = function.output;
+    let read = Authority.Read;
+    compiler.expected = intern_fn(write compiler, types, output, read, false, true, token)?;
     let value = closure_value(write compiler, closure, token)?;
     compiler.expected = saved;
     return value;
+}
+
+pub fn fn_value_type(compiler: Compiler, type_id: int) -> int {
+    var inner = type_id;
+    if view_type(compiler, type_id) && !view_writable(compiler, type_id) {
+        inner = view_inner(compiler, type_id);
+    }
+    if fn_type(compiler, inner) {
+        return inner;
+    }
+    return -1;
+}
+
+pub fn local_fn(compiler: Compiler, name: int) -> int {
+    let index = local_index(compiler, name);
+    if index < 0 {
+        return -1;
+    }
+    return fn_value_type(compiler, local_binding(compiler, index).type_id);
+}
+
+pub fn call_value(
+    compiler: write Compiler,
+    callee: Expr,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    var target = callee;
+    let callable = fn_value_type(compiler, callee.type_id);
+    if callable >= 0 {
+        target.type_id = callable;
+    }
+    return invoke_fn(write compiler, target, arguments, token)?;
+}
+
+pub fn call_local(
+    compiler: write Compiler,
+    name: int,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let once = (fn_mode(compiler, local_fn(compiler, name))) == Authority.Own;
+    let callee = local_value(write compiler, name, token, once)?;
+    return call_value(write compiler, callee, arguments, token)?;
 }

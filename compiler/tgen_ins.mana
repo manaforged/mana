@@ -1,0 +1,186 @@
+import option.{Option};
+import rt.text.{text_append, text_byte, text_len, text_slice};
+import target.{Isa};
+import tgen_cond.{Cond, cond_named};
+import tgen_directive.{Directive, directive_named};
+import tgen_mnemonic.{OpIndex, classify};
+import tgen_op.{Op};
+import tgen_gpr.{Role, gpr_code};
+import tgen_loc.{Loc, RegKind, bit};
+import tgen_loc.{find_in};
+import tgen_operand.{ArgKind, Operand, append_arg, arg_text};
+import tgen_parse.{directive_args, split_into};
+
+@derive(Eq)
+pub enum InsRole {
+    Plain;
+    Trap;
+    Frame;
+    FrameAlloc;
+    FrameBase;
+    FrameFree;
+    FrameRestore;
+}
+
+impl InsRole {
+    pub fn frame(self) -> bool {
+        return self != InsRole.Plain && self != InsRole.Trap;
+    }
+}
+
+pub struct Ins {
+    pub op: Op;
+    pub cond: Option[Cond];
+    pub name: str;
+    pub args: List[Operand];
+    pub role: InsRole;
+    pub dir: Directive;
+}
+
+fn mnemonic_end(line: str, space: int, cpu: Isa, index: OpIndex) -> int {
+    if space < 0 || classify(index, text_slice(line, 0, space), cpu).0 != Op.Other {
+        return space;
+    }
+    let second = find_in(line, space + 1, text_len(line), 32);
+    let end = if second < 0 { text_len(line) } else { second };
+    if classify(index, text_slice(line, 0, end), cpu).0 == Op.Other {
+        return space;
+    }
+    return second;
+}
+
+pub fn labeled(name: str, dir: Directive, args: own List[Operand]) -> Ins {
+    return Ins(
+        op = .Directive,
+        cond = .None,
+        name = copy(name),
+        args = args,
+        role = .Plain,
+        dir = dir,
+    );
+}
+
+fn parse_directive(line: str, name: str, from: int) -> Ins {
+    let size = text_len(line);
+    var end = from;
+    while end < size && text_byte(line, end) > 32 {
+        end += 1;
+    }
+    let dir = directive_named(text_slice(line, from, end));
+    return labeled(name, dir, directive_args(dir, line, end));
+}
+
+pub fn plain_ins(op: Op, name: own str) -> Ins {
+    return Ins(op = op, cond = .None, name = name, args = [], role = .Plain, dir = .None);
+}
+
+fn operand_start(line: str, cpu: Isa, index: OpIndex) -> int {
+    return mnemonic_end(line, find_in(line, 0, text_len(line), 32), cpu, index);
+}
+
+pub fn parse_ins(line: str, cpu: Isa, index: OpIndex) -> Ins {
+    let size = text_len(line);
+    if size == 0 {
+        return plain_ins(.Blank, "");
+    }
+    if find_in(line, 0, size, 58) == size - 1 {
+        return plain_ins(.Label, text_slice(line, 0, size - 1));
+    }
+    if text_byte(line, 0) == 46 {
+        return parse_directive(line, "", 0);
+    }
+    let space = operand_start(line, cpu, index);
+    if space > 0 && text_byte(line, space - 1) == 58 {
+        return parse_directive(line, text_slice(line, 0, space - 1), space + 1);
+    }
+    var mne = copy(line);
+    var args: List[Operand] = [];
+    if space >= 0 {
+        mne = text_slice(line, 0, space);
+        split_into(write args, line, space + 1, cpu);
+    }
+    let kind = classify(index, mne, cpu);
+    var cond = kind.1;
+    if kind.0 == Op.Cset && args.len() == 2 {
+        cond = cond_named(arg_text(args[1], cpu), cpu);
+    }
+    return Ins(op = kind.0, cond = cond, name = mne, args = args, role = .Plain, dir = .None);
+}
+
+pub fn append_ins(out: write str, ins: Ins, cpu: Isa) {
+    text_append(write out, ins.name);
+    if ins.op == Op.Label {
+        text_append(write out, ":");
+    }
+    var separator = ", ";
+    if ins.op == Op.Directive {
+        if text_len(ins.name) > 0 {
+            text_append(write out, ": ");
+        }
+        text_append(write out, ins.dir.name());
+        separator = ins.dir.separator();
+    }
+    var index = 0;
+    while index < ins.args.len() {
+        text_append(write out, if index == 0 { " " } else { separator });
+        append_arg(write out, ins.args[index], cpu);
+        index += 1;
+    }
+}
+
+pub fn ins_text(ins: Ins, cpu: Isa) -> str {
+    var out = "";
+    append_ins(write out, ins, cpu);
+    return out;
+}
+
+pub fn cond_is(ins: Ins, wanted: Cond) -> bool {
+    match ins.cond {
+        .Some(cond) => return cond == wanted,
+        .None => return false,
+    }
+}
+
+pub fn same_args(a: Ins, b: Ins) -> bool {
+    if a.args.len() != b.args.len() {
+        return false;
+    }
+    var index = 0;
+    while index < a.args.len() {
+        if a.args[index] != b.args[index] {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+pub fn reg_is(ins: Ins, index: int, loc: Loc) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg
+        && ins.args[index].reg == loc;
+}
+
+pub fn scratch(loc: Loc, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
+        return loc.bytes == 8 && (loc.kind == RegKind.General || loc.kind == RegKind.Zero);
+    }
+    return loc.kind == RegKind.General && loc.bytes == 8
+        && gpr_code(loc.num).role() == Role.Scratch;
+}
+
+pub fn scratch_at(ins: Ins, index: int, cpu: Isa) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg
+        && scratch(ins.args[index].reg, cpu);
+}
+
+pub fn mentions(args: List[Operand], from: int, loc: Loc) -> bool {
+    let wanted = bit(loc);
+    var index = from;
+    while index < args.len() {
+        if args[index].mask & wanted != 0 {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}

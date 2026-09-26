@@ -1,0 +1,125 @@
+import ir.{edge};
+import model.{Compiler};
+import syntax.{Range, rank};
+import tgen.{Tgen, repr_ty, scalar_ty};
+import scalars.{is_scalar};
+
+fn scalar(compiler: Compiler, type_id: int) -> bool {
+    return type_id > 0 && scalar_ty(compiler, repr_ty(compiler, type_id));
+}
+
+fn within(range: Range, name: int) -> bool {
+    return name >= range.start && name < range.start + range.count;
+}
+
+fn simple_range(compiler: Compiler, range: Range, params: Range, budget: write int) -> bool {
+    var index = 0;
+    while index < range.count {
+        if !simple(compiler, edge(compiler, range, index), params, write budget) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn simple(compiler: Compiler, id: int, params: Range, budget: write int) -> bool {
+    budget -= 1;
+    if id < 0 || budget < 0 {
+        return false;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    if !scalar(compiler, node.type_id) {
+        return false;
+    }
+    match node.kind {
+        .Number(value = _, integer = _) => return true,
+        .Boolean(_) => return true,
+        .Local(name) => return within(params, name),
+        .Unary(operator = _, value = value) => return simple(compiler, value, params, write budget),
+        .Cast(value) => return simple(compiler, value, params, write budget),
+        .Binary(operator = _, left = left, right = right) => {
+            return simple(compiler, left, params, write budget)
+                && simple(compiler, right, params, write budget);
+        },
+        .Argument(value = value, mode = mode, field = _) => {
+            return rank(mode) != 1 && simple(compiler, value, params, write budget);
+        },
+        .Intrinsic(kind = _, arguments = arguments) => {
+            return simple_range(compiler, arguments, params, write budget);
+        },
+        .Call(function = _, arguments = arguments) => {
+            return simple_range(compiler, arguments, params, write budget);
+        },
+        _ => return false,
+    }
+}
+
+fn returned(compiler: Compiler, id: int) -> int {
+    match list_get(compiler.checked.nodes, id).kind {
+        .Block(statements) => {
+            if statements.count != 1 {
+                return -1;
+            }
+            return returned(compiler, edge(compiler, statements, 0));
+        },
+        .Return(value = value, drops = drops) => {
+            if drops >= 0 {
+                return -1;
+            }
+            return value;
+        },
+        .Evaluate(value) => return value,
+        _ => return -1,
+    }
+}
+
+pub fn inline_params(compiler: Compiler, g: Tgen, fid: int) -> Range {
+    return list_get(compiler.checked.functions, list_get(g.lut, fid)).parameters;
+}
+
+pub fn inline_body(compiler: Compiler, g: Tgen, fid: int) -> int {
+    if g.inline_depth > 0 || fid >= list_len(g.lut) || list_get(g.lut, fid) < 0 {
+        return -1;
+    }
+    let function = list_get(compiler.types.functions, fid);
+    let unit = function.result == 0;
+    if function.external || function.error >= 0 || !(unit || scalar(compiler, function.result)) {
+        return -1;
+    }
+    let checked = list_get(compiler.checked.functions, list_get(g.lut, fid));
+    var index = 0;
+    while index < checked.parameters.count {
+        let binding = list_get(compiler.bindings, checked.parameters.start + index);
+        if !scalar(compiler, binding.type_id) || rank(binding.mode) == 1 {
+            return -1;
+        }
+        index += 1;
+    }
+    let value = returned(compiler, checked.body);
+    if value < 0 {
+        return -1;
+    }
+    let node = list_get(compiler.checked.nodes, value);
+    var budget = 48;
+    if unit && is_scalar(node.type_id, .Void) {
+        match node.kind {
+            .Intrinsic(kind = _, arguments = arguments) => {
+                if simple_range(compiler, arguments, checked.parameters, write budget) {
+                    return value;
+                }
+            },
+            .Call(function = _, arguments = arguments) => {
+                if simple_range(compiler, arguments, checked.parameters, write budget) {
+                    return value;
+                }
+            },
+            _ => {},
+        }
+        return -1;
+    }
+    if !simple(compiler, value, checked.parameters, write budget) {
+        return -1;
+    }
+    return value;
+}

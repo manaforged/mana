@@ -1,0 +1,308 @@
+import cursor.{Cursor};
+import json.{Json, JsonError, JsonLimits};
+import rt.text.{text_char};
+import utf8.{text_scalar, text_scalar_width};
+
+struct Reader {
+    at: Cursor;
+    depth: int;
+    limit: int;
+}
+
+fn location(text: str, pos: int) -> (int, int) {
+    var line = 1;
+    var column = 1;
+    var i = 0;
+    while i < pos && i < text.len() {
+        let byte = text.byte(i);
+        if byte == 10 {
+            line += 1;
+            column = 1;
+        } else if byte < 128 || byte >= 192 {
+            column += 1;
+        }
+        i += 1;
+    }
+    return (line, column);
+}
+
+fn syntax(text: str, pos: int, message: str) -> JsonError {
+    let place = location(text, pos);
+    return .Syntax(line = place.0, column = place.1, message = message);
+}
+
+fn skip_space(text: str, reader: write Reader) {
+    var byte = reader.at.peek(text);
+    while byte == 32 || byte == 9 || byte == 10 || byte == 13 {
+        reader.at.pos += 1;
+        byte = reader.at.peek(text);
+    }
+}
+
+fn require_digit(text: str, reader: write Reader) ! JsonError {
+    if !reader.at.peek(text).is_ascii_digit() {
+        return .Err(syntax(text, reader.at.pos, "expected digit"));
+    }
+    reader.at.skip_digits(text);
+}
+
+fn keyword(text: str, reader: write Reader, word: str) ! JsonError {
+    var i = 0;
+    while i < word.len() {
+        if reader.at.peek_ahead(text, i) != int(word.byte(i)) {
+            return .Err(syntax(text, reader.at.pos, "invalid literal"));
+        }
+        i += 1;
+    }
+    reader.at.pos += word.len();
+}
+
+fn number(text: str, reader: write Reader) -> Json ! JsonError {
+    let start = reader.at.pos;
+    if reader.at.peek(text) == 45 {
+        reader.at.pos += 1;
+    }
+    if reader.at.peek(text) == 48 {
+        reader.at.pos += 1;
+    } else {
+        require_digit(text, write reader)?;
+    }
+    if reader.at.peek(text) == 46 {
+        reader.at.pos += 1;
+        require_digit(text, write reader)?;
+    }
+    let exponent = reader.at.peek(text);
+    if exponent == 101 || exponent == 69 {
+        reader.at.pos += 1;
+        let sign = reader.at.peek(text);
+        if sign == 43 || sign == 45 {
+            reader.at.pos += 1;
+        }
+        require_digit(text, write reader)?;
+    }
+    return .Number(copy(text.slice(start, reader.at.pos)));
+}
+
+fn hex4(text: str, reader: write Reader) -> int ! JsonError {
+    var code = 0;
+    var i = 0;
+    while i < 4 {
+        let value = reader.at.peek(text).hex_value() ?? -1;
+        if value < 0 {
+            return .Err(syntax(text, reader.at.pos, "invalid unicode escape"));
+        }
+        code = code * 16 + value;
+        reader.at.pos += 1;
+        i += 1;
+    }
+    return code;
+}
+
+fn unicode(text: str, reader: write Reader, out: write str) ! JsonError {
+    let start = reader.at.pos - 2;
+    var code = hex4(text, write reader)?;
+    if code >= 0xdc00 && code < 0xe000 {
+        return .Err(syntax(text, start, "unpaired surrogate"));
+    }
+    if code >= 0xd800 && code < 0xdc00 {
+        if reader.at.peek(text) != 92 || reader.at.peek_ahead(text, 1) != 117 {
+            return .Err(syntax(text, start, "unpaired surrogate"));
+        }
+        reader.at.pos += 2;
+        let low = hex4(text, write reader)?;
+        if low < 0xdc00 || low >= 0xe000 {
+            return .Err(syntax(text, start, "unpaired surrogate"));
+        }
+        code = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00);
+    }
+    out.append(text_scalar(code));
+}
+
+fn simple_escape(byte: int) -> int {
+    if byte == 34 || byte == 92 || byte == 47 {
+        return byte;
+    }
+    if byte == 98 {
+        return 8;
+    }
+    if byte == 102 {
+        return 12;
+    }
+    if byte == 110 {
+        return 10;
+    }
+    if byte == 114 {
+        return 13;
+    }
+    if byte == 116 {
+        return 9;
+    }
+    return -1;
+}
+
+fn escape(text: str, reader: write Reader, out: write str) ! JsonError {
+    let byte = reader.at.peek_ahead(text, 1);
+    reader.at.pos += 2;
+    if byte == 117 {
+        unicode(text, write reader, write out)?;
+        return .Ok;
+    }
+    let decoded = simple_escape(byte);
+    if decoded < 0 {
+        return .Err(syntax(text, reader.at.pos - 1, "invalid escape"));
+    }
+    out.append(text_char(decoded));
+}
+
+fn string(text: str, reader: write Reader) -> str ! JsonError {
+    let open = reader.at.pos;
+    let n = text.len();
+    var out = "";
+    var pos = open + 1;
+    var start = pos;
+    var more = true;
+    while more {
+        if pos >= n {
+            return .Err(syntax(text, open, "unterminated string"));
+        }
+        let byte = text.byte(pos);
+        if byte >= 32 && byte < 128 && byte != 34 && byte != 92 {
+            pos += 1;
+        } else if byte == 34 {
+            out.append(text.slice(start, pos));
+            pos += 1;
+            more = false;
+        } else if byte == 92 {
+            out.append(text.slice(start, pos));
+            reader.at.pos = pos;
+            escape(text, write reader, write out)?;
+            pos = reader.at.pos;
+            start = pos;
+        } else if byte < 32 {
+            return .Err(syntax(text, pos, "control character in string"));
+        } else {
+            let width = text_scalar_width(text, pos);
+            if width == 0 {
+                return .Err(syntax(text, pos, "invalid UTF-8"));
+            }
+            pos += width;
+        }
+    }
+    reader.at.pos = pos;
+    return out;
+}
+
+fn enter(text: str, reader: write Reader) ! JsonError {
+    if reader.depth >= reader.limit {
+        let place = location(text, reader.at.pos);
+        return .Err(.Depth(line = place.0, column = place.1, limit = reader.limit));
+    }
+    reader.depth += 1;
+    reader.at.pos += 1;
+}
+
+fn close(text: str, reader: write Reader, byte: int, message: str) ! JsonError {
+    if reader.at.peek(text) != byte {
+        return .Err(syntax(text, reader.at.pos, message));
+    }
+    reader.depth -= 1;
+    reader.at.pos += 1;
+}
+
+fn more_items(text: str, reader: write Reader) -> bool {
+    skip_space(text, write reader);
+    if reader.at.peek(text) != 44 {
+        return false;
+    }
+    reader.at.pos += 1;
+    return true;
+}
+
+fn array(text: str, reader: write Reader) -> Json ! JsonError {
+    enter(text, write reader)?;
+    var items: List[Json] = [];
+    skip_space(text, write reader);
+    if reader.at.peek(text) != 93 {
+        var more = true;
+        while more {
+            let item = value(text, write reader)?;
+            items.push(own item);
+            more = more_items(text, write reader);
+        }
+    }
+    close(text, write reader, 93, "expected ',' or ']'")?;
+    return .Array(items);
+}
+
+fn object(text: str, reader: write Reader) -> Json ! JsonError {
+    enter(text, write reader)?;
+    var fields: Map[str, Json] = Map();
+    skip_space(text, write reader);
+    if reader.at.peek(text) != 125 {
+        var more = true;
+        while more {
+            skip_space(text, write reader);
+            if reader.at.peek(text) != 34 {
+                return .Err(syntax(text, reader.at.pos, "expected string key"));
+            }
+            let key = string(text, write reader)?;
+            skip_space(text, write reader);
+            if reader.at.peek(text) != 58 {
+                return .Err(syntax(text, reader.at.pos, "expected ':'"));
+            }
+            reader.at.pos += 1;
+            let item = value(text, write reader)?;
+            fields.insert(own key, own item);
+            more = more_items(text, write reader);
+        }
+    }
+    close(text, write reader, 125, "expected ',' or '}'")?;
+    return .Object(fields);
+}
+
+fn value(text: str, reader: write Reader) -> Json ! JsonError {
+    skip_space(text, write reader);
+    let byte = reader.at.peek(text);
+    if byte == 123 {
+        return object(text, write reader)?;
+    }
+    if byte == 91 {
+        return array(text, write reader)?;
+    }
+    if byte == 34 {
+        let decoded = string(text, write reader)?;
+        return .String(decoded);
+    }
+    if byte == 116 {
+        keyword(text, write reader, "true")?;
+        return .Bool(true);
+    }
+    if byte == 102 {
+        keyword(text, write reader, "false")?;
+        return .Bool(false);
+    }
+    if byte == 110 {
+        keyword(text, write reader, "null")?;
+        return .Null;
+    }
+    if byte == 45 || byte.is_ascii_digit() {
+        return number(text, write reader)?;
+    }
+    if byte < 0 {
+        return .Err(syntax(text, reader.at.pos, "unexpected end of input"));
+    }
+    return .Err(syntax(text, reader.at.pos, "unexpected character"));
+}
+
+pub(std) fn parse_document(text: str, limits: JsonLimits) -> Json ! JsonError {
+    if text.len() > limits.bytes {
+        return .Err(.Size(limit = limits.bytes, size = text.len()));
+    }
+    var reader = Reader(at = Cursor(), depth = 0, limit = limits.depth);
+    let result = value(text, write reader)?;
+    skip_space(text, write reader);
+    if reader.at.pos < text.len() {
+        return .Err(syntax(text, reader.at.pos, "trailing characters"));
+    }
+    return result;
+}

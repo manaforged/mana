@@ -1,0 +1,219 @@
+import model.{contains};
+import target.{Isa};
+import tgen_gpr.{Gpr, Role, gprs, with_role};
+import tgen_loc.{Loc, frame_pointer, general, link_register, stack_pointer, vector, xmm};
+
+@derive(Eq, Variants)
+pub enum Reg {
+    X0;
+    X1;
+    X2;
+    X3;
+    X4;
+    X5;
+    X6;
+    X7;
+    X8;
+    X9;
+    X10;
+    X11;
+    X12;
+    X13;
+    X14;
+    X15;
+    X16;
+    X19;
+    X20;
+    X21;
+    X22;
+    X23;
+    X24;
+    X25;
+    X26;
+    X27;
+    X28;
+}
+
+pub fn reg_at(num: int) -> Reg {
+    for reg in Reg.variants() {
+        if reg.num() == num {
+            return reg;
+        }
+    }
+    panic("no general register x" + num.to_str());
+}
+
+impl Reg {
+    pub fn num(self) -> int {
+        match self {
+            .X0 => return 0,
+            .X1 => return 1,
+            .X2 => return 2,
+            .X3 => return 3,
+            .X4 => return 4,
+            .X5 => return 5,
+            .X6 => return 6,
+            .X7 => return 7,
+            .X8 => return 8,
+            .X9 => return 9,
+            .X10 => return 10,
+            .X11 => return 11,
+            .X12 => return 12,
+            .X13 => return 13,
+            .X14 => return 14,
+            .X15 => return 15,
+            .X16 => return 16,
+            .X19 => return 19,
+            .X20 => return 20,
+            .X21 => return 21,
+            .X22 => return 22,
+            .X23 => return 23,
+            .X24 => return 24,
+            .X25 => return 25,
+            .X26 => return 26,
+            .X27 => return 27,
+            .X28 => return 28,
+        }
+    }
+
+    pub fn gpr(self) -> Gpr {
+        match self {
+            .X9 => return .Rax,
+            .X10 => return .R10,
+            .X11 => return .R11,
+            .X19 => return .Rbx,
+            .X20 => return .R15,
+            .X21 => return .R14,
+            .X22 => return .R12,
+            .X1 => return .Rsi,
+            .X2 => return .Rdx,
+            .X3 => return .Rcx,
+            .X4 => return .R8,
+            .X5 => return .R9,
+            .X0 => return .Rdi,
+            _ => panic("x64 has no general register for x" + self.num().to_str()),
+        }
+    }
+
+    pub fn fpr(self, isa: Isa) -> int {
+        let base = if isa == Isa.Arm64 { 16 } else { 8 };
+        match self {
+            .X9 => return base,
+            .X10 => return base + 1,
+            _ => return self.num(),
+        }
+    }
+
+    pub fn role(self) -> Role {
+        match self {
+            .X19 => return .Saved,
+            .X20 => return .Pinned,
+            .X21 => return .Pinned,
+            .X22 => return .Saved,
+            .X23 => return .Saved,
+            .X24 => return .Saved,
+            .X25 => return .Saved,
+            .X26 => return .Saved,
+            .X27 => return .Saved,
+            .X28 => return .Saved,
+            _ => return .Scratch,
+        }
+    }
+
+    pub fn x(self) -> Loc {
+        return general(self.num(), 8);
+    }
+
+    pub fn w(self) -> Loc {
+        return general(self.num(), 4);
+    }
+
+    pub fn loc(self, isa: Isa, bytes: int) -> Loc {
+        if isa == Isa.Arm64 {
+            return general(self.num(), bytes);
+        }
+        return self.gpr().loc(bytes);
+    }
+
+    pub fn float(self, isa: Isa, bytes: int) -> Loc {
+        if isa == Isa.Arm64 {
+            return vector(self.fpr(isa), bytes, 0);
+        }
+        return xmm(self.fpr(isa));
+    }
+}
+
+pub fn result_reg(isa: Isa) -> Reg {
+    match isa {
+        .Arm64 => return .X0,
+        .X64 => return .X9,
+    }
+}
+
+pub fn promotable(isa: Isa) -> List[Loc] {
+    var out: List[Loc] = [];
+    if isa == Isa.Arm64 {
+        for reg in Reg.variants() {
+            if reg.role() == Role.Saved {
+                out.push(reg.x());
+            }
+        }
+        return out;
+    }
+    return with_role(Role.Saved);
+}
+
+pub fn web_pool(isa: Isa) -> List[Loc] {
+    var out: List[Loc] = [];
+    if isa == Isa.Arm64 {
+        for reg in [Reg.X12, Reg.X13, Reg.X14, Reg.X15, Reg.X11, Reg.X7, Reg.X6] {
+            out.push(reg.x());
+        }
+        return out;
+    }
+    for gpr in [Gpr.Rcx, Gpr.Rsi, Gpr.Rdi, Gpr.R8, Gpr.R9, Gpr.R11] {
+        out.push(gpr.loc(8));
+    }
+    return out;
+}
+
+pub fn leaf_pool(isa: Isa) -> List[Loc] {
+    let webs = web_pool(isa);
+    var out: List[Loc] = [];
+    if isa == Isa.Arm64 {
+        for reg in Reg.variants() {
+            let loc = reg.x();
+            if reg.role() == Role.Scratch && reg != Reg.X16 && !contains(webs, loc) {
+                out.push(loc);
+            }
+        }
+        return out;
+    }
+    for loc in with_role(Role.Scratch) {
+        if !contains(webs, loc) {
+            out.push(copy(loc));
+        }
+    }
+    return out;
+}
+
+pub fn kept(isa: Isa) -> List[Loc] {
+    var out: List[Loc] = [];
+    if isa == Isa.Arm64 {
+        for reg in Reg.variants() {
+            if reg.role() != Role.Scratch && reg != Reg.X20 {
+                out.push(reg.x());
+            }
+        }
+        for loc in [frame_pointer(), link_register(), stack_pointer()] {
+            out.push(copy(loc));
+        }
+        return out;
+    }
+    for gpr in gprs() {
+        if gpr.role() != Role.Scratch && gpr != Gpr.R15 {
+            out.push(gpr.loc(8));
+        }
+    }
+    return out;
+}

@@ -1,12 +1,16 @@
+import cli.{Cli, CliOption};
+import command_line.{command_args};
 import diagnostics.{FrontendError};
+import format_rewrite.{canonical_tokens, text_at};
 import format_text.{emit_lines};
-import fs.{fs_read, fs_write};
+import fs;
+import fs.{read_str as fs_read};
 import io.{IOError};
 import lexer.{lex_source};
 import model.{Token};
-import process.{process_exit};
+import process.{exit as process_exit};
 import symbols.{Symbols, spelling, symbols};
-import text.{text_byte, text_len, text_starts};
+import rt.text.{text_byte, text_len};
 
 fn gap_lines(source: str, start: int, end: int) -> int {
     var count = 0;
@@ -21,31 +25,19 @@ fn gap_lines(source: str, start: int, end: int) -> int {
 }
 
 fn stays_after_close(text: str) -> bool {
-    return text == ";"
-        || text == ","
-        || text == "else"
-        || text == "."
-        || text == "?"
-        || text == ")"
+    return text == ";" || text == "," || text == "else" || text == "." || text == "?" || text == ")"
         || text == "]";
-}
-
-fn next_text(tokens: List[Token], spellings: Symbols, index: int) -> str {
-    if index >= list_len(tokens) {
-        return "";
-    }
-    return spelling(spellings, list_get(tokens, index).symbol);
 }
 
 fn attribute_end(tokens: List[Token], spellings: Symbols, at: int) -> int {
     let end = at + 2;
-    if next_text(tokens, spellings, end) != "(" {
+    if text_at(tokens, spellings, end) != "(" {
         return end;
     }
     var depth = 0;
     var index = end;
     while index < list_len(tokens) {
-        let text = next_text(tokens, spellings, index);
+        let text = text_at(tokens, spellings, index);
         if text == "(" {
             depth = depth + 1;
         } else if text == ")" {
@@ -59,8 +51,15 @@ fn attribute_end(tokens: List[Token], spellings: Symbols, at: int) -> int {
     return end;
 }
 
+fn close_arm(fmt: write Fmt, arm: bool, next: str) {
+    if arm && next != "," {
+        list_push(fmt.texts, ",");
+        fmt.must_break = true;
+    }
+}
+
 fn push_text(texts: write List[str], spellings: Symbols, token: Token) {
-    list_push(texts, own spelling(spellings, token.symbol));
+    list_push(texts, spelling(spellings, token.symbol));
 }
 
 struct Fmt {
@@ -76,11 +75,34 @@ struct Fmt {
     blank_pending: bool;
     prev_text: str;
     prev_end: int;
+    braces: List[int];
+    arms: List[bool];
+}
+
+fn inline_block(tokens: List[Token], spellings: Symbols, open: int) -> bool {
+    var depth = 0;
+    var index = open;
+    while index < list_len(tokens) {
+        let text = spelling(spellings, list_get(tokens, index).symbol);
+        if text == "{" {
+            depth = depth + 1;
+            if depth > 1 {
+                return false;
+            }
+        } else if text == "}" {
+            let after = text_at(tokens, spellings, index + 1);
+            return after == "else" || after == ";" || after == "," || after == ")";
+        } else if text == ";" || text == "=>" || text == "," {
+            return false;
+        }
+        index = index + 1;
+    }
+    return false;
 }
 
 fn push_line(fmt: write Fmt, texts: List[str], indent: int) {
-    list_push(fmt.lines, own copy(texts));
-    list_push(fmt.indents, own indent);
+    list_push(fmt.lines, copy(texts));
+    list_push(fmt.indents, indent);
 }
 
 fn blank_line(fmt: write Fmt) {
@@ -117,7 +139,7 @@ fn take_comments(
                 blank_line(write fmt);
             }
             var alone = List[str]();
-            list_push(alone, own spelling(spellings, comment.symbol));
+            list_push(alone, spelling(spellings, comment.symbol));
             let depth = fmt.depth;
             push_line(write fmt, alone, depth);
         }
@@ -141,7 +163,8 @@ fn start_line(fmt: write Fmt, text: str) {
 
 pub fn format_source(source: str, spellings: write Symbols) -> str ! FrontendError {
     var trivia = List[Token]();
-    let tokens = lex_source(source, 0, write spellings, write trivia)?;
+    let lexed = lex_source(source, 0, write spellings, write trivia)?;
+    let tokens = canonical_tokens(lexed, write spellings, trivia);
     var fmt = Fmt(
         lines = List[List[str]](),
         indents = List[int](),
@@ -155,6 +178,8 @@ pub fn format_source(source: str, spellings: write Symbols) -> str ! FrontendErr
         blank_pending = false,
         prev_text = "",
         prev_end = 0,
+        braces = List[int](),
+        arms = List[bool](),
     );
     var t = 0;
     var index = 0;
@@ -165,7 +190,11 @@ pub fn format_source(source: str, spellings: write Symbols) -> str ! FrontendErr
             fmt.blank_pending = true;
         }
         let text = spelling(spellings, token.symbol);
-        if text == "}" && !fmt.in_import {
+        var inline_close = false;
+        if text == "}" && !fmt.in_import && list_len(fmt.braces) > 0 {
+            inline_close = list_get(fmt.braces, list_len(fmt.braces) - 1) < 0;
+        }
+        if text == "}" && !fmt.in_import && !inline_close {
             flush(write fmt);
             fmt.depth = fmt.depth - 1;
         } else if list_len(fmt.texts) > 0 && (fmt.must_break || text == "@") {
@@ -191,20 +220,41 @@ pub fn format_source(source: str, spellings: write Symbols) -> str ! FrontendErr
                 fmt.must_break = true;
             }
         } else if text == "{" {
-            if next_text(tokens, spellings, index) == "}" {
+            if text_at(tokens, spellings, index) == "}" {
                 push_text(write fmt.texts, spellings, list_get(tokens, index));
                 fmt.prev_end = list_get(tokens, index).span.end;
                 index = index + 1;
-                if !stays_after_close(next_text(tokens, spellings, index)) {
+                if !stays_after_close(text_at(tokens, spellings, index)) {
                     fmt.must_break = true;
                 }
+                close_arm(write fmt, fmt.prev_text == "=>", text_at(tokens, spellings, index));
+            } else if inline_block(tokens, spellings, index - 1) {
+                list_push(fmt.braces, -1);
+                list_push(fmt.arms, false);
             } else {
+                list_push(fmt.arms, fmt.prev_text == "=>");
+                list_push(fmt.braces, fmt.paren * 1000 + fmt.bracket);
+                fmt.paren = 0;
+                fmt.bracket = 0;
                 fmt.depth = fmt.depth + 1;
                 fmt.must_break = true;
             }
         } else if text == "}" {
-            if !stays_after_close(next_text(tokens, spellings, index)) {
+            if list_len(fmt.braces) > 0 {
+                let saved = list_get(fmt.braces, list_len(fmt.braces) - 1);
+                list_pop(fmt.braces);
+                if saved >= 0 {
+                    fmt.paren = saved / 1000;
+                    fmt.bracket = saved % 1000;
+                }
+            }
+            if !inline_close && !stays_after_close(text_at(tokens, spellings, index)) {
                 fmt.must_break = true;
+            }
+            if list_len(fmt.arms) > 0 {
+                let arm = list_get(fmt.arms, list_len(fmt.arms) - 1);
+                list_pop(fmt.arms);
+                close_arm(write fmt, arm, text_at(tokens, spellings, index));
             }
         } else if text == ";" {
             if fmt.paren == 0 && fmt.bracket == 0 {
@@ -227,8 +277,9 @@ pub fn format_source(source: str, spellings: write Symbols) -> str ! FrontendErr
         if fmt.depth == 0 && fmt.paren == 0 && text == "import" {
             fmt.in_import = true;
         }
-        fmt.prev_text = text;
-        fmt.prev_end = token.span.end;
+        let last = list_get(tokens, index - 1);
+        fmt.prev_text = spelling(spellings, last.symbol);
+        fmt.prev_end = last.span.end;
     }
     take_comments(write fmt, source, spellings, trivia, write t, text_len(source));
     flush(write fmt);
@@ -246,12 +297,12 @@ pub fn format_files(files: List[str], check: bool) -> int ! IOError {
         let source = fs_read(path)?;
         var formatted = "";
         match own format_source(source, write spellings) {
-            .Ok(value = value) => {
+            .Ok(value) => {
                 formatted = value;
             },
-            .Err(error = error) => {
+            .Err(error) => {
                 match own error {
-                    .Reported(diagnostic = diagnostic) => {
+                    .Reported(diagnostic) => {
                         return .Err(IOError.InvalidInput(
                             message = path + ": " + diagnostic.message,
                         ));
@@ -263,7 +314,7 @@ pub fn format_files(files: List[str], check: bool) -> int ! IOError {
             changed = changed + 1;
             print(path);
             if !check {
-                fs_write(path, formatted)?;
+                fs.write_str(path, formatted)?;
             }
         }
         index = index + 1;
@@ -272,23 +323,17 @@ pub fn format_files(files: List[str], check: bool) -> int ! IOError {
 }
 
 pub fn format_command(arguments: List[str]) ! IOError {
-    var check_only = false;
-    var files = List[str]();
-    var index = 2;
-    while index < list_len(arguments) {
-        let argument = copy(list_get(arguments, index));
-        if argument == "--check" {
-            check_only = true;
-        } else if text_starts(argument, "-") {
-            return .Err(IOError.InvalidInput(message = "unknown option: " + argument));
-        } else {
-            list_push(files, own argument);
-        }
-        index = index + 1;
-    }
-    if list_len(files) == 0 {
+    let spec = Cli(
+        program = "mana fmt",
+        options = [CliOption(name = "check", help = "report files that differ; write nothing")],
+        positional = "FILE...",
+    );
+    let parsed = command_args(spec, arguments, 2)?;
+    let files = parsed.positionals();
+    if files.len() == 0 {
         return .Err(IOError.InvalidInput(message = "fmt requires at least one file"));
     }
+    let check_only = parsed.flag("check");
     let changed = format_files(files, check_only)?;
     if check_only && changed > 0 {
         process_exit(1);

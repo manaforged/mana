@@ -1,24 +1,18 @@
 import calls.{call};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
 import expressions.{expression};
-import ir.{Operation, append, checked, edges};
-import methods.{find_method, receiver_method, type_owner};
-import model.{Compiler, Expr, Token, diagnostic};
-import names.{std_decl};
-import symbols.{intern};
-import syntax.{Authority, Syntax, children};
-import parser.{node};
+import ir.{Operation, append};
+import method_lookup.{choose_method, method_candidates};
+import methods.{receiver_method, type_owner};
+import synth.{argument, lowered};
+import model.{Compiler, EXPECT_WRITE, Expr, Method, Token, diagnostic};
+import intrinsic_kind.{Intrinsic};
+import lang_items.{LangItem, lang_decl};
+import protocols.{protocol_method};
+import syntax.{Authority, children};
 import type_display.{type_name};
-import type_model.{never_id};
-import types.{list_type};
-
-fn receiver_argument(compiler: write Compiler, value: int, mode: Authority, token: int) -> int {
-    return node(
-        write compiler,
-        own Syntax.Argument(name = -1, value = value, mode = mode),
-        token,
-    );
-}
+import type_model.{never_id, parameter_at};
+import types.{sequence_type, view_inner, view_type, view_writable};
 
 pub fn index_value(
     compiler: write Compiler,
@@ -31,99 +25,99 @@ pub fn index_value(
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
-    if type_owner(compiler, value.type_id) == std_decl(compiler, "map.mana", "Map") {
-        return map_index(write compiler, receiver, index, value, token, token_id)?;
+    var container = value.type_id;
+    if view_type(compiler, container) {
+        container = view_inner(compiler, container);
     }
-    if !list_type(compiler, value.type_id) {
-        diagnostic(
-            "E_TYPE",
-            token,
-            "indexing requires a list, got " + type_name(compiler, value.type_id),
-        )?;
+    if !sequence_type(compiler, container) {
+        return method_index(write compiler, receiver, index, value, container, token, token_id)?;
     }
-    let symbol = intern(write compiler.symbols, "list_get");
     var mode = Authority.Read;
-    if compiler.expected == -2 {
+    if compiler.expected == EXPECT_WRITE
+        || compiler.expected >= 0 && view_writable(compiler, compiler.expected) {
         mode = Authority.Write;
     }
     var nodes = List[int]();
-    list_push(nodes, own receiver_argument(write compiler, receiver, mode, token_id));
-    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
+    list_push(nodes, argument(write compiler, -1, receiver, mode, token_id));
+    list_push(nodes, argument(write compiler, -1, index, Authority.Read, token_id));
     let range = children(write compiler.tree, nodes);
-    var result = call(write compiler, -1, symbol, token, range)?;
+    var result = call(write compiler, -1, .Some(Intrinsic.ListGet), token, range)?;
     result.path = value.path;
     return result;
 }
 
-fn map_index(
+fn method_index(
     compiler: write Compiler,
     receiver: int,
     index: int,
     value: Expr,
+    container: int,
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
-    let owner = type_owner(compiler, value.type_id);
-    let at_name = intern(write compiler.symbols, "at");
-    let generic_id = find_method(compiler, owner, at_name);
-    if generic_id < 0 {
-        diagnostic("E_CALL", token, "Map has no at method")?;
+    let owner = type_owner(compiler, container);
+    let index_name = protocol_method(compiler, LangItem.Index, container)?;
+    let via = lang_decl(compiler, LangItem.Index);
+    let found = method_candidates(compiler, owner, index_name, via);
+    var key = index;
+    var function_id = -1;
+    if found.len() > 1 {
+        let expected = compiler.expected;
+        compiler.expected = -1;
+        let lowered_key = expression(write compiler, index)?;
+        compiler.expected = expected;
+        key = lowered(write compiler, lowered_key, token_id);
+        let keyed = keyed_methods(write compiler, found, container, lowered_key.type_id, token)?;
+        let shown = type_name(compiler, container);
+        function_id = choose_method(compiler, keyed, shown, token)?;
+    } else if found.len() == 1 {
+        function_id = receiver_method(write compiler, found[0].function, container, token)?;
     }
-    let function_id = receiver_method(write compiler, generic_id, value.type_id, token)?;
-    var nodes = List[int]();
-    list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Read, token_id));
-    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
-    let range = children(write compiler.tree, nodes);
-    let found = call(write compiler, function_id, -1, token, range)?;
-    let variants = list_get(compiler.types.values, found.type_id).variants;
-    var variant = -1;
-    var payload = -1;
-    var position = 0;
-    while position < variants.count {
-        let item = list_get(compiler.types.variants, variants.start + position);
-        if item.fields.count == 1 {
-            variant = position;
-            payload = item.fields.start;
-        }
-        position = position + 1;
-    }
-    if variant < 0 {
-        diagnostic("E_TYPE", token, "Map index needs an Option result")?;
-    }
-    let field_type = list_get(compiler.types.fields, payload).type_id;
-    let message = intern(write compiler.checked.literals, "map key not found");
-    let text_node = append(write compiler, own Operation.String(value = message), 2, token);
-    var panic_args = List[int]();
-    list_push(
-        panic_args,
-        own append(
-            write compiler,
-            own Operation.Argument(value = text_node, mode = Authority.Read, field = 0),
-            2,
+    if function_id < 0 {
+        diagnostic(
+            Code.Type,
             token,
-        ),
-    );
-    let panic_name = intern(write compiler.symbols, "panic");
-    let panic_range = edges(write compiler, panic_args);
-    let fail = append(
-        write compiler,
-        own Operation.Intrinsic(name = panic_name, arguments = panic_range),
-        never_id(),
-        token,
-    );
-    var result = checked(
-        write compiler,
-        own Operation.Coalesce(
-            value = found.id,
-            fallback = fail,
-            variant = variant,
-            field = payload,
-        ),
-        field_type,
-        token,
-    );
+            "indexing requires a list or an index method, got " + type_name(compiler, container),
+        )?;
+    }
+    var nodes = List[int]();
+    list_push(nodes, argument(write compiler, -1, receiver, Authority.Read, token_id));
+    list_push(nodes, argument(write compiler, -1, key, Authority.Read, token_id));
+    let range = children(write compiler.tree, nodes);
+    var result = call(write compiler, function_id, .None, token, range)?;
     result.path = value.path;
     return result;
+}
+
+fn keyed_methods(
+    compiler: write Compiler,
+    found: List[Method],
+    container: int,
+    key_type: int,
+    token: Token,
+) -> List[Method] ! FrontendError {
+    var kept = List[Method]();
+    for method in found {
+        let function_id = receiver_method(write compiler, method.function, container, token)?;
+        if argument_type(compiler, function_id, 1) == key_type {
+            var chosen = copy(method);
+            chosen.function = function_id;
+            kept.push(chosen);
+        }
+    }
+    return kept;
+}
+
+fn argument_type(compiler: Compiler, function_id: int, position: int) -> int {
+    let params = list_get(compiler.types.functions, function_id).params;
+    if position >= params.count {
+        return -1;
+    }
+    let type_id = parameter_at(compiler.types, params, position).type_id;
+    if view_type(compiler, type_id) {
+        return view_inner(compiler, type_id);
+    }
+    return type_id;
 }
 
 pub fn index_assign(
@@ -134,13 +128,12 @@ pub fn index_assign(
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
-    let symbol = intern(write compiler.symbols, "list_set");
     var nodes = List[int]();
-    list_push(nodes, own receiver_argument(write compiler, receiver, Authority.Write, token_id));
-    list_push(nodes, own receiver_argument(write compiler, index, Authority.Read, token_id));
-    list_push(nodes, own receiver_argument(write compiler, value, Authority.Own, token_id));
+    list_push(nodes, argument(write compiler, -1, receiver, Authority.Write, token_id));
+    list_push(nodes, argument(write compiler, -1, index, Authority.Read, token_id));
+    list_push(nodes, argument(write compiler, -1, value, Authority.Own, token_id));
     let range = children(write compiler.tree, nodes);
-    let stored = call(write compiler, -1, symbol, token, range)?;
-    let id = append(write compiler, own Operation.Evaluate(value = stored.id), 0, token);
+    let stored = call(write compiler, -1, .Some(Intrinsic.ListSet), token, range)?;
+    let id = append(write compiler, Operation.Evaluate(value = stored.id), 0, token);
     return Expr(id = id, type_id = 0, path = -1, borrowed = false);
 }

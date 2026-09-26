@@ -1,0 +1,205 @@
+import os.bytes.{append};
+import crypto.subtle.{constant_time_eq};
+import option.{Option};
+import alert.{TlsFailure, failure};
+import hello.{Tls12Hello, is_message, message_body};
+import key_share.{KeyExchange, generate_key_exchange};
+import protocol.{
+    AuthKind, CipherSuite, NamedGroup, SignatureScheme, named_groups, signature_schemes, value_of,
+};
+import record.{TrafficKey, suite_hash, tls12_key_sizes, tls12_traffic_key};
+import schedule.{Transcript, tls12_prf};
+import session.{Session};
+import signature.{scheme_algorithm, verify_signature};
+import wire.{handshake_message, put_vector};
+import x509.{parse_certificate};
+
+const NAMED_CURVE: int = 3;
+const MASTER_SECRET_SIZE: int = 48;
+const VERIFY_DATA_SIZE: int = 12;
+
+pub(std) struct Tls12Pending {
+    suite: CipherSuite;
+    transcript: Transcript;
+    exchange: KeyExchange;
+    peer_key: List[u8];
+    client_random: List[u8];
+    server_random: List[u8];
+    certificate_requested: bool;
+    pub certificates: List[List[u8]];
+}
+
+fn read_certificates(message: Slice[u8]) -> List[List[u8]] ! TlsFailure {
+    var reader = message_body(message, .Certificate)?;
+    var list = reader.nested(3)?;
+    reader.finish()?;
+    var out: List[List[u8]] = [];
+    while !list.is_empty() {
+        out.push(list.vector(3)?);
+    }
+    if out.len() == 0 {
+        return .Err(failure(.CertificateRequired, "server sent no certificate"));
+    }
+    return out;
+}
+
+fn auth_accepts(auth: AuthKind, scheme: SignatureScheme) -> bool {
+    match scheme_algorithm(scheme).kind {
+        .Ecdsa => return auth == AuthKind.Ecdsa,
+        _ => return auth == AuthKind.Rsa,
+    }
+}
+
+fn read_key_exchange(
+    message: Slice[u8],
+    hello: Tls12Hello,
+    client_random: Slice[u8],
+    leaf: Slice[u8],
+) -> (NamedGroup, List[u8]) ! TlsFailure {
+    var reader = message_body(message, .ServerKeyExchange)?;
+    if reader.number(1)? != NAMED_CURVE {
+        return .Err(failure(.IllegalParameter, "server key exchange uses no named curve"));
+    }
+    let group: Option[NamedGroup] = value_of(named_groups(), reader.number(2)?);
+    let public_key = reader.vector(1)?;
+    let params = message.slice(4, 8 + public_key.len());
+    let scheme: Option[SignatureScheme] = value_of(signature_schemes(), reader.number(2)?);
+    let signature = reader.vector(2)?;
+    reader.finish()?;
+    guard .Some(curve) = group else {
+        return .Err(failure(.IllegalParameter, "server selected an unsupported group"));
+    }
+    guard .Some(algorithm) = scheme else {
+        return .Err(failure(.IllegalParameter, "unsupported signature scheme"));
+    }
+    if !auth_accepts(copy(hello.suite.auth), algorithm) {
+        return .Err(failure(.IllegalParameter, "signature scheme does not match the suite"));
+    }
+    var content = client_random.to_list();
+    append(write content, hello.random);
+    append(write content, params);
+    let certificate = parse_certificate(leaf)?;
+    verify_signature(algorithm, certificate.spki, content, signature)?;
+    return (curve, public_key);
+}
+
+fn skip_certificate_request(message: Slice[u8]) ! TlsFailure {
+    var request = message_body(message, .CertificateRequest)?;
+    request.vector(1)?;
+    request.vector(2)?;
+    request.vector(2)?;
+    request.finish()?;
+}
+
+pub(std) fn start_tls12(
+    session: write Session,
+    hello: Tls12Hello,
+    client_random: Slice[u8],
+    transcript: own Transcript,
+) -> Tls12Pending ! TlsFailure {
+    var log = transcript;
+    session.set_version(.Tls12);
+    let message = session.next_handshake()?;
+    let certificates = read_certificates(message)?;
+    log.add(message);
+    let exchange = session.next_handshake()?;
+    let agreed = read_key_exchange(exchange, hello, client_random, certificates[0])?;
+    log.add(exchange);
+    var next = session.next_handshake()?;
+    var requested = false;
+    if is_message(next, .CertificateRequest) {
+        skip_certificate_request(next)?;
+        requested = true;
+        log.add(next);
+        next = session.next_handshake()?;
+    }
+    let done = message_body(next, .ServerHelloDone)?;
+    done.finish()?;
+    log.add(next);
+    return Tls12Pending(
+        suite = copy(hello.suite.cipher),
+        transcript = log,
+        exchange = generate_key_exchange(copy(agreed.0))?,
+        peer_key = copy(agreed.1),
+        client_random = client_random.to_list(),
+        server_random = copy(hello.random),
+        certificate_requested = requested,
+        certificates = certificates,
+    );
+}
+
+fn traffic_keys(
+    suite: CipherSuite,
+    master: Slice[u8],
+    seed: Slice[u8],
+) -> (TrafficKey, TrafficKey) ! TlsFailure {
+    let sizes = tls12_key_sizes(suite);
+    let key = sizes.0;
+    let iv = sizes.1;
+    let block = tls12_prf(suite_hash(suite), master, "key expansion", seed, 2 * key + 2 * iv);
+    let client = tls12_traffic_key(
+        suite,
+        block.slice(0, key),
+        block.slice(2 * key, 2 * key + iv),
+    )?;
+    let server = tls12_traffic_key(
+        suite,
+        block.slice(key, 2 * key),
+        block.slice(2 * key + iv, 2 * key + 2 * iv),
+    )?;
+    return (client, server);
+}
+
+fn send_logged(
+    session: write Session,
+    transcript: write Transcript,
+    message: Slice[u8],
+) ! TlsFailure {
+    session.send_handshake(message)?;
+    transcript.add(message);
+}
+
+pub(std) fn finish_tls12(session: write Session, pending: own Tls12Pending) ! TlsFailure {
+    var transcript = pending.transcript;
+    let suite = copy(pending.suite);
+    let hash = suite_hash(suite);
+    if pending.certificate_requested {
+        let empty: List[u8] = [];
+        var body: List[u8] = [];
+        put_vector(write body, empty, 3);
+        send_logged(write session, write transcript, handshake_message(.Certificate, body))?;
+    }
+    var body: List[u8] = [];
+    put_vector(write body, pending.exchange.public_key(), 1);
+    send_logged(write session, write transcript, handshake_message(.ClientKeyExchange, body))?;
+    let premaster = pending.exchange.shared_secret(pending.peer_key)?;
+    let session_hash = transcript.current();
+    let label = "extended master secret";
+    let master = tls12_prf(copy(hash), premaster, label, session_hash, MASTER_SECRET_SIZE);
+    var seed = copy(pending.server_random);
+    append(write seed, pending.client_random);
+    let keys = traffic_keys(suite, master, seed)?;
+    session.send_record(.ChangeCipherSpec, [u8(1)])?;
+    session.set_write_key(copy(keys.0));
+    let label_client = "client finished";
+    let client_hash = transcript.current();
+    let verify = tls12_prf(copy(hash), master, label_client, client_hash, VERIFY_DATA_SIZE);
+    send_logged(write session, write transcript, handshake_message(.Finished, verify))?;
+    if session.pending_messages() {
+        return .Err(failure(.UnexpectedMessage, "handshake data crosses a key change"));
+    }
+    session.set_pending_read_key(copy(keys.1));
+    let finished = session.next_handshake()?;
+    let reader = message_body(finished, .Finished)?;
+    if !session.has_read_key() {
+        return .Err(failure(.UnexpectedMessage, "finished before change_cipher_spec"));
+    }
+    let label_server = "server finished";
+    let expected = tls12_prf(hash, master, label_server, transcript.current(), VERIFY_DATA_SIZE);
+    if !constant_time_eq(finished.slice(4, finished.len()), expected) {
+        return .Err(failure(.DecryptError, "finished verification failed"));
+    }
+    if session.pending_messages() {
+        return .Err(failure(.UnexpectedMessage, "unexpected handshake data after finished"));
+    }
+}

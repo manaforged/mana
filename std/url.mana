@@ -1,0 +1,149 @@
+import encoding.{HexCase, push_hex};
+import str.{Builder};
+import option.{Option};
+
+pub enum UrlError {
+    @display("parse url {text}: {message}")
+    Invalid(text: str, message: str);
+}
+
+pub struct Url {
+    pub scheme: str;
+    pub host: str;
+    pub port: int;
+    path: str;
+    query: str;
+}
+
+fn default_port(scheme: str) -> int {
+    if scheme == "https" {
+        return 443;
+    }
+    if scheme == "http" {
+        return 80;
+    }
+    return 0;
+}
+
+fn authority_end(rest: str) -> int {
+    var index = 0;
+    while index < rest.len() {
+        let byte = rest.byte(index);
+        if byte == 47 || byte == 63 || byte == 35 {
+            return index;
+        }
+        index += 1;
+    }
+    return rest.len();
+}
+
+pub fn parse(text: str) -> Url ! UrlError {
+    let marker = text.find("://") ?? -1;
+    if marker <= 0 {
+        return .Err(.Invalid(text = text, message = "missing scheme"));
+    }
+    let scheme = text.slice(0, marker).lower();
+    let rest = text.slice(marker + 3, text.len());
+    let end = authority_end(rest);
+    let authority = rest.slice(0, end);
+    var host = copy(authority);
+    var port = default_port(scheme);
+    if let .Some(colon) = authority.rfind(":") {
+        host = authority.slice(0, colon);
+        match authority.slice(colon + 1, authority.len()).to_int() {
+            .Some(number) => {
+                port = number;
+            },
+            .None => {
+                return .Err(.Invalid(text = text, message = "invalid port"));
+            },
+        }
+    }
+    if host == "" {
+        return .Err(.Invalid(text = text, message = "missing host"));
+    }
+    var target = rest.slice(end, rest.len());
+    if let .Some(fragment) = target.find("#") {
+        target = target.slice(0, fragment);
+    }
+    var path = copy(target);
+    var query = "";
+    if let .Some(mark) = target.find("?") {
+        path = target.slice(0, mark);
+        query = target.slice(mark + 1, target.len());
+    }
+    if path == "" {
+        path = "/";
+    }
+    return Url(scheme = scheme, host = host, port = port, path = path, query = query);
+}
+
+impl Url {
+    pub fn target(self) -> str {
+        if self.query == "" {
+            return copy(self.path);
+        }
+        return self.path + "?" + self.query;
+    }
+}
+
+fn unreserved(byte: int) -> bool {
+    return byte.is_ascii_alphanumeric() || byte == 45 || byte == 46 || byte == 95 || byte == 126;
+}
+
+pub fn encode(component: str) -> str {
+    var out = Builder.new();
+    var index = 0;
+    while index < component.len() {
+        let byte = int(component.byte(index));
+        if unreserved(byte) {
+            out.push_byte(byte);
+        } else {
+            out.push_byte(37);
+            push_hex(write out, byte, .Upper);
+        }
+        index += 1;
+    }
+    return out.finish();
+}
+
+pub fn decode(component: str) -> str {
+    var out = Builder.new();
+    var index = 0;
+    while index < component.len() {
+        let byte = int(component.byte(index));
+        if byte == 43 {
+            out.push_byte(32);
+            index += 1;
+        } else if byte == 37 && index + 2 < component.len()
+            && component.byte(index + 1).hex_value().is_some()
+            && component.byte(index + 2).hex_value().is_some() {
+            let high = component.byte(index + 1).hex_value() ?? 0;
+            let low = component.byte(index + 2).hex_value() ?? 0;
+            out.push_byte(high * 16 + low);
+            index += 3;
+        } else {
+            out.push_byte(byte);
+            index += 1;
+        }
+    }
+    return out.finish();
+}
+
+pub fn query_value(query: str, name: str) -> Option[str] {
+    for pair in query.split("&").to_list() {
+        match pair.split_once("=") {
+            .Some(parts) => {
+                if decode(parts.0) == name {
+                    return .Some(decode(parts.1));
+                }
+            },
+            .None => {
+                if decode(pair) == name {
+                    return .Some("");
+                }
+            },
+        }
+    }
+    return .None;
+}

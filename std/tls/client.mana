@@ -1,0 +1,268 @@
+import crypto.random.{random_bytes};
+import crypto.subtle.{constant_time_eq};
+import option.{Option};
+import alert.{TlsFailure, failure};
+import hello.{
+    ClientHelloParams, ServerHello, ServerReply, Tls12Hello, client_hello, is_message,
+    message_body, parse_server_hello, read_extensions,
+};
+import key_share.{generate_key_exchange};
+import protocol.{CipherSuite, SignatureScheme, signature_schemes, value_of};
+import record.{suite_hash, traffic_key};
+import schedule.{Transcript, early_secret, finished_data};
+import session.{Session};
+import signature.{certificate_verify_content, is_rsa_pkcs1, verify_signature};
+import tls12.{Tls12Pending, finish_tls12, start_tls12};
+import wire.{handshake_message, put_vector};
+import x509.{parse_certificate};
+
+pub(std) struct Tls13Pending {
+    suite: CipherSuite;
+    transcript: Transcript;
+    client_secret: List[u8];
+    client_traffic: List[u8];
+    server_traffic: List[u8];
+    request_context: Option[List[u8]];
+}
+
+pub(std) enum ClientStage {
+    Tls13(state: Tls13Pending);
+    Tls12(state: Tls12Pending);
+}
+
+pub(std) struct ClientPending {
+    stage: ClientStage;
+    pub certificates: List[List[u8]];
+}
+
+enum Negotiated {
+    Tls13(hello: ServerHello, shared: List[u8]);
+    Tls12(hello: Tls12Hello);
+}
+
+fn exchange_hello(
+    session: write Session,
+    params: ClientHelloParams,
+    transcript: write Transcript,
+) -> (List[u8], ServerReply) ! TlsFailure {
+    let hello = client_hello(params);
+    session.send_handshake(hello)?;
+    transcript.add(hello);
+    let message = session.next_handshake()?;
+    let reply = parse_server_hello(message)?;
+    if let .Tls13(server) = reply {
+        if !constant_time_eq(server.session_id, params.session_id) {
+            return .Err(failure(.IllegalParameter, "server changed the session id"));
+        }
+    }
+    return (message, reply);
+}
+
+fn negotiate(
+    session: write Session,
+    server_name: str,
+    random: Slice[u8],
+    transcript: write Transcript,
+) -> Negotiated ! TlsFailure {
+    var exchange = generate_key_exchange(.X25519)?;
+    var params = ClientHelloParams(
+        random = random.to_list(),
+        session_id = random_bytes(32)?,
+        host = server_name,
+        group = exchange.group(),
+        key_share = exchange.public_key(),
+        cookie = [],
+    );
+    let first = exchange_hello(write session, params, write transcript)?;
+    var reply = match first.1 {
+        .Tls13(hello) => (copy(first.0), copy(hello)),
+        .Tls12(hello) => {
+            transcript.set_hash(suite_hash(copy(hello.suite.cipher)));
+            transcript.add(first.0);
+            return .Tls12(hello = copy(hello));
+        },
+    };
+    if reply.1.retry {
+        if reply.1.group == exchange.group() && reply.1.cookie.len() == 0 {
+            return .Err(failure(.IllegalParameter, "hello retry request changes nothing"));
+        }
+        let suite = copy(reply.1.suite);
+        transcript.set_hash(suite_hash(suite));
+        transcript.restart_for_retry();
+        transcript.add(reply.0);
+        exchange = generate_key_exchange(reply.1.group)?;
+        params.group = exchange.group();
+        params.key_share = exchange.public_key();
+        params.cookie = copy(reply.1.cookie);
+        let second = exchange_hello(write session, params, write transcript)?;
+        reply = match second.1 {
+            .Tls13(hello) => (copy(second.0), copy(hello)),
+            .Tls12(_) => return .Err(failure(.IllegalParameter, "TLS 1.2 after retry request")),
+        };
+        if reply.1.retry || reply.1.suite != suite {
+            return .Err(failure(.IllegalParameter, "invalid reply to hello retry request"));
+        }
+    }
+    if reply.1.group != exchange.group() {
+        return .Err(failure(.IllegalParameter, "server key share uses another group"));
+    }
+    transcript.set_hash(suite_hash(reply.1.suite));
+    transcript.add(reply.0);
+    let shared = exchange.shared_secret(reply.1.key_share)?;
+    return .Tls13(hello = copy(reply.1), shared = shared);
+}
+
+fn read_certificates(message: Slice[u8]) -> List[List[u8]] ! TlsFailure {
+    var reader = message_body(message, .Certificate)?;
+    if reader.vector(1)?.len() != 0 {
+        return .Err(failure(.IllegalParameter, "unexpected certificate request context"));
+    }
+    var list = reader.nested(3)?;
+    reader.finish()?;
+    var out: List[List[u8]] = [];
+    while !list.is_empty() {
+        out.push(list.vector(3)?);
+        list.vector(2)?;
+    }
+    if out.len() == 0 {
+        return .Err(failure(.CertificateRequired, "server sent no certificate"));
+    }
+    return out;
+}
+
+pub(std) fn check_certificate_verify(
+    message: Slice[u8],
+    certificate: Slice[u8],
+    context: str,
+    transcript_hash: Slice[u8],
+) ! TlsFailure {
+    var reader = message_body(message, .CertificateVerify)?;
+    let found: Option[SignatureScheme] = value_of(signature_schemes(), reader.number(2)?);
+    let signature = reader.vector(2)?;
+    reader.finish()?;
+    guard .Some(scheme) = found else {
+        return .Err(failure(.IllegalParameter, "unsupported signature scheme"));
+    }
+    if is_rsa_pkcs1(scheme) {
+        return .Err(failure(.IllegalParameter, "rsa_pkcs1 in CertificateVerify"));
+    }
+    let leaf = parse_certificate(certificate)?;
+    let content = certificate_verify_content(context, transcript_hash);
+    verify_signature(scheme, leaf.spki, content, signature)?;
+}
+
+pub(std) fn check_finished(
+    message: Slice[u8],
+    transcript: Transcript,
+    suite: CipherSuite,
+    secret: Slice[u8],
+) ! TlsFailure {
+    let reader = message_body(message, .Finished)?;
+    let expected = finished_data(suite_hash(suite), secret, transcript.current())?;
+    if !constant_time_eq(message.slice(4, message.len()), expected) {
+        return .Err(failure(.DecryptError, "finished verification failed"));
+    }
+}
+
+pub(std) fn finished_message(
+    transcript: Transcript,
+    suite: CipherSuite,
+    secret: Slice[u8],
+) -> List[u8] ! TlsFailure {
+    let data = finished_data(suite_hash(suite), secret, transcript.current())?;
+    return handshake_message(.Finished, data);
+}
+
+pub(std) fn start_client(session: write Session, server_name: str) -> ClientPending ! TlsFailure {
+    var transcript = Transcript.new(.Sha256);
+    let random = random_bytes(32)?;
+    match negotiate(write session, server_name, random, write transcript)? {
+        .Tls13(hello = hello, shared = shared) => {
+            return start_tls13(write session, hello, shared, own transcript)?;
+        },
+        .Tls12(hello) => {
+            let state = start_tls12(write session, hello, random, own transcript)?;
+            let certificates = copy(state.certificates);
+            return ClientPending(stage = .Tls12(state = state), certificates = certificates);
+        },
+    }
+}
+
+fn start_tls13(
+    session: write Session,
+    hello: ServerHello,
+    shared: Slice[u8],
+    history: own Transcript,
+) -> ClientPending ! TlsFailure {
+    var transcript = history;
+    let suite = copy(hello.suite);
+    let handshake = early_secret(suite_hash(suite)).handshake(shared)?;
+    let client_secret = handshake.derive("c hs traffic", transcript.current())?;
+    let server_secret = handshake.derive("s hs traffic", transcript.current())?;
+    if session.pending_messages() {
+        return .Err(failure(.UnexpectedMessage, "handshake data crosses a key change"));
+    }
+    session.set_read_key(traffic_key(suite, server_secret)?);
+    let extensions = session.next_handshake()?;
+    var reader = message_body(extensions, .EncryptedExtensions)?;
+    read_extensions(write reader)?;
+    reader.finish()?;
+    transcript.add(extensions);
+    var message = session.next_handshake()?;
+    var request_context: Option[List[u8]] = .None;
+    if is_message(message, .CertificateRequest) {
+        var request = message_body(message, .CertificateRequest)?;
+        request_context = .Some(request.vector(1)?);
+        read_extensions(write request)?;
+        request.finish()?;
+        transcript.add(message);
+        message = session.next_handshake()?;
+    }
+    let certificates = read_certificates(message)?;
+    transcript.add(message);
+    let verify = session.next_handshake()?;
+    let context = "TLS 1.3, server CertificateVerify";
+    check_certificate_verify(verify, certificates[0], context, transcript.current())?;
+    transcript.add(verify);
+    let finished = session.next_handshake()?;
+    check_finished(finished, transcript, suite, server_secret)?;
+    transcript.add(finished);
+    let master = handshake.master()?;
+    let state = Tls13Pending(
+        suite = suite,
+        client_traffic = master.derive("c ap traffic", transcript.current())?,
+        server_traffic = master.derive("s ap traffic", transcript.current())?,
+        transcript = transcript,
+        client_secret = client_secret,
+        request_context = request_context,
+    );
+    return ClientPending(stage = .Tls13(state = state), certificates = certificates);
+}
+
+pub(std) fn finish_client(session: write Session, pending: own ClientPending) ! TlsFailure {
+    match own pending.stage {
+        .Tls13(state) => finish_tls13(write session, own state)?,
+        .Tls12(state) => finish_tls12(write session, own state)?,
+    }
+}
+
+fn finish_tls13(session: write Session, pending: own Tls13Pending) ! TlsFailure {
+    var transcript = pending.transcript;
+    if session.pending_messages() {
+        return .Err(failure(.UnexpectedMessage, "handshake data crosses a key change"));
+    }
+    session.set_write_key(traffic_key(pending.suite, pending.client_secret)?);
+    if let .Some(context) = pending.request_context {
+        var body: List[u8] = [];
+        put_vector(write body, context, 1);
+        let empty: List[u8] = [];
+        put_vector(write body, empty, 3);
+        let message = handshake_message(.Certificate, body);
+        session.send_handshake(message)?;
+        transcript.add(message);
+    }
+    let finished = finished_message(transcript, pending.suite, pending.client_secret)?;
+    session.send_handshake(finished)?;
+    session.set_write_key(traffic_key(pending.suite, pending.client_traffic)?);
+    session.set_read_key(traffic_key(pending.suite, pending.server_traffic)?);
+}

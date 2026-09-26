@@ -1,48 +1,43 @@
+import target.{Isa};
 import ir.{edge};
 import layouts.{size_of};
 import model.{Compiler};
-import syntax.{Range};
-import text.{text_number};
-import tgen.{Tgen, bslot, lay_frame, repr_ty, scalar_ty, tcall, toff, tputs};
+import syntax.{Range, rank};
+import tgen.{
+    Tgen, bslot, closure_number, lay_frame, repr_ty, scalar_ty, tcall, tfresh, tlabel, toff,
+    value_slot,
+};
 import tgen_asm as asm;
 import tgen_call.{load_args, release_args, stacked, stage, store_result};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, slot_off, value};
-import tgen_fn.{clear_owned, release_owned, reset, spill};
+import tgen_fn.{clear_owned, end_body, pool_mark, pool_release, release_owned, reset, spill};
 import tgen_isa as isa;
 import tgen_own.{drop_at, drop_symbol, holds, owning};
 import tgen_scan.{tscan};
 import tgen_stmt.{stmt};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg, reg_at};
+import scalars.{scalar_id};
+import tgen_conv.{native_conv};
 
 fn fn_mode(compiler: Compiler, ty: int) -> int {
     match list_get(compiler.types.values, ty).kind {
-        .Fn(params = _, result = _, mode = mode, views = _) => {
-            return mode;
-        },
-        _ => {
-            return 0;
-        },
+        .Fn(params = _, result = _, mode = mode, views = _, send = _) => return rank(mode),
+        _ => return 0,
     }
 }
 
 fn fn_result(compiler: Compiler, ty: int) -> int {
     match list_get(compiler.types.values, ty).kind {
-        .Fn(params = _, result = result, mode = _, views = _) => {
-            return result;
-        },
-        _ => {
-            return 0;
-        },
+        .Fn(params = _, result = result, mode = _, views = _, send = _) => return result,
+        _ => return 0,
     }
 }
 
 fn cap_name(compiler: Compiler, caps: Range, i: int) -> int {
     match list_get(compiler.checked.nodes, edge(compiler, caps, i)).kind {
-        .Local(name = name) => {
-            return name;
-        },
-        _ => {
-            return -1;
-        },
+        .Local(name) => return name,
+        _ => return -1,
     }
 }
 
@@ -82,33 +77,55 @@ fn owns_captures(compiler: Compiler, caps: Range, mode: int) -> bool {
     return false;
 }
 
+fn listed(compiler: Compiler, moves: Range, name: int) -> bool {
+    var i = 0;
+    while i < moves.count {
+        if edge(compiler, moves, i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn env_size(compiler: Compiler, g: Tgen, caps: Range, moves: Range, byref: bool) -> int {
+    var total = cap_offset(compiler, g, caps, caps.count, byref);
+    if moves.count > 0 {
+        total = total + 8;
+    }
+    return total;
+}
+
 pub fn closure_value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     var caps = Range(start = 0, count = 0);
+    var moves = Range(start = 0, count = 0);
     match node.kind {
-        .Closure(body = _, captures = c, params = _) => {
+        .Closure(body = _, captures = c, params = _, moves = m) => {
             caps = c;
+            moves = m;
         },
         _ => {},
     }
     let mode = fn_mode(compiler, node.type_id);
     let byref = mode == 1;
-    list_push(g.queue, own -1 - id);
-    isa.fn_addr(write g, "x9", "tgen_c" + text_number(id));
-    isa.store(write g, dst, "x9", 3);
+    list_push(g.queue, -1 - id);
+    let number = closure_number(write g, id).to_str();
+    isa.fn_addr(write g, Reg.X9, "tgen_c" + number);
+    isa.store(write g, dst, Reg.X9, scalar_id(.Int));
     if caps.count == 0 {
         isa.zero(write g, dst + 8, 8);
         return;
     }
-    let total = cap_offset(compiler, g, caps, caps.count, byref);
-    isa.li(write g, "x0", total);
+    let total = env_size(compiler, g, caps, moves, byref);
+    isa.li(write g, Reg.X0, total);
     if !byref && owns_captures(compiler, caps, mode) {
-        isa.fn_addr(write g, "x1", "tgen_cdrop_" + text_number(id));
+        isa.fn_addr(write g, Reg.X1, "tgen_cdrop_" + number);
     } else {
-        isa.small(write g, "x1", 0);
+        isa.li(write g, Reg.X1, 0);
     }
     tcall(write g, "tgen_env_new");
-    isa.result_to(write g, dst + 8, 3);
+    isa.result_to(write g, dst + 8, scalar_id(.Int));
     let tmp = toff(g, base);
     var i = 0;
     while i < caps.count {
@@ -116,21 +133,21 @@ pub fn closure_value(compiler: Compiler, g: write Tgen, id: int, dst: int, base:
         let off = cap_offset(compiler, g, caps, i, byref);
         let ty = cap_type(compiler, caps, i);
         if byref {
-            place_addr(compiler, write g, cap, "x9");
-            isa.load(write g, "x10", dst + 8, 3);
-            isa.pstore(write g, "x10", off, "x9", 3);
+            place_addr(compiler, write g, cap, Reg.X9);
+            isa.load(write g, Reg.X10, dst + 8, scalar_id(.Int));
+            isa.pstore(write g, Reg.X10, off, Reg.X9, scalar_id(.Int));
         } else {
             let size = size_of(g.lay, ty);
             let raw = holds(compiler, ty);
             if raw {
-                place_addr(compiler, write g, cap, "x10");
+                place_addr(compiler, write g, cap, Reg.X10);
                 isa.copy_in(write g, tmp, size);
             } else {
                 value(compiler, write g, cap, tmp, base + 1);
             }
-            isa.load(write g, "x10", dst + 8, 3);
+            isa.load(write g, Reg.X10, dst + 8, scalar_id(.Int));
             if off > 0 {
-                isa.add_imm(write g, "x10", off);
+                isa.add_imm(write g, Reg.X10, off);
             }
             isa.copy_out(write g, tmp, size);
             if mode == 2 && !raw {
@@ -161,26 +178,26 @@ pub fn invoke(
     let out = repr_ty(compiler, ty);
     let sret = out != 0 && !scalar_ty(compiler, out);
     var env = 0;
-    if sret && g.arch == 1 {
+    if sret && g.target.isa == Isa.X64 {
         env = 1;
     }
-    let spilled = stacked(compiler, g, args, env + 1);
-    let bytes = (spilled * 8 + 15) / 16 * 16;
+    let conv = native_conv(g.target);
+    let bytes = conv.reserve(stacked(compiler, conv, args, env + 1));
     if bytes > 0 {
         asm.stack_reserve(write g, bytes);
     }
-    if !load_args(compiler, write g, args, base, env + 1) {
+    if !load_args(compiler, write g, conv, args, base, env + 1) {
         return;
     }
-    operand_addr(compiler, write g, v, t0, "x10");
-    isa.pload(write g, "x" + text_number(env), "x10", 8, 3);
-    isa.pload(write g, "x11", "x10", 0, 3);
-    if sret && g.arch == 0 {
-        isa.addr(write g, "x8", dst);
+    operand_addr(compiler, write g, v, t0, Reg.X10);
+    isa.pload(write g, reg_at(env), Reg.X10, 8, scalar_id(.Int));
+    isa.pload(write g, Reg.X11, Reg.X10, 0, scalar_id(.Int));
+    if sret && g.target.isa == Isa.Arm64 {
+        isa.addr(write g, Reg.X8, dst);
     } else if sret {
-        isa.addr(write g, "x0", dst);
+        isa.addr(write g, Reg.X0, dst);
     }
-    asm.call_reg(write g, "x11");
+    asm.call_reg(write g, Reg.X11);
     if bytes > 0 {
         asm.stack_release(write g, bytes);
     }
@@ -191,39 +208,56 @@ pub fn invoke(
     operand_done(compiler, write g, v, t0);
 }
 
-fn cdrop(compiler: Compiler, g: write Tgen, id: int, caps: Range, mode: int) {
-    asm.fn_label(write g, "tgen_cdrop_" + text_number(id));
+fn cdrop(compiler: Compiler, g: write Tgen, id: int, caps: Range, moves: Range, mode: int) {
+    asm.fn_label(write g, "tgen_cdrop_" + closure_number(write g, id).to_str());
     asm.helper_enter(write g);
+    let flag = cap_offset(compiler, g, caps, caps.count, false);
     var i = 0;
     while i < caps.count {
         let ty = cap_type(compiler, caps, i);
         if env_owns(compiler, ty, mode) {
+            let skip = tfresh(write g);
+            let moved = listed(compiler, moves, cap_name(compiler, caps, i));
+            if moved {
+                isa.lea(write g, Reg.X10, Reg.X19, flag);
+                isa.branch_tag(write g, Reg.X10, 1, Cond.Eq, skip);
+            }
             let off = cap_offset(compiler, g, caps, i, false);
-            isa.lea(write g, "x0", "x19", off);
+            isa.lea(write g, Reg.X0, Reg.X19, off);
             let sym = drop_symbol(write g, ty);
             tcall(write g, sym);
+            if moved {
+                tlabel(write g, skip);
+            }
         }
         i = i + 1;
     }
     asm.helper_leave(write g);
 }
 
-fn load_captures(compiler: Compiler, g: write Tgen, caps: Range, byref: bool, env_off: int) {
+fn load_captures(
+    compiler: Compiler,
+    g: write Tgen,
+    caps: Range,
+    moves: Range,
+    byref: bool,
+    env_off: int,
+) {
     var i = 0;
     while i < caps.count {
         let slot = bslot(compiler, write g, cap_name(compiler, caps, i));
         let at = slot_off(g, slot);
         let off = cap_offset(compiler, g, caps, i, byref);
-        isa.load(write g, "x10", env_off, 3);
+        isa.load(write g, Reg.X10, env_off, scalar_id(.Int));
         if byref {
-            isa.pload(write g, "x9", "x10", off, 3);
-            isa.store(write g, at, "x9", 3);
+            isa.pload(write g, Reg.X9, Reg.X10, off, scalar_id(.Int));
+            isa.store(write g, at, Reg.X9, scalar_id(.Int));
         } else {
             if off > 0 {
-                isa.add_imm(write g, "x10", off);
+                isa.add_imm(write g, Reg.X10, off);
             }
             let ty = cap_type(compiler, caps, i);
-            if holds(compiler, ty) {
+            if holds(compiler, ty) || listed(compiler, moves, cap_name(compiler, caps, i)) {
                 let size = size_of(g.lay, ty);
                 isa.copy_in(write g, at, size);
             } else {
@@ -239,17 +273,19 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
     var body = -1;
     var caps = Range(start = 0, count = 0);
     var params = Range(start = 0, count = 0);
+    var moves = Range(start = 0, count = 0);
     match node.kind {
-        .Closure(body = b, captures = c, params = p) => {
+        .Closure(body = b, captures = c, params = p, moves = m) => {
             body = b;
             caps = c;
             params = p;
+            moves = m;
         },
         _ => {},
     }
     let byref = fn_mode(compiler, node.type_id) == 1;
     reset(write g);
-    g.fnname = "tgen_c" + text_number(id);
+    g.fnname = "tgen_c" + closure_number(write g, id).to_str();
     g.pstart = -1;
     g.pcount = params.count;
     if params.count > 0 {
@@ -258,7 +294,9 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
     var i = 0;
     while i < caps.count {
         if byref {
-            list_push(g.byref, own cap_name(compiler, caps, i));
+            list_push(g.byref, cap_name(compiler, caps, i));
+        } else {
+            value_slot(compiler, write g, cap_name(compiler, caps, i));
         }
         i = i + 1;
     }
@@ -270,10 +308,13 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
     }
     tscan(compiler, write g, body, 0);
     while list_len(g.poff) < list_len(g.pool) {
-        list_push(g.poff, own 0);
+        list_push(g.poff, 0);
     }
     let laid = lay_frame(compiler, write g);
-    let frame = laid + 16;
+    var frame = laid + 16;
+    if g.kept {
+        frame = laid + 32;
+    }
     g.frame = frame;
     g.ret_off = laid;
     let result = fn_result(compiler, node.type_id);
@@ -281,24 +322,34 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
     g.out_ty = result;
     g.sret = result != 0 && !scalar_ty(compiler, result);
     let name = copy(g.fnname);
-    asm.prologue(write g, name, frame);
+    let saved = g.out.take();
+    asm.prologue(write g, name, "", frame);
     clear_owned(compiler, write g);
     var env = 0;
-    if g.sret && g.arch == 1 {
+    if g.sret && g.target.isa == Isa.X64 {
         env = 1;
     }
-    isa.store(write g, laid + 8, "x" + text_number(env), 3);
+    isa.store(write g, laid + 8, reg_at(env), scalar_id(.Int));
     spill(compiler, write g, env + 1);
-    load_captures(compiler, write g, caps, byref, laid + 8);
+    load_captures(compiler, write g, caps, moves, byref, laid + 8);
+    if moves.count > 0 {
+        isa.load(write g, Reg.X10, laid + 8, scalar_id(.Int));
+        isa.li(write g, Reg.X9, 1);
+        let flag = cap_offset(compiler, g, caps, caps.count, byref);
+        isa.pstore(write g, Reg.X10, flag, Reg.X9, scalar_id(.Int));
+    }
+    pool_mark(write g, laid + 16);
     stmt(compiler, write g, body, 0);
-    tputs(write g, "L" + name + "_ep:\n");
+    tlabel(write g, "L" + name + "_ep");
+    pool_release(write g, laid + 16);
     release_owned(compiler, write g);
     if !g.sret && result != 0 {
         isa.result_from(write g, laid, repr_ty(compiler, result));
     }
     asm.teardown(write g, frame);
+    end_body(write g, own saved, frame);
     let mode = fn_mode(compiler, node.type_id);
     if !byref && owns_captures(compiler, caps, mode) {
-        cdrop(compiler, write g, id, caps, mode);
+        cdrop(compiler, write g, id, caps, moves, mode);
     }
 }

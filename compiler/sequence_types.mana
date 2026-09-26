@@ -1,0 +1,152 @@
+import const_generics.{const_value};
+import diagnostics.{Code, FrontendError};
+import generics.{trivial_fields};
+import model.{Compiler, Token, diagnostic};
+import names.{visible_declaration};
+import resolve_types.{resolve_type};
+import symbols.{intern, spelling};
+import syntax.{Range, child};
+import type_intern.{intern_type};
+import type_model.{Field, TypeKind};
+
+const MAX_ARRAY: int = 65536;
+
+pub fn literal_count(compiler: Compiler, node: int, scope: int) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Number(symbol) => return spelling(compiler.symbols, symbol).to_int() ?? -1,
+        .Name(symbol) => {
+            let declaration = visible_declaration(compiler, scope, symbol);
+            if declaration < 0 {
+                return -1;
+            }
+            let value = list_get(compiler.declarations, declaration).value;
+            match list_get(compiler.tree.nodes, value).kind {
+                .Constant(type_name = _, value = initializer) => {
+                    return literal_count(compiler, initializer, scope);
+                },
+                _ => return -1,
+            }
+        },
+        _ => return -1,
+    }
+}
+
+pub fn resolve_array(
+    compiler: write Compiler,
+    nodes: Range,
+    owner: int,
+    bindings: Range,
+    token: Token,
+) -> int ! FrontendError {
+    if nodes.count != 2 {
+        diagnostic(Code.Type, token, "Array requires an element type and a count")?;
+    }
+    let element = resolve_type(write compiler, child(compiler.tree, nodes, 0), owner, bindings)?;
+    let scope = list_get(compiler.declarations, owner).scope;
+    let count_node = child(compiler.tree, nodes, 1);
+    var count = literal_count(compiler, count_node, scope);
+    if count < 0 && name_node(compiler, count_node) {
+        let bound = resolve_type(write compiler, count_node, owner, bindings)?;
+        count = const_value(compiler, bound);
+        if count < 0 && parameter_type(compiler, bound) {
+            return generic_array(write compiler, element, bound, token)?;
+        }
+    }
+    if count < 0 || count > MAX_ARRAY {
+        diagnostic(
+            Code.Type,
+            token,
+            "Array count must be an integer literal or const from 0 to " + MAX_ARRAY.to_str(),
+        )?;
+    }
+    return intern_array(write compiler, element, count, token)?;
+}
+
+pub fn intern_array(
+    compiler: write Compiler,
+    element: int,
+    count: int,
+    token: Token,
+) -> int ! FrontendError {
+    if element == 0 {
+        diagnostic(Code.Type, token, "invalid array element type")?;
+    }
+    let id = intern_type(
+        write compiler.types,
+        TypeKind.Array(element = element, count = count),
+        token,
+    )?;
+    var info = list_get(compiler.types.values, id);
+    if info.ready {
+        return id;
+    }
+    info.fields = Range(start = list_len(compiler.types.fields), count = count);
+    var index = 0;
+    while index < count {
+        let name = intern(write compiler.symbols, index.to_str());
+        list_push(
+            compiler.types.fields,
+            Field(
+                name = name,
+                type_id = element,
+                span = token.span,
+                default = -1,
+                exported = true,
+            ),
+        );
+        index = index + 1;
+    }
+    info.ready = true;
+    info.trivial = trivial_fields(compiler, info.fields);
+    list_set(compiler.types.values, id, info);
+    return id;
+}
+
+fn name_node(compiler: Compiler, node: int) -> bool {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(_) => return true,
+        _ => return false,
+    }
+}
+
+fn parameter_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Parameter(declaration = _, index = _) => return true,
+        _ => return false,
+    }
+}
+
+pub fn generic_array(
+    compiler: write Compiler,
+    element: int,
+    count: int,
+    token: Token,
+) -> int ! FrontendError {
+    let value = const_value(compiler, count);
+    if value >= 0 {
+        return intern_array(write compiler, element, value, token)?;
+    }
+    let kind = TypeKind.GenericArray(element = element, count_type = count);
+    return intern_type(write compiler.types, kind, token)?;
+}
+
+pub fn intern_slice(compiler: write Compiler, element: int, token: Token) -> int ! FrontendError {
+    if element == 0 {
+        diagnostic(Code.Type, token, "invalid slice element type")?;
+    }
+    return intern_type(write compiler.types, TypeKind.Slice(element = element), token)?;
+}
+
+pub fn array_count(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .Array(element = _, count) => return count,
+        _ => return -1,
+    }
+}
+
+pub fn slice_type(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Slice(_) => return true,
+        _ => return false,
+    }
+}

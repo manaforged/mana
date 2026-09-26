@@ -1,0 +1,140 @@
+import model.{Compiler, Token, warn};
+import names.{implicit_name, import_index, visible_declaration};
+import symbols.{spelling};
+import diagnostics.{Code};
+
+pub fn user_source(compiler: Compiler, source: int) -> bool {
+    if source < 0 {
+        return false;
+    }
+    let path = list_get(compiler.sources, source).path;
+    return !path.starts_with(compiler.sysroot + "/std/");
+}
+
+fn quiet_name(compiler: Compiler, name: int) -> bool {
+    return spelling(compiler.symbols, name).starts_with("_");
+}
+
+fn name_counts(compiler: Compiler, tokens: List[int]) -> List[int] {
+    var counts = List[int]();
+    while list_len(counts) < list_len(compiler.symbols.names) {
+        list_push(counts, 0);
+    }
+    for index in tokens {
+        let symbol = list_get(compiler.tokens, index).symbol;
+        if symbol >= 0 {
+            list_set(counts, symbol, list_get(counts, symbol) + 1);
+        }
+    }
+    return counts;
+}
+
+fn tokens_by_source(compiler: Compiler) -> List[List[int]] {
+    var groups = List[List[int]]();
+    var user = List[bool]();
+    while list_len(groups) < list_len(compiler.sources) {
+        list_push(user, user_source(compiler, list_len(groups)));
+        list_push(groups, List[int]());
+    }
+    var index = 0;
+    while index < list_len(compiler.tokens) {
+        let source = list_get(compiler.tokens, index).span.source;
+        if source >= 0 && list_get(user, source) {
+            groups[source].push(index);
+        }
+        index = index + 1;
+    }
+    return groups;
+}
+
+pub fn unused_imports(compiler: write Compiler) {
+    let groups = tokens_by_source(compiler);
+    var scope = 0;
+    while scope < list_len(compiler.modules) {
+        let imports = copy(list_get(compiler.modules, scope).imports);
+        if list_len(imports) > 0 && user_source(compiler, list_get(imports, 0).span.source) {
+            let source = list_get(imports, 0).span.source;
+            let counts = name_counts(compiler, list_get(groups, source));
+            for imported in imports {
+                if !quiet_name(compiler, imported.name) && list_get(counts, imported.name) == 0 {
+                    let token = Token(symbol = imported.name, span = imported.span);
+                    let name = copy(spelling(compiler.symbols, imported.name));
+                    warn(write compiler, Code.UnusedImport, token, "unused import: " + name);
+                }
+            }
+        }
+        scope = scope + 1;
+    }
+}
+
+fn used_after(compiler: Compiler, name: int, at: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.flow.uses) {
+        let use = list_get(compiler.flow.uses, index);
+        if use.name == name && use.at >= at {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn unused_lets(compiler: write Compiler, first: int) {
+    var index = first;
+    while index < list_len(compiler.bindings) {
+        let binding = copy(list_get(compiler.bindings, index));
+        let wanted = match binding.origin {
+            .Let => true,
+            .Pattern(_) => false,
+            .Other => false,
+        };
+        if wanted && user_source(compiler, binding.token.span.source)
+            && !quiet_name(compiler, binding.name)
+            && !used_after(compiler, binding.name, binding.token.span.start) {
+            let name = copy(spelling(compiler.symbols, binding.name));
+            warn(write compiler, Code.Unused, binding.token, "unused binding: " + name);
+        }
+        index = index + 1;
+    }
+}
+
+fn declared_kind(compiler: Compiler, id: int) -> str {
+    if id < 0 {
+        return "";
+    }
+    let value = list_get(compiler.declarations, id).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .Record(_) => return "type",
+        .Enumeration(_) => return "type",
+        .TraitBody(_) => return "trait",
+        _ => return "",
+    }
+}
+
+fn shadowed_kind(compiler: Compiler, scope: int, name: int) -> str {
+    if import_index(compiler, scope, name) >= 0 {
+        return "import";
+    }
+    var id = visible_declaration(compiler, scope, name);
+    if id < 0 {
+        id = implicit_name(compiler, name);
+    }
+    return declared_kind(compiler, id);
+}
+
+pub fn shadowed_names(compiler: write Compiler, first: int) {
+    var index = first;
+    while index < list_len(compiler.bindings) {
+        let binding = copy(list_get(compiler.bindings, index));
+        let source = binding.token.span.source;
+        if user_source(compiler, source) && !quiet_name(compiler, binding.name) {
+            let kind = shadowed_kind(compiler, source, binding.name);
+            if kind != "" {
+                let name = copy(spelling(compiler.symbols, binding.name));
+                let message = "local " + name + " shadows the " + kind + " " + name;
+                warn(write compiler, Code.Shadow, binding.token, message);
+            }
+        }
+        index = index + 1;
+    }
+}

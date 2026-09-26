@@ -1,0 +1,115 @@
+import diagnostics.{Code, FrontendError};
+import ir.{Operation, checked};
+import model.{Compiler, Expr, Token, diagnostic};
+import resolve_types.{type_binding};
+import scalars.{scalar_id};
+import symbols.{intern, spelling};
+import syntax.{Declaration, Range, child};
+import type_intern.{intern_type};
+import type_model.{TypeKind, argument};
+import sequence_types.{literal_count};
+import types.{primitive_id};
+
+pub fn const_parameter(compiler: Compiler, item: Declaration, name: int) -> bool {
+    var index = 0;
+    while index < item.bounds.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, item.bounds, index)).kind {
+            .ConstParameter(name = found, type_name = _) => {
+                if found == name {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn const_value(compiler: Compiler, type_id: int) -> int {
+    if type_id < 0 {
+        return -1;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Const(value) => return value,
+        _ => return -1,
+    }
+}
+
+pub fn const_type(compiler: write Compiler, value: int, token: Token) -> int ! FrontendError {
+    return intern_type(write compiler.types, TypeKind.Const(value = value), token)?;
+}
+
+fn placeholder(compiler: Compiler, type_id: int) -> bool {
+    match list_get(compiler.types.values, type_id).kind {
+        .Parameter(declaration = _, index = _) => return true,
+        _ => return false,
+    }
+}
+
+fn integer_parameter(compiler: Compiler, item: Declaration, name: int) -> bool {
+    var index = 0;
+    while index < item.bounds.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, item.bounds, index)).kind {
+            .ConstParameter(name = found, type_name) => {
+                if found == name {
+                    match list_get(compiler.tree.nodes, type_name).kind {
+                        .Name(symbol) => {
+                            return primitive_id(spelling(compiler.symbols, symbol))
+                                == scalar_id(.Int);
+                        },
+                        _ => return false,
+                    }
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub fn check_const_arguments(
+    compiler: Compiler,
+    declaration: int,
+    values: Range,
+    token: Token,
+) ! FrontendError {
+    let item = list_get(compiler.declarations, declaration);
+    var index = 0;
+    while index < values.count && index < item.parameters.count {
+        let name = child(compiler.tree, item.parameters, index);
+        let value = argument(compiler.types, values, index);
+        let label = spelling(compiler.symbols, name);
+        if !integer_parameter(compiler, item, name) {
+            diagnostic(Code.Type, token, "const parameter " + label + " must have type int")?;
+        }
+        let constant = const_value(compiler, value) >= 0;
+        if const_parameter(compiler, item, name) {
+            if !constant && !placeholder(compiler, value) {
+                diagnostic(Code.Type, token, "const parameter " + label + " takes an integer")?;
+            }
+        } else if constant {
+            diagnostic(Code.Type, token, "type parameter " + label + " takes a type")?;
+        }
+        index = index + 1;
+    }
+}
+
+pub fn const_use(compiler: write Compiler, name: int, token: Token) -> Expr ! FrontendError {
+    let value = const_value(compiler, type_binding(compiler, name));
+    if value < 0 {
+        return Expr(id = -1, type_id = -1, path = -1, borrowed = false);
+    }
+    let literal = intern(write compiler.checked.literals, value.to_str());
+    let number = Operation.Number(value = literal, integer = value);
+    return checked(write compiler, number, scalar_id(.Int), token);
+}
+
+pub fn constant_count(compiler: Compiler, target: int) -> int {
+    let item = list_get(compiler.declarations, target);
+    match list_get(compiler.tree.nodes, item.value).kind {
+        .Constant(type_name = _, value) => return literal_count(compiler, value, item.scope),
+        _ => return -1,
+    }
+}

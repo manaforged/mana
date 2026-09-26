@@ -1,15 +1,54 @@
-import authority.{borrow};
+import authority.{borrow, own_value, pass_value};
 import conditions.{join_branches};
-import diagnostics.{FrontendError};
+import diagnostics.{Code, FrontendError};
+import drops.{check_temporary_drop};
 import expressions.{expression};
 import ir.{Operation, append, edges};
-import matching.{match_bindings};
+import matching.{hold_arm, match_bindings, pattern_variant, release_scrutinee, temporary};
 import model.{Block, Compiler, Expr, Token, diagnostic};
 import statements.{block};
 import syntax.{Authority, Range};
 import type_display.{type_name};
 import type_model.{never_id};
-import types.{enum_type, variant_index, write_view_payload};
+import types.{enum_type, variant_index, view_inner, view_type, view_writable, write_view_payload};
+
+pub struct Scrutinee {
+    pub value: Expr;
+    pub mode: Authority;
+    pub initializer: int;
+}
+
+pub fn scrutinee(
+    compiler: write Compiler,
+    value_id: int,
+    requested: Authority,
+    label: str,
+    token: Token,
+) -> Scrutinee ! FrontendError {
+    var value = expression(write compiler, value_id)?;
+    if view_type(compiler, value.type_id) && !view_writable(compiler, value.type_id) {
+        value.type_id = view_inner(compiler, value.type_id);
+    }
+    if value.type_id == never_id() {
+        return Scrutinee(value = value, mode = requested, initializer = value.id);
+    }
+    if !enum_type(compiler, value.type_id) {
+        let got = type_name(compiler, value.type_id);
+        diagnostic(Code.Match, token, label + " requires an enum value, got " + got)?;
+    }
+    check_temporary_drop(write compiler, value, token)?;
+    if requested == Authority.Read && temporary(compiler, value) {
+        let moved = own_value(write compiler, value, token)?;
+        return Scrutinee(value = value, mode = Authority.Own, initializer = moved);
+    }
+    let initializer = pass_value(write compiler, value, requested, token)?;
+    var mode = requested;
+    if mode == Authority.Read && write_view_payload(compiler, value.type_id) {
+        mode = Authority.Write;
+        borrow(write compiler, value, mode, token)?;
+    }
+    return Scrutinee(value = value, mode = mode, initializer = initializer);
+}
 
 fn pattern_parts(
     compiler: write Compiler,
@@ -26,17 +65,13 @@ fn pattern_parts(
             variant = name;
             fields = values;
         },
-        _ => {
-            diagnostic("E_MATCH", token, "invalid pattern")?;
-        },
+        _ => diagnostic(Code.Match, token, "invalid pattern")?,
     }
     let variants = list_get(compiler.types.values, value.type_id).variants;
-    let variant_id = variant_index(compiler, value.type_id, variant);
-    if variant_id < 0 {
-        diagnostic("E_MATCH", token, "unknown variant")?;
-    }
+    let variant_id = pattern_variant(compiler, value.type_id, variant, token)?;
     return match_bindings(
         write compiler,
+        value.type_id,
         variants.start + variant_id,
         mode,
         token,
@@ -52,24 +87,16 @@ pub fn guard_statement(
     fallback_id: int,
     token: Token,
 ) -> Block ! FrontendError {
-    let value = expression(write compiler, value_id)?;
-    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
-        diagnostic("E_MATCH", token, "guard requires an enum value")?;
-    }
-    let initializer = value.id;
-    var mode = Authority.Read;
-    if write_view_payload(compiler, value.type_id) {
-        mode = Authority.Write;
-    }
-    borrow(write compiler, value, mode, token)?;
-    let bindings = pattern_parts(write compiler, value, token, pattern_id, mode)?;
+    let subject = scrutinee(write compiler, value_id, Authority.Read, "guard", token)?;
+    let value = subject.value;
+    let initializer = subject.initializer;
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, subject.mode)?;
     let before = copy(compiler.flow.locals);
     let fallback = block(write compiler, fallback_id)?;
     if !fallback.returns {
-        diagnostic("E_TYPE", token, "guard else must diverge")?;
+        diagnostic(Code.Type, token, "guard else must diverge")?;
     }
     join_branches(write compiler, own before, false, fallback.returns);
-    let variants = list_get(compiler.types.values, value.type_id).variants;
     var variant_id = -1;
     match list_get(compiler.tree.nodes, pattern_id).kind {
         .PatternValue(type_name = _, variant = name, fields = _) => {
@@ -79,7 +106,7 @@ pub fn guard_statement(
     }
     let id = append(
         write compiler,
-        own Operation.Guard(
+        Operation.Guard(
             value = initializer,
             variant = variant_id,
             bindings = bindings,
@@ -92,16 +119,21 @@ pub fn guard_statement(
 }
 
 pub fn if_let_statement(
-    compiler: write Compiler, pattern_id: int, value_id: int, yes_id: int, no_id: int, token: Token,
+    compiler: write Compiler,
+    pattern_id: int,
+    value_id: int,
+    yes_id: int,
+    no_id: int,
+    token: Token,
 ) -> Block ! FrontendError {
-    let value = expression(write compiler, value_id)?;
-    if !enum_type(compiler, value.type_id) && value.type_id != never_id() {
-        diagnostic("E_MATCH", token, "if let requires an enum value")?;
-    }
-    let initializer = value.id;
-    borrow(write compiler, value, Authority.Read, token)?;
+    let mark = list_len(compiler.flow.loans);
+    let subject = scrutinee(write compiler, value_id, Authority.Read, "if let", token)?;
+    let value = subject.value;
+    let initializer = subject.initializer;
+    let held = release_scrutinee(write compiler, mark);
     let before = copy(compiler.flow.locals);
-    let bindings = pattern_parts(write compiler, value, token, pattern_id, Authority.Read)?;
+    let bindings = pattern_parts(write compiler, value, token, pattern_id, subject.mode)?;
+    hold_arm(write compiler, bindings, held);
     let yes = block(write compiler, yes_id)?;
     while list_len(compiler.flow.locals) > list_len(before) {
         list_pop(compiler.flow.locals);
@@ -123,14 +155,14 @@ pub fn if_let_statement(
     var checked_arms = List[int]();
     let arm = append(
         write compiler,
-        own Operation.Arm(variant = variant_id, bindings = bindings, body = yes.id, valued = false),
+        Operation.Arm(variant = variant_id, bindings = bindings, body = yes.id, valued = false),
         0,
         token,
     );
-    list_push(checked_arms, own arm);
+    list_push(checked_arms, arm);
     let wildcard = append(
         write compiler,
-        own Operation.Arm(
+        Operation.Arm(
             variant = -1,
             bindings = Range(start = 0, count = 0),
             body = no.id,
@@ -139,11 +171,11 @@ pub fn if_let_statement(
         0,
         token,
     );
-    list_push(checked_arms, own wildcard);
+    list_push(checked_arms, wildcard);
     let range = edges(write compiler, checked_arms);
     let id = append(
         write compiler,
-        own Operation.Match(value = initializer, mode = Authority.Read, arms = range),
+        Operation.Match(value = initializer, mode = Authority.Read, arms = range),
         0,
         token,
     );

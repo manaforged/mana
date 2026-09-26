@@ -1,0 +1,144 @@
+import option.{Option};
+import target.{Isa};
+import tgen_gpr.{Gpr};
+import tgen_ins.{Ins, mentions, reg_is, scratch_at};
+import tgen_emit.{make};
+import tgen_operand.{ArgKind, reg_arg};
+import tgen_loc.{Loc};
+import tgen_op.{Op};
+import tgen_reg.{Reg};
+
+
+fn pure_write(ins: Ins, cpu: Isa) -> bool {
+    return ins.op.writes_first(cpu) && scratch_at(ins, 0, cpu);
+}
+
+fn writes(ins: Ins, loc: Loc, cpu: Isa) -> bool {
+    return pure_write(ins, cpu) && ins.args[0].reg == loc;
+}
+
+pub fn reg_dead_after(lines: List[Ins], order: List[int], from: int, loc: Loc, cpu: Isa) -> bool {
+    var at = from;
+    while at < order.len() {
+        let ins = lines[order[at]];
+        if ins.op.call() {
+            return true;
+        }
+        if ins.op.control() {
+            return false;
+        }
+        if mentions(ins.args, 0, loc) {
+            return writes(ins, loc, cpu) && !mentions(ins.args, 1, loc);
+        }
+        at += 1;
+    }
+    return false;
+}
+
+fn x64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
+    let load = lines[order[at]];
+    let r10 = Gpr.R10.loc(8);
+    if load.op != Op.Mov || load.args.len() != 2 || !reg_is(load, 0, r10) || at + 1 >= order.len() {
+        return .None;
+    }
+    let source = load.args[1];
+    let memory = source.kind == ArgKind.Mem && source.size == 8;
+    if mentions(load.args, 1, r10) || !(scratch_at(load, 1, Isa.X64) || memory) {
+        return .None;
+    }
+    let next = lines[order[at + 1]];
+    let rax = Gpr.Rax.loc(8);
+    for op in [Op.Add, Op.Sub, Op.And, Op.Or, Op.Xor, Op.Cmp, Op.Imul] {
+        if next.op == op && next.args.len() == 2 && reg_is(next, 0, rax) && reg_is(next, 1, r10)
+            && reg_dead_after(lines, order, at + 2, r10, Isa.X64) {
+            return .Some(make(op, [reg_arg(Gpr.Rax.loc(8)), copy(load.args[1])], Isa.X64));
+        }
+    }
+    return .None;
+}
+
+fn a64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
+    if at + 1 >= order.len() {
+        return .None;
+    }
+    let cpu = Isa.Arm64;
+    let first = lines[order[at]];
+    let next = lines[order[at + 1]];
+    let x9 = Reg.X9.x();
+    let x10 = Reg.X10.x();
+    let three = next.op.three_address() && next.args.len() == 3;
+    if first.op == Op.Mov && first.args.len() == 2 && scratch_at(first, 1, cpu) {
+        let source = first.args[1];
+        if reg_is(first, 0, x10) && !reg_is(first, 1, x10) && three && reg_is(next, 0, x9)
+            && reg_is(next, 1, x9) && reg_is(next, 2, x10)
+            && reg_dead_after(lines, order, at + 2, x10, cpu) {
+            let args = [reg_arg(x9), reg_arg(x9), copy(source)];
+            return .Some(make(next.op, own args, cpu));
+        }
+        if reg_is(first, 0, x9) && !reg_is(first, 1, x9) && three && reg_is(next, 0, x9)
+            && reg_is(next, 1, x9) && !reg_is(next, 2, x9) {
+            let args = [reg_arg(x9), copy(source), copy(next.args[2])];
+            return .Some(make(next.op, own args, cpu));
+        }
+    }
+    if first.op.three_address() && first.args.len() == 3 && reg_is(first, 0, x9)
+        && next.op == Op.Mov
+        && next.args.len() == 2 && reg_is(next, 1, x9) && scratch_at(next, 0, cpu)
+        && reg_dead_after(lines, order, at + 2, x9, cpu) {
+        let parts = [copy(next.args[0]), copy(first.args[1]), copy(first.args[2])];
+        return .Some(make(first.op, own parts, cpu));
+    }
+    return .None;
+}
+
+pub fn fold_operands(lines: write List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var out: List[int] = [];
+    var at = 0;
+    while at < order.len() {
+        var merged: Option[Ins] = .None;
+        if cpu == Isa.X64 {
+            merged = x64_folded(lines, order, at);
+        } else {
+            merged = a64_folded(lines, order, at);
+        }
+        match merged {
+            .Some(ins) => {
+                lines.push(copy(ins));
+                out.push(lines.len() - 1);
+                at += 2;
+            },
+            .None => {
+                out.push(order[at]);
+                at += 1;
+            },
+        }
+    }
+    return out;
+}
+
+pub fn drop_dead_writes(lines: List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var kept: List[int] = [];
+    var at = order.len() - 1;
+    var next = -1;
+    while at >= 0 {
+        let ins = lines[order[at]];
+        var overwritten = false;
+        if next >= 0 && (ins.op == Op.Mov || ins.op == Op.Movabs) && pure_write(ins, cpu) {
+            let reg = ins.args[0].reg;
+            let later = lines[next];
+            overwritten = writes(later, reg, cpu) && !mentions(later.args, 1, reg);
+        }
+        if !overwritten {
+            kept.push(order[at]);
+            next = order[at];
+        }
+        at -= 1;
+    }
+    var out: List[int] = [];
+    var index = kept.len() - 1;
+    while index >= 0 {
+        out.push(kept[index]);
+        index -= 1;
+    }
+    return out;
+}

@@ -1,0 +1,91 @@
+import http;
+import http.{HttpError, Request, Response, ServerConfig};
+import json;
+import render;
+import sqlite.{SqliteError};
+import store;
+import sync.{Mutex};
+
+fn problem(status: int, message: str) -> Response {
+    return Response.json(status, f"{{\"error\":{message.quote()}}}");
+}
+
+fn reply(result: own Result[Response, SqliteError]) -> Response {
+    match own result {
+        .Ok(response) => return response,
+        .Err(error) => return problem(500, f"{error}"),
+    }
+}
+
+fn field(document: json.Json, name: str) -> str {
+    match document.at(name) {
+        .Some(found) => return found.as_str() ?? "",
+        .None => return "",
+    }
+}
+
+fn create(path: str, body: str) -> Response ! SqliteError {
+    let document = match json.parse(body) {
+        .Ok(parsed) => parsed,
+        .Err(error) => return problem(400, f"{error}"),
+    };
+    let text = field(document, "text");
+    if text == "" {
+        return problem(400, "text is required");
+    }
+    let db = store.open(path)?;
+    let id = store.add(db, text, field(document, "tag"))?;
+    return Response.json(201, f"{{\"id\":{id}}}");
+}
+
+fn listing(path: str, tag: str) -> Response ! SqliteError {
+    let db = store.open(path)?;
+    return Response.json(200, render.to_json(store.list(db, tag)?));
+}
+
+fn complete(path: str, id: int) -> Response ! SqliteError {
+    let db = store.open(path)?;
+    if !store.complete(db, id)? {
+        return problem(404, "no such note");
+    }
+    return Response.json(200, "{\"done\":true}");
+}
+
+fn count(hits: Mutex[int]) -> int {
+    var guard = hits.lock();
+    let value = guard.value();
+    value += 1;
+    return value;
+}
+
+pub fn route(path: str, request: Request, hits: Mutex[int]) -> Response {
+    let served = count(hits);
+    if request.path == "/health" {
+        return Response.plain(200, "ok");
+    }
+    if request.path == "/stats" {
+        return Response.json(200, f"{{\"requests\":{served}}}");
+    }
+    if request.path == "/notes" && request.method == "GET" {
+        return reply(listing(path, request.param("tag") ?? ""));
+    }
+    if request.path == "/notes" && request.method == "POST" {
+        return reply(create(path, request.text()));
+    }
+    let parts = request.segments();
+    if parts.len() == 3 && parts[0] == "notes" && parts[2] == "done" && request.method == "POST" {
+        guard .Some(id) = parts[1].to_int() else {
+            return problem(400, "invalid id");
+        }
+        return reply(complete(path, id));
+    }
+    return problem(404, "not found");
+}
+
+pub fn serve(path: str, port: int, limit: int) ! HttpError {
+    let server = http.bind("127.0.0.1", port)?;
+    eprint(f"notes: serving on http://127.0.0.1:{server.port()}");
+    let hits = Mutex.new(0);
+    server.serve(fn(request) route(path, request, hits), ServerConfig(workers = 4, limit = limit))?;
+    return .Ok;
+}

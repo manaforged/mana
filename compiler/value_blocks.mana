@@ -1,0 +1,72 @@
+import diagnostics.{Code, FrontendError};
+import expressions.{expression};
+import ir.{Operation, checked, edges};
+import loans.{end_loans};
+import model.{Compiler, Expr, Token, diagnostic, node_token};
+import places.{root_local};
+import scope_drops.{drops_from};
+import statements.{statement};
+import syntax.{Range, child};
+
+pub fn tail_value(compiler: Compiler, id: int) -> int {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Block(statements) => {
+            if statements.count == 0 {
+                return -1;
+            }
+            let last = child(compiler.tree, statements, statements.count - 1);
+            match list_get(compiler.tree.nodes, last).kind {
+                .Branch(value) => return value,
+                _ => return -1,
+            }
+        },
+        _ => return -1,
+    }
+}
+
+fn leading(compiler: Compiler, id: int) -> Range {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Block(statements) => return Range(start = statements.start, count = statements.count - 1),
+        _ => return Range(start = 0, count = 0),
+    }
+}
+
+pub fn valued_block(compiler: write Compiler, token: Token, id: int) -> Expr ! FrontendError {
+    let tail = tail_value(compiler, id);
+    if tail < 0 {
+        diagnostic(Code.Type, token, "a value block ends with an expression and no ';'")?;
+    }
+    let base = list_len(compiler.flow.locals);
+    let body = leading(compiler, id);
+    var parts = List[int]();
+    var index = 0;
+    while index < body.count {
+        let item = child(compiler.tree, body, index);
+        let loans = list_len(compiler.flow.loans);
+        let done = statement(write compiler, item)?;
+        if done.returns {
+            let at = node_token(compiler, item);
+            diagnostic(Code.Type, at, "unreachable statement after return")?;
+        }
+        if done.id >= 0 {
+            parts.push(done.id);
+        }
+        end_loans(write compiler, loans);
+        index += 1;
+    }
+    let value = expression(write compiler, tail)?;
+    if value.borrowed && root_local(compiler, value.path) >= base {
+        diagnostic(
+            Code.Type,
+            node_token(compiler, tail),
+            "a block value cannot borrow a local declared in the block",
+        )?;
+    }
+    let drops = drops_from(write compiler, token, base, -1)?;
+    while list_len(compiler.flow.locals) > base {
+        list_pop(compiler.flow.locals);
+    }
+    let statements = edges(write compiler, parts);
+    let sequence = Operation.Sequence(statements = statements, value = value.id, drops = drops);
+    return checked(write compiler, sequence, value.type_id, token);
+}

@@ -1,7 +1,152 @@
-import io.{IOError, io_message};
-import process.{process_error};
+import io.{IOError};
+import process.{error as process_error};
 import source.{Source, Span};
-import text.{text_len, text_number, text_quote, text_slice, text_starts};
+import rt.text.{text_len, text_slice};
+
+@derive(Eq)
+pub enum Code {
+    Lex;
+    Parse;
+    Name;
+    Module;
+    Type;
+    Call;
+    CallOnce;
+    Authority;
+    Match;
+    Number;
+    Format;
+    Error;
+    ErrorSet;
+    Return;
+    Entry;
+    Layout;
+    Io;
+    Unsupported;
+    Move;
+    MoveField;
+    Derive;
+    Literal;
+    RegionSource;
+    RegionEscape;
+    LoanConflict;
+    ViewStore;
+    Noalloc;
+    Impl;
+    ImplOverlap;
+    Infer;
+    Target;
+    Unsafe;
+    Send;
+    Lang;
+    Bound;
+    UnusedVar;
+    Unused;
+    Shadow;
+    UnusedImport;
+}
+
+@derive(Eq)
+enum Category {
+    Parse;
+    Types;
+    Ownership;
+    Warning;
+    Other;
+}
+
+pub fn code_text(code: Code) -> str {
+    match code {
+        .Lex => return "E_LEX",
+        .Parse => return "E_PARSE",
+        .Name => return "E_NAME",
+        .Module => return "E_MODULE",
+        .Type => return "E_TYPE",
+        .Call => return "E_CALL",
+        .CallOnce => return "E_CALL_ONCE",
+        .Authority => return "E_AUTHORITY",
+        .Match => return "E_MATCH",
+        .Number => return "E_NUMBER",
+        .Format => return "E_FORMAT",
+        .Error => return "E_ERROR",
+        .ErrorSet => return "E_ERROR_SET",
+        .Return => return "E_RETURN",
+        .Entry => return "E_ENTRY",
+        .Layout => return "E_LAYOUT",
+        .Io => return "E_IO",
+        .Unsupported => return "E_UNSUPPORTED",
+        .Move => return "E_MOVE",
+        .MoveField => return "E_MOVE_FIELD",
+        .Derive => return "E_DERIVE",
+        .Literal => return "E_LITERAL",
+        .RegionSource => return "E_REGION_SOURCE",
+        .RegionEscape => return "E_REGION_ESCAPE",
+        .LoanConflict => return "E_LOAN_CONFLICT",
+        .ViewStore => return "E_VIEW_STORE",
+        .Noalloc => return "E_NOALLOC",
+        .Impl => return "E_IMPL",
+        .ImplOverlap => return "E_IMPL_OVERLAP",
+        .Infer => return "E_INFER",
+        .Target => return "E_TARGET",
+        .Unsafe => return "E_UNSAFE",
+        .Send => return "E_SEND",
+        .Lang => return "E_LANG",
+        .Bound => return "E_BOUND",
+        .UnusedVar => return "W_VAR",
+        .Unused => return "W_UNUSED",
+        .Shadow => return "W_SHADOW",
+        .UnusedImport => return "W_IMPORT",
+    }
+}
+
+fn category(code: Code) -> Category {
+    match code {
+        .Lex => return Category.Parse,
+        .Parse => return Category.Parse,
+        .Type => return Category.Types,
+        .Call => return Category.Types,
+        .CallOnce => return Category.Types,
+        .Move => return Category.Ownership,
+        .MoveField => return Category.Ownership,
+        .RegionSource => return Category.Ownership,
+        .RegionEscape => return Category.Ownership,
+        .LoanConflict => return Category.Ownership,
+        .ViewStore => return Category.Ownership,
+        .Noalloc => return Category.Ownership,
+        .UnusedVar => return Category.Warning,
+        .Unused => return Category.Warning,
+        .Shadow => return Category.Warning,
+        .UnusedImport => return Category.Warning,
+        _ => return Category.Other,
+    }
+}
+
+pub fn is_warning(code: Code) -> bool {
+    return category(code) == Category.Warning;
+}
+
+fn fix_json(code: Code) -> str {
+    match code {
+        .UnusedVar => return "{\"op\":\"drop_var\"}",
+        .Authority => return "{\"op\":\"spell\"}",
+        _ => return "null",
+    }
+}
+
+fn no_fix_reason(code: Code) -> str {
+    match category(code) {
+        .Parse => return "parse",
+        .Types => return "types",
+        .Ownership => return "authority",
+        _ => return "no automatic edit",
+    }
+}
+
+impl Display for Code {
+    fn display(self) -> str {
+        return code_text(self);
+    }
+}
 
 @derive(Display)
 pub enum FrontendError {
@@ -10,31 +155,27 @@ pub enum FrontendError {
 
 @derive(Display)
 pub struct Diagnostic {
-    code: str;
-    span: Span;
-    message: str;
-    related_span: Span;
-    related_message: str;
+    pub code: Code;
+    pub span: Span;
+    pub message: str;
+    pub related_span: Span;
+    pub related_message: str;
 }
 
 pub fn record(diagnostics: write List[Diagnostic], error: own FrontendError) {
     match own error {
-        .Reported(diagnostic = diagnostic) => {
-            list_push(diagnostics, own diagnostic);
-        },
+        .Reported(diagnostic) => list_push(diagnostics, own diagnostic),
     }
 }
 
 pub fn read_io[T](result: own Result[T, IOError], span: Span) -> T ! FrontendError {
     match own result {
-        .Ok(value = value) => {
-            return value;
-        },
-        .Err(error = error) => {
+        .Ok(value) => return value,
+        .Err(error) => {
             let diagnostic = Diagnostic(
-                code = "E_IO",
+                code = Code.Io,
                 span = span,
-                message = io_message(error),
+                message = f"{error}",
                 related_span = Span(source = -1, start = 0, end = 0),
                 related_message = "",
             );
@@ -71,50 +212,23 @@ pub fn column_at(sources: List[Source], span: Span) -> int {
 pub fn path_of(sources: List[Source], sysroot: str, source: int) -> str {
     var path = copy(list_get(sources, source).path);
     let prefix = sysroot + "/";
-    if text_starts(path, prefix) {
+    if path.starts_with(prefix) {
         path = text_slice(path, text_len(prefix), text_len(path));
     }
     return path;
 }
 
 pub fn location(sources: List[Source], sysroot: str, span: Span) -> str {
-    return path_of(sources, sysroot, span.source) + ":"
-        + text_number(line_at(sources, span)) + ":"
-        + text_number(column_at(sources, span));
+    return path_of(sources, sysroot, span.source) + ":" + line_at(sources, span).to_str() + ":"
+        + column_at(sources, span).to_str();
 }
 
 fn related_json(item: Diagnostic) -> str {
     if item.related_span.source < 0 {
         return "[]";
     }
-    return "[{\"message\":" + text_quote(item.related_message)
-        + ",\"span\":{\"start\":" + text_number(item.related_span.start)
-        + ",\"end\":" + text_number(item.related_span.end) + "}}]";
-}
-
-fn fix_json(code: str) -> str {
-    if code == "W_VAR" {
-        return "{\"op\":\"drop_var\"}";
-    }
-    if code == "E_AUTHORITY" {
-        return "{\"op\":\"spell\"}";
-    }
-    return "null";
-}
-
-fn no_fix_reason(code: str) -> str {
-    if text_starts(code, "E_PARSE") {
-        return "parse";
-    }
-    if text_starts(code, "E_TYPE") || text_starts(code, "E_CALL") {
-        return "types";
-    }
-    if text_starts(code, "E_LOAN") || text_starts(code, "E_REGION")
-        || text_starts(code, "E_MOVE") || text_starts(code, "E_VIEW")
-        || text_starts(code, "E_NOALLOC") {
-        return "authority";
-    }
-    return "no automatic edit";
+    return "[{\"message\":" + item.related_message.quote() + ",\"span\":{\"start\":"
+        + item.related_span.start.to_str() + ",\"end\":" + item.related_span.end.to_str() + "}}]";
 }
 
 pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) {
@@ -133,55 +247,34 @@ pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) 
                 output = output + ",";
             }
             var severity = "error";
-            if text_starts(item.code, "W_") {
+            if is_warning(item.code) {
                 severity = "warning";
             }
             var fix = fix_json(item.code);
-            output = output + "{\"code\":" + text_quote(item.code)
-                + ",\"severity\":" + text_quote(severity)
-                + ",\"message\":" + text_quote(item.message)
-                + ",\"file\":" + text_quote(path)
-                + ",\"span\":{\"start\":" + text_number(item.span.start)
-                + ",\"end\":" + text_number(item.span.end) + "}"
-                + ",\"related\":" + related_json(item)
-                + ",\"fix\":" + fix;
+            let code = code_text(item.code);
+            output = output + "{\"code\":" + code.quote() + ",\"severity\":" + severity.quote()
+                + ",\"message\":" + item.message.quote() + ",\"file\":" + path.quote()
+                + ",\"span\":{\"start\":" + item.span.start.to_str() + ",\"end\":"
+                + item.span.end.to_str() + "}" + ",\"related\":" + related_json(item) + ",\"fix\":"
+                + fix;
             if fix == "null" {
-                output = output + ",\"no_fix\":" + text_quote(no_fix_reason(item.code));
+                output = output + ",\"no_fix\":" + no_fix_reason(item.code).quote();
             }
             output = output + "}";
         } else {
             process_error(
-                path + ":" + text_number(line) + ":" + text_number(column)
-                    + ": " + item.code + ": " + item.message,
+                path + ":" + line.to_str() + ":" + column.to_str() + ": " + code_text(item.code)
+                    + ": " + item.message,
             );
-            if item.span.source >= 0 && line > 0 {
-                let source = copy(list_get(sources, item.span.source));
-                let line_start = list_get(source.lines, line - 1);
-                var line_end = text_len(source.text);
-                if line < list_len(source.lines) {
-                    line_end = list_get(source.lines, line) - 1;
-                }
-                process_error(text_slice(source.text, line_start, line_end));
-                var caret = "";
-                var pad = 1;
-                while pad < column {
-                    caret = caret + " ";
-                    pad = pad + 1;
-                }
-                var width = item.span.end - item.span.start;
-                let room = line_end - line_start - column + 1;
-                if width > room {
-                    width = room;
-                }
-                if width < 1 {
-                    width = 1;
-                }
-                var mark = 0;
-                while mark < width {
-                    caret = caret + "^";
-                    mark = mark + 1;
-                }
-                process_error(caret);
+            excerpt(sources, item.span);
+            if item.related_span.source >= 0 {
+                let related_path = list_get(sources, item.related_span.source).path;
+                process_error(
+                    related_path + ":" + line_at(sources, item.related_span).to_str() + ":"
+                        + column_at(sources, item.related_span).to_str() + ": note: "
+                        + item.related_message,
+                );
+                excerpt(sources, item.related_span);
             }
         }
         index = index + 1;
@@ -189,4 +282,39 @@ pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) 
     if json {
         print(output + "]}");
     }
+}
+
+fn excerpt(sources: List[Source], span: Span) {
+    let line = line_at(sources, span);
+    let column = column_at(sources, span);
+    if span.source < 0 || line <= 0 {
+        return;
+    }
+    let source = copy(list_get(sources, span.source));
+    let line_start = list_get(source.lines, line - 1);
+    var line_end = text_len(source.text);
+    if line < list_len(source.lines) {
+        line_end = list_get(source.lines, line) - 1;
+    }
+    process_error(text_slice(source.text, line_start, line_end));
+    var caret = "";
+    var pad = 1;
+    while pad < column {
+        caret = caret + " ";
+        pad = pad + 1;
+    }
+    var width = span.end - span.start;
+    let room = line_end - line_start - column + 1;
+    if width > room {
+        width = room;
+    }
+    if width < 1 {
+        width = 1;
+    }
+    var mark = 0;
+    while mark < width {
+        caret = caret + "^";
+        mark = mark + 1;
+    }
+    process_error(caret);
 }

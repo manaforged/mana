@@ -1,18 +1,21 @@
 import diagnostics.{line_at};
-import fs.{fs_read, fs_write};
+import fs;
+import fs.{read_str as fs_read};
 import io.{IOError};
-import process.{process_capture};
+import map.{Set};
+import process.{output as process_output, set_env};
 import source.{Source, Span, source_lines};
 import test_case.{Case};
-import test_mutate.{set_env};
-import test_run.{Outcome, read_or_empty};
-import text.{text_find, text_len, text_number, text_slice, text_sort};
+import test_mutate.{NESTED_LIMIT};
+import test_run.{Outcome};
+import rt.text.{text_slice};
+import time.{Duration};
 
 pub fn reversed(cases: List[Case]) -> List[Case] {
     var out: List[Case] = [];
     var i = cases.len() - 1;
     while i >= 0 {
-        out.push(own copy(cases[i]));
+        out.push(copy(cases[i]));
         i -= 1;
     }
     return out;
@@ -52,7 +55,7 @@ pub fn self_check(outcomes: List[Outcome]) -> int {
         } else if outcome.ok {
             print("self: " + outcome.name + ": not caught (" + outcome.engine + ")");
             missed += 1;
-        } else if text_find(outcome.detail, outcome.engine, 0) < 0 {
+        } else if !outcome.detail.contains(outcome.engine) {
             print("self: " + outcome.name + ": caught for the wrong reason: " + outcome.detail);
             missed += 1;
         } else {
@@ -65,9 +68,9 @@ pub fn self_check(outcomes: List[Outcome]) -> int {
 pub fn digest_lines(outcomes: List[Outcome]) -> str {
     var names: List[str] = [];
     for outcome in outcomes {
-        names.push(own outcome.name + " " + outcome.digest + "\n");
+        names.push(outcome.name + " " + outcome.digest + "\n");
     }
-    text_sort(write names);
+    names.sort();
     var text = "";
     for line in names {
         text += line;
@@ -75,59 +78,44 @@ pub fn digest_lines(outcomes: List[Outcome]) -> str {
     return text;
 }
 
-fn lines(text: str) -> List[str] {
-    var out: List[str] = [];
-    var start = 0;
-    while start < text_len(text) {
-        var end = text_find(text, "\n", start);
-        if end < 0 {
-            end = text_len(text);
-        }
-        out.push(own text_slice(text, start, end));
-        start = end + 1;
-    }
-    return out;
-}
-
 pub fn compare_digests(left: str, right: str) -> int ! IOError {
-    let a = lines(fs_read(left)?);
-    let b = lines(fs_read(right)?);
+    let ours = fs_read(left)?;
+    let theirs = fs_read(right)?;
+    var known: Set[str] = Set();
+    var total = 0;
+    for line in theirs.lines() {
+        known.insert(copy(line));
+        total += 1;
+    }
     var differences = 0;
-    for line in a {
-        var found = false;
-        for other in b {
-            if other == line {
-                found = true;
-            }
-        }
-        if !found {
+    var count = 0;
+    for line in ours.lines() {
+        if !known.contains(line) {
             print("divergence: " + line);
             differences += 1;
         }
+        count += 1;
     }
-    if a.len() != b.len() {
-        print("divergence: " + text_number(a.len()) + " cases vs " + text_number(b.len()));
+    if count != total {
+        print("divergence: " + count.to_str() + " cases vs " + total.to_str());
         differences += 1;
     }
     return differences;
 }
 
-fn mode(compiler: str, root: str, words: List[str], status: int, needle: str) -> bool {
+fn mode(compiler: str, words: List[str], status: int, needle: str) -> bool {
     var invocation = List[str]();
-    invocation.push(own copy(compiler));
-    invocation.push(own "test");
+    invocation.push(copy(compiler));
+    invocation.push("test");
     for word in words {
-        invocation.push(own copy(word));
+        invocation.push(copy(word));
     }
-    let log = root + "/.mana/test/mode";
-    match own process_capture(invocation, log + ".out", log + ".err", 60) {
-        .Ok(value = code) => {
-            let text = read_or_empty(log + ".out") + read_or_empty(log + ".err");
-            return code == status && text_find(text, needle, 0) >= 0;
+    let timeout = Duration.seconds(NESTED_LIMIT + 10);
+    match own process_output(invocation, .Some(timeout)) {
+        .Ok(result) => {
+            return result.status == status && (result.stdout + result.stderr).contains(needle);
         },
-        .Err(error = _) => {
-            return false;
-        },
+        .Err(_) => return false,
     }
 }
 
@@ -142,60 +130,127 @@ fn mode_check(label: str, caught: bool) -> int {
 
 fn target(root: str, path: str, code: str) -> str ! IOError {
     let text = fs_read(root + "/" + path)?;
-    let at = text_find(text, code, 0);
+    let at = text.find_from(code, 0) ?? -1;
     if at < 0 {
         return path + ":0-0";
     }
     let sources = [Source(path = "", text = copy(text), lines = source_lines(text))];
-    let line = text_number(line_at(sources, Span(source = 0, start = at, end = at)));
+    let line = line_at(sources, Span(source = 0, start = at, end = at)).to_str();
     return path + ":" + line + "-" + line;
+}
+
+fn cores() -> str {
+    var count = 2;
+    let words = ["getconf", "_NPROCESSORS_ONLN"];
+    match own process_output(words, .Some(Duration.seconds(5))) {
+        .Ok(result) => {
+            let text = result.stdout;
+            match text_slice(text, 0, (text.find_from("\n", 0) ?? -1)).to_int() {
+                .Some(found) => {
+                    count = found;
+                },
+                .None => {},
+            }
+        },
+        .Err(_) => {},
+    }
+    if count > 8 {
+        count = 8;
+    }
+    if count < 2 {
+        count = 2;
+    }
+    return count.to_str();
 }
 
 pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
     let same = root + "/.mana/test/mode-a.txt";
     let other = root + "/.mana/test/mode-b.txt";
-    fs_write(same, "accept/x 00000001\n")?;
-    fs_write(other, "accept/x 00000002\n")?;
+    fs.write_str(same, "accept/x 00000001\n")?;
+    fs.write_str(other, "accept/x 00000002\n")?;
     set_env("MANA_TEST_DEPTH", "1");
     set_env("MANA_TEST_COMPILER", compiler);
     var missed = 1 - mode_check("control that must miss", false);
-    missed += mode_check("wrong status refused", !mode(compiler, root, ["float_width"], 1, ""));
-    missed += mode_check("wrong text refused", !mode(compiler, root, ["float_width"], 0, "@"));
-    missed += mode_check("spawn failure refused", !mode("", root, ["float_width"], 0, ""));
-    missed += mode_check("plain", mode(compiler, root, ["float_width"], 0,
-        "1 test cases passed"));
-    missed += mode_check("missing value", mode(compiler, root, ["--prove"], 2,
-        "--prove needs file:from-to"));
-    let ops = target(root, "compiler/tgen_ops.mana", "return ty == 11 || ty == 12;")?;
-    let find = target(root, "std/text.mana", "if m == 0 {")?;
-    let scalar = target(root, "std/utf8.mana", "return text_char(192 + code / 64)")?;
+    missed += mode_check("wrong status refused", !mode(compiler, ["float_width"], 1, ""));
+    missed += mode_check("wrong text refused", !mode(compiler, ["float_width"], 0, "@"));
+    missed += mode_check("spawn failure refused", !mode("", ["float_width"], 0, ""));
+    missed += mode_check("plain", mode(compiler, ["float_width"], 0, "1 test cases passed"));
+    missed += mode_check(
+        "missing value",
+        mode(compiler, ["--prove"], 2, "option --prove requires a value"),
+    );
+    let jobs = cores();
+    let binary = target(
+        root, "compiler/scalars.mana",
+        "return type_id == scalar_id(.F32) || type_id == scalar_id(.F64);",
+    )?;
+    let wide = target(root, "tests/engine/survivor_support.mana", "if lead == 240 {")?;
     let engine = "compiler/test_mutate.mana";
-    let log = target(root, engine, "let log = scratch + \"/.mana/test/self\";")?;
-    let colon = target(root, engine, "text_find(target, \":\", 0)")?;
-    let slot = target(root, engine, "let scratch = base + \"-\" + text_number(slot);")?;
-    missed += mode_check("prove", mode(compiler, root, [
-        "--jobs", "2", "--prove", copy(ops), "--prove", find, "--prove", scalar, "--prove", log,
-        "--prove", colon, "--prove", slot, "float", "json_unicode",
-    ], 1, "12 mutants: 8 killed, 3 did not compile, 1 survived"));
-    missed += mode_check("prove one case", mode(compiler, root, [
-        "--jobs", "2", "--prove", copy(ops), "float_to_int",
-    ], 0, "3 mutants: 3 killed, 0 did not compile, 0 survived"));
+    let log = target(root, engine, "fs_mkdir(scratch + \"/.mana/build\")?;")?;
+    missed += mode_check(
+        "prove",
+        mode(
+            compiler,
+            [
+                "--jobs",
+                copy(jobs),
+                "--prove",
+                copy(binary),
+                "--prove",
+                wide,
+                "--prove",
+                log,
+                "float",
+                "json_unicode",
+            ],
+            1,
+            "5 mutants: 3 killed, 1 did not compile, 1 survived",
+        ),
+    );
+    missed += mode_check(
+        "prove one case",
+        mode(
+            compiler,
+            ["--jobs", copy(jobs), "--prove", copy(binary), "float_to_int"],
+            0,
+            "3 mutants: 3 killed, 0 did not compile, 0 survived",
+        ),
+    );
     let broken = root + "/tests/engine/broken_build.sh";
-    missed += mode_check("prove control", mode(compiler, root, [
-        "--with", broken, "--jobs", "2", "--prove", copy(ops), "float",
-    ], 1, "control run fails"));
-    missed += mode_check("expect-fail pass", mode(compiler, root, [
-        "--expect-fail", "float_width",
-    ], 1, "passes at base: accept/float_width"));
-    missed += mode_check("expect-fail fail", mode(compiler, root, [
-        "--with", "/bin/false", "--expect-fail", "float_width",
-    ], 0, "1 cases fail at base"));
-    missed += mode_check("prove baseline", mode(compiler, root, [
-        "--with", "/bin/false", "--prove", "compiler/test_gate.mana:1-1", "float_width",
-    ], 1, "baseline fails"));
+    missed += mode_check(
+        "prove control",
+        mode(
+            compiler,
+            ["--with", broken, "--jobs", jobs, "--prove", binary, "float"],
+            1,
+            "control run fails",
+        ),
+    );
+    missed += mode_check(
+        "expect-fail pass",
+        mode(compiler, ["--expect-fail", "float_width"], 1, "passes at base: accept/float_width"),
+    );
+    missed += mode_check(
+        "expect-fail fail",
+        mode(
+            compiler,
+            ["--with", "/bin/false", "--expect-fail", "float_width"],
+            0,
+            "1 cases fail at base",
+        ),
+    );
+    missed += mode_check(
+        "prove baseline",
+        mode(
+            compiler,
+            ["--with", "/bin/false", "--prove", "compiler/test_gate.mana:1-1", "float_width"],
+            1,
+            "baseline fails",
+        ),
+    );
     let agree = ["--compare", copy(same), copy(same)];
-    missed += mode_check("compare same", mode(compiler, root, agree, 0, "targets agree"));
+    missed += mode_check("compare same", mode(compiler, agree, 0, "targets agree"));
     let differ = ["--compare", copy(same), copy(other)];
-    missed += mode_check("compare other", mode(compiler, root, differ, 1, "divergence"));
+    missed += mode_check("compare other", mode(compiler, differ, 1, "divergence"));
     return missed;
 }

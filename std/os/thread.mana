@@ -1,0 +1,206 @@
+import os.heap.{raw_alloc, raw_free};
+import os.target.{Os, target_os};
+import rt.cells.{Cell, cell};
+
+extern "pthread_key_create" fn c_key_create(key: int, destructor: int) -> int;
+extern "pthread_key_delete" fn c_key_delete(key: int) -> int;
+@noalloc
+extern "pthread_getspecific" fn c_getspecific(key: int) -> int;
+extern "pthread_setspecific" fn c_setspecific(key: int, value: int) -> int;
+extern "pthread_attr_init" fn c_attr_init(attr: int) -> int;
+extern "pthread_attr_setstacksize" fn c_attr_stack(attr: int, size: int) -> int;
+extern "pthread_attr_destroy" fn c_attr_destroy(attr: int) -> int;
+extern "pthread_create" fn c_thread_create(out: int, attr: int, start: int, arg: int) -> int;
+extern "pthread_join" fn c_thread_join(thread: int, result: int) -> int;
+extern "pthread_mutex_init" fn c_mutex_init(mutex: int, attr: int) -> int;
+extern "pthread_mutex_destroy" fn c_mutex_destroy(mutex: int) -> int;
+@noalloc
+extern "pthread_mutex_lock" fn c_mutex_lock(mutex: int) -> int;
+@noalloc
+extern "pthread_mutex_unlock" fn c_mutex_unlock(mutex: int) -> int;
+extern "pthread_cond_init" fn c_cond_init(cond: int, attr: int) -> int;
+extern "pthread_cond_destroy" fn c_cond_destroy(cond: int) -> int;
+extern "pthread_cond_wait" fn c_cond_wait(cond: int, mutex: int) -> int;
+@noalloc
+extern "pthread_cond_signal" fn c_cond_signal(cond: int) -> int;
+@noalloc
+extern "pthread_cond_broadcast" fn c_cond_broadcast(cond: int) -> int;
+extern "pthread_rwlock_init" fn c_rw_init(lock: int, attr: int) -> int;
+extern "pthread_rwlock_destroy" fn c_rw_destroy(lock: int) -> int;
+@noalloc
+extern "pthread_rwlock_rdlock" fn c_rw_read(lock: int) -> int;
+@noalloc
+extern "pthread_rwlock_wrlock" fn c_rw_write(lock: int) -> int;
+@noalloc
+extern "pthread_rwlock_unlock" fn c_rw_unlock(lock: int) -> int;
+
+const STACK: int = 8388608;
+
+fn object(bytes: int) -> int {
+    unsafe {
+        let address = raw_alloc(bytes);
+        if address == 0 {
+            panic("out of memory");
+        }
+        return address;
+    }
+}
+
+fn rw_size() -> int {
+    if target_os() == Os.Macos {
+        return 200;
+    }
+    return 56;
+}
+
+pub(std) fn slot_new() -> int {
+    unsafe {
+        let out = object(8);
+        word_write(out, 0);
+        if c_key_create(out, 0) != 0 {
+            panic("thread slot create failed");
+        }
+        let key = word_read(out) & 4294967295;
+        raw_free(out);
+        return key;
+    }
+}
+
+pub(std) fn slot_delete(key: int) {
+    unsafe {
+        c_key_delete(key);
+    }
+}
+
+pub(std) fn slot_get(key: int) -> int {
+    unsafe {
+        return c_getspecific(key);
+    }
+}
+
+pub(std) fn slot_set(key: int, value: int) {
+    unsafe {
+        if c_setspecific(key, value) != 0 {
+            panic("thread slot set failed");
+        }
+    }
+}
+
+pub(std) fn thread_create(argument: int) -> int {
+    unsafe {
+        let attr = object(128);
+        let out = object(8);
+        c_attr_init(attr);
+        c_attr_stack(attr, STACK);
+        let code = c_thread_create(out, attr, word_read(cell(.ThreadStart)), argument);
+        c_attr_destroy(attr);
+        raw_free(attr);
+        let thread = word_read(out);
+        raw_free(out);
+        if code != 0 {
+            panic("thread spawn failed");
+        }
+        return thread;
+    }
+}
+
+pub(std) fn thread_join(thread: int) {
+    unsafe {
+        if c_thread_join(thread, 0) != 0 {
+            panic("thread join failed");
+        }
+    }
+}
+
+pub(std) fn mutex_new() -> int {
+    unsafe {
+        let mutex = object(64);
+        c_mutex_init(mutex, 0);
+        return mutex;
+    }
+}
+
+pub(std) fn mutex_free(mutex: int) {
+    unsafe {
+        c_mutex_destroy(mutex);
+        raw_free(mutex);
+    }
+}
+
+pub(std) fn mutex_lock(mutex: int) {
+    unsafe {
+        c_mutex_lock(mutex);
+    }
+}
+
+pub(std) fn mutex_unlock(mutex: int) {
+    unsafe {
+        c_mutex_unlock(mutex);
+    }
+}
+
+pub(std) fn cond_new() -> int {
+    unsafe {
+        let cond = object(64);
+        c_cond_init(cond, 0);
+        return cond;
+    }
+}
+
+pub(std) fn cond_free(cond: int) {
+    unsafe {
+        c_cond_destroy(cond);
+        raw_free(cond);
+    }
+}
+
+pub(std) fn cond_wait(cond: int, mutex: int) {
+    unsafe {
+        c_cond_wait(cond, mutex);
+    }
+}
+
+pub(std) fn cond_signal(cond: int) {
+    unsafe {
+        c_cond_signal(cond);
+    }
+}
+
+pub(std) fn cond_broadcast(cond: int) {
+    unsafe {
+        c_cond_broadcast(cond);
+    }
+}
+
+pub(std) fn rw_new() -> int {
+    unsafe {
+        let lock = object(rw_size());
+        c_rw_init(lock, 0);
+        return lock;
+    }
+}
+
+pub(std) fn rw_free(lock: int) {
+    unsafe {
+        c_rw_destroy(lock);
+        raw_free(lock);
+    }
+}
+
+pub(std) fn rw_read(lock: int) {
+    unsafe {
+        c_rw_read(lock);
+    }
+}
+
+pub(std) fn rw_write(lock: int) {
+    unsafe {
+        c_rw_write(lock);
+    }
+}
+
+pub(std) fn rw_unlock(lock: int) {
+    unsafe {
+        c_rw_unlock(lock);
+    }
+}

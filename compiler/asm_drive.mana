@@ -1,0 +1,193 @@
+import asm.{Asm, AsmLine, LineKind, SecKind, asm_error};
+import asm_dir.{dir_bytes, dir_size};
+import asm_enc.{encode, ins_size, is_branch, near_size, sym_target};
+import tgen_operand.{ArgKind};
+import asm_bytes.{align_up};
+
+fn pad_size(off: int, align: int) -> int {
+    return align_up(off, 1 << align) - off;
+}
+
+fn line_size(g: Asm, i: int) -> int {
+    let line = list_get(g.lines, i);
+    if line.kind == LineKind.Directive && line.ins.dir.align() {
+        return pad_size(line.off, line.size);
+    }
+    if line.kind == LineKind.Code && is_branch(line.ins.op) {
+        if line.wide {
+            return near_size(line.ins.op);
+        }
+        return 2;
+    }
+    return line.size;
+}
+
+fn branch_symbol(line: AsmLine) -> str {
+    let args = line.ins.args;
+    if args.len() == 1 && args[0].kind == ArgKind.Sym {
+        return copy(args[0].name);
+    }
+    return "";
+}
+
+fn layout(g: write Asm, ends: write List[int]) -> bool {
+    var i = 0;
+    while i < list_len(g.secs) {
+        list_set(ends, i, 0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < list_len(g.lines) {
+        g.lines[i].off = list_get(ends, list_get(g.lines, i).sec);
+        list_set(ends, list_get(g.lines, i).sec, g.lines[i].off + line_size(g, i));
+        i = i + 1;
+    }
+    var changed = false;
+    i = 0;
+    while i < list_len(g.lines) {
+        let wide = list_get(g.lines, i).wide;
+        let op = copy(list_get(g.lines, i).ins.op);
+        if list_get(g.lines, i).kind == LineKind.Code && is_branch(op) && !wide {
+            let off = list_get(g.lines, i).off;
+            let target = sym_target(g, i, branch_symbol(list_get(g.lines, i)), false);
+            let disp = target - (off + 2);
+            if target < 0 || disp < -128 || disp > 127 {
+                g.lines[i].wide = true;
+                changed = true;
+            }
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+fn relax(g: write Asm) {
+    var ends = List[int]();
+    var s = 0;
+    while s < list_len(g.secs) {
+        list_push(ends, 0);
+        s = s + 1;
+    }
+    var rounds = 0;
+    while layout(write g, write ends) && rounds < 64 {
+        rounds = rounds + 1;
+    }
+    s = 0;
+    while s < list_len(g.secs) {
+        g.secs[s].size = list_get(ends, s);
+        s = s + 1;
+    }
+    var k = 0;
+    while k < list_len(g.syms) {
+        let line = list_get(g.syms, k).line;
+        if line >= 0 {
+            g.syms[k].section = list_get(g.lines, line).sec;
+            g.syms[k].offset = list_get(g.lines, line).off;
+        }
+        k = k + 1;
+    }
+}
+
+fn emit_nop(out: write List[u8], pad: int) {
+    let nops = [
+        144, 102, 144, 15, 31, 0, 15, 31, 64, 0, 15, 31, 68, 0, 0, 102, 15, 31, 68, 0, 0, 15, 31,
+        128, 0, 0, 0, 0, 15, 31, 132, 0, 0, 0, 0, 0, 102, 15, 31, 132, 0, 0, 0, 0, 0, 102, 46, 15,
+        31, 132, 0, 0, 0, 0, 0, 102, 102, 46, 15, 31, 132, 0, 0, 0, 0, 0,
+    ];
+    var i = 0;
+    var rest = pad;
+    while rest > 11 {
+        i = 0;
+        while i < 11 {
+            list_push(out, u8(list_get(nops, 55 + i)));
+            i = i + 1;
+        }
+        rest = rest - 11;
+    }
+    var at = 0;
+    i = 0;
+    while i < rest {
+        at = at + i;
+        i = i + 1;
+    }
+    i = 0;
+    while i < rest {
+        list_push(out, u8(list_get(nops, at + i)));
+        i = i + 1;
+    }
+}
+
+fn emit_pad(g: write Asm, i: int) {
+    let line = list_get(g.lines, i);
+    let pad = pad_size(line.off, line.size);
+    let sec = line.sec;
+    if g.secs[sec].kind == SecKind.Text {
+        emit_nop(write g.secs[sec].bytes, pad);
+        return;
+    }
+    var n = 0;
+    while n < pad {
+        g.secs[sec].bytes.push(u8(0));
+        n = n + 1;
+    }
+}
+
+fn emit(g: write Asm) {
+    var i = 0;
+    while i < list_len(g.lines) {
+        let kind = list_get(g.lines, i).kind;
+        let sec = list_get(g.lines, i).sec;
+        let dir = copy(list_get(g.lines, i).ins.dir);
+        let args = copy(list_get(g.lines, i).ins.args);
+        let dead = list_get(g.secs, sec).kind == SecKind.Bss
+            || list_get(g.secs, sec).kind == SecKind.Discard;
+        if kind == LineKind.Code {
+            if dead {
+                asm_error(write g, "code in " + copy(list_get(g.secs, sec).name));
+            } else {
+                encode(write g, i);
+            }
+        } else if kind == LineKind.Directive {
+            if dir.align() {
+                if !dead {
+                    emit_pad(write g, i);
+                }
+            } else {
+                let bytes = dir_bytes(write g, dir, args, i);
+                if !dead {
+                    var b = 0;
+                    while b < list_len(bytes) {
+                        g.secs[sec].bytes.push(list_get(bytes, b));
+                        b = b + 1;
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn measure(g: write Asm) {
+    var i = 0;
+    while i < list_len(g.lines) {
+        let kind = list_get(g.lines, i).kind;
+        if kind == LineKind.Code {
+            g.lines[i].size = ins_size(write g, i);
+        } else if kind == LineKind.Directive {
+            let dir = copy(list_get(g.lines, i).ins.dir);
+            let args = copy(list_get(g.lines, i).ins.args);
+            g.lines[i].size = dir_size(write g, dir, args);
+            let sec = list_get(g.lines, i).sec;
+            if dir.align() && g.lines[i].size > g.secs[sec].align {
+                g.secs[sec].align = g.lines[i].size;
+            }
+        }
+        i = i + 1;
+    }
+}
+
+pub fn assemble(g: write Asm) {
+    measure(write g);
+    relax(write g);
+    emit(write g);
+}
