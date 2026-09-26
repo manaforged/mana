@@ -46,7 +46,7 @@ declaration and nothing else: the signatures it names, the types and variant
 lists it enumerates, the impls that discharged its obligations, its
 examples, and its open holes. `--depth n` follows callees `n` levels.
 `--for edit` adds the entities whose read sets include the target, so the
-agent sees who it may break. The result is source text plus the fact table,
+agent reads who it may break. The result is source text plus the fact table,
 sized in bytes and declarations, so a caller can budget. No other language
 can bound that set, because inference or macros make it whole-program.
 
@@ -126,7 +126,7 @@ human working offline.
 
 A transaction is a base revision, a read set, a write set, semantic
 operations, and a goal sentence. Open edits live as source overlays outside
-`.mana/`, never in the tree, so a crash loses nothing and Git never sees an
+`.mana/`, never in the tree, so a crash loses nothing and Git never records an
 open transaction. The read set is every fact consulted while checking:
 named signatures, discharged obligations with their impl, enumerated
 variant lists. The shard is the declaration plus one synthetic shard per

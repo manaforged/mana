@@ -1,6 +1,6 @@
 # Mana design pillars
 
-What Mana is for, and the thesis every rule here serves, is
+What Mana is for, and the rule every pillar serves, is
 [vision.md](vision.md). This page holds the rules of the target design. It
 does not claim that every pillar is implemented.
 
@@ -13,7 +13,7 @@ page, the code is a bug or this page gets a recorded decision.
 
 ## Invariants
 
-Everything below the line is negotiable. These are not.
+The rules below this line can change. These rules cannot.
 
 1. Authority is READ, WRITE, or OWN. It never upgrades implicitly.
 2. Source is canonical. `.mana/` is a cache. Open transactions live in

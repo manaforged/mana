@@ -157,7 +157,7 @@ implementation takes a bound: `fn f[R: Reader](source: write R)`.
 ## 9. Modules are called qualified
 
 `import fs;` then `fs.read(path)`. A selected import is for types only:
-`import time.{Duration};`. The implicit scope is the list in `surface.md`
+`import time.{Duration};`. The implicit scope is the list in `spec.md`
 section 12 and nothing else. A method on a built-in type never depends on
 what the file imports.
 
@@ -223,7 +223,7 @@ As of 2026-09-26:
 | 10 | No `pub` function in `std/` has an `example` |
 | 11 | `mana api` does not exist |
 | 13 | No lint, no guess test |
-| — | `Sha256.portable` and `AesGcm.portable` are public test hooks for the known-answer cases |
+| None | `Sha256.portable` and `AesGcm.portable` are public test hooks for the known-answer cases |
 
 ## Open
 

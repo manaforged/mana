@@ -25,8 +25,6 @@ Commit only when authorized in the same turn, one commit per unit, subject
 Never push. Until the workspace process of `docs/agents.md` exists, agents
 run Git under these rules; after it exists, agents never run Git.
 
-Run Linux and macOS checks on the Linux and macOS test hosts, and Windows
-checks on the Windows test host. Keep interactive work off the working
-laptop. Do not use Docker, and do not build in temporary directories.
-Serialize foreground work on shared hosts. Preserve the processes of other
-agents.
+Run checks on each target platform: Linux, macOS, and Windows. Do not use
+Docker, and do not build in temporary directories. Preserve the processes of
+other agents on shared machines.
