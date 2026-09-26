@@ -3,15 +3,17 @@
 What the compiler does today, what it does not, and the evidence. This page
 is a statement about the current tree, not about the design. When this page
 and a design page disagree, the design page describes the target and this
-page describes the gap. Baseline: 2026-09-25 on branch `apps/stdlib`.
-Milestones M1 to M4 and M11a of [roadmap.md](roadmap.md) are delivered,
-the typed native backend replaced the boxed backend, and the application
-campaign has landed its first pass.
+page describes the gap. Baseline: commit `b85ffcc` on branch
+`apps/stdlib`, 2026-09-26. Milestones M1 to M4 and M11a of
+[roadmap.md](roadmap.md) are delivered, and M11b is delivered in part. The
+typed native backend replaced the boxed backend, and the first pass of
+application work has landed.
 
 ## What exists
 
 - **Compiler host.** Compiler written in Mana; generated assembly bootstrap
-  per target. Limit: `mana bootstrap` requires `cc` to link the snapshot.
+  for macOS ARM64 and Linux x86-64. Limit: `mana bootstrap` requires `cc`
+  to assemble and link the snapshot; Windows has no snapshot.
 - **Projects.** `mana init NAME`; `mana.toml` `[package]` with `name`,
   `version`, `entry`; `build`, `run`, `check`, `test` with no file argument
   use the nearest manifest; imports resolve from the importing file, then
@@ -19,8 +21,8 @@ campaign has landed its first pass.
   install.
 - **Source model.** Interned spellings, file IDs, byte spans. Limit:
   Comments are discarded by the lexer.
-- **Syntax.** The full locked surface: `f` strings, closures, `for`,
-  `guard`, `if let`, attributes, bitwise operators, `Array[T, N]`, `[v; N]`;
+- **Syntax.** The locked surface of [surface.md](surface.md), including
+  `while let`, pattern alternatives, const generics, and `@display`;
   `mana fmt`.
 - **Semantics.** Checked IR; type, declaration, field, and binding IDs.
   Limit: IDs last one compilation.
@@ -51,28 +53,37 @@ campaign has landed its first pass.
 - **Functions.** Closures, named functions as values
   (`map_err(store_error)`), `own fn() moves(x)` consuming captures. Limit:
   Unlisted `Drop` captures cannot be moved out.
-- **Runtime stats.** `MANA_STATS=1` prints `mana stats: allocs=N frees=N
-  live=N` to stderr at exit; `MANA_STATS=live` prints only `mana stats:
-  live=N`, which is the same on every OS. Limit: No copy counters; no
-  `--profile`.
+- **Runtime stats.** `MANA_STATS`, as stated in
+  [repo-map.md](repo-map.md), section Environment. Limit: No copy
+  counters; no `--profile`.
 - **Modules.** One file per module, selected imports, aliases, privacy,
   implicit scope from `std/prelude.mana`.
-- **Diagnostics.** Codes and spans; related spans print as `note:`; `fix`
-  and severity (`W_` warns) in human and JSON output; every lex and import
+- **Diagnostics.** The shape and codes in [repo-map.md](repo-map.md),
+  section Diagnostics; related spans print as `note:`; every lex and import
   error in a file; readable type names; `W_UNUSED` and `W_IMPORT` in user
   files; a failed `let` does not cascade. Limit: Checking stops when parsing
   fails.
 - **Inspection.** Syntax, IR, types, bindings, signatures, copies;
   `mana holes`; `mana allocs` lists allocation sites. Limit: No query
   protocol.
-- **Backend.** Typed native assembly via `as` + `ld` (arm64, x86-64);
-  layout-sized frames. Limit: Heap values use atomic reference counts.
-- **Verification.** Bootstrap fixpoint, examples, 190 cases under
+- **Backend.** Typed native code with layout-sized frames for arm64 and
+  x86-64. Limit: Heap values use atomic reference counts.
+- **Toolchain per target.** Linux x86-64: the compiler writes the ELF
+  object, then the system `ld` links it with libc. Windows x86-64
+  (`--target windows`): the compiler writes and links the PE executable
+  itself, with no CRT, and self-hosts. macOS ARM64: the system `as` and
+  `ld` assemble and link. Limit: Linux still needs `ld` and libc; macOS
+  needs `as` and `ld`.
+- **Paths.** The `path` and `fs` modules accept `/` and `\` as separators on
+  Windows, with drive (`C:\`) and UNC (`\\server\share`) roots
+  (`std/os/win/os/path.mana`). `fs.mkdir` creates every missing parent
+  directory.
+- **Verification.** Bootstrap fixpoint, examples, 292 cases under
   `mana test`, a `check` of every project under `apps/`, mutation proof, and
-  a land gate. Limit: No fuzzing.
+  a merge gate (`tests/gate.sh`). Limit: No fuzzing.
 
-The implicit scope comes from `std/prelude.mana`: `List`, `Map`, `Set`,
-`Option`, `Result`, `str`, `Drop`, `Hash`, `Eq`. Methods on `str`
+The implicit scope comes from `std/prelude.mana`; the names are in
+[spec.md](spec.md), section 12. Methods on `str`
 (`std/str.mana`), `List` (`std/list.mana`), `Option`
 (`std/option.mana`), and `Result` (`std/result.mana`) are Mana code;
 the compiler keeps only `List.at` and `List.at_mut` as primitives
@@ -81,18 +92,29 @@ sequence's length are defined once on `Slice[T]` (`std/slice.mana`);
 `List` and `Array` reach them by converting to a slice. `List` owns
 growth and capacity (`push`, `reserve`, `with_capacity`, `take`).
 
-The bundled library modules are `str`, `char`, `list`, `slice`, `map`,
-`iter`, `option`, `result`, `cmp`, `hash`, `utf8`, `fs`, `path`,
+The bundled library modules are `str`, `char`, `int`, `list`, `slice`,
+`map`, `iter`, `option`, `result`, `cmp`, `hash`, `utf8`, `fs`, `path`,
 `process`, `io` (`Reader`, `Writer`), `time` (monotonic `now`,
-`Duration`, `Instant`), `cli`, `json`, `toml`, `log`, `regex`,
-`compress`, `url`, `encoding` (hex, base64), `http` (client and
-worker-pool server), `net`, `tls` (TLS 1.3 client and server and a TLS 1.2 client, in Mana),
+`Duration`, `Instant`, wall-clock `SystemTime`), `cli` (one fallible
+`parse`), `json`, `toml`, `log`, `regex`, `compress` (`deflate_encode`,
+`gzip_encode` and their decoders), `url`, `encoding` (`hex_encode`,
+`base64_encode` and their decoders), `http` (client `send(Request,
+ClientConfig)` and worker-pool server, typed `Method` and `Status`),
+`net`, `tls` (in Mana, see below),
 `sqlite`, `thread` (threads, channels, `AtomicInt`), `sync` (`Mutex`,
 `RwLock`, `Shared`), and the `crypto` namespace in Mana (SHA-2, HMAC,
 HKDF, AES-GCM, ChaCha20-Poly1305, X25519, P-256 ECDSA, P-384 ECDSA
 verification, RSA). OS bindings are under `std/os/`, with Windows
 variants under `std/os/win/` and macOS variants under `std/os/mac/`; the
-runtime is Mana under `std/rt/`. `fs` has `stat` and `walk`.
+runtime is Mana under `std/rt/`. `fs` has `stat` and `walk`. `IOError`,
+`NetError`, and `SqliteError` carry a typed `Operation`;
+`process.platform` returns the target `Os`. Foreign libraries are named
+per target with `@link`, for example `@link("ws2_32", "windows")`.
+
+`tls` implements TLS 1.3 as client and server. The client also speaks
+TLS 1.2 with ECDHE key exchange and the AES-GCM and ChaCha20-Poly1305
+suites, with ECDSA or RSA authentication (`std/tls/tls12.mana`). The
+server speaks TLS 1.3 only.
 
 `mana bench` builds and runs `bench/`. Best of three on 2026-09-25:
 
@@ -105,10 +127,9 @@ runtime is Mana under `std/rt/`. `fs` has `stat` and `walk`.
 | 4 threads x 1M contended increments | 158 ms | 202 ms |
 | SHA-256 over 64 MiB | 1882 MiB/s | 2560 MiB/s |
 
-Later units measured Apple M4 loop 196 ms, calls 93 ms, SHA-256
-2782 MiB/s, and Ryzen loop 77 ms, calls 57 ms; the table is not yet
-rerun. The Linux host is shared and loaded, so its figures vary by about
-30%. The x86-64 lock path is bound by the atomic instructions (7.8 ns for
+After 2026-09-25, single runs measured Apple M4 loop 196 ms, calls
+93 ms, SHA-256 2782 MiB/s, and Ryzen loop 77 ms, calls 57 ms. The Linux
+host is shared and loaded, so its figures vary by about 30%. The x86-64 lock path is bound by the atomic instructions (7.8 ns for
 the pair in C). SHA-256 uses the CPU's SHA instructions through
 `sha256_hw` and falls back to Mana rounds without them. AES-GCM uses
 AES-NI and PCLMULQDQ on x86-64 (checked with `cpuid`) and the ARMv8 AES
@@ -170,41 +191,22 @@ corpus. They use only std modules.
   form they do not parse. They depend on the frame scan and codegen
   agreeing on temporary slots.
 
-## Diagnostics today
-
-Human form is `file:line:column: CODE: message`. JSON form is one array of
-objects with `code`, `severity`, `file`, `source`, `start`, `end`, `line`,
-`column`, `message`, `related`, and `fix`. `W_` codes warn without failing
-`check`.
-
-Current codes: `E_LEX`, `E_PARSE`, `E_UNSUPPORTED`, `E_NAME`, `E_MODULE`,
-`E_TYPE`, `E_CALL`, `E_CALL_ONCE`, `E_AUTHORITY`, `E_MATCH`, `E_NUMBER`,
-`E_LITERAL`, `E_ERROR`, `E_ERROR_SET`, `E_RETURN`, `E_ENTRY`, `E_LAYOUT`,
-`E_IO`, `E_MOVE`, `E_MOVE_FIELD`, `E_LOAN`, `E_LOAN_CONFLICT`, `E_REGION`,
-`E_REGION_SOURCE`, `E_REGION_ESCAPE`, `E_VIEW`, `E_VIEW_STORE`, `E_NOALLOC`,
-`E_BOUND`, `E_IMPL`, `E_IMPL_OVERLAP`, `E_INFER`, `E_DERIVE`, `E_UNSAFE`,
-`E_FORMAT`, `E_LANG`, `E_SEND`, `E_TARGET`, `W_VAR`, `W_UNUSED`,
-`W_IMPORT`, `W_SHADOW`.
-
 ## Evidence
 
-`./mana verify` passed on Linux x86-64 (the Linux test host) on 2026-09-24 at
-the tip of `apps/stdlib`: 190 cases, compiler fixpoint and snapshot
-match, native stage fixpoint match, all engine self-checks caught, and
-both apps checked. The `mode prove` engine self-check exceeds its time
-limit when the host load average is far above its core count; a rerun
-at normal load passes.
+The last recorded `./mana verify` pass ran on Linux x86-64 on 2026-09-24
+at the tip of `apps/stdlib`: compiler fixpoint and snapshot match, native
+stage fixpoint match, all engine self-checks caught, and both apps
+checked. The `mode prove` engine self-check exceeds its time limit when
+the host load average is far above its core count. A rerun at normal load
+passes.
 
-| Kind | Files | Location |
+Case counts at `b85ffcc`, one `.expect` file per case:
+
+| Kind | Cases | Location |
 | --- | ---: | --- |
-| Accepted programs with output | 95 | `tests/accept/` |
-| Rejected programs | 66 | `tests/reject/` |
-| Runtime failures | 22 | `tests/runtime/` |
-| Exact structured diagnostics and holes | 12 | `tests/diagnostics/`, `tests/holes/` |
+| Accepted programs with output | 172 | `tests/accept/` |
+| Rejected programs | 77 | `tests/reject/` |
+| Runtime failures | 23 | `tests/runtime/` |
+| Exact structured diagnostics and holes | 10 | `tests/diagnostics/`, `tests/holes/` |
 | Engine self-checks | 10 | `tests/engine/` |
 | Application projects | 2 | `apps/` |
-
-The features added on `apps/stdlib` have no conformance cases yet. They
-are exercised by the apps and by `verify`. File counts include support
-files that are not cases. These results are a baseline, not a soundness
-proof, API coverage, or a speed result.

@@ -3,109 +3,46 @@ import diagnostics.{Code, FrontendError};
 import ir.{edge};
 import model.{Compiler, Expr, Token, diagnostic};
 import type_display.{type_name};
+import type_walk.{Probe, Query, type_any};
 
-fn fields_send(
-    compiler: Compiler,
-    start: int,
-    count: int,
-    seen: write List[int],
-    allow_views: bool,
-) -> bool {
-    var index = 0;
-    while index < count {
-        let field = list_get(compiler.types.fields, start + index);
-        if !send_walk(compiler, field.type_id, write seen, allow_views) {
-            return false;
-        }
-        index += 1;
-    }
-    return true;
-}
-
-fn members_send(
-    compiler: Compiler,
-    start: int,
-    count: int,
-    seen: write List[int],
-    allow_views: bool,
-) -> bool {
-    var index = 0;
-    while index < count {
-        let member = list_get(compiler.types.arguments, start + index);
-        if !send_walk(compiler, member, write seen, allow_views) {
-            return false;
-        }
-        index += 1;
-    }
-    return true;
-}
-
-fn send_walk(compiler: Compiler, type_id: int, seen: write List[int], allow_views: bool) -> bool {
-    if type_id < 0 {
-        return true;
-    }
-    for visited in seen {
-        if visited == type_id {
-            return true;
-        }
-    }
-    seen.push(type_id);
-    let info = list_get(compiler.types.values, type_id);
-    match info.kind {
-        .View(inner, writable = _, sources = _) => {
-            return allow_views && send_walk(compiler, inner, write seen, allow_views);
-        },
-        .Slice(element) => {
-            return allow_views && send_walk(compiler, element, write seen, allow_views);
-        },
-        .List(element) => return send_walk(compiler, element, write seen, allow_views),
-        .Array(element, count = _) => {
-            return send_walk(compiler, element, write seen, allow_views);
-        },
-        .Tuple(members) => {
-            return members_send(compiler, members.start, members.count, write seen, allow_views);
-        },
-        .Union(members) => {
-            return members_send(compiler, members.start, members.count, write seen, allow_views);
-        },
-        .Result(value, error) => {
-            return send_walk(compiler, value, write seen, allow_views)
-                && send_walk(compiler, error, write seen, allow_views);
-        },
-        .Fn(params = _, result = _, mode = _, views, send) => {
-            return send && (allow_views || !views);
+pub fn send_probe(compiler: Compiler, type_id: int, views: bool) -> Probe {
+    match list_get(compiler.types.values, type_id).kind {
+        .View(inner = _, writable = _, sources = _) => return viewed_parts(views),
+        .Slice(_) => return viewed_parts(views),
+        .List(_) => return .Components,
+        .Array(element = _, count = _) => return .Components,
+        .Tuple(_) => return .Components,
+        .Union(_) => return .Components,
+        .Result(value = _, error = _) => return .Components,
+        .Fn(params = _, result = _, mode = _, views = holds, send) => {
+            if send && (views || !holds) {
+                return .Prune;
+            }
+            return .Found;
         },
         .Named(declaration, arguments = _) => {
             if has_attribute(compiler, declaration, Attribute.NotSend) {
-                return false;
+                return .Found;
             }
-            let fields = info.fields;
-            if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
-                return false;
-            }
-            var index = 0;
-            while index < info.variants.count {
-                let variant = list_get(compiler.types.variants, info.variants.start + index);
-                let fields = variant.fields;
-                if !fields_send(compiler, fields.start, fields.count, write seen, allow_views) {
-                    return false;
-                }
-                index += 1;
-            }
-            return true;
+            return .Fields;
         },
-        _ => return true,
+        _ => return .Prune,
     }
 }
 
+fn viewed_parts(views: bool) -> Probe {
+    if views {
+        return .Components;
+    }
+    return .Found;
+}
+
 pub fn sendable(compiler: Compiler, type_id: int) -> bool {
-    var seen: List[int] = [];
-    return send_walk(compiler, type_id, write seen, false);
+    return !type_any(compiler, type_id, Query.Send(views = false));
 }
 
 pub fn capture_sendable(compiler: Compiler, type_id: int) -> bool {
-    var seen: List[int] = [];
-    return send_walk(compiler, type_id, write seen, true);
+    return !type_any(compiler, type_id, Query.Send(views = true));
 }
 
 fn closure_captures(compiler: Compiler, id: int) -> List[int] {

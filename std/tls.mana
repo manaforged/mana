@@ -1,5 +1,5 @@
 import io.{IOError, Reader, Writer};
-import net.{Conn, NetError};
+import net.{Conn, NetError, Operation};
 import option.{Option};
 import rt.text.{text_byte, text_len};
 import time.{Duration};
@@ -12,7 +12,7 @@ import tls.server.{load_identity, server_handshake};
 import tls.session.{Session, new_session};
 
 pub struct TlsConfig {
-    pub roots: str = "";
+    pub roots: Option[str] = .None;
     pub timeout: Option[Duration] = .None;
 }
 
@@ -34,7 +34,7 @@ fn prepare(conn: own Conn, timeout: Option[Duration]) -> Conn {
     return owned;
 }
 
-fn client_handshake(session: write Session, host: str, roots: str) ! TlsFailure {
+fn client_handshake(session: write Session, host: str, roots: Option[str]) ! TlsFailure {
     var server_name = copy(host);
     if is_ip_literal(host) {
         server_name = "";
@@ -46,13 +46,14 @@ fn client_handshake(session: write Session, host: str, roots: str) ! TlsFailure 
 
 pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError {
     if !valid_host(host) {
-        return .Err(.Tls(operation = "tls handshake", message = "invalid host name: " + host));
+        let operation = Operation.TlsHandshake(peer = copy(host));
+        return .Err(.Tls(operation = operation, message = "invalid host name"));
     }
     let ready = prepare(own conn, copy(config.timeout));
     var session = new_session(own ready, host);
-    match client_handshake(write session, host, config.roots) {
+    match client_handshake(write session, host, copy(config.roots)) {
         .Ok => return Tls(session = session),
-        .Err(error) => return .Err(session.fail(own error, "tls handshake")),
+        .Err(error) => return .Err(session.fail(own error, .TlsHandshake(peer = copy(host)))),
     }
 }
 
@@ -60,19 +61,23 @@ pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError {
     let certificate = config.certificate;
     let identity = match load_identity(certificate, config.key) {
         .Ok(found) => found,
-        .Err(error) => return .Err(net_error(own error, "tls certificate " + certificate)),
+        .Err(error) => return .Err(net_error(own error, .TlsCertificate(path = copy(certificate)))),
     };
     let ready = prepare(own conn, copy(config.timeout));
     var session = new_session(own ready, certificate);
     match server_handshake(write session, identity) {
         .Ok => return Tls(session = session),
-        .Err(error) => return .Err(session.fail(own error, "tls handshake")),
+        .Err(error) => {
+            let peer = session.peer();
+            return .Err(session.fail(own error, .TlsHandshake(peer = peer)));
+        },
     }
 }
 
 fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! NetError {
     if limit <= 0 {
-        return .Err(.Tls(operation = "tls read", message = "limit must be positive"));
+        let operation = Operation.TlsRead(peer = connection.session.peer());
+        return .Err(.Tls(operation = operation, message = "limit must be positive"));
     }
     if connection.plaintext.len() == 0 {
         match read_data(write connection.session, write connection.plaintext) {
@@ -81,7 +86,10 @@ fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! N
                     return 0;
                 }
             },
-            .Err(error) => return .Err(connection.session.fail(own error, "tls read")),
+            .Err(error) => {
+                let peer = connection.session.peer();
+                return .Err(connection.session.fail(own error, .TlsRead(peer = peer)));
+            },
         }
     }
     var count = connection.plaintext.len();
@@ -96,7 +104,10 @@ fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! N
 fn transmit(connection: write Tls, data: Slice[u8]) -> int ! NetError {
     match connection.session.send_record(.ApplicationData, data) {
         .Ok => return data.len(),
-        .Err(error) => return .Err(connection.session.fail(own error, "tls write")),
+        .Err(error) => {
+            let peer = connection.session.peer();
+            return .Err(connection.session.fail(own error, .TlsWrite(peer = peer)));
+        },
     }
 }
 

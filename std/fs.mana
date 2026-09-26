@@ -1,5 +1,6 @@
 import os.mem.{alloc};
-import io.{IOError, Reader, Writer, code_failure, os_failure, read_fd, utf8_text, write_fd};
+import io.{IOError, Operation, Reader, Writer, code_failure, os_failure, read_fd, utf8_text};
+import io.{write_fd};
 import os.target.{Os, target_os};
 import os.errno.{ErrorKind, error_kind};
 import os.ffi.{c_text, cstr, free};
@@ -15,7 +16,7 @@ pub struct File {
     path: str;
 }
 
-fn open_file(path: str, flags: int, operation: str) -> File ! IOError {
+fn open_file(path: str, flags: int, operation: Operation) -> File ! IOError {
     unsafe {
         let c = cstr(path);
         var fd = -1;
@@ -44,11 +45,11 @@ fn append_flags() -> int {
 }
 
 pub fn open(path: str) -> File ! IOError {
-    return open_file(path, 0, "open")?;
+    return open_file(path, 0, .Open)?;
 }
 
 pub fn create(path: str) -> File ! IOError {
-    return open_file(path, -1, "create")?;
+    return open_file(path, -1, .Create)?;
 }
 
 impl File {
@@ -57,7 +58,7 @@ impl File {
         self.fd = -1;
         unsafe {
             if sys_close(fd) != 0 {
-                return .Err(os_failure("close", self.path));
+                return .Err(os_failure(.Close, self.path));
             }
         }
         return .Ok;
@@ -98,13 +99,13 @@ pub fn read_str(path: str) -> str ! IOError {
 }
 
 fn write_file(path: str, data: Slice[u8], flags: int) ! IOError {
-    var file = open_file(path, flags, "write")?;
+    var file = open_file(path, flags, .Write)?;
     file.write_all(data)?;
     let fd = file.fd;
     file.fd = -1;
     unsafe {
         if sys_close(fd) != 0 {
-            return .Err(os_failure("write", path));
+            return .Err(os_failure(.Write, path));
         }
     }
     return .Ok;
@@ -152,7 +153,7 @@ pub fn remove(path: str) ! IOError {
             status = rmdir(c);
         }
         if status != 0 {
-            let failure = os_failure("remove", path);
+            let failure = os_failure(.Remove, path);
             free(c);
             return .Err(failure);
         }
@@ -167,7 +168,7 @@ pub fn rename(from: str, to: str) ! IOError {
         let b = cstr(to);
         let status = sys_rename(a, b);
         if status != 0 {
-            let failure = os_failure("rename", from);
+            let failure = os_failure(.Rename, from);
             free(a);
             free(b);
             return .Err(failure);
@@ -185,7 +186,7 @@ pub fn exists(path: str) -> bool ! IOError {
             match error {
                 .NotFound(_) => return false,
                 .Os(operation = _, path = _, code) => {
-                    if error_kind(code) == ErrorKind.NotDir {
+                    if error_kind(code.code) == ErrorKind.NotDir {
                         return false;
                     }
                 },
@@ -211,7 +212,7 @@ pub fn stat(path: str) -> Metadata ! IOError {
         free(c);
         if code != 0 {
             free(ptr_cast(out));
-            return .Err(code_failure("stat", path, code));
+            return .Err(code_failure(.Stat, path, code));
         }
         let kind = int(ptr_read(ptr_add(out, 1)));
         let info = Metadata(
@@ -249,7 +250,7 @@ pub fn list(path: str) -> List[str] ! IOError {
         let c = cstr(path);
         let dir = opendir(c);
         if dir == usize(0) {
-            let failure = os_failure("list", path);
+            let failure = os_failure(.List, path);
             free(c);
             return .Err(failure);
         }
@@ -284,7 +285,7 @@ pub fn mkdir(path: str) ! IOError {
                 free(c);
                 let kind = error_kind(code);
                 if made != 0 && kind != ErrorKind.Exists && kind != ErrorKind.NotFound {
-                    return .Err(code_failure("mkdir", path, code));
+                    return .Err(code_failure(.Mkdir, path, code));
                 }
             }
             i = i + 1;

@@ -1,0 +1,103 @@
+import drops.{drop_probe, drop_reach_probe};
+import model.{Compiler, contains};
+import sendable.{send_probe};
+import syntax.{Range};
+import type_model.{kind_children};
+import view_types.{own_fn_probe, view_probe};
+
+@derive(Eq)
+pub enum Probe {
+    Found;
+    Prune;
+    Components;
+    Fields;
+    Both;
+}
+
+pub enum Query {
+    Drop;
+    DropReach;
+    View;
+    OwnFn;
+    Send(views: bool);
+}
+
+struct Walk {
+    query: Query;
+    collect: bool;
+    seen: List[int];
+    order: List[int];
+}
+
+fn probe(compiler: Compiler, query: Query, type_id: int) -> Probe {
+    match query {
+        .Drop => return drop_probe(compiler, type_id),
+        .DropReach => return drop_reach_probe(compiler, type_id),
+        .View => return view_probe(compiler, type_id),
+        .OwnFn => return own_fn_probe(compiler, type_id),
+        .Send(views) => return send_probe(compiler, type_id, views),
+    }
+}
+
+pub fn type_any(compiler: Compiler, type_id: int, query: Query) -> bool {
+    var walk = Walk(query = query, collect = false, seen = [], order = []);
+    return visit(compiler, type_id, write walk);
+}
+
+pub fn type_reach(compiler: Compiler, type_id: int, query: Query) -> List[int] {
+    var walk = Walk(query = query, collect = true, seen = [], order = []);
+    visit(compiler, type_id, write walk);
+    return walk.order;
+}
+
+fn visit(compiler: Compiler, type_id: int, walk: write Walk) -> bool {
+    if type_id < 0 || contains(walk.seen, type_id) {
+        return false;
+    }
+    walk.seen.push(type_id);
+    let step = probe(compiler, walk.query, type_id);
+    if step == Probe.Found {
+        return true;
+    }
+    if step == Probe.Prune {
+        return false;
+    }
+    if walk.collect {
+        walk.order.push(type_id);
+    }
+    let info = list_get(compiler.types.values, type_id);
+    if step == Probe.Components || step == Probe.Both {
+        for child in kind_children(compiler.types, info.kind) {
+            if visit(compiler, child, write walk) {
+                return true;
+            }
+        }
+    }
+    if step == Probe.Components {
+        return false;
+    }
+    if visit_fields(compiler, info.fields, write walk) {
+        return true;
+    }
+    var index = 0;
+    while index < info.variants.count {
+        let variant = list_get(compiler.types.variants, info.variants.start + index);
+        if visit_fields(compiler, variant.fields, write walk) {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn visit_fields(compiler: Compiler, fields: Range, walk: write Walk) -> bool {
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if visit(compiler, field.type_id, write walk) {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}

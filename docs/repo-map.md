@@ -16,14 +16,13 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
   `std/prelude.mana` defines the implicit scope.
 - `std/<module>/*.mana`: submodules of `std/<module>.mana`: `json/parse`,
   `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`,
-  the `compress/` deflate modules, and the `tls/` TLS 1.3 modules.
+  the `compress/` deflate modules, and the `tls/` modules.
 - `std/crypto/*.mana`: the public `crypto` namespace, one primitive per
   module.
-- `std/os/*.mana`: OS and FFI bindings (`sys`, `net`, `sqlite`, `mem`,
-  `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
-  `target`, `entropy`, `trust`).
-- `std/os/<variant>/`: per-target files that mirror `std/`; `win` is the
-  Windows variant and `mac` the macOS variant.
+- `std/os/*.mana`: OS and FFI bindings, one binding per file.
+- `std/os/<variant>/`: per-target files that mirror `std/`, such as
+  `std/os/win/os/path.mana`. `win` is the Windows variant and `mac` the
+  macOS variant. The rule is in [spec.md](spec.md), section 10.
 - `std/rt/*.mana`: the runtime in Mana; OS primitives it calls are in
   `std/os/{sys,args,thread,platform}.mana` and their `win` and `mac`
   variants.
@@ -36,7 +35,7 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 - `tests/<kind>/<name>.mana` and `.expect`: test cases; `.expect` pins
   exit status, stdout, and stderr exactly.
 - `tests/verify.sh`: the full verification chain. `tests/gate.sh`: the
-  land gate.
+  merge gate.
 - `.mana/`: build output, caches, and local scripts; disposable except
   `.mana/ids` once it exists.
 - `docs/`: design pages; the authority table is in `README.md`.
@@ -47,10 +46,11 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | --- | --- |
 | Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, root `mana` |
 | Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana` |
+| Keywords (lexer, parser, names, formatter) | `keywords.mana` |
 | Syntax and parsing | `syntax.mana`, `parser.mana`, `parse_*.mana` |
 | Names and declaration headers | `name_index.mana`, `names.mana`, `declarations.mana` |
 | Attributes (`@lang`, `@noalloc`, `@os`, and others) | `attributes.mana` |
-| Types and generic instances | `types.mana`, `type_model.mana`, `generics.mana`, `functions.mana`, `infer.mana` |
+| Types and generic instances | `types.mana`, `type_model.mana`, `type_walk.mana`, `generics.mana`, `functions.mana`, `infer.mana` |
 | Traits, impls, derives, lang items | `traits.mana`, `derive_traits.mana`, `lang_items.mana` |
 | Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana` |
 | Methods and loops | `methods.mana`, `method_calls.mana`, `loops.mana`, `for_loop.mana` |
@@ -82,7 +82,7 @@ semantic results.
 
 ## Commands
 
-This is the full command list. `README.md` lists the everyday subset.
+This is the full command list.
 
 - `./mana bootstrap`: assemble and link `bootstrap/mana-<os>-<arch>.s`
   with `cc` into `.mana/build/mana`.
@@ -121,7 +121,7 @@ This is the full command list. `README.md` lists the everyday subset.
   lines; each mutant that builds must fail a case.
 - `./mana test --expect-fail --with base`: every selected case must fail
   with the base compiler.
-- `sh tests/gate.sh <base>`: land gate: verify, fail-first for `fix`
+- `sh tests/gate.sh <base>`: merge gate: verify, fail-first for `fix`
   commits, mutation of changed lines, bless audit.
 - `./mana verify`: the gate: style, bootstrap, three stages, snapshot
   comparison, examples, cases.
@@ -129,11 +129,25 @@ This is the full command list. `README.md` lists the everyday subset.
 `snapshot` reads whatever binary is at `.mana/build/mana`. Build the new
 compiler to that exact path before running it, or the snapshot is stale.
 
-`verify` runs `check-style`, then `bootstrap`, then emits the compiler and
-compares it with `bootstrap/mana-<os>-<arch>.s`, builds stage 2 with the
-bootstrap and stage 3 with stage 2 and compares their object files,
-runs the examples, checks the apps, and runs `stage2 test`. A pass prints
-`verification passed`.
+`verify` runs these steps in order:
+
+1. Run `check-style`.
+2. Run `bootstrap`.
+3. Emit the compiler and compare it with `bootstrap/mana-<os>-<arch>.s`.
+4. Build stage 2 with the bootstrap and stage 3 with stage 2, then compare
+   their object files.
+5. Run the examples.
+6. Check the apps.
+7. Run `stage2 test`.
+
+A pass prints `verification passed`.
+
+## Environment
+
+`MANA_STATS=1` makes a Mana program print `mana stats: allocs=N frees=N
+live=N` to stderr at exit. `MANA_STATS=live` prints only
+`mana stats: live=N`, which is the same on every OS
+(`std/rt/stats.mana`).
 
 The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS) and
 x86-64 (Linux) assembly with typed layouts: scalars in frame slots, records
@@ -143,10 +157,13 @@ per-target instructions.
 
 ## New syntax lands in two steps
 
-The checked-in bootstrap must parse `compiler/*.mana` and `std/**/*.mana`. A
-new form is implemented in old syntax first, verified, and snapshotted; then
-the compiler, library, examples, and cases migrate to the new form,
-verified, and snapshotted again. Two snapshots, two commits.
+The checked-in bootstrap must parse `compiler/*.mana` and `std/**/*.mana`.
+Each new form takes two snapshots and two commits:
+
+1. Implement the new form in old syntax.
+2. Run `./mana verify`, run `./mana snapshot`, and commit.
+3. Migrate the compiler, library, examples, and cases to the new form.
+4. Run `./mana verify`, run `./mana snapshot`, and commit.
 
 ## Diagnostics
 
@@ -163,7 +180,8 @@ warnings and do not fail `check`.
 | `E_CALL` | Arity, argument type, intrinsic misuse | `calls.mana` |
 | `E_AUTHORITY` | Authority violation | `authority.mana`, `calls.mana` |
 | `E_MATCH` | Non-exhaustive or malformed match | `matching.mana` |
-| `E_NUMBER`, `E_LITERAL` | Literal range, conversion, constant overflow | `numbers.mana` |
+| `E_NUMBER` | Literal range, conversion, constant overflow | `numbers.mana` |
+| `E_LITERAL` | Character literal that does not fit `u8` | `literals.mana` |
 | `E_FORMAT` | Format spec in an f-string hole | `parse_strings.mana` |
 | `E_ERROR`, `E_ERROR_SET` | Error set rules | `errors.mana` |
 | `E_RETURN`, `E_ENTRY` | Return path; missing `main` | `functions.mana` |

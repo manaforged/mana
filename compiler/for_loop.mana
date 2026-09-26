@@ -18,6 +18,8 @@ import tuples.{tuple_bind};
 import type_model.{never_id};
 import types.{element_type, sequence_type, view_inner, view_type};
 import loans.{end_loans};
+import scalars.{scalar_id};
+import receivers.{owned_expression};
 
 fn push_bind(
     compiler: write Compiler,
@@ -168,7 +170,7 @@ fn iter_for(
     let break_block = edges(write compiler, [break_id]);
     let fallback = append(write compiler, Operation.Block(statements = break_block), 0, token);
     let patterns = edges(write compiler, [pattern]);
-    let guard = append(
+    let bound = append(
         write compiler,
         Operation.Guard(
             value = step.id,
@@ -180,14 +182,14 @@ fn iter_for(
         token,
     );
     var inner_nodes = List[int]();
-    list_push(inner_nodes, guard);
+    list_push(inner_nodes, bound);
     if destructure >= 0 {
         list_push(inner_nodes, destructure);
     }
     list_push(inner_nodes, body.id);
     let inner = edges(write compiler, inner_nodes);
     let inner_block = append(write compiler, Operation.Block(statements = inner), 0, token);
-    let forever = append(write compiler, Operation.Boolean(value = true), 1, token);
+    let forever = append(write compiler, Operation.Boolean(value = true), scalar_id(.Bool), token);
     let loop_id = append(
         write compiler,
         Operation.While(condition = forever, body = inner_block, step = -1),
@@ -203,7 +205,7 @@ fn iter_for(
 pub fn for_loop(
     compiler: write Compiler,
     bindings: Range,
-    mode: Authority,
+    requested: Authority,
     value_id: int,
     body_id: int,
     token: Token,
@@ -216,7 +218,8 @@ pub fn for_loop(
     if bindings.count == 2 {
         second = binding_name(compiler, bindings, 1, token)?;
     }
-    let container = expression(write compiler, value_id)?;
+    var mode = requested;
+    let container = owned_expression(write compiler, value_id, write mode)?;
     if container.type_id == never_id() {
         let mark = list_len(compiler.flow.locals);
         bind(write compiler, name, never_id(), false, Authority.Own, token);
@@ -266,10 +269,21 @@ pub fn for_loop(
     let zero = intern(write compiler.checked.literals, "0");
     let one = intern(write compiler.checked.literals, "1");
     let index_name = intern(write compiler.symbols, "_i");
-    let index_binding = bind(write compiler, index_name, 3, false, Authority.Own, token);
-    let zero_id = append(write compiler, Operation.Number(value = zero, integer = 0), 3, token);
-    push_bind(write compiler, write prelude, index_binding, zero_id, 3, token);
-    let index_local = append(write compiler, Operation.Local(name = index_binding), 3, token);
+    let int_type = scalar_id(.Int);
+    let index_binding = bind(write compiler, index_name, int_type, false, Authority.Own, token);
+    let zero_id = append(
+        write compiler,
+        Operation.Number(value = zero, integer = 0),
+        int_type,
+        token,
+    );
+    push_bind(write compiler, write prelude, index_binding, zero_id, int_type, token);
+    let index_local = append(
+        write compiler,
+        Operation.Local(name = index_binding),
+        int_type,
+        token,
+    );
     let len_arg = append(
         write compiler,
         Operation.Argument(value = list_local, mode = Authority.Read, field = 0),
@@ -280,13 +294,13 @@ pub fn for_loop(
     let length = append(
         write compiler,
         Operation.Intrinsic(kind = Intrinsic.ListLen, arguments = len_range),
-        3,
+        int_type,
         token,
     );
     let condition = append(
         write compiler,
         Operation.Binary(operator = BinOp.Lt, left = index_local, right = length),
-        1,
+        scalar_id(.Bool),
         token,
     );
     let get_list = append(
@@ -298,7 +312,7 @@ pub fn for_loop(
     let get_idx = append(
         write compiler,
         Operation.Argument(value = index_local, mode = Authority.Read, field = 1),
-        3,
+        int_type,
         token,
     );
     let get_range = edges(write compiler, [get_list, get_idx]);
@@ -337,11 +351,16 @@ pub fn for_loop(
     }
     loop_moves(compiler, before, token)?;
     end_loans(write compiler, loans);
-    let one_id = append(write compiler, Operation.Number(value = one, integer = 1), 3, token);
+    let one_id = append(
+        write compiler,
+        Operation.Number(value = one, integer = 1),
+        int_type,
+        token,
+    );
     let next = append(
         write compiler,
         Operation.Binary(operator = BinOp.Add, left = index_local, right = one_id),
-        3,
+        int_type,
         token,
     );
     let step = append(

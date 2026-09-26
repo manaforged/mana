@@ -3,6 +3,7 @@ import compress.deflate.{Deflater};
 import compress.inflate.{Inflater};
 import compress.levels.{DEFAULT_LEVEL};
 import io.{IOError, Writer};
+import option.{Option};
 
 @derive(Eq)
 pub enum Stop {
@@ -92,7 +93,8 @@ fn inflate_error(stop: Stop, limit: int) -> CompressError {
 }
 
 impl Decompressor {
-    pub fn new(limit: int) -> Decompressor {
+    pub fn new(max_bytes: Option[int]) -> Decompressor {
+        let limit = max_bytes ?? -1;
         return Decompressor(engine = Inflater.new(limit), limit = limit);
     }
 
@@ -103,14 +105,11 @@ impl Decompressor {
         }
     }
 
-    pub fn finish(write self) -> List[u8] {
-        let out = copy(self.out);
-        self.out = [];
-        return out;
-    }
-
-    pub fn close(write self) {
-        self.out.clear();
+    pub fn finish(own self) -> List[u8] ! CompressError {
+        if !self.engine.ended() {
+            return .Err(.Data(stop = .Need));
+        }
+        return self.out.take();
     }
 }
 
@@ -121,18 +120,15 @@ impl Writer for Decompressor {
     }
 }
 
-pub fn deflate(data: Slice[u8]) -> List[u8] ! CompressError {
+pub fn deflate_encode(data: Slice[u8]) -> List[u8] ! CompressError {
     var engine = Deflater.new(.Zlib, DEFAULT_LEVEL);
     return engine.write(data, true);
 }
 
-pub fn inflate(data: Slice[u8], limit: int) -> List[u8] ! CompressError {
-    var d = Decompressor.new(limit);
+pub fn deflate_decode(data: Slice[u8], max_bytes: Option[int]) -> List[u8] ! CompressError {
+    var d = Decompressor.new(max_bytes);
     d.run(data)?;
-    if !d.engine.ended() {
-        return .Err(.Data(stop = .Need));
-    }
-    return d.finish();
+    return own d.finish()?;
 }
 
 pub fn gzip_encode(data: Slice[u8]) -> List[u8] ! CompressError {
@@ -140,6 +136,6 @@ pub fn gzip_encode(data: Slice[u8]) -> List[u8] ! CompressError {
     return engine.write(data, true);
 }
 
-pub fn gzip_decode(data: Slice[u8], limit: int) -> List[u8] ! CompressError {
-    return inflate(data, limit)?;
+pub fn gzip_decode(data: Slice[u8], max_bytes: Option[int]) -> List[u8] ! CompressError {
+    return deflate_decode(data, max_bytes)?;
 }

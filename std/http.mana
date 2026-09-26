@@ -1,5 +1,6 @@
-import http.wire.{chunked, content_length, decode_chunked, head_end, parse_head, reason};
-import http.wire.{read_response, write_message};
+import http.server.{handle};
+import http.wire.{chunked, content_length, decode_chunked, head_end, head_text, parse_head};
+import http.wire.{read_response, reason, write_message};
 import io.{IOError};
 import net;
 import net.{Conn, Listener, NetError};
@@ -11,7 +12,7 @@ import tls;
 import tls.{Tls, TlsConfig};
 import url;
 import url.{UrlError};
-import utf8.{decode, decode_lossy};
+import utf8.{decode_lossy};
 
 pub enum HttpError {
     @display("http url: {error}")
@@ -24,28 +25,44 @@ pub enum HttpError {
     Config(message: str);
 }
 
-@derive(Display)
-enum Reject {
-    Status(code: int);
+@derive(Eq, Variants)
+pub enum Method {
+    @display("GET")
+    Get;
+    @display("HEAD")
+    Head;
+    @display("POST")
+    Post;
+    @display("PUT")
+    Put;
+    @display("PATCH")
+    Patch;
+    @display("DELETE")
+    Delete;
+    @display("OPTIONS")
+    Options;
+}
+
+pub struct Status {
+    pub code: int;
 }
 
 pub struct Request {
-    pub method: str;
-    pub path: str;
-    query: str;
-    headers: Map[str, str];
-    body: List[u8];
+    pub method: Method = .Get;
+    pub url: str;
+    pub headers: Map[str, str] = Map();
+    pub body: List[u8] = [];
 }
 
 pub struct Response {
-    status: int;
-    headers: Map[str, str];
-    body: List[u8];
+    pub status: Status;
+    pub headers: Map[str, str];
+    pub body: List[u8];
 }
 
 pub struct ServerConfig {
     pub workers: int = 8;
-    pub limit: int = 0;
+    pub max_requests: Option[int] = .None;
     pub timeout: Duration = Duration.seconds(30);
     pub max_body: int = 16777216;
 }
@@ -53,14 +70,12 @@ pub struct ServerConfig {
 pub struct ClientConfig {
     pub timeout: Duration = Duration.seconds(30);
     pub max_body: int = 67108864;
-    pub roots: str = "";
+    pub roots: Option[str] = .None;
 }
 
 pub struct Server {
     listener: Listener;
 }
-
-const MAX_HEAD: int = 65536;
 
 impl From[NetError] for HttpError {
     fn from(value: own NetError) -> HttpError {
@@ -100,22 +115,51 @@ fn lookup(headers: Map[str, str], name: str) -> Option[str] {
     return .None;
 }
 
+fn target_of(address: str) -> ref str {
+    guard .Some(marker) = address.find("://") else {
+        return address;
+    }
+    let rest = address.slice(marker + 3, address.len());
+    guard .Some(slash) = rest.find("/") else {
+        return "/";
+    }
+    return rest.slice(slash, rest.len());
+}
+
+impl Status {
+    pub fn reason(self) -> str {
+        return reason(self.code);
+    }
+}
+
 impl Request {
+    pub fn path(self) -> str ! UrlError {
+        let target = target_of(self.url);
+        guard .Some(mark) = target.find("?") else {
+            return url.decode(target)?;
+        }
+        return url.decode(target.slice(0, mark))?;
+    }
+
     pub fn header(self, name: str) -> Option[str] {
         return lookup(self.headers, name);
     }
 
-    pub fn param(self, name: str) -> Option[str] {
-        return url.query_value(self.query, name);
+    pub fn param(self, name: str) -> Option[str] ! UrlError {
+        let target = target_of(self.url);
+        guard .Some(mark) = target.find("?") else {
+            return .None;
+        }
+        return url.query_value(target.slice(mark + 1, target.len()), name)?;
     }
 
     pub fn text(self) -> str {
         return decode_lossy(self.body);
     }
 
-    pub fn segments(self) -> List[str] {
+    pub fn segments(self) -> List[str] ! UrlError {
         var parts: List[str] = [];
-        for part in self.path.split("/").to_list() {
+        for part in self.path()?.split("/").to_list() {
             if part != "" {
                 parts.push(copy(part));
             }
@@ -125,25 +169,21 @@ impl Request {
 }
 
 impl Response {
-    pub fn new(status: int, content_type: str, body: str) -> Response {
+    pub fn new(status: Status, content_type: str, body: str) -> Response {
         return Response.bytes(status, content_type, body.bytes());
     }
 
-    pub fn bytes(status: int, content_type: str, body: Slice[u8]) -> Response {
+    pub fn bytes(status: Status, content_type: str, body: Slice[u8]) -> Response {
         let headers = one("content-type", content_type);
         return Response(status = status, headers = headers, body = body.to_list());
     }
 
-    pub fn plain(status: int, body: str) -> Response {
+    pub fn plain(status: Status, body: str) -> Response {
         return Response.new(status, "text/plain; charset=utf-8", body);
     }
 
-    pub fn json(status: int, body: str) -> Response {
+    pub fn json(status: Status, body: str) -> Response {
         return Response.new(status, "application/json", body);
-    }
-
-    pub fn status(self) -> int {
-        return self.status;
     }
 
     pub fn header(self, name: str) -> Option[str] {
@@ -152,13 +192,6 @@ impl Response {
 
     pub fn text(self) -> str {
         return decode_lossy(self.body);
-    }
-}
-
-fn head_text(raw: Slice[u8], end: int) -> Option[str] {
-    match decode(raw.slice(0, end - 4)) {
-        .Ok(text) => return .Some(text),
-        .Err(_) => return .None,
     }
 }
 
@@ -195,16 +228,11 @@ fn parse_response(raw: List[u8]) -> Response ! HttpError {
             body = body.slice(0, length).to_list();
         }
     }
-    return Response(status = status, headers = copy(head.headers), body = body);
+    return Response(status = Status(code = status), headers = copy(head.headers), body = body);
 }
 
-pub fn send(
-    method: str,
-    address: str,
-    headers: Map[str, str],
-    body: Slice[u8],
-    config: ClientConfig,
-) -> Response ! HttpError {
+pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError {
+    let address = request.url;
     let target = url.parse(address)?;
     if target.scheme != "http" && target.scheme != "https" {
         let reason = "unsupported scheme: " + target.scheme;
@@ -213,12 +241,13 @@ pub fn send(
     var conn = net.connect(target.host, target.port, .Some(copy(config.timeout)))?;
     conn.set_read_timeout(.Some(copy(config.timeout)));
     conn.set_write_timeout(.Some(copy(config.timeout)));
-    var fields = copy(headers);
+    var fields = copy(request.headers);
     fields.insert("host", copy(target.host));
     if !fields.contains("user-agent") {
         fields.insert("user-agent", "mana");
     }
-    let message = write_message(f"{method} {target.target()} HTTP/1.1", fields, body);
+    let first = f"{request.method} {target.target()} HTTP/1.1";
+    let message = write_message(first, fields, request.body);
     var raw: List[u8] = [];
     if target.scheme == "https" {
         let secure = TlsConfig(roots = copy(config.roots), timeout = .Some(copy(config.timeout)));
@@ -233,91 +262,20 @@ pub fn send(
 }
 
 pub fn get(address: str) -> Response ! HttpError {
-    let headers: Map[str, str] = Map();
-    let empty: List[u8] = [];
-    return send("GET", address, headers, empty, ClientConfig())?;
+    return send(Request(url = copy(address)), ClientConfig())?;
 }
 
 pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError {
-    return send("POST", address, one("content-type", content_type), body.bytes(), ClientConfig())?;
-}
-
-fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
-    var data: List[u8] = [];
-    var end = -1;
-    while end < 0 {
-        let got = conn.read(write data, 65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if got == 0 {
-            return .Err(.Status(code = 400));
-        }
-        end = head_end(data);
-        if end < 0 && data.len() > MAX_HEAD {
-            return .Err(.Status(code = 431));
-        }
-    }
-    guard .Some(text) = head_text(data, end) else {
-        return .Err(.Status(code = 400));
-    }
-    guard .Some(head) = parse_head(text) else {
-        return .Err(.Status(code = 400));
-    }
-    let words = head.first.split_whitespace().to_list();
-    if words.len() != 3 {
-        return .Err(.Status(code = 400));
-    }
-    if chunked(head.headers) {
-        return .Err(.Status(code = 501));
-    }
-    let length = content_length(head.headers);
-    if length < -1 {
-        return .Err(.Status(code = 400));
-    }
-    if length > max_body {
-        return .Err(.Status(code = 413));
-    }
-    var body = data.slice(end, data.len()).to_list();
-    while length >= 0 && body.len() < length {
-        let got = conn.read(write body, 65536).map_err(fn(e) Reject.Status(code = 400))?;
-        if got == 0 {
-            return .Err(.Status(code = 400));
-        }
-    }
-    if length >= 0 {
-        body = body.slice(0, length).to_list();
-    }
-    var path = copy(words[1]);
-    var query = "";
-    if let .Some(mark) = path.find("?") {
-        query = path.slice(mark + 1, path.len());
-        path = path.slice(0, mark);
-    }
-    return Request(
-        method = copy(words[0]),
-        path = url.decode(path),
-        query = query,
-        headers = copy(head.headers),
-        body = body,
+    let request = Request(
+        method = .Post,
+        url = copy(address),
+        headers = one("content-type", content_type),
+        body = body.to_bytes(),
     );
+    return send(request, ClientConfig())?;
 }
 
-fn handle(conn: own Conn, handler: fn(Request) -> Response, settings: ServerConfig) {
-    var stream = conn;
-    stream.set_read_timeout(.Some(copy(settings.timeout)));
-    stream.set_write_timeout(.Some(copy(settings.timeout)));
-    let reply = match read_request(write stream, settings.max_body) {
-        .Ok(request) => handler(request),
-        .Err(rejected) => match rejected {
-            .Status(code) => Response.plain(code, reason(code)),
-        },
-    };
-    let first = f"HTTP/1.1 {reply.status} {reason(reply.status)}";
-    match stream.write_all(write_message(first, reply.headers, reply.body)) {
-        .Ok => {},
-        .Err(_) => {},
-    }
-}
-
-pub fn bind(host: str, port: int) -> Server ! HttpError {
+pub fn listen(host: str, port: int) -> Server ! HttpError {
     let listener = net.listen(host, port)?;
     return Server(listener = listener);
 }
@@ -351,7 +309,7 @@ impl Server {
             }));
             index += 1;
         }
-        let outcome = self.dispatch(jobs, settings.limit);
+        let outcome = self.dispatch(jobs, copy(settings.max_requests));
         jobs.close();
         for worker in own workers {
             own worker.join();
@@ -360,9 +318,10 @@ impl Server {
         return .Ok;
     }
 
-    fn dispatch(self, jobs: Channel[Conn], limit: int) ! HttpError {
+    fn dispatch(self, jobs: Channel[Conn], max_requests: Option[int]) ! HttpError {
         var served = 0;
-        while limit == 0 || served < limit {
+        let unlimited = max_requests.is_none();
+        while unlimited || served < (max_requests ?? 0) {
             let conn = self.listener.accept()?;
             jobs.send(own conn);
             served += 1;

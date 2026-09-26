@@ -1,7 +1,8 @@
 import diagnostics.{Code, FrontendError};
-import identifiers.{identifier};
+import identifiers.{identifier, ascii_digit};
 import model.{token_text, Compiler, diagnostic, eat, look, name, need, peek, take};
-import operators.{precedence};
+import keywords.{at_keyword, eat_keyword};
+import operators.{precedence, binary_kind};
 import parse_branches.{conditional_value, match_body};
 import parse_closures.{closure};
 import parse_strings.{f_string};
@@ -9,6 +10,7 @@ import parse_types.{type_arguments};
 import symbols.{intern};
 import syntax.{Authority, Range, Syntax, add, children, field_of, owned_prefix};
 import rt.text.{text_byte, text_len};
+import operator_kind.{unary_op};
 
 pub fn node(compiler: write Compiler, kind: own Syntax, token: int) -> int {
     var span = list_get(compiler.tokens, token).span;
@@ -27,10 +29,10 @@ pub fn symbol(compiler: write Compiler) -> int ! FrontendError {
 }
 
 pub fn authority_prefix(compiler: write Compiler) -> Authority {
-    if eat(write compiler, "write") {
+    if eat_keyword(write compiler, .Write) {
         return Authority.Write;
     }
-    if eat(write compiler, "own") {
+    if eat_keyword(write compiler, .Own) {
         return Authority.Own;
     }
     return Authority.Read;
@@ -39,10 +41,10 @@ pub fn authority_prefix(compiler: write Compiler) -> Authority {
 pub fn argument(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     var mode = Authority.Read;
-    if token_text(compiler.symbols, look(compiler, 1)) != "fn" {
+    if !at_keyword(compiler, 1, .Fn) {
         mode = authority_prefix(write compiler);
     }
-    if mode == Authority.Own && token_text(compiler.symbols, peek(compiler)) == "own" {
+    if mode == Authority.Own && at_keyword(compiler, 0, .Own) {
         let at = list_get(compiler.tokens, token);
         let message = "one own moves the receiver or makes an own fn; drop this own";
         diagnostic(Code.Authority, at, message)?;
@@ -125,7 +127,7 @@ pub fn formatted_literal(text: str) -> bool {
 }
 
 pub fn number_literal(text: str) -> bool {
-    return text_len(text) > 0 && text_byte(text, 0) >= 48 && text_byte(text, 0) <= 57;
+    return text_len(text) > 0 && ascii_digit(text_byte(text, 0));
 }
 
 pub fn string_literal(text: str) -> bool {
@@ -146,16 +148,18 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
     let mode = authority_prefix(write compiler);
     let text = token_text(compiler.symbols, peek(compiler));
     var value = -1;
-    if eat(write compiler, "!") || eat(write compiler, "-") || eat(write compiler, "~") {
-        let operator = intern(write compiler.symbols, text);
+    if let .Some(operator) = unary_op(text) {
+        take(write compiler)?;
         let operand = parse_expression(write compiler, 50)?;
         value = node(write compiler, Syntax.Unary(operator = operator, value = operand), token);
     } else if eat(write compiler, "(") {
         value = paren_value(write compiler, token)?;
     } else if eat(write compiler, "[") {
         value = bracket_value(write compiler, token)?;
-    } else if eat(write compiler, "true") || eat(write compiler, "false") {
-        value = node(write compiler, Syntax.Boolean(value = text == "true"), token);
+    } else if at_keyword(compiler, 0, .True) || at_keyword(compiler, 0, .False) {
+        let truth = at_keyword(compiler, 0, .True);
+        take(write compiler)?;
+        value = node(write compiler, Syntax.Boolean(value = truth), token);
     } else if char_literal(text) {
         take(write compiler)?;
         let literal = intern(write compiler.symbols, text);
@@ -170,18 +174,18 @@ fn atom(compiler: write Compiler) -> int ! FrontendError {
         take(write compiler)?;
         let literal = intern(write compiler.symbols, text);
         value = node(write compiler, Syntax.Number(symbol = literal), token);
-    } else if eat(write compiler, "todo") {
+    } else if eat_keyword(write compiler, .Todo) {
         value = node(write compiler, Syntax.Todo, token);
-    } else if eat(write compiler, "if") {
+    } else if eat_keyword(write compiler, .If) {
         value = conditional_value(write compiler, token)?;
-    } else if eat(write compiler, "match") {
+    } else if eat_keyword(write compiler, .Match) {
         value = match_body(write compiler, token, true)?;
-    } else if eat(write compiler, "unsafe") {
+    } else if eat_keyword(write compiler, .Unsafe) {
         need(write compiler, "{")?;
         let inner = parse_expression(write compiler, 0)?;
         need(write compiler, "}")?;
         value = node(write compiler, Syntax.Unsafe(body = inner), token);
-    } else if eat(write compiler, "fn") {
+    } else if eat_keyword(write compiler, .Fn) {
         return closure(write compiler, token, mode)?;
     } else if eat(write compiler, ".") {
         value = shorthand(write compiler, token)?;
@@ -373,12 +377,9 @@ pub fn parse_expression(compiler: write Compiler, minimum: int) -> int ! Fronten
     while precedence(token_text(compiler.symbols, peek(compiler))) >= minimum {
         let token = compiler.position;
         let operator = take(write compiler)?;
-        let strength = precedence(token_text(compiler.symbols, operator));
-        let right = parse_expression(write compiler, strength + 1)?;
-        var kind = Syntax.Binary(operator = operator.symbol, left = left, right = right);
-        if token_text(compiler.symbols, operator) == ".." {
-            kind = Syntax.Bounds(start = left, end = right);
-        }
+        let text = token_text(compiler.symbols, operator);
+        let right = parse_expression(write compiler, precedence(text) + 1)?;
+        let kind = binary_kind(text, operator, left, right)?;
         let start = list_get(compiler.tree.nodes, left).span.start;
         left = node(write compiler, kind, token);
         var value = list_get(compiler.tree.nodes, left);

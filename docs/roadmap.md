@@ -5,16 +5,15 @@ is described in [status.md](status.md). Design authority is listed in the
 README table. Owners and the two-step rule for new syntax are in
 [repo-map.md](repo-map.md).
 
-Position, 2026-09-25: M1 to M4 and M11a are delivered. The compiler is
-self-hosted on the typed native backend (`compiler/tgen*.mana`) with the
-runtime in Mana (`std/rt/`). The first pass of the application
-campaign landed on `apps/stdlib`.
+Position: see [status.md](status.md) for the delivered milestones. The
+compiler is self-hosted on the typed native backend (`compiler/tgen*.mana`)
+with the runtime in Mana (`std/rt/`).
 
 ## Deliverables
 
-Three deliverables have separate gates. None is a claim of completion today.
+Three deliverables have separate gates.
 
-- **Usable language with batteries:** M1 to M9, plus the release checks in
+- **Usable language with a complete standard library:** M1 to M9, plus the release checks in
   M14.
 - **Independent native toolchain:** M10 to M11 and the native release checks
   in M14. Normal builds invoke no foreign compiler, assembler, or linker.
@@ -43,7 +42,7 @@ by a separate documentation unit, never inside an implementation unit.
 | M9 | One toolchain | `init`, manifest, `fmt`, `test` delivered; rest open |
 | M10 | Incremental queries and reproducible builds | Open |
 | M11a | Native backend over `as` and `ld`; assembly bootstrap snapshot | Delivered |
-| M11b | Typed lowering, own object writer and linker | Delivered for Linux (ELF) and Windows (PE, native self-host); macOS still links with the system `as` and `ld` |
+| M11b | Typed lowering, own object writer and linker | In part: Linux writes its own ELF object and links with the system `ld`; Windows writes and links its own PE and self-hosts; macOS uses the system `as` and `ld` |
 | M12 | Persistent semantic queries and diffs | Open |
 | M13 | Workspace process and transactions | Open |
 | M14 | Release qualification | Open |
@@ -116,10 +115,9 @@ receipt tied to a commit, target, command, and artifact.
 Each step lists its gate. Conformance cases are separate test-writing
 units.
 
-1. **Cases for the landed work:** std methods, project tooling,
-   `http`, `toml`, `io`, `time`, and the ergonomics, codegen,
-   slice-write, `From`, CLI, and lang-item units. Gate: cases land per
-   `repo-map.md`; `verify` passes.
+1. **Cases for the landed work:** most cases landed in the `tests:`
+   commits on `apps/stdlib`. Remaining: any landed unit with no case.
+   Gate: cases land per `repo-map.md`; `verify` passes.
 2. **Lang items for the remaining name-keyed protocols:** the `index`
    method, `at` and `at_mut`, and iteration. Gate: no compiler lookup by
    method name remains for these protocols.
@@ -130,16 +128,16 @@ units.
      and an offset intrinsic.
    - Bit intrinsics (`popcount`, `clz`, `ctz`, `bswap`, `rotl`, `rotr`)
      and unaligned little- and big-endian reads over `Slice[u8]`.
-4. **Server grade,** forced by a third corpus app (a file server or a
+4. **HTTP server features,** forced by a third corpus app (a file server or a
    proxy): signal handlers over the callbacks of step 3, graceful
    shutdown, keep-alive and chunked and streaming bodies, gzip
    content encoding, unix sockets and UDP, TLS server with mTLS and
    certificate reload, `term`, and structured `log`.
 5. **Unicode** `lower`, `upper`, `trim`, `split_whitespace`, `chars`
    (case mapping and `White_Space` only).
-6. **Zero foreign toolchain** (M11b): port the C leaf to Mana over
-   `unsafe` and `Ptr[T]`; own `_start` and entry; Mach-O and ELF object
-   writer plus own linker. Gate: no `cc`, `as`, or `ld` on `PATH`.
+6. **Own toolchain** (M11b): a Mach-O object writer and linker for macOS,
+   an ELF linker for Linux, and Linux builds without libc. Gate: no `cc`,
+   `as`, or `ld` on `PATH`.
 7. **Speed:** ownership from dataflow instead of reference counts,
    parallel emit per module, the M10 incremental subset (entity ids, read
    sets, emit only changed entities), direct object emission. Gate: D3,
@@ -170,14 +168,16 @@ and `White_Space`.
    means unknown, never pure.
 2. **Resources.** Moved-from states, panic and abort behavior, failure
    during cleanup, address-stable values.
-3. **Dependency independence.** Proven TLS, crypto, SQLite, regex, and
-   compression are permitted; OS dependencies stay explicit.
+3. **Dependency independence.** TLS, crypto, regex, and compression are
+   Mana code in std. SQLite is the remaining foreign library. OS
+   certificate verification and other OS dependencies stay explicit.
 4. **Distribution.** Support matrix, lockfile, licenses, update and
-   removal policy, offline behavior. Windows needs its own gate.
+   removal policy, offline behavior. Windows needs its own gate and a
+   bootstrap snapshot.
 5. **Async.** Stackful tasks conflict with bare-metal targets and cheap C
    calls. Pillar 9's IO sentence is not locked until a prototype exists.
 
-## Batteries inventory
+## Standard library inventory
 
 Tiers per Pillar 9: `core`, `alloc`, `sys`, `packages`. What exists is in
 [status.md](status.md).
@@ -278,7 +278,6 @@ Give "instant" a numeric threshold before claiming it.
 
 Structured async inside the one IO surface, more database drivers and
 targets, profiling, 128-bit integers, volatile access, SIMD, memory
-mapping, bare-metal startup, desktop and game libraries, a Windows target
-(Win64 as an x86-64 ABI variant, `sys` over `kernel32` and `ntdll` with no
-CRT), a web playground, and a standard GUI library. The deferred-feature
+mapping, bare-metal startup, desktop and game libraries, a web
+playground, and a standard GUI library. The deferred-feature
 list is in [pillars.md](pillars.md), section Not yet.

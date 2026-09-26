@@ -1,0 +1,100 @@
+import http.{Method, Request, Response, ServerConfig, Status};
+import http.wire.{chunked, content_length, head_end, head_text, parse_head, write_message};
+import net.{Conn};
+import option.{Option};
+import url;
+
+const MAX_HEAD: int = 65536;
+
+@derive(Display)
+enum Reject {
+    Status(code: int);
+}
+
+fn reject(code: int) -> Reject {
+    return .Status(code = code);
+}
+
+fn parse_method(text: str) -> Option[Method] {
+    for method in Method.variants() {
+        if method.display() == text {
+            return .Some(method);
+        }
+    }
+    return .None;
+}
+
+fn read_request(conn: write Conn, max_body: int) -> Request ! Reject {
+    var data: List[u8] = [];
+    var end = -1;
+    while end < 0 {
+        let got = conn.read(write data, 65536).map_err(fn(e) reject(400))?;
+        if got == 0 {
+            return .Err(reject(400));
+        }
+        end = head_end(data);
+        if end < 0 && data.len() > MAX_HEAD {
+            return .Err(reject(431));
+        }
+    }
+    guard .Some(text) = head_text(data, end) else {
+        return .Err(reject(400));
+    }
+    guard .Some(head) = parse_head(text) else {
+        return .Err(reject(400));
+    }
+    let words = head.first.split_whitespace().to_list();
+    if words.len() != 3 {
+        return .Err(reject(400));
+    }
+    guard .Some(method) = parse_method(words[0]) else {
+        return .Err(reject(501));
+    }
+    match url.decode(words[1]) {
+        .Ok(_) => {},
+        .Err(_) => return .Err(reject(400)),
+    }
+    if chunked(head.headers) {
+        return .Err(reject(501));
+    }
+    let length = content_length(head.headers);
+    if length < -1 {
+        return .Err(reject(400));
+    }
+    if length > max_body {
+        return .Err(reject(413));
+    }
+    var body = data.slice(end, data.len()).to_list();
+    while length >= 0 && body.len() < length {
+        let got = conn.read(write body, 65536).map_err(fn(e) reject(400))?;
+        if got == 0 {
+            return .Err(reject(400));
+        }
+    }
+    if length >= 0 {
+        body = body.slice(0, length).to_list();
+    }
+    return Request(
+        method = method,
+        url = copy(words[1]),
+        headers = copy(head.headers),
+        body = body,
+    );
+}
+
+pub(std) fn handle(conn: own Conn, handler: fn(Request) -> Response, settings: ServerConfig) {
+    var stream = conn;
+    stream.set_read_timeout(.Some(copy(settings.timeout)));
+    stream.set_write_timeout(.Some(copy(settings.timeout)));
+    let reply = match read_request(write stream, settings.max_body) {
+        .Ok(request) => handler(request),
+        .Err(rejected) => match rejected {
+            .Status(code) => Response.plain(Status(code = code), Status(code = code).reason()),
+        },
+    };
+    let first = f"HTTP/1.1 {reply.status.code} {reply.status.reason()}";
+    match stream.write_all(write_message(first, reply.headers, reply.body)) {
+        .Ok => {},
+        .Err(_) => {},
+    }
+}

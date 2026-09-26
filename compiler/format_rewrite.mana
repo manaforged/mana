@@ -1,10 +1,12 @@
 import format_own.{bare_arguments};
 import format_space.{closer, opener, render};
 import format_text.{without_trailing_commas};
+import keywords.{keyword_named};
 import model.{Token};
 import source.{Span};
 import symbols.{Symbols, intern, spelling};
 import rt.text.{text_byte, text_len};
+import identifiers.{ascii_letter};
 
 pub fn text_at(tokens: List[Token], spellings: Symbols, index: int) -> str {
     if index < 0 || index >= list_len(tokens) {
@@ -17,8 +19,7 @@ fn name_like(text: str) -> bool {
     if text_len(text) == 0 {
         return false;
     }
-    let byte = text_byte(text, 0);
-    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95;
+    return ascii_letter(text_byte(text, 0));
 }
 
 fn adjacent(tokens: List[Token], index: int) -> bool {
@@ -161,83 +162,14 @@ fn synthetic(spellings: write Symbols, text: str, at: Token) -> Token {
     return Token(symbol = intern(write spellings, text), span = span);
 }
 
-fn inner_regions(
-    tokens: List[Token],
-    spellings: Symbols,
-    from: int,
-    dropped: write List[bool],
-) -> List[Token] {
-    var names = List[Token]();
-    let end = top_level_stop(tokens, spellings, from, ["{", ";", "!", ",", "="]);
-    let first = text_at(tokens, spellings, from);
-    if first == "ref" || first == "write" {
-        return names;
-    }
-    var index = from;
-    while index < end {
-        if text_at(tokens, spellings, index) == "ref" && adjacent(tokens, index)
-            && text_at(tokens, spellings, index + 1) == "(" {
-            let close = closing(tokens, spellings, index + 1);
-            var inner = index + 1;
-            while inner <= close {
-                dropped[inner] = true;
-                let text = text_at(tokens, spellings, inner);
-                if name_like(text) && !listed(names, spellings, text) {
-                    list_push(names, list_get(tokens, inner));
-                }
-                inner = inner + 1;
-            }
-        }
-        index = index + 1;
-    }
-    return names;
-}
-
-fn listed(names: List[Token], spellings: Symbols, text: str) -> bool {
-    for name in names {
-        if spelling(spellings, name.symbol) == text {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn hoist_regions(tokens: List[Token], spellings: write Symbols) -> List[Token] {
-    var dropped = List[bool]();
-    while list_len(dropped) < list_len(tokens) {
-        list_push(dropped, false);
-    }
-    var out = List[Token]();
-    var index = 0;
-    while index < list_len(tokens) {
-        let token = list_get(tokens, index);
-        if !list_get(dropped, index) {
-            list_push(out, token);
-        }
-        if text_at(tokens, spellings, index) == "->" {
-            let names = inner_regions(tokens, spellings, index + 1, write dropped);
-            if list_len(names) > 0 {
-                list_push(out, synthetic(write spellings, "ref", token));
-                list_push(out, synthetic(write spellings, "(", token));
-                var at = 0;
-                while at < list_len(names) {
-                    if at > 0 {
-                        list_push(out, synthetic(write spellings, ",", token));
-                    }
-                    list_push(out, list_get(names, at));
-                    at = at + 1;
-                }
-                list_push(out, synthetic(write spellings, ")", token));
-            }
-        }
-        index = index + 1;
-    }
-    return out;
-}
-
 fn statement_word(text: str) -> bool {
-    return text == "let" || text == "var" || text == "if" || text == "while" || text == "for"
-        || text == "match" || text == "guard" || text == "defer" || text == "unsafe";
+    guard .Some(keyword) = keyword_named(text) else {
+        return false;
+    }
+    match keyword {
+        .Let | .Var | .If | .While | .For | .Match | .Guard | .Defer | .Unsafe => return true,
+        _ => return false,
+    }
 }
 
 fn assigns(text: str) -> bool {
@@ -358,7 +290,6 @@ pub fn canonical_tokens(
     trivia: List[Token],
 ) -> List[Token] {
     let patterns = positional_patterns(bare_arguments(tokens, spellings), spellings);
-    let hoisted = hoist_regions(patterns, write spellings);
-    let collapsed = collapse_arms(hoisted, write spellings, trivia);
+    let collapsed = collapse_arms(patterns, write spellings, trivia);
     return tuple_views(collapsed, write spellings);
 }

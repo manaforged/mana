@@ -1,11 +1,9 @@
 # The Mana Language Reference
 
-This page is the language reference: it states each rule once.
-[surface.md](surface.md) records each spelling with its example and the
-rejected alternative, and wins on spelling. [regions.md](regions.md) wins
-on views and regions, and [pillars.md](pillars.md) on invariants. A
-disagreement with those pages is a defect here. Test cases cite the
-section headings of this page, the surface page, and the regions page as
+This page states each language rule once. [surface.md](surface.md) wins
+on spelling, [regions.md](regions.md) on views and regions, and
+[pillars.md](pillars.md) on invariants; a disagreement is a defect here.
+Test cases cite the headings of this page, surface.md, and regions.md as
 `spec:` anchors.
 
 ## 1. Programs
@@ -29,10 +27,9 @@ fn main() ! TodoError {
 Statements, struct fields, enum variants, and module declarations end
 with `;`. A statement that ends in a block (`if`, `for`, `while`,
 `match`, `guard`, `defer`) needs no `;`. Blocks use braces. A line
-comment starts with `//`. Comments are notes, not documentation;
-`example` declarations are the documentation. Source is UTF-8, and a
-`str` value is always valid UTF-8; binary data is `List[u8]`. Names
-that start with `mana_` are reserved for the runtime.
+comment starts with `//`. Source is UTF-8, and a `str` value is always
+valid UTF-8; binary data is `List[u8]`. Names that start with `mana_` are
+reserved for the runtime.
 
 A string or f-string literal accepts these escapes and no others; any
 other escape is `E_LEX`:
@@ -318,10 +315,10 @@ drops the values still queued.
 `import time.{Duration};` selects names, for types. Declarations are private
 unless `pub`; a `pub` signature cannot expose a private type. Order is free.
 
-Per-target code lives in `std/os/<variant>/`, a tree that mirrors
-`std/`. When the build target has a variant (`win` for Windows), an import
-of a `std` module resolves to the variant file when one exists, else to
-the common file. A foreign declaration marked `@os("linux", "macos")` is
+Per-target code lives in `std/os/<variant>/`, a tree that mirrors `std/`:
+`std/os/win/os/path.mana` replaces `std/os/path.mana`. When the build
+target has a variant (`win` for Windows, `mac` for macOS), an import
+resolves to the variant file when one exists, else to the common file. A foreign declaration marked `@os("linux", "macos")` is
 available only on the listed targets; a build for another target that
 calls it fails with `E_TARGET`.
 
@@ -333,10 +330,8 @@ framework, linked as `-framework name`), as in
 `@link("Security", kind = framework)`. Any other named argument or kind is
 `E_TARGET`.
 
-`todo` is an expression of any expected type: it compiles, fails at
-runtime if reached, and is a tracked hole. `example name for f { ... }`
-at module scope is compiled and run as a test reaching `f`; every `pub`
-library entry point must have one.
+`todo` holes and `example name for f { ... }` declarations follow
+[agents.md](agents.md), sections Holes and Examples.
 
 ## 11. Attributes and small syntax
 
@@ -399,8 +394,7 @@ binding before the call is checked by its type only.
 
 ## v1 limits
 
-No macros, plugins, build scripts, or conditional compilation. No
-whole-function inference. No positional multi-field structs, map
-literals, or tuples wider than two. No scalar-indexed `str`, no
+The refusals of [vision.md](vision.md) apply. No positional multi-field
+structs, map literals, or tuples wider than two. No scalar-indexed `str`, no
 ternary, no `throw`, no `unwrap`. An OWN transfer of an outer binding
 inside a loop body is rejected until flow-based liveness lands.

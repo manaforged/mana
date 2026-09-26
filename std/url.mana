@@ -1,10 +1,16 @@
 import encoding.{HexCase, push_hex};
 import str.{Builder};
 import option.{Option};
+import utf8;
+import utf8.{Utf8Error};
 
 pub enum UrlError {
     @display("parse url {text}: {message}")
     Invalid(text: str, message: str);
+    @display("decode url {text}: invalid escape at offset {offset}")
+    Escape(text: str, offset: int);
+    @display("decode url {text}: {error}")
+    Utf8(text: str, error: Utf8Error);
 }
 
 pub struct Url {
@@ -104,42 +110,57 @@ pub fn encode(component: str) -> str {
         }
         index += 1;
     }
-    return out.finish();
+    return own out.finish();
 }
 
-pub fn decode(component: str) -> str {
-    var out = Builder.new();
+fn escaped(component: str, index: int) -> Option[u8] {
+    if index + 2 >= component.len() {
+        return .None;
+    }
+    guard .Some(high) = component.byte(index + 1).hex_value() else {
+        return .None;
+    }
+    guard .Some(low) = component.byte(index + 2).hex_value() else {
+        return .None;
+    }
+    return .Some(u8(high * 16 + low));
+}
+
+pub fn decode(component: str) -> str ! UrlError {
+    var out: List[u8] = [];
     var index = 0;
     while index < component.len() {
-        let byte = int(component.byte(index));
-        if byte == 43 {
-            out.push_byte(32);
+        let byte = component.byte(index);
+        if byte == '+' {
+            out.push(' ');
             index += 1;
-        } else if byte == 37 && index + 2 < component.len()
-            && component.byte(index + 1).hex_value().is_some()
-            && component.byte(index + 2).hex_value().is_some() {
-            let high = component.byte(index + 1).hex_value() ?? 0;
-            let low = component.byte(index + 2).hex_value() ?? 0;
-            out.push_byte(high * 16 + low);
+        } else if byte == '%' {
+            guard .Some(value) = escaped(component, index) else {
+                return .Err(.Escape(text = component, offset = index));
+            }
+            out.push(value);
             index += 3;
         } else {
-            out.push_byte(byte);
+            out.push(byte);
             index += 1;
         }
     }
-    return out.finish();
+    match utf8.decode(out) {
+        .Ok(text) => return text,
+        .Err(error) => return .Err(.Utf8(text = component, error = error)),
+    }
 }
 
-pub fn query_value(query: str, name: str) -> Option[str] {
+pub(std) fn query_value(query: str, name: str) -> Option[str] ! UrlError {
     for pair in query.split("&").to_list() {
         match pair.split_once("=") {
             .Some(parts) => {
-                if decode(parts.0) == name {
-                    return .Some(decode(parts.1));
+                if decode(parts.0)? == name {
+                    return .Some(decode(parts.1)?);
                 }
             },
             .None => {
-                if decode(pair) == name {
+                if decode(pair)? == name {
                     return .Some("");
                 }
             },

@@ -19,9 +19,26 @@ const DONE: int = 101;
 const NULL: int = 5;
 const TRANSIENT: int = -1;
 
+pub enum Operation {
+    @display("open {path}")
+    Open(path: str);
+    @display("close")
+    Close;
+    @display("exec")
+    Exec;
+    @display("prepare")
+    Prepare;
+    @display("bind")
+    Bind;
+    @display("step")
+    Step;
+    @display("reset")
+    Reset;
+}
+
 pub enum SqliteError {
     @display("{operation}: {message}")
-    Sqlite(operation: str, code: int, message: str);
+    Sqlite(operation: Operation, code: int, message: str);
 }
 
 pub struct Db {
@@ -33,18 +50,18 @@ pub struct Stmt {
     db: usize;
 }
 
-fn failure(db: usize, operation: str, code: int) -> SqliteError {
+fn failure(db: usize, operation: Operation, code: int) -> SqliteError {
     unsafe {
         var text = c_text(ptr_cast(sqlite3_errstr(code)));
         if db != usize(0) {
             text = c_text(ptr_cast(sqlite3_errmsg(db)));
         }
-        return .Sqlite(operation = operation, code = code, message = text);
+        return .Sqlite(operation = copy(operation), code = code, message = text);
     }
 }
 
-fn misuse(operation: str, text: str) -> SqliteError {
-    return .Sqlite(operation = operation, code = MISUSE, message = text);
+fn misuse(operation: Operation, text: str) -> SqliteError {
+    return .Sqlite(operation = copy(operation), code = MISUSE, message = text);
 }
 
 fn slot() -> Ptr[usize] {
@@ -63,19 +80,19 @@ fn release(cell: Ptr[usize]) {
     }
 }
 
-fn live(db: Db, operation: str) ! SqliteError {
+fn live(db: Db, operation: Operation) ! SqliteError {
     if db.handle == usize(0) {
         return .Err(misuse(operation, "database is closed"));
     }
 }
 
-fn prepared(stmt: Stmt, operation: str) ! SqliteError {
+fn prepared(stmt: Stmt, operation: Operation) ! SqliteError {
     if stmt.handle == usize(0) {
         return .Err(misuse(operation, "statement is finalized"));
     }
 }
 
-fn check(stmt: Stmt, operation: str, code: int) ! SqliteError {
+fn check(stmt: Stmt, operation: Operation, code: int) ! SqliteError {
     if code != 0 {
         return .Err(failure(stmt.db, operation, code));
     }
@@ -111,7 +128,7 @@ pub fn open(path: str) -> Db ! SqliteError {
         let handle = ptr_read(cell);
         release(cell);
         if code != 0 {
-            let error = failure(handle, "open " + path, code);
+            let error = failure(handle, .Open(path = copy(path)), code);
             if handle != usize(0) {
                 sqlite3_close_v2(handle);
             }
@@ -133,13 +150,10 @@ impl Drop for Db {
 
 impl Db {
     pub fn close(own self) ! SqliteError {
-        if self.handle == usize(0) {
-            return .Ok;
-        }
         unsafe {
             let code = sqlite3_close_v2(self.handle);
             if code != 0 {
-                return .Err(failure(self.handle, "close", code));
+                return .Err(failure(self.handle, .Close, code));
             }
         }
         self.handle = usize(0);
@@ -147,20 +161,20 @@ impl Db {
     }
 
     pub fn exec(self, sql: str) ! SqliteError {
-        live(self, "exec")?;
+        live(self, .Exec)?;
         unsafe {
             let c = cstr(sql);
             let code = sqlite3_exec(self.handle, c, usize(0), usize(0), usize(0));
             free(c);
             if code != 0 {
-                return .Err(failure(self.handle, "exec", code));
+                return .Err(failure(self.handle, .Exec, code));
             }
         }
         return .Ok;
     }
 
     pub fn prepare(self, sql: str) -> Stmt ! SqliteError {
-        live(self, "prepare")?;
+        live(self, .Prepare)?;
         unsafe {
             let c = cstr(sql);
             let cell = slot();
@@ -169,15 +183,15 @@ impl Db {
             let handle = ptr_read(cell);
             release(cell);
             if code != 0 {
-                return .Err(failure(self.handle, "prepare", code));
+                return .Err(failure(self.handle, .Prepare, code));
             }
             if handle == usize(0) {
-                return .Err(misuse("prepare", "no statement"));
+                return .Err(misuse(.Prepare, "no statement"));
             }
             let used = text_len(c_text(ptr_cast(sqlite3_sql(handle))));
             if used < text_len(sql) && !blank(text_slice(sql, used, text_len(sql))) {
                 sqlite3_finalize(handle);
-                return .Err(misuse("prepare", "prepare takes one statement"));
+                return .Err(misuse(.Prepare, "prepare takes one statement"));
             }
             return Stmt(handle = handle, db = self.handle);
         }
@@ -293,13 +307,13 @@ impl Drop for Stmt {
 
 impl Stmt {
     pub fn bind[T: Bind](write self, index: int, value: T) ! SqliteError {
-        prepared(self, "bind")?;
-        check(self, "bind", value.bind_code(self, index))?;
+        prepared(self, .Bind)?;
+        check(self, .Bind, value.bind_code(self, index))?;
         return .Ok;
     }
 
     pub fn step(write self) -> bool ! SqliteError {
-        prepared(self, "step")?;
+        prepared(self, .Step)?;
         unsafe {
             let code = sqlite3_step(self.handle);
             if code == ROW {
@@ -308,20 +322,26 @@ impl Stmt {
             if code == DONE {
                 return false;
             }
-            return .Err(failure(self.db, "step", code));
+            return .Err(failure(self.db, .Step, code));
         }
     }
 
     pub fn reset(write self) ! SqliteError {
-        prepared(self, "reset")?;
+        prepared(self, .Reset)?;
         unsafe {
-            check(self, "reset", sqlite3_reset(self.handle))?;
+            check(self, .Reset, sqlite3_reset(self.handle))?;
         }
         return .Ok;
     }
 
-    pub fn close(own self) {
-        finalize(write self);
+    pub fn close(own self) ! SqliteError {
+        unsafe {
+            let code = sqlite3_finalize(self.handle);
+            self.handle = usize(0);
+            if code != 0 {
+                return .Err(failure(self.db, .Close, code));
+            }
+        }
     }
 
     pub fn column_count(self) -> int {

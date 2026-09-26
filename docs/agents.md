@@ -74,7 +74,7 @@ runs and policy can forbid it for a module.
 with its span if reached, and is a fact. `mana holes` lists every hole with
 its entity and the tests that reach it; `affected_tests` marks those tests
 as blocked rather than failing. A transaction policy may forbid a hole from
-reaching a named revision. A hole is how a swarm scaffolds: one agent lands
+reaching a named revision. A hole is how agents scaffold: one agent lands
 the signatures and holes, others fill them in parallel without conflict,
 because each hole is its own declaration body.
 
@@ -161,9 +161,9 @@ classes of change (`unsafe`, public API change, dependency change, a named
 effect) and caps declarations per transaction. Effect policy is not OS
 isolation; a remote agent needs its own authentication and sandbox.
 
-### Swarm state
+### Transaction list
 
-`mana swarm` lists every open transaction with its agent, goal, scope,
+`mana transactions` (planned) lists every open transaction with its agent, goal, scope,
 base, read and write set sizes, holes, blocked tests, and pending
 conflicts. A transaction can be handed to another agent by id; the goal and
 overlay travel with it. A human editor is one more agent whose transactions
@@ -173,7 +173,7 @@ are raw text edits.
 
 One build graph per workspace. Every agent's transaction validates against
 the shared cache; no agent builds alone. `affected_tests` per transaction
-selects the tests the swarm runs, and results attach to the transaction as
+selects the tests the agents run, and results attach to the transaction as
 facts. Replay evidence attaches the same way. A transaction that changes
 nothing tracked and passes replay and its affected tests is marked
 `preserving`; that mark is what a reviewer agent or policy reads.
@@ -195,5 +195,5 @@ No model sits in the correctness path. What merges is what the compiler
 proved independent; what is marked preserving is what replay and tests
 showed; what is marked done is what has no holes and no blocked tests. An
 agent's claim about its own change is never an input to any of those
-marks. The swarm scales because every mark is a compiler fact, and a
-compiler fact is local to a declaration.
+marks. Every mark is a compiler fact, and a compiler fact is local to a
+declaration.

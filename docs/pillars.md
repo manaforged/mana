@@ -227,8 +227,8 @@ install, no directory beside the executable. Deploy is copy and run.
 Every resource is destroyed at a point the programmer can name.
 
 The C ABI, `@repr`, sized integers, raw pointers, and `unsafe` are in
-the first specification wave because the standard library wraps proven
-TLS, SQLite, regex, and compression through them. Atomics, SIMD, inline
+the first specification pass because the standard library wraps SQLite
+and the OS through them. Atomics, SIMD, inline
 assembly, and bare-metal targets follow.
 
 `Arena[T]`, `Shared[T]`, and `Weak[T]` are library types. A tracing
@@ -259,11 +259,11 @@ over declaration and uniqueness-key shards, semantic operations, and a
 goal sentence.
 Commit is a proof of independence; the workspace rebases signature-only
 losers itself. Agents never run Git; a Git commit publishes a batch of
-revisions. Scopes are leases with a visible queue. `mana swarm` shows
-every open transaction, hole, blocked test, and conflict. One build graph
-and one test selection serve the whole swarm.
+revisions. Scopes are leases with a visible queue. `mana transactions`
+(planned) shows every open transaction, hole, blocked test, and conflict.
+One build graph and one test selection serve all agents.
 
-## Pillar 9: Batteries included
+## Pillar 9: A complete standard library
 
 Common problems have an official solution: installed, documented, and
 compatibility tested.
@@ -338,7 +338,7 @@ is introduced, is explicit and takes OWN of what it keeps.
 
 Earned with evidence, not scheduled: unrestricted macros, compiler
 plugins, build scripts, tracing GC, detached futures,
-statement-level merge, a distributed swarm server, effect syntax in
+statement-level merge, a distributed workspace server, effect syntax in
 ordinary source, type-level programming, ABI stability.
 
 ## The test of a design question

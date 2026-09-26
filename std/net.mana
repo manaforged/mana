@@ -1,5 +1,5 @@
 import os.bytes.{append_raw};
-import io.{IOError, Reader, Writer};
+import io.{Errno, IOError, Reader, Writer};
 import os.net.{
     Endpoint, accept as sys_accept, addresses, bind, connect as sys_connect, endpoint_text,
     listen as sys_listen, local_port, send, set_flag, socket, socket_error, zeroed,
@@ -8,32 +8,49 @@ import os.errno.{ErrorKind, error_kind, interrupted};
 import os.ffi.{c_int, free};
 import os.socket.{close_socket as sys_close, recv as sys_read};
 import os.socket_abi.{poll_one, prepare, socket_abi};
-import os.sys.{errno_text};
 import option.{Option};
 import time.{Duration, deadline_after, millis_until};
 
-pub enum NetError {
-    Refused(operation: str);
-    TimedOut(operation: str);
-    Reset(operation: str);
-    Closed(operation: str);
-    Dns(host: str, message: str);
-    Os(operation: str, code: int);
-    Tls(operation: str, message: str);
+pub enum Operation {
+    @display("connect {address}")
+    Connect(address: str);
+    @display("listen {address}")
+    Listen(address: str);
+    @display("accept")
+    Accept;
+    @display("read")
+    Read;
+    @display("write")
+    Write;
+    @display("close")
+    Close;
+    @display("resolve {host}")
+    Resolve(host: str);
+    @display("tls handshake {peer}")
+    TlsHandshake(peer: str);
+    @display("tls read {peer}")
+    TlsRead(peer: str);
+    @display("tls write {peer}")
+    TlsWrite(peer: str);
+    @display("tls certificate {path}")
+    TlsCertificate(path: str);
 }
 
-impl Display for NetError {
-    fn display(self) -> str {
-        match self {
-            .Refused(operation) => return operation + ": connection refused",
-            .TimedOut(operation) => return operation + ": timed out",
-            .Reset(operation) => return operation + ": connection reset",
-            .Closed(operation) => return operation + ": connection closed",
-            .Dns(host, message) => return "resolve " + host + ": " + message,
-            .Os(operation, code) => return operation + ": " + errno_text(code),
-            .Tls(operation, message) => return operation + ": " + message,
-        }
-    }
+pub enum NetError {
+    @display("{operation}: connection refused")
+    Refused(operation: Operation);
+    @display("{operation}: timed out")
+    TimedOut(operation: Operation);
+    @display("{operation}: connection reset")
+    Reset(operation: Operation);
+    @display("{operation}: connection closed")
+    Closed(operation: Operation);
+    @display("resolve {host}: {message}")
+    Dns(host: str, message: str);
+    @display("{operation}: {code}")
+    Os(operation: Operation, code: Errno);
+    @display("{operation}: {message}")
+    Tls(operation: Operation, message: str);
 }
 
 pub struct Conn {
@@ -67,31 +84,31 @@ impl Drop for Listener {
     }
 }
 
-pub(std) fn classify(operation: str, code: int) -> NetError {
+pub(std) fn classify(operation: Operation, code: int) -> NetError {
     match error_kind(code) {
-        .Refused => return .Refused(operation = operation),
-        .TimedOut => return .TimedOut(operation = operation),
-        .Reset => return .Reset(operation = operation),
-        .BrokenPipe => return .Closed(operation = operation),
-        .NotConnected => return .Closed(operation = operation),
-        _ => return .Os(operation = operation, code = code),
+        .Refused => return .Refused(operation = copy(operation)),
+        .TimedOut => return .TimedOut(operation = copy(operation)),
+        .Reset => return .Reset(operation = copy(operation)),
+        .BrokenPipe => return .Closed(operation = copy(operation)),
+        .NotConnected => return .Closed(operation = copy(operation)),
+        _ => return .Os(operation = copy(operation), code = Errno(code = code)),
     }
 }
 
-fn failure(operation: str) -> NetError {
+fn failure(operation: Operation) -> NetError {
     unsafe {
         return classify(operation, sys_errno());
     }
 }
 
-pub(std) fn wait(fd: int, events: int, end: int, operation: str) ! NetError {
+pub(std) fn wait(fd: int, events: int, end: int, operation: Operation) ! NetError {
     unsafe {
         while true {
             var timeout = -1;
             if end >= 0 {
                 timeout = millis_until(end);
                 if timeout <= 0 {
-                    return .Err(.TimedOut(operation = operation));
+                    return .Err(.TimedOut(operation = copy(operation)));
                 }
             }
             let ready = poll_one(fd, events, timeout);
@@ -109,14 +126,14 @@ pub(std) fn wait(fd: int, events: int, end: int, operation: str) ! NetError {
 fn lookup(host: str, service: str, flags: int) -> List[Endpoint] ! NetError {
     match addresses(host, service, flags) {
         .Found(found) => return found,
-        .System(code) => return .Err(classify("resolve " + host, code)),
+        .System(code) => return .Err(classify(.Resolve(host = copy(host)), code)),
         .Resolver(message) => {
             return .Err(.Dns(host = host, message = message));
         },
     }
 }
 
-fn open_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
+fn open_endpoint(endpoint: Endpoint, operation: Operation) -> int ! NetError {
     unsafe {
         let fd = c_int(socket(endpoint.family, endpoint.kind, endpoint.protocol));
         if fd < 0 {
@@ -131,7 +148,7 @@ fn open_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
     }
 }
 
-fn dial(endpoint: Endpoint, end: int, operation: str) -> int ! NetError {
+fn dial(endpoint: Endpoint, end: int, operation: Operation) -> int ! NetError {
     let fd = open_endpoint(endpoint, operation)?;
     unsafe {
         let address = slice_ptr(slice_of(endpoint.address));
@@ -167,7 +184,7 @@ fn dial(endpoint: Endpoint, end: int, operation: str) -> int ! NetError {
 }
 
 pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError {
-    let operation = "connect " + host + ":" + port.to_str();
+    let operation = Operation.Connect(address = host + ":" + port.to_str());
     let end = deadline_after(timeout);
     let found = lookup(host, port.to_str(), 0)?;
     var last = NetError.Dns(host = host, message = "no addresses");
@@ -193,7 +210,7 @@ pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetErr
     return .Err(last);
 }
 
-fn bind_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
+fn bind_endpoint(endpoint: Endpoint, operation: Operation) -> int ! NetError {
     let fd = open_endpoint(endpoint, operation)?;
     unsafe {
         let address = slice_ptr(slice_of(endpoint.address));
@@ -210,7 +227,7 @@ fn bind_endpoint(endpoint: Endpoint, operation: str) -> int ! NetError {
 }
 
 pub fn listen(host: str, port: int) -> Listener ! NetError {
-    let operation = "listen " + host + ":" + port.to_str();
+    let operation = Operation.Listen(address = host + ":" + port.to_str());
     let found = lookup(host, port.to_str(), 1)?;
     var last = NetError.Dns(host = host, message = "no addresses");
     var i = 0;
@@ -237,11 +254,11 @@ impl Listener {
         unsafe {
             let nullp: Ptr[u8] = ptr_cast(0);
             while true {
-                wait(self.fd, 1, -1, "accept")?;
+                wait(self.fd, 1, -1, .Accept)?;
                 let fd = c_int(sys_accept(self.fd, nullp, nullp));
                 if fd >= 0 {
                     if !prepare(fd) {
-                        let error = failure("accept");
+                        let error = failure(.Accept);
                         sys_close(fd);
                         return .Err(error);
                     }
@@ -252,11 +269,11 @@ impl Listener {
                 if kind != ErrorKind.WouldBlock
                     && kind != ErrorKind.Interrupted
                     && kind != ErrorKind.Aborted {
-                    return .Err(classify("accept", code));
+                    return .Err(classify(.Accept, code));
                 }
             }
         }
-        return .Err(.Closed(operation = "accept"));
+        return .Err(.Closed(operation = .Accept));
     }
 
     pub fn close(own self) ! NetError {
@@ -272,7 +289,7 @@ pub(std) fn receive(conn: Conn, buffer: write List[u8], max: int) -> int ! NetEr
         panic("read size must be positive");
     }
     if conn.fd < 0 {
-        return .Err(.Closed(operation = "read"));
+        return .Err(.Closed(operation = .Read));
     }
     let end = deadline_after(conn.read_timeout);
     unsafe {
@@ -286,14 +303,14 @@ pub(std) fn receive(conn: Conn, buffer: write List[u8], max: int) -> int ! NetEr
             }
             let code = sys_errno();
             if error_kind(code) == ErrorKind.WouldBlock {
-                let waited = wait(conn.fd, 1, end, "read");
+                let waited = wait(conn.fd, 1, end, .Read);
                 if waited.is_err() {
                     free(buf);
                 }
                 waited?;
             } else if !interrupted(code) {
                 free(buf);
-                return .Err(classify("read", code));
+                return .Err(classify(.Read, code));
             }
         }
     }
@@ -302,7 +319,7 @@ pub(std) fn receive(conn: Conn, buffer: write List[u8], max: int) -> int ! NetEr
 
 pub(std) fn transmit(conn: Conn, data: Slice[u8]) -> int ! NetError {
     if conn.fd < 0 {
-        return .Err(.Closed(operation = "write"));
+        return .Err(.Closed(operation = .Write));
     }
     let end = deadline_after(conn.write_timeout);
     unsafe {
@@ -313,9 +330,9 @@ pub(std) fn transmit(conn: Conn, data: Slice[u8]) -> int ! NetError {
             }
             let code = sys_errno();
             if error_kind(code) == ErrorKind.WouldBlock {
-                wait(conn.fd, 4, end, "write")?;
+                wait(conn.fd, 4, end, .Write)?;
             } else if !interrupted(code) {
-                return .Err(classify("write", code));
+                return .Err(classify(.Write, code));
             }
         }
     }
@@ -358,7 +375,7 @@ pub(std) fn descriptor(conn: Conn) -> int {
 fn release(fd: int) ! NetError {
     unsafe {
         if c_int(sys_close(fd)) != 0 {
-            return .Err(failure("close"));
+            return .Err(failure(.Close));
         }
     }
     return .Ok;
