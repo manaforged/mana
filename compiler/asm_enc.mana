@@ -1,9 +1,11 @@
-import asm.{Asm, AsmReloc, PLT32, REL32, asm_error, label_offset, sym_index};
+import asm.{Asm, AsmReloc, RelocKind, asm_error, label_offset, sym_index};
 import asm_misc.{enc_alu, enc_mov, enc_test};
 import asm_more.{enc_more};
-import asm_ops.{O_MEM, O_REG, O_SYM, Op, parse_op, split_ops, trim};
+import asm_ops.{Op, OpKind, parse_op, split_ops, trim};
 import asm_sse.{enc_sse};
 import rt.text.{text_byte, text_len, text_slice};
+import tgen_cond.{x64_cond};
+import asm_bytes.{put, put32};
 
 pub fn fits8(v: int) -> bool {
     return v >= -128 && v <= 127;
@@ -13,28 +15,7 @@ pub fn fits32(v: int) -> bool {
     return v >= -2147483648 && v <= 2147483647;
 }
 
-pub fn put(out: write List[u8], v: int) {
-    out.push(u8(v & 255));
-}
-
-pub fn put16(out: write List[u8], v: int) {
-    put(write out, v);
-    put(write out, v >> 8);
-}
-
-pub fn put32(out: write List[u8], v: int) {
-    put(write out, v);
-    put(write out, v >> 8);
-    put(write out, v >> 16);
-    put(write out, v >> 24);
-}
-
-pub fn put64(out: write List[u8], v: int) {
-    put32(write out, v);
-    put32(write out, v >> 32);
-}
-
-pub fn rel(g: write Asm, i: int, pos: int, kind: int, sym: str, addend: int) {
+pub fn rel(g: write Asm, i: int, pos: int, kind: RelocKind, sym: str, addend: int) {
     if i < 0 {
         sym_index(write g, sym);
         return;
@@ -72,7 +53,7 @@ pub fn sym_target(g: Asm, i: int, name: str, need_local: bool) -> int {
 }
 
 fn rm_rex(rm: Op) -> int {
-    if rm.kind == O_REG {
+    if rm.kind == OpKind.Reg {
         return rm.reg >> 3;
     }
     if rm.rip || rm.base < 0 {
@@ -82,14 +63,14 @@ fn rm_rex(rm: Op) -> int {
 }
 
 fn rm_rexx(rm: Op) -> int {
-    if rm.kind == O_MEM && rm.index >= 0 {
+    if rm.kind == OpKind.Mem && rm.index >= 0 {
         return rm.index >> 3;
     }
     return 0;
 }
 
 pub fn rex_rm(out: write List[u8], w: bool, regf: int, rm: Op) {
-    let force = rm.kind == O_REG && rm.rex8;
+    let force = rm.kind == OpKind.Reg && rm.rex8;
     if w || force || regf >> 3 != 0 || rm_rex(rm) != 0 || rm_rexx(rm) != 0 {
         var v = 64;
         if w {
@@ -100,7 +81,7 @@ pub fn rex_rm(out: write List[u8], w: bool, regf: int, rm: Op) {
 }
 
 pub fn emit_rm(g: write Asm, out: write List[u8], i: int, rm: Op, regf: int) {
-    if rm.kind == O_REG {
+    if rm.kind == OpKind.Reg {
         put(write out, 192 + (regf & 7) * 8 + (rm.reg & 7));
         return;
     }
@@ -113,7 +94,7 @@ pub fn emit_rm(g: write Asm, out: write List[u8], i: int, rm: Op, regf: int) {
             if target >= 0 {
                 disp = target - (list_get(g.lines, i).off + list_len(out) + 4);
             } else {
-                rel(write g, i, list_len(out), REL32, rm.sym, -4);
+                rel(write g, i, list_len(out), RelocKind.Rel32, rm.sym, -4);
             }
         }
         put32(write out, disp);
@@ -156,29 +137,10 @@ pub fn cc_code(mne: str) -> int {
     } else if mne.starts_with("j") {
         want = text_slice(mne, 1, text_len(mne));
     }
-    let names = [
-        "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g",
-    ];
-    let alts = [
-        "z", "nz", "c", "nc", "pe", "po", "nae", "nb", "na", "nbe", "nge", "nl", "ng", "nle",
-    ];
-    let altto = ["e", "ne", "b", "ae", "p", "np", "b", "ae", "be", "a", "l", "ge", "le", "g"];
-    var k = 0;
-    while k < list_len(alts) {
-        if list_get(alts, k) == want {
-            want = list_get(altto, k);
-            break;
-        }
-        k = k + 1;
+    match x64_cond(want) {
+        .Some(cond) => return cond.code(),
+        .None => return -1,
     }
-    var i = 0;
-    while i < list_len(names) {
-        if list_get(names, i) == want {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
 }
 
 pub fn is_branch(mne: str) -> bool {
@@ -200,14 +162,14 @@ fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]
         off = list_get(g.lines, i).off;
     }
     if mne == "call" {
-        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == O_SYM {
+        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
             let sym = copy(list_get(ops, 0)).sym;
             put(write out, 232);
             let target = sym_target(g, i, sym, true);
             if target >= 0 {
                 put32(write out, target - (off + list_len(out) + 4));
             } else {
-                rel(write g, i, list_len(out), PLT32, sym, -4);
+                rel(write g, i, list_len(out), RelocKind.Plt32, sym, -4);
                 put32(write out, 0);
             }
             return;
@@ -220,7 +182,7 @@ fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]
         }
     }
     if mne == "jmp" {
-        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == O_SYM {
+        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
             let sym = copy(list_get(ops, 0)).sym;
             if wide {
                 put(write out, 233);
@@ -229,7 +191,7 @@ fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]
                 if target >= 0 {
                     put32(write out, target - end);
                 } else {
-                    rel(write g, i, list_len(out), REL32, sym, -4);
+                    rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
                     put32(write out, 0);
                 }
             } else {
@@ -252,7 +214,7 @@ fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]
         }
     }
     let cc = cc_code(mne);
-    if cc >= 0 && list_len(ops) == 1 && copy(list_get(ops, 0)).kind == O_SYM {
+    if cc >= 0 && list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
         let sym = copy(list_get(ops, 0)).sym;
         let target = sym_target(g, i, sym, false);
         if wide {
@@ -262,7 +224,7 @@ fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]
             if target >= 0 {
                 put32(write out, target - end);
             } else {
-                rel(write g, i, list_len(out), REL32, sym, -4);
+                rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
                 put32(write out, 0);
             }
         } else if target >= 0 {

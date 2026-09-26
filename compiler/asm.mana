@@ -2,11 +2,21 @@ import asm_ops.{skip_space};
 import map.{Map};
 import rt.text.{text_byte, text_len, text_slice};
 
-pub const REL32: int = 0;
-pub const ABS64: int = 1;
-pub const ABS32: int = 4;
-pub const IAT32: int = 2;
-pub const PLT32: int = 3;
+@derive(Eq)
+pub enum RelocKind {
+    Rel32;
+    Abs64;
+    Iat32;
+    Plt32;
+    Abs32;
+}
+
+@derive(Eq)
+pub enum LineKind {
+    Label;
+    Code;
+    Directive;
+}
 
 pub struct AsmSym {
     pub name: str;
@@ -19,9 +29,38 @@ pub struct AsmSym {
 pub struct AsmReloc {
     pub section: int;
     pub offset: int;
-    pub kind: int;
+    pub kind: RelocKind;
     pub symbol: int;
     pub addend: int;
+}
+
+@derive(Eq)
+pub enum SecKind {
+    Text;
+    Rodata;
+    RelRo;
+    Data;
+    Bss;
+    Discard;
+}
+
+fn sec_kinds() -> List[(str, SecKind)] {
+    return [
+        (".text", .Text),
+        (".data", .Data),
+        (".data.rel.ro", .RelRo),
+        (".bss", .Bss),
+        (".note.GNU-stack", .Discard),
+    ];
+}
+
+fn sec_kind(name: str) -> SecKind {
+    for (label, kind) in sec_kinds() {
+        if label == name {
+            return copy(kind);
+        }
+    }
+    return .Rodata;
 }
 
 pub struct AsmSection {
@@ -29,14 +68,12 @@ pub struct AsmSection {
     pub bytes: List[u8];
     pub size: int;
     pub align: int;
-    pub exec: bool;
-    pub bss: bool;
-    pub discard: bool;
+    pub kind: SecKind;
 }
 
 pub struct AsmLine {
     pub sec: int;
-    pub kind: int;
+    pub kind: LineKind;
     pub mne: str;
     pub tail: str;
     pub wide: bool;
@@ -105,9 +142,7 @@ pub fn section_named(g: write Asm, name: str) -> int {
             bytes = List[u8](),
             size = 0,
             align = 0,
-            exec = name == ".text",
-            bss = name == ".bss",
-            discard = name == ".note.GNU-stack",
+            kind = sec_kind(name),
         ),
     );
     return i;
@@ -189,7 +224,7 @@ fn parse_line(g: write Asm, raw: str) {
     if at < end {
         content = text_slice(raw, at, end);
     }
-    var kind = 0;
+    var kind = LineKind.Label;
     var mne = "";
     var tail = "";
     if text_len(content) > 0 {
@@ -200,12 +235,12 @@ fn parse_line(g: write Asm, raw: str) {
         mne = copy(text_slice(content, 0, split));
         tail = text_slice(content, skip_space(content, split), text_len(content));
         if mne.starts_with(".") {
-            kind = 2;
+            kind = .Directive;
         } else {
-            kind = 1;
+            kind = .Code;
         }
     }
-    if kind == 2 && mne == ".section" {
+    if kind == LineKind.Directive && mne == ".section" {
         var take = 0;
         while take < text_len(tail) {
             let b = text_byte(tail, take);
@@ -215,26 +250,26 @@ fn parse_line(g: write Asm, raw: str) {
             take = take + 1;
         }
         g.cur = section_named(write g, text_slice(tail, 0, take));
-        kind = 0;
-    } else if kind == 2 && mne == ".text" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".text" {
         g.cur = section_named(write g, ".text");
-        kind = 0;
-    } else if kind == 2 && mne == ".data" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".data" {
         g.cur = section_named(write g, ".data");
-        kind = 0;
-    } else if kind == 2 && mne == ".bss" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".bss" {
         g.cur = section_named(write g, ".bss");
-        kind = 0;
-    } else if kind == 2 && mne == ".globl" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".globl" {
         let index = sym_index(write g, copy(tail));
         g.syms[index].global = true;
         list_push(g.global_pending, own copy(tail));
-        kind = 0;
-    } else if kind == 2 && mne == ".intel_syntax" {
-        kind = 0;
-    } else if kind == 2 && mne == ".link_import" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".intel_syntax" {
+        kind = .Label;
+    } else if kind == LineKind.Directive && mne == ".link_import" {
         link_import(write g, tail);
-        kind = 0;
+        kind = .Label;
     }
     let index = list_len(g.lines);
     list_push(
@@ -258,15 +293,8 @@ fn parse_line(g: write Asm, raw: str) {
 
 pub fn parse_lines(g: write Asm, source: str) {
     g.cur = section_named(write g, ".text");
-    var at = 0;
-    let end = text_len(source);
-    while at < end {
-        var stop = source.find_from("\n", at) ?? -1;
-        if stop < 0 {
-            stop = end;
-        }
-        parse_line(write g, text_slice(source, at, stop));
-        at = stop + 1;
+    for line in source.lines() {
+        parse_line(write g, line);
     }
 }
 

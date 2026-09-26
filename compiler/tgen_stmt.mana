@@ -1,9 +1,9 @@
+import operator_kind.{BinOp};
 import ir.{edge, is_place};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
-import symbols.{spelling};
 import syntax.{rank};
-import scalars.{is_scalar, is_str};
+import scalars.{is_scalar, is_str, scalar_id};
 import tgen.{
     Tgen, bslot, emit_where, repr_ty, scalar_ty, tbrz, tcall, tdiestr, teplabel, tfresh, tjump,
     tlabel, toff, tunimpl, view_ptr,
@@ -17,6 +17,7 @@ import types.{view_type};
 import tgen_flow.{emit_failure, emit_guard, emit_match, emit_ok};
 import tgen_intr.{get_addr, write_get};
 import tgen_own.{drop_at, drop_in_x0, holds};
+import tgen_reg.{Reg};
 
 pub fn run_defers(compiler: Compiler, g: write Tgen, from: int, base: int) {
     let saved = copy(g.defers);
@@ -46,8 +47,8 @@ fn bind(compiler: Compiler, g: write Tgen, name: int, v: int, base: int) {
         let at = slot_off(g, slot);
         if view_ptr(compiler, list_get(compiler.checked.nodes, v).type_id) {
             value(compiler, write g, v, at, base);
-        } else if place_addr(compiler, write g, v, "x10") {
-            isa.store(write g, at, "x10", 3);
+        } else if place_addr(compiler, write g, v, Reg.X10) {
+            isa.store(write g, at, Reg.X10, scalar_id(.Int));
         } else {
             tunimpl(write g, "binding of a view");
         }
@@ -69,7 +70,7 @@ fn appends(compiler: Compiler, t: int, v: int) -> int {
         .Local(target) => {
             match list_get(compiler.checked.nodes, v).kind {
                 .Binary(operator = op, left = l, right = r) => {
-                    if spelling(compiler.symbols, op) != "+" {
+                    if op != BinOp.Add {
                         return -1;
                     }
                     match list_get(compiler.checked.nodes, l).kind {
@@ -109,13 +110,13 @@ fn chain_addr(compiler: Compiler, g: write Tgen, t: int, slot: int) {
             chain_addr(compiler, write g, v, slot);
             let off = field_offset(g.lay, field);
             if off > 0 {
-                isa.add_imm(write g, "x10", off);
+                isa.add_imm(write g, Reg.X10, off);
             }
             if view_ptr(compiler, list_get(compiler.types.fields, field).type_id) {
-                isa.deref(write g, "x10");
+                isa.deref(write g, Reg.X10);
             }
         },
-        _ => isa.load(write g, "x10", slot, 3),
+        _ => isa.load(write g, Reg.X10, slot, scalar_id(.Int)),
     }
 }
 
@@ -144,7 +145,7 @@ pub fn write_address(compiler: Compiler, g: write Tgen, arg: int, at: int, base:
         get_addr(compiler, write g, root, at, base);
     }
     chain_addr(compiler, write g, target, at);
-    isa.store(write g, at, "x10", 3);
+    isa.store(write g, at, Reg.X10, scalar_id(.Int));
     return true;
 }
 
@@ -165,7 +166,7 @@ fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int)
         get_addr(compiler, write g, root, ptr, base + 2 + depth);
     }
     chain_addr(compiler, write g, t, ptr);
-    isa.mov(write g, "x0", "x10");
+    isa.mov(write g, Reg.X0, Reg.X10);
     drop_in_x0(compiler, write g, ty);
     chain_addr(compiler, write g, t, ptr);
     let size = size_of(g.lay, ty);
@@ -187,8 +188,8 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
         if suffix >= 0 {
             let right = toff(g, base + 3);
             operand(compiler, write g, suffix, right, base + 4);
-            place_addr(compiler, write g, t, "x0");
-            operand_addr(compiler, write g, suffix, right, "x1");
+            place_addr(compiler, write g, t, Reg.X0);
+            operand_addr(compiler, write g, suffix, right, Reg.X1);
             tcall(write g, "tgen_str_append");
             operand_done(compiler, write g, suffix, right);
             return;
@@ -198,7 +199,7 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
     if scalar_ty(compiler, ty) {
         match list_get(compiler.checked.nodes, t).kind {
             .Local(name) => {
-                isa.load(write g, "x9", tmp, ty);
+                isa.load(write g, Reg.X9, tmp, ty);
                 local_store(compiler, write g, name, ty);
                 return;
             },
@@ -213,10 +214,10 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
         _ => {},
     }
     if !local || !holds(compiler, ty) {
-        place_addr(compiler, write g, t, "x0");
+        place_addr(compiler, write g, t, Reg.X0);
         drop_in_x0(compiler, write g, ty);
     }
-    place_addr(compiler, write g, t, "x10");
+    place_addr(compiler, write g, t, Reg.X10);
     let size = size_of(g.lay, ty);
     isa.copy_out(write g, tmp, size);
 }
@@ -235,7 +236,7 @@ fn emit_return(compiler: Compiler, g: write Tgen, v: int, drops: int, base: int)
         emit_ok(compiler, write g, v, tmp);
     } else if v >= 0 && !is_scalar(g.out_ty, .Void) {
         if g.sret {
-            isa.mov(write g, "x10", "x21");
+            isa.mov(write g, Reg.X10, Reg.X21);
             let size = size_of(g.lay, g.out_ty);
             isa.copy_out(write g, tmp, size);
         } else {

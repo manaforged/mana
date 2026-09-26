@@ -1,262 +1,146 @@
+import option.{Option};
 import target.{Isa};
-import rt.text.{text_byte, text_len, text_slice};
+import tgen_gpr.{Gpr};
+import tgen_ins.{ArgKind, Ins, arg_text, exact, make, mentions, reg_is, scratch_at};
+import tgen_loc.{Loc};
+import tgen_op.{Op};
+import tgen_reg.{Reg};
 
-pub fn aliases(reg: str, cpu: Isa) -> List[str] {
-    if cpu == Isa.Arm64 {
-        if reg.starts_with("x") && text_len(reg) <= 3 {
-            return [copy(reg), "w" + text_slice(reg, 1, text_len(reg))];
-        }
-        return [];
-    }
-    let families = [
-        ["rax", "eax", "ax", "al"],
-        ["rcx", "ecx", "cx", "cl"],
-        ["rdx", "edx", "dx", "dl"],
-        ["rsi", "esi", "si", "sil"],
-        ["rdi", "edi", "di", "dil"],
-        ["r8", "r8d", "r8w", "r8b"],
-        ["r9", "r9d", "r9w", "r9b"],
-        ["r10", "r10d", "r10w", "r10b"],
-        ["r11", "r11d", "r11w", "r11b"],
-    ];
-    for family in families {
-        if family[0] == reg {
-            return copy(family);
-        }
-    }
-    return [];
+fn gpr_loc(gpr: Gpr) -> Loc {
+    return Loc(kind = .General, num = gpr.code(), bytes = 8);
 }
 
-fn word_byte(byte: int) -> bool {
-    return byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122
-        || byte == 95;
+fn x_loc(reg: Reg) -> Loc {
+    return Loc(kind = .General, num = reg.num(), bytes = 8);
 }
 
-fn word_in(text: str, word: str) -> bool {
-    var from = 0;
-    while from < text_len(text) {
-        let at = text.find_from(word, from) ?? -1;
-        if at < 0 {
-            return false;
-        }
-        let end = at + text_len(word);
-        let open_left = at == 0 || !word_byte(text_byte(text, at - 1));
-        let open_right = end >= text_len(text) || !word_byte(text_byte(text, end));
-        if open_left && open_right {
-            return true;
-        }
-        from = at + 1;
-    }
-    return false;
+fn pure_write(ins: Ins, cpu: Isa) -> bool {
+    return ins.op.writes_first(cpu) && scratch_at(ins, 0, cpu);
 }
 
-fn mentions(text: str, reg: str, cpu: Isa) -> bool {
-    for name in aliases(reg, cpu) {
-        if word_in(text, name) {
-            return true;
-        }
-    }
-    return false;
+fn writes(ins: Ins, loc: Loc, cpu: Isa) -> bool {
+    return pure_write(ins, cpu) && exact(ins.args[0].reg, loc);
 }
 
-fn mnemonic(line: str) -> str {
-    let space = line.find_from(" ", 0) ?? -1;
-    if space < 0 {
-        return copy(line);
-    }
-    return text_slice(line, 0, space);
-}
-
-pub fn operands(line: str) -> List[str] {
-    var out: List[str] = [];
-    let space = line.find_from(" ", 0) ?? -1;
-    if space < 0 {
-        return out;
-    }
-    var depth = 0;
-    var start = space + 1;
-    var index = start;
-    while index < text_len(line) {
-        let byte = text_byte(line, index);
-        if byte == 91 {
-            depth += 1;
-        } else if byte == 93 {
-            depth -= 1;
-        } else if byte == 44 && depth == 0 {
-            out.push(own text_slice(line, start, index));
-            start = index + 2;
-        }
-        index += 1;
-    }
-    out.push(own text_slice(line, start, text_len(line)));
-    return out;
-}
-
-fn sources(line: str) -> str {
-    let comma = line.find_from(", ", 0) ?? -1;
-    if comma < 0 {
-        return "";
-    }
-    return text_slice(line, comma + 2, text_len(line));
-}
-
-fn pure_write(line: str, cpu: Isa) -> str {
-    let op = mnemonic(line);
-    var writers = ["mov", "movabs", "lea", "movzx", "movsx", "movsxd"];
-    if cpu == Isa.Arm64 {
-        writers = [
-            "mov", "movz", "ldr", "ldrb", "ldrh", "ldrsw", "add", "sub", "and", "orr", "eor", "mul",
-            "lsl", "lsr", "asr", "cset", "sbfx", "ubfx", "neg",
-        ];
-    }
-    for writer in writers {
-        if op == writer {
-            let parts = operands(line);
-            if parts.len() > 0 && aliases(parts[0], cpu).len() > 0 {
-                return copy(parts[0]);
-            }
-        }
-    }
-    return "";
-}
-
-fn control(line: str, cpu: Isa) -> bool {
-    if text_len(line) == 0 || (line.find_from(":", 0) ?? -1) == text_len(line) - 1 {
-        return true;
-    }
-    if cpu == Isa.X64 {
-        return line.starts_with("j") || line.starts_with("ret");
-    }
-    return line.starts_with("b ") || line.starts_with("b.") || line.starts_with("cb")
-        || line.starts_with("tb") || line.starts_with("ret") || line.starts_with("br ");
-}
-
-fn call(line: str, cpu: Isa) -> bool {
-    if cpu == Isa.X64 {
-        return line.starts_with("call");
-    }
-    return line.starts_with("bl ") || line.starts_with("blr ");
-}
-
-pub fn dead_after(lines: List[str], from: int, reg: str, cpu: Isa) -> bool {
+pub fn reg_dead_after(lines: List[Ins], order: List[int], from: int, loc: Loc, cpu: Isa) -> bool {
     var at = from;
-    while at < lines.len() {
-        let line = lines[at];
-        if call(line, cpu) {
+    while at < order.len() {
+        let ins = lines[order[at]];
+        if ins.op.call() {
             return true;
         }
-        if control(line, cpu) {
+        if ins.op.control() {
             return false;
         }
-        if mentions(line, reg, cpu) {
-            return pure_write(line, cpu) == reg && !mentions(sources(line), reg, cpu);
+        if mentions(ins.args, 0, loc) {
+            return writes(ins, loc, cpu) && !mentions(ins.args, 1, loc);
         }
         at += 1;
     }
     return false;
 }
 
-fn register(text: str, cpu: Isa) -> bool {
-    return aliases(text, cpu).len() > 0;
-}
-
-fn x64_folded(lines: List[str], at: int) -> str {
-    let load = lines[at];
-    if !load.starts_with("mov r10, ") || at + 1 >= lines.len() {
-        return "";
+fn x64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
+    let load = lines[order[at]];
+    let r10 = gpr_loc(Gpr.R10);
+    if load.op != Op.Mov || load.args.len() != 2 || !reg_is(load, 0, r10) || at + 1 >= order.len() {
+        return .None;
     }
-    let source = text_slice(load, 9, text_len(load));
-    let memory = source.starts_with("qword ptr [");
-    if mentions(source, "r10", Isa.X64) || !(register(source, Isa.X64) || memory) {
-        return "";
+    let source = load.args[1];
+    let memory = source.kind == ArgKind.Mem && source.size == 8;
+    if mentions(load.args, 1, r10) || !(scratch_at(load, 1, Isa.X64) || memory) {
+        return .None;
     }
-    for ins in ["add", "sub", "and", "or", "xor", "cmp", "imul"] {
-        if lines[at + 1] == ins + " rax, r10" && dead_after(lines, at + 2, "r10", Isa.X64) {
-            return ins + " rax, " + source;
+    let next = lines[order[at + 1]];
+    let rax = gpr_loc(Gpr.Rax);
+    for op in [Op.Add, Op.Sub, Op.And, Op.Or, Op.Xor, Op.Cmp, Op.Imul] {
+        if next.op == op && next.args.len() == 2 && reg_is(next, 0, rax) && reg_is(next, 1, r10)
+            && reg_dead_after(lines, order, at + 2, r10, Isa.X64) {
+            return .Some(make(op, [Gpr.Rax.q(), arg_text(load, 1)], Isa.X64));
         }
     }
-    return "";
+    return .None;
 }
 
-fn three_address(op: str) -> bool {
-    for name in ["add", "sub", "and", "orr", "eor", "mul", "lsl", "lsr", "asr", "adds", "subs"] {
-        if op == name {
-            return true;
+fn a64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
+    if at + 1 >= order.len() {
+        return .None;
+    }
+    let cpu = Isa.Arm64;
+    let first = lines[order[at]];
+    let next = lines[order[at + 1]];
+    let x9 = x_loc(Reg.X9);
+    let x10 = x_loc(Reg.X10);
+    let three = next.op.three_address() && next.args.len() == 3;
+    if first.op == Op.Mov && first.args.len() == 2 && scratch_at(first, 1, cpu) {
+        let source = arg_text(first, 1);
+        if reg_is(first, 0, x10) && !reg_is(first, 1, x10) && three && reg_is(next, 0, x9)
+            && reg_is(next, 1, x9) && reg_is(next, 2, x10)
+            && reg_dead_after(lines, order, at + 2, x10, cpu) {
+            return .Some(make(next.op, [Reg.X9.a64(), Reg.X9.a64(), copy(source)], cpu));
+        }
+        if reg_is(first, 0, x9) && !reg_is(first, 1, x9) && three && reg_is(next, 0, x9)
+            && reg_is(next, 1, x9) && !reg_is(next, 2, x9) {
+            return .Some(make(next.op, [Reg.X9.a64(), copy(source), arg_text(next, 2)], cpu));
         }
     }
-    return false;
+    if first.op.three_address() && first.args.len() == 3 && reg_is(first, 0, x9)
+        && next.op == Op.Mov
+        && next.args.len() == 2 && reg_is(next, 1, x9) && scratch_at(next, 0, cpu)
+        && reg_dead_after(lines, order, at + 2, x9, cpu) {
+        let parts = [arg_text(next, 0), arg_text(first, 1), arg_text(first, 2)];
+        return .Some(make(first.op, parts, cpu));
+    }
+    return .None;
 }
 
-fn a64_folded(lines: List[str], at: int) -> str {
-    if at + 1 >= lines.len() {
-        return "";
-    }
-    let first = operands(lines[at]);
-    let next = lines[at + 1];
-    let op = mnemonic(next);
-    let parts = operands(next);
-    if mnemonic(lines[at]) == "mov" && first.len() == 2 && register(first[1], Isa.Arm64) {
-        let target = first[0];
-        let source = first[1];
-        if target == "x10" && source != "x10" && three_address(op) && parts.len() == 3
-            && parts[0] == "x9" && parts[1] == "x9" && parts[2] == "x10"
-            && dead_after(lines, at + 2, "x10", Isa.Arm64) {
-            return op + " x9, x9, " + source;
-        }
-        if target == "x9" && source != "x9" && three_address(op) && parts.len() == 3
-            && parts[0] == "x9" && parts[1] == "x9" && parts[2] != "x9" {
-            return op + " x9, " + source + ", " + parts[2];
-        }
-    }
-    if three_address(mnemonic(lines[at])) && first.len() == 3 && first[0] == "x9" && op == "mov"
-        && parts.len() == 2 && parts[1] == "x9" && register(parts[0], Isa.Arm64)
-        && dead_after(lines, at + 2, "x9", Isa.Arm64) {
-        return mnemonic(lines[at]) + " " + parts[0] + ", " + first[1] + ", " + first[2];
-    }
-    return "";
-}
-
-pub fn fold_operands(lines: List[str], cpu: Isa) -> List[str] {
-    var out: List[str] = [];
+pub fn fold_operands(lines: write List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var out: List[int] = [];
     var at = 0;
-    while at < lines.len() {
-        var merged = "";
+    while at < order.len() {
+        var merged: Option[Ins] = .None;
         if cpu == Isa.X64 {
-            merged = x64_folded(lines, at);
+            merged = x64_folded(lines, order, at);
         } else {
-            merged = a64_folded(lines, at);
+            merged = a64_folded(lines, order, at);
         }
-        if merged != "" {
-            out.push(own merged);
-            at += 2;
-        } else {
-            out.push(own copy(lines[at]));
-            at += 1;
+        match merged {
+            .Some(ins) => {
+                lines.push(own copy(ins));
+                out.push(lines.len() - 1);
+                at += 2;
+            },
+            .None => {
+                out.push(order[at]);
+                at += 1;
+            },
         }
     }
     return out;
 }
 
-pub fn drop_dead_writes(lines: List[str], cpu: Isa) -> List[str] {
-    var kept: List[str] = [];
-    var at = lines.len() - 1;
-    var next = "";
+pub fn drop_dead_writes(lines: List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var kept: List[int] = [];
+    var at = order.len() - 1;
+    var next = -1;
     while at >= 0 {
-        let line = lines[at];
-        let pure = mnemonic(line) == "mov" || mnemonic(line) == "movabs";
-        let reg = pure_write(line, cpu);
-        let overwritten = pure && reg != "" && pure_write(next, cpu) == reg
-            && !mentions(sources(next), reg, cpu);
+        let ins = lines[order[at]];
+        var overwritten = false;
+        if next >= 0 && (ins.op == Op.Mov || ins.op == Op.Movabs) && pure_write(ins, cpu) {
+            let reg = ins.args[0].reg;
+            let later = lines[next];
+            overwritten = writes(later, reg, cpu) && !mentions(later.args, 1, reg);
+        }
         if !overwritten {
-            kept.push(own copy(line));
-            next = copy(line);
+            kept.push(order[at]);
+            next = order[at];
         }
         at -= 1;
     }
-    var out: List[str] = [];
+    var out: List[int] = [];
     var index = kept.len() - 1;
     while index >= 0 {
-        out.push(own copy(kept[index]));
+        out.push(kept[index]);
         index -= 1;
     }
     return out;

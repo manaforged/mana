@@ -1,6 +1,6 @@
-import asm.{Asm, AsmSym};
-import asm_enc.{put16, put32, put64};
+import asm.{Asm, AsmSym, SecKind};
 import rt.text.{text_byte, text_len};
+import asm_bytes.{align_up, put16, put32, put64, put_text, set32, set64};
 
 pub struct PeDll {
     pub name: str;
@@ -23,64 +23,46 @@ pub struct PeImport {
     pub thunk: int;
 }
 
-pub fn set32(bytes: write List[u8], at: int, value: int) {
-    var n = 0;
-    while n < 4 {
-        list_set(bytes, at + n, own u8(value >> (n * 8) & 255));
-        n = n + 1;
-    }
+pub const SCN_CODE: int = 0x20;
+pub const SCN_DATA: int = 0x40;
+pub const SCN_UNINIT: int = 0x80;
+pub const SCN_DISCARD: int = 0x2000000;
+pub const SCN_EXEC: int = 0x20000000;
+pub const SCN_READ: int = 0x40000000;
+pub const SCN_WRITE: int = 0x80000000;
+
+pub struct PeGroup {
+    pub kind: SecKind;
+    pub name: str;
+    pub flags: int;
 }
 
-pub fn set64(bytes: write List[u8], at: int, value: int) {
-    var n = 0;
-    while n < 8 {
-        list_set(bytes, at + n, own u8(value >> (n * 8) & 255));
-        n = n + 1;
-    }
+pub fn pe_groups() -> List[PeGroup] {
+    return [
+        PeGroup(kind = .Text, name = ".text", flags = SCN_CODE | SCN_EXEC | SCN_READ),
+        PeGroup(kind = .Rodata, name = ".rdata", flags = SCN_DATA | SCN_READ),
+        PeGroup(kind = .Data, name = ".data", flags = SCN_DATA | SCN_READ | SCN_WRITE),
+        PeGroup(kind = .Bss, name = ".bss", flags = SCN_UNINIT | SCN_READ | SCN_WRITE),
+    ];
 }
 
-pub fn put_str(out: write List[u8], text: str) {
-    var i = 0;
-    while i < text_len(text) {
-        list_push(out, own u8(text_byte(text, i)));
-        i = i + 1;
+pub fn pe_group(kind: SecKind) -> int {
+    var want = copy(kind);
+    if kind == SecKind.RelRo {
+        want = .Rodata;
     }
+    var index = 0;
+    for group in pe_groups() {
+        if group.kind == want {
+            return index;
+        }
+        index += 1;
+    }
+    return 1;
 }
 
-pub fn align_up(v: int, step: int) -> int {
-    return v + (step - v % step) % step;
-}
-
-pub fn pe_group(name: str, exec: bool, bss: bool) -> str {
-    if exec {
-        return ".text";
-    }
-    if bss {
-        return ".bss";
-    }
-    if name == ".data" {
-        return ".data";
-    }
-    return ".rdata";
-}
-
-pub fn group_flags(name: str) -> int {
-    if name == ".text" {
-        return 1610612768;
-    }
-    if name == ".rdata" {
-        return 1073741888;
-    }
-    if name == ".bss" {
-        return 3221225600;
-    }
-    if name == ".idata" {
-        return 3221225536;
-    }
-    if name == ".reloc" {
-        return 1107296320;
-    }
-    return 3221225536;
+pub fn has_raw(sec: PeSec) -> bool {
+    return sec.flags & SCN_UNINIT == 0;
 }
 
 pub fn sec_named(pes: List[PeSec], name: str) -> int {
@@ -187,7 +169,7 @@ pub fn build_idata(dlls: List[PeDll], imports: write List[PeImport], idata_rva: 
             put16(write out, 0);
             set64(write out, ilt + n * 8, idata_rva + hn);
             set64(write out, iat + n * 8, idata_rva + hn);
-            put_str(write out, list_get(names, n));
+            put_text(write out, list_get(names, n));
             list_push(out, own u8(0));
             var k = 0;
             while k < list_len(imports) {
@@ -199,7 +181,7 @@ pub fn build_idata(dlls: List[PeDll], imports: write List[PeImport], idata_rva: 
             n = n + 1;
         }
         let dllname = list_len(out);
-        put_str(write out, list_get(dlls, d).name);
+        put_text(write out, list_get(dlls, d).name);
         list_push(out, own u8(0));
         set32(write out, desc_at, idata_rva + ilt);
         set32(write out, desc_at + 12, idata_rva + dllname);
@@ -260,9 +242,9 @@ pub fn pe_head(
     var q = 0;
     while q < list_len(pes) {
         let sec = list_get(pes, q);
-        if sec.name == ".text" {
+        if sec.flags & SCN_CODE != 0 {
             code_size = align_up(sec.vsize, 512);
-        } else if sec.name == ".bss" {
+        } else if !has_raw(sec) {
             uninit = uninit + align_up(sec.vsize, 512);
         } else {
             data_size = data_size + align_up(sec.vsize, 512);
@@ -338,7 +320,7 @@ pub fn pe_head(
         }
         var raw = 0;
         var at = 0;
-        if sec.name != ".bss" {
+        if has_raw(sec) {
             raw = align_up(sec.vsize, 4096);
             if raw > 0 {
                 at = sec.foff;

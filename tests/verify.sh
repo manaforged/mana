@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 export MANA_HOME="$mana_root"
 cd "$mana_root"
 mana_output="$mana_root/.mana/verify"
@@ -12,6 +12,13 @@ mana_arch=$(uname -m)
 ./mana emit mana.mana -o "$mana_output/stage4"
 cmp "bootstrap/mana-$mana_os-$mana_arch.s" "$mana_output/stage4.s"
 echo "compiler fixpoint and snapshot match"
+for mana_pair in darwin-arm64:arm64-apple-macos linux-x86_64:x86_64-linux-gnu; do
+    mana_snapshot="bootstrap/mana-${mana_pair%%:*}.s"
+    if test "${mana_pair%%:*}" != "$mana_os-$mana_arch" && command -v clang > /dev/null; then
+        clang -target "${mana_pair#*:}" -c "$mana_snapshot" -o "$mana_output/snapshot.o"
+        echo "pass: assemble $mana_snapshot"
+    fi
+done
 ./mana build mana.mana -o "$mana_output/stage2"
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
 cmp "$mana_output/stage2.s" "$mana_output/stage3.s"
@@ -30,6 +37,22 @@ for mana_example in examples/*.mana; do
     fi
     echo "pass: examples/$mana_name"
 done
+find std -name '*.mana' ! -path 'std/os/win/*' ! -name prelude.mana | sort > "$mana_output/std.txt"
+{
+    while read -r mana_std; do
+        if ! test -f "$(dirname "$mana_std").mana"; then
+            mana_module=${mana_std#std/}
+            mana_module=$(echo "${mana_module%.mana}" | tr / .)
+            echo "import $mana_module as std_$(echo "$mana_module" | tr . _);"
+        fi
+    done < "$mana_output/std.txt"
+    echo "fn main() {}"
+} > "$mana_output/std_all.mana"
+for mana_target in linux macos windows; do
+    "$mana_output/stage2" check --target "$mana_target" "$mana_output/std_all.mana" \
+        > "$mana_output/std_all.log" 2>&1 || { cat "$mana_output/std_all.log"; exit 1; }
+done
+echo "pass: std modules"
 for mana_app in apps/*/mana.toml; do
     mana_app_dir=$(dirname "$mana_app")
     (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)

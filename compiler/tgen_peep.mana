@@ -1,53 +1,38 @@
+import option.{Option};
 import target.{Isa};
-import rt.text.{text_append, text_len, text_slice};
+import tgen_cond.{Cond};
 import tgen_fold.{drop_dead_writes, fold_operands};
-import tgen_lines.{Parsed};
+import tgen_gpr.{Gpr};
+import tgen_ins.{ArgKind, Ins, arg_text, args_same, cond_is, make_cond, reg_is, render, same_texts};
+import tgen_loc.{Loc, RegKind};
+import tgen_op.{Op};
+import tgen_lines.{AccessKind, Parsed, frame_mem};
+import tgen_reg.{Reg};
 
-fn inverse(cond: str, cpu: Isa) -> str {
-    var pairs = [
-        ("l", "ge"),
-        ("ge", "l"),
-        ("le", "g"),
-        ("g", "le"),
-        ("e", "ne"),
-        ("ne", "e"),
-        ("b", "ae"),
-        ("ae", "b"),
-        ("be", "a"),
-        ("a", "be"),
-    ];
-    if cpu == Isa.Arm64 {
-        pairs = [
-            ("lt", "ge"),
-            ("ge", "lt"),
-            ("le", "gt"),
-            ("gt", "le"),
-            ("eq", "ne"),
-            ("ne", "eq"),
-            ("lo", "hs"),
-            ("hs", "lo"),
-            ("ls", "hi"),
-            ("hi", "ls"),
-            ("mi", "pl"),
-            ("pl", "mi"),
-        ];
-    }
-    for (from, to) in pairs {
-        if from == cond {
-            return copy(to);
-        }
-    }
-    return "";
+fn sized_frame(ins: Ins, index: int, bytes: int, cpu: Isa) -> bool {
+    return frame_mem(ins, index, cpu) && (cpu == Isa.Arm64 || ins.args[index].size == bytes);
 }
 
-fn byte_store(line: str, cpu: Isa) -> bool {
-    if cpu == Isa.Arm64 {
-        return line.starts_with("strb w");
-    }
-    return line.starts_with("mov byte ptr [r15+");
+fn low(num: int, bytes: int) -> Loc {
+    return Loc(kind = .General, num = num, bytes = bytes);
 }
 
-fn uncovered(parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
+fn narrow_first(ins: Ins, bytes: int) -> bool {
+    if ins.args.len() == 0 || ins.args[0].kind != ArgKind.Reg {
+        return false;
+    }
+    let loc = ins.args[0].reg;
+    return (loc.kind == RegKind.General || loc.kind == RegKind.Zero) && loc.bytes == bytes;
+}
+
+fn byte_store(ins: Ins, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
+        return ins.op == Op.Strb && narrow_first(ins, 4);
+    }
+    return ins.op == Op.Mov && sized_frame(ins, 0, 1, cpu);
+}
+
+fn uncovered(lines: List[Ins], parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
     var open: List[bool] = [];
     var stamp: List[int] = [];
     while open.len() < limit {
@@ -56,13 +41,13 @@ fn uncovered(parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
     }
     var segment = 0;
     var line = 0;
-    while line < parsed.lines.len() {
+    while line < lines.len() {
         if parsed.merge[line] {
             segment += 1;
         }
         let off = parsed.refs[line];
         if off >= 0 && off < limit {
-            if byte_store(parsed.lines[line], cpu) || parsed.found[line].kind == 2 {
+            if byte_store(lines[line], cpu) || parsed.found[line].kind == AccessKind.Store {
                 stamp[off] = segment;
             } else if stamp[off] != segment {
                 open[off] = true;
@@ -73,132 +58,152 @@ fn uncovered(parsed: Parsed, cpu: Isa, limit: int) -> List[bool] {
     return open;
 }
 
-fn dead_after(parsed: Parsed, cpu: Isa, from: int, off: int) -> bool {
+fn slot_dead_after(lines: List[Ins], parsed: Parsed, cpu: Isa, from: int, off: int) -> bool {
     var line = from;
-    while line < parsed.lines.len() && !parsed.merge[line] {
+    while line < lines.len() && !parsed.merge[line] {
         if parsed.refs[line] == off {
-            return byte_store(parsed.lines[line], cpu) || parsed.found[line].kind == 2;
+            return byte_store(lines[line], cpu)
+                || parsed.found[line].kind == AccessKind.Store;
         }
         line += 1;
     }
     return true;
 }
 
-fn fused(parsed: Parsed, cpu: Isa, at: int, open: List[bool]) -> str {
-    if at + 4 >= parsed.lines.len() {
-        return "";
+fn x64_fused(lines: List[Ins], parsed: Parsed, at: int, off: int) -> Option[Ins] {
+    let cpu = Isa.X64;
+    let al = low(Gpr.Rax.code(), 1);
+    let eax = low(Gpr.Rax.code(), 4);
+    let set = lines[at];
+    if set.op != Op.Set || set.args.len() != 1 || !reg_is(set, 0, al) {
+        return .None;
+    }
+    guard .Some(cond) = set.cond else {
+        return .None;
+    }
+    let test = lines[at + 3];
+    let jump = lines[at + 4];
+    let tested = test.op == Op.Test && test.args.len() == 2 && reg_is(test, 0, al)
+        && reg_is(test, 1, al);
+    let zero = jump.op == Op.Jcc && jump.args.len() == 1 && cond_is(jump, Cond.Eq);
+    if lines[at + 1].op != Op.Mov || !sized_frame(lines[at + 1], 0, 1, cpu)
+        || lines[at + 2].op != Op.Movzx || !reg_is(lines[at + 2], 0, eax)
+        || !sized_frame(lines[at + 2], 1, 1, cpu) || !tested || !zero
+        || !slot_dead_after(lines, parsed, cpu, at + 5, off) {
+        return .None;
+    }
+    return .Some(make_cond(Op.Jcc, cond.inverse(), [arg_text(jump, 0)], cpu));
+}
+
+fn a64_fused(lines: List[Ins], parsed: Parsed, at: int, off: int) -> Option[Ins] {
+    let cpu = Isa.Arm64;
+    let w9 = low(Reg.X9.num(), 4);
+    let set = lines[at];
+    if set.op != Op.Cset || !reg_is(set, 0, w9) {
+        return .None;
+    }
+    guard .Some(cond) = set.cond else {
+        return .None;
+    }
+    let branch = lines[at + 3];
+    if lines[at + 1].op != Op.Strb || !reg_is(lines[at + 1], 0, w9)
+        || !frame_mem(lines[at + 1], 1, cpu) || lines[at + 2].op != Op.Ldrb
+        || !reg_is(lines[at + 2], 0, w9) || !frame_mem(lines[at + 2], 1, cpu)
+        || branch.op != Op.Cbz || branch.args.len() != 2 || !reg_is(branch, 0, w9)
+        || !slot_dead_after(lines, parsed, cpu, at + 4, off) {
+        return .None;
+    }
+    return .Some(make_cond(Op.BCond, cond.inverse(), [arg_text(branch, 1)], cpu));
+}
+
+fn fused(lines: List[Ins], parsed: Parsed, cpu: Isa, at: int, open: List[bool]) -> Option[Ins] {
+    if at + 4 >= lines.len() {
+        return .None;
     }
     let off = parsed.refs[at + 1];
     if off < 0 || off >= open.len() || open[off] || parsed.refs[at + 2] != off {
-        return "";
+        return .None;
     }
-    let set = parsed.lines[at];
     if cpu == Isa.X64 {
-        if !set.starts_with("set") || (set.find_from(" al", 0) ?? -1) != text_len(set) - 3 {
-            return "";
-        }
-        let cond = inverse(text_slice(set, 3, text_len(set) - 3), cpu);
-        if cond == "" || !parsed.lines[at + 1].starts_with("mov byte ptr [r15+")
-            || !parsed.lines[at + 2].starts_with("movzx eax, byte ptr [r15+")
-            || parsed.lines[at + 3] != "test al, al" || !parsed.lines[at + 4].starts_with("jz ")
-            || !dead_after(parsed, cpu, at + 5, off) {
-            return "";
-        }
-        let jump = parsed.lines[at + 4];
-        return "j" + cond + " " + text_slice(jump, 3, text_len(jump));
+        return x64_fused(lines, parsed, at, off);
     }
-    if !set.starts_with("cset w9, ") {
-        return "";
-    }
-    let cond = inverse(text_slice(set, 9, text_len(set)), cpu);
-    if cond == "" || !parsed.lines[at + 1].starts_with("strb w9, [x20, #")
-        || !parsed.lines[at + 2].starts_with("ldrb w9, [x20, #")
-        || !parsed.lines[at + 3].starts_with("cbz w9, ") || !dead_after(parsed, cpu, at + 4, off) {
-        return "";
-    }
-    return "b." + cond + " " + text_slice(parsed.lines[at + 3], 8, text_len(parsed.lines[at + 3]));
+    return a64_fused(lines, parsed, at, off);
 }
 
-pub fn fusions(parsed: Parsed, cpu: Isa, limit: int) -> List[str] {
-    let open = uncovered(parsed, cpu, limit);
-    var edits: List[str] = [];
-    while edits.len() < parsed.lines.len() {
-        edits.push(own "");
+pub enum Edit {
+    Keep;
+    Drop;
+    Replace(ins: Ins);
+}
+
+pub fn fusions(lines: List[Ins], parsed: Parsed, cpu: Isa, limit: int) -> List[Edit] {
+    let open = uncovered(lines, parsed, cpu, limit);
+    var edits: List[Edit] = [];
+    while edits.len() < lines.len() {
+        edits.push(own Edit.Keep);
     }
+    let width = if cpu == Isa.Arm64 { 4 } else { 5 };
     var at = 0;
-    while at < parsed.lines.len() {
-        let jump = fused(parsed, cpu, at, open);
-        if jump != "" {
-            edits[at] = jump;
-            var gone = 1;
-            var width = 5;
-            if cpu == Isa.Arm64 {
-                width = 4;
-            }
-            while gone < width {
-                edits[at + gone] = "-";
-                gone += 1;
-            }
-            at += width;
-        } else {
-            at += 1;
+    while at < lines.len() {
+        match fused(lines, parsed, cpu, at, open) {
+            .Some(jump) => {
+                edits[at] = Edit.Replace(ins = jump);
+                var gone = 1;
+                while gone < width {
+                    edits[at + gone] = Edit.Drop;
+                    gone += 1;
+                }
+                at += width;
+            },
+            .None => {
+                at += 1;
+            },
         }
     }
     return edits;
 }
 
-fn reload(store: str, load: str, cpu: Isa) -> bool {
+fn reload(store: Ins, load: Ins, cpu: Isa) -> bool {
     if cpu == Isa.Arm64 {
-        return store.starts_with("str x") && load.starts_with("ldr x")
-            && text_slice(store, 4, text_len(store)) == text_slice(load, 4, text_len(load));
+        return store.op == Op.Str && load.op == Op.Ldr && narrow_first(store, 8)
+            && narrow_first(load, 8) && same_texts(store, load);
     }
-    let prefix = "mov qword ptr [r15+";
-    if !store.starts_with(prefix) || !load.starts_with("mov ") {
+    if store.op != Op.Mov || load.op != Op.Mov || store.args.len() != 2 || load.args.len() != 2
+        || !sized_frame(store, 0, 8, cpu) {
         return false;
     }
-    let comma = store.find_from("], ", 0) ?? -1;
-    if comma < 0 {
-        return false;
-    }
-    let reg = text_slice(store, comma + 3, text_len(store));
-    return load == "mov " + reg + ", qword ptr " + text_slice(store, 14, comma + 1);
+    return args_same(load, 0, store, 1) && args_same(load, 1, store, 0);
 }
 
-fn swapped(first: str, second: str) -> bool {
-    if !first.starts_with("mov ") || !second.starts_with("mov ") {
+fn swapped(first: Ins, second: Ins) -> bool {
+    if first.op != Op.Mov || second.op != Op.Mov || first.args.len() != 2
+        || second.args.len() != 2 || first.args[0].kind == ArgKind.Mem
+        || first.args[1].kind == ArgKind.Mem {
         return false;
     }
-    let a = first.find_from(", ", 4) ?? -1;
-    let b = second.find_from(", ", 4) ?? -1;
-    if a < 0 || b < 0 || first.contains("[") {
-        return false;
-    }
-    return text_slice(first, 4, a) == text_slice(second, b + 2, text_len(second))
-        && text_slice(first, a + 2, text_len(first)) == text_slice(second, 4, b);
+    return args_same(first, 0, second, 1) && args_same(first, 1, second, 0);
 }
 
-fn drop_pairs(lines: List[str], cpu: Isa) -> List[str] {
-    var out: List[str] = [];
-    var last = "";
-    for line in lines {
-        if !reload(last, line, cpu) && !swapped(last, line) {
-            out.push(own copy(line));
-            last = copy(line);
+fn drop_pairs(lines: List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var out: List[int] = [];
+    var last = -1;
+    for index in order {
+        let ins = lines[index];
+        if last < 0 || !(reload(lines[last], ins, cpu) || swapped(lines[last], ins)) {
+            out.push(index);
+            last = index;
         }
     }
     return out;
 }
 
-pub fn tidy(lines: List[str], cpu: Isa) -> str {
-    var current = copy(lines);
+pub fn tidy(lines: write List[Ins], order: List[int], cpu: Isa) -> str {
+    var current = copy(order);
     var before = current.len() + 1;
     while current.len() < before {
         before = current.len();
-        current = drop_dead_writes(drop_pairs(fold_operands(current, cpu), cpu), cpu);
+        let folded = fold_operands(write lines, current, cpu);
+        current = drop_dead_writes(lines, drop_pairs(lines, folded, cpu), cpu);
     }
-    var out = "";
-    for line in current {
-        text_append(write out, line + "\n");
-    }
-    return out;
+    return render(lines, current);
 }

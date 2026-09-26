@@ -1,3 +1,4 @@
+import operator_kind.{BinOp};
 import intrinsic_kind.{Intrinsic};
 import authority.{own_value, trivial_type};
 import noalloc.{note_alloc};
@@ -14,7 +15,7 @@ import sequence_types.{array_count, intern_array, literal_count};
 import types.{element_type, list_of, list_type, types_match, view_inner, view_type};
 import type_model.{argument, char_id};
 import symbols.{intern, spelling};
-import scalars.{is_integer};
+import scalars.{is_integer, is_scalar};
 import displays.{displayable};
 
 fn tuple_kind(compiler: Compiler, type_id: int) -> bool {
@@ -28,6 +29,22 @@ pub fn string_value(value: str) -> str {
     return unescape(text_slice(value, 1, text_len(value) - 1));
 }
 
+fn escape_byte(byte: int) -> int {
+    if byte == 110 {
+        return 10;
+    }
+    if byte == 114 {
+        return 13;
+    }
+    if byte == 116 {
+        return 9;
+    }
+    if byte == 48 {
+        return 0;
+    }
+    return byte;
+}
+
 fn unescape(value: str) -> str {
     var result = "";
     var index = 0;
@@ -35,21 +52,26 @@ fn unescape(value: str) -> str {
         var byte = text_byte(value, index);
         if byte == 92 {
             index = index + 1;
-            byte = text_byte(value, index);
-            if byte == 110 {
-                byte = 10;
-            } else if byte == 114 {
-                byte = 13;
-            } else if byte == 116 {
-                byte = 9;
-            } else if byte == 48 {
-                byte = 0;
-            }
+            byte = escape_byte(text_byte(value, index));
         }
         result = result + text_char(byte);
         index = index + 1;
     }
     return result;
+}
+
+fn character_code(raw: str) -> int {
+    if text_len(raw) < 3 || text_byte(raw, 0) != 39 {
+        return 0;
+    }
+    if text_byte(raw, 1) == 92 {
+        return escape_byte(text_byte(raw, 2));
+    }
+    var chars = text_slice(raw, 1, text_len(raw) - 1).chars();
+    if let .Some(found) = chars.next() {
+        return int(found);
+    }
+    return 0;
 }
 
 pub fn list_value(compiler: write Compiler, token: Token, elements: Range) -> Expr ! FrontendError {
@@ -178,24 +200,9 @@ pub fn character_value(
     symbol: int,
     token: Token,
 ) -> Expr ! FrontendError {
-    let raw = spelling(compiler.symbols, symbol);
-    var code = 0;
-    if text_len(raw) >= 3 && text_byte(raw, 0) == 39 {
-        if text_byte(raw, 1) == 92 {
-            let escape = text_byte(raw, 2);
-            if escape == 110 {
-                code = 10;
-            } else if escape == 116 {
-                code = 9;
-            } else {
-                code = escape;
-            }
-        } else {
-            code = text_byte(raw, 1);
-        }
-    }
+    let code = character_code(spelling(compiler.symbols, symbol));
     if compiler.expected >= 0 && is_integer(compiler.expected) {
-        if compiler.expected == 7 && code > 127 {
+        if is_scalar(compiler.expected, .U8) && code > 127 {
             diagnostic(Code.Literal, token, "character is not ASCII for u8")?;
         }
         let text = intern(write compiler.checked.literals, code.to_str());
@@ -207,7 +214,6 @@ pub fn character_value(
 }
 
 pub fn format_value(compiler: write Compiler, parts: Range, token: Token) -> Expr ! FrontendError {
-    let plus = intern(write compiler.symbols, "+");
     var acc = -1;
     var index = 0;
     while index < parts.count {
@@ -256,7 +262,7 @@ pub fn format_value(compiler: write Compiler, parts: Range, token: Token) -> Exp
         } else {
             acc = append(
                 write compiler,
-                own Operation.Binary(operator = plus, left = acc, right = piece),
+                own Operation.Binary(operator = BinOp.Add, left = acc, right = piece),
                 2,
                 token,
             );

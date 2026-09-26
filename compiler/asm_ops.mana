@@ -1,13 +1,28 @@
 import asm.{Asm, asm_error};
 import rt.text.{text_byte, text_len, text_slice};
+import tgen_gpr.{gpr_bytes, gpr_named};
 
-pub const O_REG: int = 0;
-pub const O_MEM: int = 1;
-pub const O_IMM: int = 2;
-pub const O_SYM: int = 3;
+pub fn name_code(names: List[str], name: str) -> int {
+    var i = 0;
+    while i < names.len() {
+        if names[i] == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+@derive(Eq)
+pub enum OpKind {
+    Reg;
+    Mem;
+    Imm;
+    Sym;
+}
 
 pub struct Op {
-    pub kind: int;
+    pub kind: OpKind;
     pub size: int;
     pub reg: int;
     pub vec: bool;
@@ -142,7 +157,7 @@ pub fn is_num(s: str) -> bool {
 
 fn reg_named(name: str) -> Op {
     var op = Op(
-        kind = O_REG,
+        kind = OpKind.Reg,
         size = 0,
         reg = -1,
         vec = false,
@@ -154,67 +169,14 @@ fn reg_named(name: str) -> Op {
         num = 0,
         sym = "",
     );
-    let names64 = "rax rcx rdx rbx rsp rbp rsi rdi";
-    let names32 = "eax ecx edx ebx esp ebp esi edi";
-    let names16 = "ax cx dx bx sp bp si di";
-    let names8 = "al cl dl bl";
-    let names8r = "spl bpl sil dil";
-    let quad = " " + names64 + " ";
-    let seek = " " + name + " ";
     var code = -1;
-    var at = quad.find_from(seek, 0) ?? -1;
-    if at >= 0 {
-        code = at / 4;
-        op.size = 8;
-    } else {
-        at = (" " + names32 + " ").find_from(seek, 0) ?? -1;
-        if at >= 0 {
-            code = at / 4;
-            op.size = 4;
-        } else {
-            at = (" " + names16 + " ").find_from(seek, 0) ?? -1;
-            if at >= 0 {
-                code = at / 3;
-                op.size = 2;
-            } else {
-                at = (" " + names8 + " ").find_from(seek, 0) ?? -1;
-                if at >= 0 {
-                    code = at / 3;
-                    op.size = 1;
-                } else {
-                    at = (" " + names8r + " ").find_from(seek, 0) ?? -1;
-                    if at >= 0 {
-                        code = 4 + at / 4;
-                        op.size = 1;
-                        op.rex8 = true;
-                    }
-                }
-            }
-        }
-    }
-    if code < 0 && text_len(name) >= 2 && text_byte(name, 0) == 114 {
-        let body = text_slice(name, 1, text_len(name));
-        var n = -1;
-        var last = text_byte(name, text_len(name) - 1);
-        if is_num(body) {
-            n = num_text(body);
-            op.size = 8;
-        } else if text_len(name) >= 3 && (last == 100 || last == 119 || last == 98) {
-            let mid = text_slice(name, 1, text_len(name) - 1);
-            if is_num(mid) {
-                n = num_text(mid);
-                if last == 100 {
-                    op.size = 4;
-                } else if last == 119 {
-                    op.size = 2;
-                } else {
-                    op.size = 1;
-                }
-            }
-        }
-        if n >= 8 && n <= 15 {
-            code = n;
-        }
+    match gpr_named(name) {
+        .Some(found) => {
+            code = found.gpr.code();
+            op.size = gpr_bytes(found.width);
+            op.rex8 = op.size == 1 && code >= 4 && code < 8;
+        },
+        .None => {},
     }
     if code < 0 && text_len(name) >= 4 {
         if text_slice(name, 0, 3) == "xmm" && is_num(text_slice(name, 3, text_len(name))) {
@@ -268,7 +230,7 @@ fn mem_term(g: write Asm, op: write Op, term: str, neg: bool) {
 
 fn parse_mem(g: write Asm, inner: str, size: int) -> Op {
     var op = Op(
-        kind = O_MEM,
+        kind = OpKind.Mem,
         size = size,
         reg = -1,
         vec = false,
@@ -354,7 +316,7 @@ pub fn parse_op(g: write Asm, raw: str) -> Op {
     }
     if is_num(body) {
         return Op(
-            kind = O_IMM,
+            kind = OpKind.Imm,
             size = size,
             reg = -1,
             vec = false,
@@ -368,7 +330,7 @@ pub fn parse_op(g: write Asm, raw: str) -> Op {
         );
     }
     return Op(
-        kind = O_SYM,
+        kind = OpKind.Sym,
         size = size,
         reg = -1,
         vec = false,

@@ -3,8 +3,9 @@ import authority.{trivial_type};
 import diagnostics.{Code, FrontendError};
 import intrinsic_kind.{Intrinsic, borrows_argument};
 import model.{Compiler, Token, binding_local, contains, diagnostic};
+import symbols.{spelling};
 import sequence_types.{slice_type};
-import syntax.{Range, is_own};
+import syntax.{Authority, Range};
 import types.{view_type};
 import view_types.{holds_view, region_names, region_source};
 import view_stores.{fresh_value};
@@ -25,8 +26,18 @@ fn plain(compiler: Compiler, type_id: int) -> bool {
         && !slice_type(compiler, type_id);
 }
 
-fn escape(token: Token) ! FrontendError {
-    diagnostic(Code.RegionEscape, token, "a local is not a region source")?;
+fn escape(compiler: Compiler, name: int, token: Token) ! FrontendError {
+    var value = "a temporary value";
+    if name >= 0 {
+        value = "local '" + spelling(compiler.symbols, name) + "'";
+    }
+    diagnostic(
+        Code.RegionEscape,
+        token,
+        "the result borrows " + value
+            + ", which is freed when the function returns; "
+            + "return an owned value or borrow from a parameter",
+    )?;
 }
 
 fn each_region(
@@ -113,7 +124,7 @@ fn node_region(
         },
         _ => {
             if !plain(compiler, item.type_id) {
-                escape(token)?;
+                escape(compiler, -1, token)?;
             }
         },
     }
@@ -157,7 +168,7 @@ fn owned_region(
         return;
     }
     if !holds_view(compiler, type_id) && !slice_type(compiler, type_id) {
-        escape(token)?;
+        escape(compiler, -1, token)?;
     }
     var index = 0;
     while index < arguments.count {
@@ -203,7 +214,7 @@ fn call_region(
         index = index + 1;
     }
     if !sourced {
-        escape(token)?;
+        escape(compiler, -1, token)?;
     }
 }
 
@@ -243,12 +254,13 @@ fn binding_region(
         found = loan_region(compiler, binding, result, token, write seen)?;
     }
     if !found {
-        escape(token)?;
+        escape(compiler, declared.name, token)?;
     }
 }
 
 fn value_region(
     compiler: Compiler,
+    name: int,
     value: int,
     owned: bool,
     result: int,
@@ -256,7 +268,7 @@ fn value_region(
     seen: write List[int],
 ) ! FrontendError {
     if owned && fresh_value(compiler, value) {
-        escape(token)?;
+        escape(compiler, name, token)?;
     }
     node_region(compiler, value, result, token, write seen)?;
 }
@@ -269,6 +281,7 @@ fn initializer_region(
     token: Token,
     seen: write List[int],
 ) -> bool ! FrontendError {
+    let declared_name = list_get(compiler.bindings, binding).name;
     var found = false;
     var node = 0;
     while node < list_len(compiler.checked.nodes) {
@@ -276,13 +289,13 @@ fn initializer_region(
             .Bind(name = name, value = value) => {
                 if name == binding {
                     found = true;
-                    value_region(compiler, value, owned, result, token, write seen)?;
+                    value_region(compiler, declared_name, value, owned, result, token, write seen)?;
                 }
             },
             .Assign(target = target, value = value) => {
                 if target_root(compiler, target) == binding {
                     found = true;
-                    value_region(compiler, value, owned, result, token, write seen)?;
+                    value_region(compiler, declared_name, value, owned, result, token, write seen)?;
                 }
             },
             _ => {},
@@ -294,7 +307,7 @@ fn initializer_region(
 
 fn pattern_source(compiler: Compiler, binding: int) -> int {
     let declared = list_get(compiler.bindings, binding);
-    if is_own(declared.mode) {
+    if declared.mode == Authority.Own {
         return -1;
     }
     match declared.origin {
@@ -335,8 +348,15 @@ fn target_root(compiler: Compiler, node: int) -> int {
 
 fn param_region(compiler: Compiler, binding: int, result: int, token: Token) ! FrontendError {
     let declared = list_get(compiler.bindings, binding);
-    if is_own(declared.mode) && !holds_view(compiler, declared.type_id) {
-        diagnostic(Code.RegionSource, token, "OWN parameter is not a region source")?;
+    let name = spelling(compiler.symbols, declared.name);
+    if declared.mode == Authority.Own && !holds_view(compiler, declared.type_id) {
+        diagnostic(
+            Code.RegionSource,
+            token,
+            "the result borrows own parameter '" + name
+                + "', which is freed when the function returns; "
+                + "take it without own or return an owned value",
+        )?;
     }
     if !view_type(compiler, result) {
         return;
@@ -350,6 +370,11 @@ fn param_region(compiler: Compiler, binding: int, result: int, token: Token) ! F
         _ => {},
     }
     if !region_names(compiler, result, declared.name) {
-        diagnostic(Code.RegionEscape, token, "returned view escapes its region")?;
+        diagnostic(
+            Code.RegionEscape,
+            token,
+            "the result borrows parameter '" + name + "', which the return type does not name; "
+                + "add it: ref(" + name + ")",
+        )?;
     }
 }

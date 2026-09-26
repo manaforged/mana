@@ -17,7 +17,7 @@ import intrinsics.{intrinsic_result};
 import option.{Option};
 import ir.{Operation, append, checked, edges};
 import model.{Compiler, CopyFact, EXPECT_WRITE, Expr, Loan, Token, diagnostic};
-import syntax.{Authority, Range, argument_value, child, is_own, is_read, is_write};
+import syntax.{Authority, Range, argument_value, child};
 import drops.{check_noalloc_drop, holds_drop};
 import type_display.{type_name};
 import view_types.{holds_view, region_names, region_result, region_source};
@@ -95,7 +95,7 @@ pub fn call(
         if !declared {
             compiler.expected = -1;
         }
-        if is_write(mode) {
+        if mode == Authority.Write {
             compiler.expected = EXPECT_WRITE;
         }
         var value = expression(write compiler, value_id)?;
@@ -106,11 +106,11 @@ pub fn call(
         }
         if declared {
             check_spelling(compiler, spelled, mode, parameter_name, parameter_type, value, token)?;
-        } else if is_write(spelled) && signature(kind).spelled_write == index {
+        } else if spelled == Authority.Write && signature(kind).spelled_write == index {
             mode = Authority.Write;
-        } else if !is_read(spelled) && spelled != mode {
+        } else if spelled != Authority.Read && spelled != mode {
             diagnostic(Code.Call, token, "OWN arguments require 'own'; WRITE stays bare")?;
-        } else if is_own(mode) && !is_own(spelled) && value.path >= 0
+        } else if mode == Authority.Own && spelled != Authority.Own && value.path >= 0
             && !trivial_type(compiler, value.type_id) && !region_result(compiler, value) {
             diagnostic(Code.Authority, token, "a named value moves with 'own'")?;
         }
@@ -119,16 +119,16 @@ pub fn call(
         }
         list_push(modes, own mode);
         var stored = value.id;
-        if is_own(mode) {
+        if mode == Authority.Own {
             stored = own_value(write compiler, value, token)?;
             list_push(owned, own value);
-        } else if is_write(mode) {
+        } else if mode == Authority.Write {
             require_write(write compiler, value, token)?;
             list_push(deferred, own value);
         } else {
             borrow(write compiler, value, mode, token)?;
         }
-        if !is_own(mode) && value.path < 0 {
+        if mode != Authority.Own && value.path < 0 {
             check_noalloc_drop(write compiler, value.type_id, token)?;
         }
         let item = append(
@@ -157,7 +157,7 @@ pub fn call(
         note_alloc(write compiler, token, allocation(kind))?;
     } else if named && slicing(kind) {
         note_slice_source(write compiler, list_get(arguments, 0), first_mode, token)?;
-    } else if named && is_write(first_mode) && kind != Intrinsic.ListTake {
+    } else if named && first_mode == Authority.Write && kind != Intrinsic.ListTake {
         note_list_write(write compiler, list_get(arguments, 0).type_id, token)?;
     }
     if function_id < 0 {

@@ -1,9 +1,9 @@
-import asm.{ABS32, ABS64, Asm, IAT32, PLT32, REL32, asm_error};
-import asm_enc.{put16, put32};
+import asm.{Asm, RelocKind, SecKind, asm_error};
 import pe.{
-    PeDll, PeImport, PeSec, align_up, build_idata, collect_imports, find_import, group_flags,
-    pe_group, pe_head, sec_named, set32, set64, sym_rva,
+    PeDll, PeImport, PeSec, SCN_CODE, SCN_DATA, SCN_DISCARD, SCN_READ, SCN_WRITE, build_idata,
+    collect_imports, find_import, has_raw, pe_group, pe_groups, pe_head, sec_named, sym_rva
 };
+import asm_bytes.{align_up, put16, put32, set32, set64};
 
 fn reloc_pages(sites: write List[int]) -> List[u8] {
     var out = List[u8]();
@@ -51,42 +51,32 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
     if list_len(g.errors) > 0 {
         return List[u8]();
     }
-    let names = [".text", ".rdata", ".data", ".bss"];
     var pes = List[PeSec]();
-    var n = 0;
-    while n < list_len(names) {
+    for group in pe_groups() {
         list_push(
             pes,
             own PeSec(
-                name = copy(list_get(names, n)),
-                flags = group_flags(list_get(names, n)),
+                name = copy(group.name),
+                flags = group.flags,
                 bytes = List[u8](),
                 vsize = 0,
                 rva = 0,
                 foff = 0,
             ),
         );
-        n = n + 1;
     }
     var pe_of = List[int]();
     var pe_base = List[int]();
     var s = 0;
     while s < list_len(g.secs) {
-        let discard = list_get(g.secs, s).discard;
-        if discard {
+        let kind = copy(list_get(g.secs, s).kind);
+        if kind == SecKind.Discard {
             list_push(pe_of, own -1);
             list_push(pe_base, 0);
         } else {
-            let name = copy(list_get(g.secs, s).name);
-            let exec = list_get(g.secs, s).exec;
-            let bss = list_get(g.secs, s).bss;
             let align = list_get(g.secs, s).align;
             let size = list_get(g.secs, s).size;
-            let group = pe_group(name, exec, bss);
-            var k = 0;
-            while k < list_len(pes) && list_get(pes, k).name != group {
-                k = k + 1;
-            }
+            let k = pe_group(kind);
             list_push(pe_of, own k);
             let at = align_up(list_len(list_get(pes, k).bytes), 1 << align);
             list_push(pe_base, own at);
@@ -101,7 +91,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
                         ps.bytes.push(list_get(list_get(g.secs, s).bytes, b));
                         b = b + 1;
                     }
-                    if bss && size > ps.vsize {
+                    if kind == SecKind.Bss && size > ps.vsize {
                         ps.vsize = size;
                     }
                 },
@@ -112,8 +102,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
     }
     var t = 0;
     while t < list_len(pes) {
-        if list_get(pes, t).name != ".bss"
-            && list_get(pes, t).vsize < list_len(list_get(pes, t).bytes) {
+        if has_raw(list_get(pes, t)) && list_get(pes, t).vsize < list_len(list_get(pes, t).bytes) {
             let v = list_len(list_get(pes, t).bytes);
             match own pes.at_mut(t) {
                 .Some(ps) => {
@@ -153,14 +142,14 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
     var dsec = 0;
     while dsec < list_len(pes) {
         var extra = 0;
-        if list_get(pes, dsec).name == ".text" {
+        if list_get(pes, dsec).flags & SCN_CODE != 0 {
             extra = text_pad;
         }
         var end = list_get(pes, dsec).vsize + extra;
         if end == 0 {
             end = 1;
         }
-        let has_raw = list_get(pes, dsec).name != ".bss";
+        let raw = has_raw(list_get(pes, dsec));
         match own pes.at_mut(dsec) {
             .Some(ps) => {
                 ps.rva = rva;
@@ -169,7 +158,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             .None => {},
         }
         rva = align_up(rva + end, 4096);
-        if has_raw {
+        if raw {
             foff = foff + align_up(end, 4096);
         }
         dsec = dsec + 1;
@@ -181,7 +170,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             pes,
             own PeSec(
                 name = ".idata",
-                flags = group_flags(".idata"),
+                flags = SCN_DATA | SCN_READ | SCN_WRITE,
                 bytes = copy(idata.bytes),
                 vsize = list_len(idata.bytes),
                 rva = idata_rva,
@@ -233,7 +222,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
                 r = r + 1;
                 continue;
             }
-            if rl.kind == ABS64 || rl.kind == ABS32 {
+            if rl.kind == RelocKind.Abs64 || rl.kind == RelocKind.Abs32 {
                 target = imports[imp].iat;
             } else {
                 target = imports[imp].thunk;
@@ -241,17 +230,18 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         }
         match own pes.at_mut(pk) {
             .Some(ps) => {
-                if rl.kind == REL32 || rl.kind == PLT32 || rl.kind == IAT32 {
+                if rl.kind == RelocKind.Rel32 || rl.kind == RelocKind.Plt32
+                    || rl.kind == RelocKind.Iat32 {
                     set32(write ps.bytes, site, target - site_rva + rl.addend);
-                } else if rl.kind == ABS64 {
+                } else if rl.kind == RelocKind.Abs64 {
                     set64(write ps.bytes, site, 4194304 + target + rl.addend);
-                } else if rl.kind == ABS32 {
+                } else if rl.kind == RelocKind.Abs32 {
                     set32(write ps.bytes, site, 4194304 + target + rl.addend);
                 }
             },
             .None => {},
         }
-        if rl.kind == ABS64 {
+        if rl.kind == RelocKind.Abs64 {
             list_push(rel64, own site_rva);
         }
         r = r + 1;
@@ -263,7 +253,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             pes,
             own PeSec(
                 name = ".reloc",
-                flags = group_flags(".reloc"),
+                flags = SCN_DATA | SCN_DISCARD | SCN_READ,
                 bytes = copy(rbytes),
                 vsize = list_len(rbytes),
                 rva = rva,
@@ -309,7 +299,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             list_push(out, own list_get(list_get(pes, q).bytes, b));
             b = b + 1;
         }
-        if list_get(pes, q).name != ".bss" {
+        if has_raw(list_get(pes, q)) {
             let tail = want + align_up(list_get(pes, q).vsize, 4096);
             while list_len(out) < tail {
                 list_push(out, own u8(0));

@@ -9,6 +9,8 @@ import tgen_expr.{rvalue};
 import layouts.{size_of};
 import tgen_call.{arg_node, ty_of};
 import tgen_isa as isa;
+import tgen_reg.{Reg};
+import scalars.{scalar_id};
 
 fn x64_text(kind: Intrinsic) -> str {
     match kind {
@@ -39,12 +41,12 @@ pub fn atomic_op(
     base: int,
 ) {
     ptr_args(compiler, write g, args, base);
-    arg_load(compiler, write g, "x10", args, 0, base);
+    arg_load(compiler, write g, Reg.X10, args, 0, base);
     if args.count > 1 {
-        arg_load(compiler, write g, "x9", args, 1, base);
+        arg_load(compiler, write g, Reg.X9, args, 1, base);
     }
     if args.count > 2 {
-        arg_load(compiler, write g, "x11", args, 2, base);
+        arg_load(compiler, write g, Reg.X11, args, 2, base);
     }
     if g.target.isa == Isa.X64 {
         tputs(write g, x64_text(kind));
@@ -52,7 +54,7 @@ pub fn atomic_op(
         tputs(write g, a64_text(kind));
     }
     if kind != Intrinsic.AtomicStore {
-        tfst(write g, dst, 3);
+        tfst(write g, dst, scalar_id(.Int));
     }
 }
 
@@ -74,20 +76,20 @@ pub fn pointer_add(compiler: Compiler, g: write Tgen, args: Range, dst: int, bas
         right = toff(g, base + 1);
         rvalue(compiler, write g, second, right, inner);
     }
-    isa.load(write g, "x9", left, 3);
+    isa.load(write g, Reg.X9, left, scalar_id(.Int));
     if literal.is_some() {
         offset_add(write g, (literal ?? 0) * size);
     } else {
-        isa.load(write g, "x10", right, second_ty);
+        isa.load(write g, Reg.X10, right, second_ty);
         scaled_add(write g, size);
     }
-    tfst(write g, dst, 3);
+    tfst(write g, dst, scalar_id(.Int));
 }
 
 pub fn invoke_raw(compiler: Compiler, g: write Tgen, args: Range, base: int) {
     ptr_args(compiler, write g, args, base);
-    arg_load(compiler, write g, "x11", args, 0, base);
-    arg_load(compiler, write g, "x0", args, 1, base);
+    arg_load(compiler, write g, Reg.X11, args, 0, base);
+    arg_load(compiler, write g, Reg.X0, args, 1, base);
     if g.target.isa == Isa.X64 {
         tputs(write g, "call r11\n");
     } else {
@@ -104,27 +106,27 @@ pub fn word_access(
     base: int,
 ) {
     let first = arg_node(compiler, args, 0);
-    var address = operand_slot(compiler, write g, first, 3);
+    var address = operand_slot(compiler, write g, first, scalar_id(.Int));
     if kind == Intrinsic.WordWrite {
         let second = arg_node(compiler, args, 1);
-        var value = operand_slot(compiler, write g, second, 3);
+        var value = operand_slot(compiler, write g, second, scalar_id(.Int));
         if address < 0 || value < 0 {
             ptr_args(compiler, write g, args, base);
             address = toff(g, base);
             value = toff(g, base + 1);
         }
-        isa.load(write g, "x10", address, 3);
-        isa.load(write g, "x9", value, 3);
-        isa.pstore(write g, "x10", 0, "x9", 3);
+        isa.load(write g, Reg.X10, address, scalar_id(.Int));
+        isa.load(write g, Reg.X9, value, scalar_id(.Int));
+        isa.pstore(write g, Reg.X10, 0, Reg.X9, scalar_id(.Int));
         return;
     }
     if address < 0 {
         address = toff(g, base);
         rvalue(compiler, write g, first, address, base + args.count + 1);
     }
-    isa.load(write g, "x10", address, 3);
-    isa.pload(write g, "x9", "x10", 0, 3);
-    tfst(write g, dst, 3);
+    isa.load(write g, Reg.X10, address, scalar_id(.Int));
+    isa.pload(write g, Reg.X9, Reg.X10, 0, scalar_id(.Int));
+    tfst(write g, dst, scalar_id(.Int));
 }
 
 fn shift_of(size: int) -> int {
@@ -158,14 +160,14 @@ pub fn inline_list_at(g: write Tgen, size: int) {
     if shift >= 0 {
         tputs(write g, "add x0, x0, x1, lsl #" + shift.to_str() + "\n");
     } else {
-        isa.li(write g, "x11", size);
+        isa.li(write g, Reg.X11, size);
         tputs(write g, "madd x0, x1, x11, x0\n");
     }
 }
 
 pub fn cell_address(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
     ptr_args(compiler, write g, args, base);
-    arg_load(compiler, write g, "x10", args, 0, base);
+    arg_load(compiler, write g, Reg.X10, args, 0, base);
     if g.target.isa == Isa.X64 {
         tputs(write g, "lea rax, [rip+tgen_statics]\nlea rax, [rax+r10*8]\n");
     } else {
@@ -175,7 +177,7 @@ pub fn cell_address(compiler: Compiler, g: write Tgen, args: Range, dst: int, ba
                 + "add x9, x9, x10, lsl #3\n",
         );
     }
-    tfst(write g, dst, 3);
+    tfst(write g, dst, scalar_id(.Int));
 }
 
 fn bits_text(kind: Intrinsic, cpu: Isa) -> str {
@@ -204,18 +206,18 @@ pub fn bits_move(
     base: int,
 ) {
     ptr_args(compiler, write g, args, base);
-    var from = 3;
-    var to = 3;
+    var from = scalar_id(.Int);
+    var to = scalar_id(.Int);
     if kind == Intrinsic.F64Bits {
-        from = 12;
+        from = scalar_id(.F64);
     } else if kind == Intrinsic.F32Bits {
-        from = 11;
+        from = scalar_id(.F32);
     } else if kind == Intrinsic.F64FromBits {
-        to = 12;
+        to = scalar_id(.F64);
     } else {
-        to = 11;
+        to = scalar_id(.F32);
     }
-    isa.load(write g, "x9", toff(g, base), from);
+    isa.load(write g, Reg.X9, toff(g, base), from);
     tputs(write g, bits_text(kind, g.target.isa));
     if kind == Intrinsic.F32Bits {
         tputs(write g, bits_mask(g.target.isa));

@@ -1,3 +1,4 @@
+import operator_kind.{BinOp};
 import intrinsic_kind.{Intrinsic};
 import authority.{borrow, pass_value, trivial_type};
 import diagnostics.{Code, FrontendError};
@@ -12,7 +13,7 @@ import parser.{node};
 import loops.{binding_name, loop_body, loop_moves};
 import statements.{block};
 import symbols.{intern};
-import syntax.{Authority, Range, Syntax, children, is_read, is_write};
+import syntax.{Authority, Range, Syntax, children};
 import tuples.{tuple_bind};
 import type_model.{never_id};
 import types.{element_type, sequence_type, view_inner, view_type};
@@ -62,7 +63,7 @@ fn iter_for(
     token: Token,
     token_id: int,
 ) -> Block ! FrontendError {
-    if !is_read(mode) {
+    if mode != Authority.Read {
         diagnostic(Code.Type, token, "for reads a collection")?;
     }
     var base = container.type_id;
@@ -239,14 +240,14 @@ pub fn for_loop(
         diagnostic(Code.Type, token, "for own needs a movable list")?;
     }
     var element = element_type(compiler, base);
-    if is_write(mode) || (is_read(mode) && !trivial_type(compiler, element)) {
+    if mode == Authority.Write || (mode == Authority.Read && !trivial_type(compiler, element)) {
         var sources = List[int]();
-        element = intern_view(write compiler, element, is_write(mode), sources, token)?;
+        element = intern_view(write compiler, element, mode == Authority.Write, sources, token)?;
     }
     let mark = list_len(compiler.flow.locals);
     let before = copy(compiler.flow.locals);
     var list_mode = Authority.Own;
-    if is_write(mode) {
+    if mode == Authority.Write {
         list_mode = Authority.Write;
     }
     let for_name = intern(write compiler.symbols, "_for");
@@ -261,8 +262,6 @@ pub fn for_loop(
     );
     let zero = intern(write compiler.checked.literals, "0");
     let one = intern(write compiler.checked.literals, "1");
-    let plus = intern(write compiler.symbols, "+");
-    let lt = intern(write compiler.symbols, "<");
     let index_name = intern(write compiler.symbols, "_i");
     let index_binding = bind(write compiler, index_name, 3, false, Authority.Own, token);
     let zero_id = append(write compiler, own Operation.Number(value = zero), 3, token);
@@ -283,7 +282,7 @@ pub fn for_loop(
     );
     let condition = append(
         write compiler,
-        own Operation.Binary(operator = lt, left = index_local, right = length),
+        own Operation.Binary(operator = BinOp.Lt, left = index_local, right = length),
         1,
         token,
     );
@@ -311,7 +310,8 @@ pub fn for_loop(
         item_name = intern(write compiler.symbols, "_pair");
     }
     let item_base = list_len(compiler.flow.locals);
-    let item_binding = bind(write compiler, item_name, element, !is_read(mode), mode, token);
+    let mutable = mode != Authority.Read;
+    let item_binding = bind(write compiler, item_name, element, mutable, mode, token);
     var inner_nodes = List[int]();
     list_push(
         inner_nodes,
@@ -337,7 +337,7 @@ pub fn for_loop(
     let one_id = append(write compiler, own Operation.Number(value = one), 3, token);
     let next = append(
         write compiler,
-        own Operation.Binary(operator = plus, left = index_local, right = one_id),
+        own Operation.Binary(operator = BinOp.Add, left = index_local, right = one_id),
         3,
         token,
     );

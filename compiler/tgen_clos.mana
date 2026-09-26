@@ -16,6 +16,10 @@ import tgen_isa as isa;
 import tgen_own.{drop_at, drop_symbol, holds, owning};
 import tgen_scan.{tscan};
 import tgen_stmt.{stmt};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg, reg_at};
+import scalars.{scalar_id};
+import tgen_conv.{native_conv};
 
 fn fn_mode(compiler: Compiler, ty: int) -> int {
     match list_get(compiler.types.values, ty).kind {
@@ -107,21 +111,21 @@ pub fn closure_value(compiler: Compiler, g: write Tgen, id: int, dst: int, base:
     let mode = fn_mode(compiler, node.type_id);
     let byref = mode == 1;
     list_push(g.queue, own -1 - id);
-    isa.fn_addr(write g, "x9", "tgen_c" + id.to_str());
-    isa.store(write g, dst, "x9", 3);
+    isa.fn_addr(write g, Reg.X9, "tgen_c" + id.to_str());
+    isa.store(write g, dst, Reg.X9, scalar_id(.Int));
     if caps.count == 0 {
         isa.zero(write g, dst + 8, 8);
         return;
     }
     let total = env_size(compiler, g, caps, moves, byref);
-    isa.li(write g, "x0", total);
+    isa.li(write g, Reg.X0, total);
     if !byref && owns_captures(compiler, caps, mode) {
-        isa.fn_addr(write g, "x1", "tgen_cdrop_" + id.to_str());
+        isa.fn_addr(write g, Reg.X1, "tgen_cdrop_" + id.to_str());
     } else {
-        isa.small(write g, "x1", 0);
+        isa.li(write g, Reg.X1, 0);
     }
     tcall(write g, "tgen_env_new");
-    isa.result_to(write g, dst + 8, 3);
+    isa.result_to(write g, dst + 8, scalar_id(.Int));
     let tmp = toff(g, base);
     var i = 0;
     while i < caps.count {
@@ -129,21 +133,21 @@ pub fn closure_value(compiler: Compiler, g: write Tgen, id: int, dst: int, base:
         let off = cap_offset(compiler, g, caps, i, byref);
         let ty = cap_type(compiler, caps, i);
         if byref {
-            place_addr(compiler, write g, cap, "x9");
-            isa.load(write g, "x10", dst + 8, 3);
-            isa.pstore(write g, "x10", off, "x9", 3);
+            place_addr(compiler, write g, cap, Reg.X9);
+            isa.load(write g, Reg.X10, dst + 8, scalar_id(.Int));
+            isa.pstore(write g, Reg.X10, off, Reg.X9, scalar_id(.Int));
         } else {
             let size = size_of(g.lay, ty);
             let raw = holds(compiler, ty);
             if raw {
-                place_addr(compiler, write g, cap, "x10");
+                place_addr(compiler, write g, cap, Reg.X10);
                 isa.copy_in(write g, tmp, size);
             } else {
                 value(compiler, write g, cap, tmp, base + 1);
             }
-            isa.load(write g, "x10", dst + 8, 3);
+            isa.load(write g, Reg.X10, dst + 8, scalar_id(.Int));
             if off > 0 {
-                isa.add_imm(write g, "x10", off);
+                isa.add_imm(write g, Reg.X10, off);
             }
             isa.copy_out(write g, tmp, size);
             if mode == 2 && !raw {
@@ -177,23 +181,23 @@ pub fn invoke(
     if sret && g.target.isa == Isa.X64 {
         env = 1;
     }
-    let spilled = stacked(compiler, g, args, env + 1);
-    let bytes = (spilled * 8 + 15) / 16 * 16;
+    let conv = native_conv(g.target);
+    let bytes = conv.reserve(stacked(compiler, conv, args, env + 1));
     if bytes > 0 {
         asm.stack_reserve(write g, bytes);
     }
-    if !load_args(compiler, write g, args, base, env + 1) {
+    if !load_args(compiler, write g, conv, args, base, env + 1) {
         return;
     }
-    operand_addr(compiler, write g, v, t0, "x10");
-    isa.pload(write g, "x" + env.to_str(), "x10", 8, 3);
-    isa.pload(write g, "x11", "x10", 0, 3);
+    operand_addr(compiler, write g, v, t0, Reg.X10);
+    isa.pload(write g, reg_at(env), Reg.X10, 8, scalar_id(.Int));
+    isa.pload(write g, Reg.X11, Reg.X10, 0, scalar_id(.Int));
     if sret && g.target.isa == Isa.Arm64 {
-        isa.addr(write g, "x8", dst);
+        isa.addr(write g, Reg.X8, dst);
     } else if sret {
-        isa.addr(write g, "x0", dst);
+        isa.addr(write g, Reg.X0, dst);
     }
-    asm.call_reg(write g, "x11");
+    asm.call_reg(write g, Reg.X11);
     if bytes > 0 {
         asm.stack_release(write g, bytes);
     }
@@ -215,11 +219,11 @@ fn cdrop(compiler: Compiler, g: write Tgen, id: int, caps: Range, moves: Range, 
             let skip = tfresh(write g);
             let moved = listed(compiler, moves, cap_name(compiler, caps, i));
             if moved {
-                isa.lea(write g, "x10", "x19", flag);
-                isa.branch_tag(write g, "x10", 1, "eq", skip);
+                isa.lea(write g, Reg.X10, Reg.X19, flag);
+                isa.branch_tag(write g, Reg.X10, 1, Cond.Eq, skip);
             }
             let off = cap_offset(compiler, g, caps, i, false);
-            isa.lea(write g, "x0", "x19", off);
+            isa.lea(write g, Reg.X0, Reg.X19, off);
             let sym = drop_symbol(write g, ty);
             tcall(write g, sym);
             if moved {
@@ -244,13 +248,13 @@ fn load_captures(
         let slot = bslot(compiler, write g, cap_name(compiler, caps, i));
         let at = slot_off(g, slot);
         let off = cap_offset(compiler, g, caps, i, byref);
-        isa.load(write g, "x10", env_off, 3);
+        isa.load(write g, Reg.X10, env_off, scalar_id(.Int));
         if byref {
-            isa.pload(write g, "x9", "x10", off, 3);
-            isa.store(write g, at, "x9", 3);
+            isa.pload(write g, Reg.X9, Reg.X10, off, scalar_id(.Int));
+            isa.store(write g, at, Reg.X9, scalar_id(.Int));
         } else {
             if off > 0 {
-                isa.add_imm(write g, "x10", off);
+                isa.add_imm(write g, Reg.X10, off);
             }
             let ty = cap_type(compiler, caps, i);
             if holds(compiler, ty) || listed(compiler, moves, cap_name(compiler, caps, i)) {
@@ -325,14 +329,14 @@ pub fn closure_fn(compiler: Compiler, g: write Tgen, id: int) {
     if g.sret && g.target.isa == Isa.X64 {
         env = 1;
     }
-    isa.store(write g, laid + 8, "x" + env.to_str(), 3);
+    isa.store(write g, laid + 8, reg_at(env), scalar_id(.Int));
     spill(compiler, write g, env + 1);
     load_captures(compiler, write g, caps, moves, byref, laid + 8);
     if moves.count > 0 {
-        isa.load(write g, "x10", laid + 8, 3);
-        isa.li(write g, "x9", 1);
+        isa.load(write g, Reg.X10, laid + 8, scalar_id(.Int));
+        isa.li(write g, Reg.X9, 1);
         let flag = cap_offset(compiler, g, caps, caps.count, byref);
-        isa.pstore(write g, "x10", flag, "x9", 3);
+        isa.pstore(write g, Reg.X10, flag, Reg.X9, scalar_id(.Int));
     }
     pool_mark(write g, laid + 16);
     stmt(compiler, write g, body, 0);

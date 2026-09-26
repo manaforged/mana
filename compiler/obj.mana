@@ -1,6 +1,5 @@
-import asm.{ABS32, ABS64, Asm, PLT32};
-import asm_enc.{put, put16, put32, put64};
-import rt.text.{text_byte, text_len};
+import asm.{Asm, RelocKind, SecKind};
+import asm_bytes.{pad_to, put, put16, put32, put64, put_bytes, put_text};
 
 const EM_X86_64: int = 62;
 const SHT_PROGBITS: int = 1;
@@ -8,6 +7,12 @@ const SHT_SYMTAB: int = 2;
 const SHT_STRTAB: int = 3;
 const SHT_RELA: int = 4;
 const SHT_NOBITS: int = 8;
+const SHF_WRITE: int = 1;
+const SHF_ALLOC: int = 2;
+const SHF_EXECINSTR: int = 4;
+const SHF_INFO_LINK: int = 64;
+const STB_GLOBAL: int = 16;
+const STT_SECTION: int = 3;
 const R_64: int = 1;
 const R_PC32: int = 2;
 const R_PLT32: int = 4;
@@ -15,47 +20,30 @@ const R_32: int = 10;
 
 fn put_str(out: write List[u8], text: str) -> int {
     let at = list_len(out);
-    var i = 0;
-    while i < text_len(text) {
-        list_push(out, own u8(text_byte(text, i)));
-        i = i + 1;
-    }
+    put_text(write out, text);
     list_push(out, own u8(0));
     return at;
 }
 
-fn put_bytes(out: write List[u8], from: List[u8]) {
-    var i = 0;
-    while i < list_len(from) {
-        list_push(out, own list_get(from, i));
-        i = i + 1;
+fn sec_flags(kind: SecKind) -> int {
+    match kind {
+        .Text => return SHF_ALLOC | SHF_EXECINSTR,
+        .Data => return SHF_WRITE | SHF_ALLOC,
+        .RelRo => return SHF_WRITE | SHF_ALLOC,
+        .Bss => return SHF_WRITE | SHF_ALLOC,
+        .Discard => return 0,
+        _ => return SHF_ALLOC,
     }
 }
 
-fn pad_to(out: write List[u8], align: int) {
-    while list_len(out) % align != 0 {
-        list_push(out, own u8(0));
-    }
-}
-
-fn sec_flags(name: str) -> int {
-    if name == ".text" {
-        return 6;
-    }
-    if name == ".bss" || name == ".data" || name == ".data.rel.ro" {
-        return 3;
-    }
-    return 2;
-}
-
-fn rela_kind(kind: int) -> int {
-    if kind == PLT32 {
+fn rela_kind(kind: RelocKind) -> int {
+    if kind == RelocKind.Plt32 {
         return R_PLT32;
     }
-    if kind == ABS64 {
+    if kind == RelocKind.Abs64 {
         return R_64;
     }
-    if kind == ABS32 {
+    if kind == RelocKind.Abs32 {
         return R_32;
     }
     return R_PC32;
@@ -97,29 +85,33 @@ fn has_reloc(g: Asm, sec: int) -> bool {
     return false;
 }
 
+fn bound(g: Asm, si: int) -> bool {
+    return list_get(g.syms, si).global || list_get(g.syms, si).section < 0;
+}
+
+fn put_sym(out: write List[u8], name: int, info: int, section: int, value: int) {
+    put32(write out, name);
+    put(write out, info);
+    put(write out, 0);
+    put16(write out, section);
+    put64(write out, value);
+    put64(write out, 0);
+}
+
 pub fn write_elf64(g: Asm) -> List[u8] {
     var shstr = List[u8]();
     put_str(write shstr, "");
-    var kept = List[int]();
     var shname = List[int]();
     var s = 0;
-    var real = 0;
     while s < list_len(g.secs) {
-        if list_get(g.secs, s).discard {
-            list_push(kept, own -1);
-            list_push(shname, 0);
-        } else {
-            real = real + 1;
-            list_push(kept, own real);
-            list_push(shname, own put_str(write shstr, list_get(g.secs, s).name));
-        }
+        list_push(shname, own put_str(write shstr, list_get(g.secs, s).name));
         s = s + 1;
     }
     var relname = List[int]();
     var nrel = 0;
     s = 0;
     while s < list_len(g.secs) {
-        if list_get(kept, s) >= 0 && has_reloc(g, s) {
+        if has_reloc(g, s) {
             list_push(relname, own put_str(write shstr, ".rela" + list_get(g.secs, s).name));
             nrel = nrel + 1;
         } else {
@@ -127,15 +119,7 @@ pub fn write_elf64(g: Asm) -> List[u8] {
         }
         s = s + 1;
     }
-    var kept_count = 0;
-    s = 0;
-    while s < list_len(kept) {
-        if list_get(kept, s) >= 0 {
-            kept_count = kept_count + 1;
-        }
-        s = s + 1;
-    }
-    let idx_symtab = 1 + kept_count + nrel;
+    let idx_symtab = 1 + list_len(g.secs) + nrel;
     let idx_strtab = idx_symtab + 1;
     let idx_shstr = idx_strtab + 1;
     let shnum = idx_shstr + 1;
@@ -161,38 +145,38 @@ pub fn write_elf64(g: Asm) -> List[u8] {
     }
     s = 0;
     while s < list_len(g.syms) {
-        if !list_get(g.syms, s).global {
+        if !bound(g, s) {
             list_push(order, own s);
         }
         s = s + 1;
     }
-    let nlocals = 1 + list_len(order);
+    let first_sym = 1 + list_len(g.secs);
+    let nlocals = first_sym + list_len(order);
     s = 0;
     while s < list_len(g.syms) {
-        if list_get(g.syms, s).global {
+        if bound(g, s) {
             list_push(order, own s);
         }
         s = s + 1;
     }
     var symtab = List[u8]();
-    put64(write symtab, 0);
-    put64(write symtab, 0);
-    put64(write symtab, 0);
+    put_sym(write symtab, 0, 0, 0, 0);
+    s = 0;
+    while s < list_len(g.secs) {
+        put_sym(write symtab, 0, STT_SECTION, s + 1, 0);
+        s = s + 1;
+    }
     var k = 0;
     while k < list_len(order) {
         let si = list_get(order, k);
-        symmap[si] = k + 1;
+        symmap[si] = first_sym + k;
         let sym = list_get(g.syms, si);
-        put32(write symtab, list_get(name_at, si));
-        put(write symtab, if sym.global { 16 } else { 0 });
-        put(write symtab, 0);
         var sh = 0;
         if sym.section >= 0 {
-            sh = list_get(kept, sym.section);
+            sh = sym.section + 1;
         }
-        put16(write symtab, sh);
-        put64(write symtab, sym.offset);
-        put64(write symtab, 0);
+        let info = if bound(g, si) { STB_GLOBAL } else { 0 };
+        put_sym(write symtab, list_get(name_at, si), info, sh, sym.offset);
         k = k + 1;
     }
 
@@ -200,8 +184,8 @@ pub fn write_elf64(g: Asm) -> List[u8] {
     var secoff = List[int]();
     s = 0;
     while s < list_len(g.secs) {
-        if list_get(kept, s) < 0 || list_get(g.secs, s).bss {
-            list_push(secoff, 0);
+        if list_get(g.secs, s).kind == SecKind.Bss {
+            list_push(secoff, own 64 + list_len(body));
         } else {
             pad_to(write body, 1 << list_get(g.secs, s).align);
             list_push(secoff, own 64 + list_len(body));
@@ -221,12 +205,16 @@ pub fn write_elf64(g: Asm) -> List[u8] {
             while r < list_len(g.relocs) {
                 let rl = list_get(g.relocs, r);
                 if rl.section == s {
+                    let target = list_get(g.syms, rl.symbol);
+                    var index = list_get(symmap, rl.symbol);
+                    var addend = rl.addend;
+                    if !bound(g, rl.symbol) {
+                        index = 1 + target.section;
+                        addend = addend + target.offset;
+                    }
                     put64(write body, rl.offset);
-                    put64(
-                        write body,
-                        list_get(symmap, rl.symbol) * 4294967296 + rela_kind(rl.kind),
-                    );
-                    put64(write body, rl.addend);
+                    put64(write body, index * 4294967296 + rela_kind(rl.kind));
+                    put64(write body, addend);
                 }
                 r = r + 1;
             }
@@ -268,22 +256,20 @@ pub fn write_elf64(g: Asm) -> List[u8] {
     put_shdr(write out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     s = 0;
     while s < list_len(g.secs) {
-        if list_get(kept, s) >= 0 {
-            let sec = list_get(g.secs, s);
-            put_shdr(
-                write out,
-                list_get(shname, s),
-                if sec.bss { SHT_NOBITS } else { SHT_PROGBITS },
-                sec_flags(sec.name),
-                0,
-                list_get(secoff, s),
-                sec.size,
-                0,
-                0,
-                1 << sec.align,
-                0,
-            );
-        }
+        let sec = list_get(g.secs, s);
+        put_shdr(
+            write out,
+            list_get(shname, s),
+            if sec.kind == SecKind.Bss { SHT_NOBITS } else { SHT_PROGBITS },
+            sec_flags(sec.kind),
+            0,
+            list_get(secoff, s),
+            sec.size,
+            0,
+            0,
+            1 << sec.align,
+            0,
+        );
         s = s + 1;
     }
     s = 0;
@@ -301,12 +287,12 @@ pub fn write_elf64(g: Asm) -> List[u8] {
                 write out,
                 list_get(relname, s),
                 SHT_RELA,
-                0,
+                SHF_INFO_LINK,
                 0,
                 list_get(reloff, s),
                 count * 24,
                 idx_symtab,
-                list_get(kept, s),
+                s + 1,
                 8,
                 24,
             );

@@ -1,0 +1,352 @@
+import option.{Option};
+import rt.text.{text_append, text_byte, text_len, text_slice};
+import target.{Isa};
+import tgen_cond.{Cond, cond_named};
+import tgen_op.{Op, classify, spelling};
+import tgen_gpr.{Role, gpr_code};
+import tgen_loc.{
+    Loc, RegKind, absent, bit, digit, digits_at, eq_at, number_at, reg_at, wide_bit,
+};
+
+@derive(Eq)
+pub enum MemSep {
+    None;
+    Plus;
+    Imm;
+    Other;
+}
+
+@derive(Eq)
+pub enum ArgKind {
+    Reg;
+    Mem;
+    Imm;
+    Sym;
+}
+
+pub struct Operand {
+    pub kind: ArgKind;
+    pub start: int;
+    pub end: int;
+    pub reg: Loc;
+    pub size: int;
+    pub sep: MemSep;
+    pub disp: int;
+    pub plain: bool;
+    pub mask: int;
+}
+
+pub struct Ins {
+    pub op: Op;
+    pub cond: Option[Cond];
+    pub args: List[Operand];
+    pub text: str;
+}
+
+fn word_byte(byte: int) -> bool {
+    return digit(byte) || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95;
+}
+
+fn reg_start(byte: int, cpu: Isa) -> bool {
+    let letters = if cpu == Isa.Arm64 { "xwsdqv" } else { "raebcdsx" };
+    var index = 0;
+    while index < text_len(letters) {
+        if text_byte(letters, index) == byte {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}
+
+fn mask_of(text: str, start: int, end: int, cpu: Isa) -> int {
+    var mask = 0;
+    var at = start;
+    while at < end {
+        if !word_byte(text_byte(text, at)) {
+            at += 1;
+            continue;
+        }
+        let first = at;
+        while at < end && word_byte(text_byte(text, at)) {
+            at += 1;
+        }
+        if at - first <= 5 && reg_start(text_byte(text, first), cpu) {
+            let loc = reg_at(text, first, at, cpu);
+            mask = mask | bit(loc) | wide_bit(loc);
+        }
+    }
+    return mask;
+}
+
+fn find_in(text: str, start: int, end: int, byte: int) -> int {
+    var index = start;
+    while index < end {
+        if text_byte(text, index) == byte {
+            return index;
+        }
+        index += 1;
+    }
+    return -1;
+}
+
+fn memory(text: str, start: int, end: int, cpu: Isa, mask: int) -> Operand {
+    let open = find_in(text, start, end, 91);
+    let close = find_in(text, start, end, 93);
+    var size = 0;
+    if end - start > 10 && eq_at(text, start, start + 10, "qword ptr ") {
+        size = 8;
+    } else if end - start > 9 && eq_at(text, start, start + 9, "byte ptr ") {
+        size = 1;
+    }
+    var result = Operand(
+        kind = .Mem,
+        start = start,
+        end = end,
+        reg = absent(),
+        size = size,
+        sep = .Other,
+        disp = -1,
+        plain = false,
+        mask = mask,
+    );
+    if close < open {
+        return result;
+    }
+    var base = open + 1;
+    while base < close && word_byte(text_byte(text, base)) {
+        base += 1;
+    }
+    result.reg = reg_at(text, open + 1, base, cpu);
+    var skip = 0;
+    if base == close {
+        result.sep = .None;
+    } else if text_byte(text, base) == 43 {
+        result.sep = .Plus;
+        skip = 1;
+    } else if close - base > 3 && text_byte(text, base) == 44 && text_byte(text, base + 2) == 35 {
+        result.sep = .Imm;
+        skip = 3;
+    }
+    if skip > 0 {
+        let from = base + skip;
+        result.disp = digits_at(text, from, close);
+        let canonical = number_at(text, from, close) >= 0
+            && (close - from == 1 || text_byte(text, from) != 48);
+        result.plain = close == end - 1 && canonical;
+    }
+    return result;
+}
+
+fn operand(text: str, start: int, end: int, cpu: Isa) -> Operand {
+    let mask = mask_of(text, start, end, cpu);
+    if find_in(text, start, end, 91) >= 0 {
+        return memory(text, start, end, cpu, mask);
+    }
+    var result = Operand(
+        kind = .Sym,
+        start = start,
+        end = end,
+        reg = reg_at(text, start, end, cpu),
+        size = 0,
+        sep = .None,
+        disp = -1,
+        plain = false,
+        mask = mask,
+    );
+    if result.reg.kind != RegKind.Absent {
+        result.kind = .Reg;
+    } else if start < end && text_byte(text, start) == 35 {
+        result.kind = .Imm;
+        result.disp = digits_at(text, start + 1, end);
+    } else if start < end && digit(text_byte(text, start)) {
+        result.kind = .Imm;
+        result.disp = digits_at(text, start, end);
+    }
+    return result;
+}
+
+fn split_operands(line: str, space: int, cpu: Isa) -> List[Operand] {
+    var out: List[Operand] = [];
+    if space < 0 {
+        return out;
+    }
+    var depth = 0;
+    var start = space + 1;
+    var index = start;
+    let size = text_len(line);
+    while index < size {
+        let byte = text_byte(line, index);
+        if byte == 91 {
+            depth += 1;
+        } else if byte == 93 {
+            depth -= 1;
+        } else if byte == 44 && depth == 0 {
+            out.push(own operand(line, start, index, cpu));
+            start = index + 2;
+        }
+        index += 1;
+    }
+    out.push(own operand(line, start, size, cpu));
+    return out;
+}
+
+pub fn parse_ins(line: str, cpu: Isa) -> Ins {
+    let size = text_len(line);
+    if size == 0 {
+        return Ins(op = .Blank, cond = .None, args = [], text = "");
+    }
+    if find_in(line, 0, size, 58) == size - 1 {
+        return Ins(op = .Label, cond = .None, args = [], text = copy(line));
+    }
+    if text_byte(line, 0) == 46 {
+        return Ins(op = .Directive, cond = .None, args = [], text = copy(line));
+    }
+    let space = find_in(line, 0, size, 32);
+    var mne = copy(line);
+    if space >= 0 {
+        mne = text_slice(line, 0, space);
+    }
+    let kind = classify(mne, cpu);
+    let args = split_operands(line, space, cpu);
+    var cond = kind.1;
+    if kind.0 == Op.Cset && args.len() == 2 {
+        cond = cond_named(text_slice(line, args[1].start, args[1].end), cpu);
+    }
+    return Ins(op = kind.0, cond = cond, args = args, text = copy(line));
+}
+
+pub fn parse_body(body: str, cpu: Isa) -> List[Ins] {
+    var out: List[Ins] = [];
+    for line in body.lines() {
+        out.push(own parse_ins(line, cpu));
+    }
+    return out;
+}
+
+pub fn render(lines: List[Ins], order: List[int]) -> str {
+    var out = "";
+    for index in order {
+        text_append(write out, lines[index].text + "\n");
+    }
+    return out;
+}
+
+pub fn make(op: Op, args: List[str], cpu: Isa) -> Ins {
+    return spelled(spelling(op), args, cpu);
+}
+
+pub fn make_cond(op: Op, cond: Cond, args: List[str], cpu: Isa) -> Ins {
+    var prefix = "j";
+    if op == Op.BCond {
+        prefix = "b.";
+    } else if op == Op.Set {
+        prefix = "set";
+    }
+    return spelled(prefix + cond.name(cpu), args, cpu);
+}
+
+fn spelled(mne: str, args: List[str], cpu: Isa) -> Ins {
+    var text = copy(mne);
+    var index = 0;
+    while index < args.len() {
+        text = text + if index == 0 { " " } else { ", " } + args[index];
+        index += 1;
+    }
+    return parse_ins(text, cpu);
+}
+
+pub fn cond_is(ins: Ins, wanted: Cond) -> bool {
+    match ins.cond {
+        .Some(cond) => return cond == wanted,
+        .None => return false,
+    }
+}
+
+pub fn arg_text(ins: Ins, index: int) -> str {
+    let arg = ins.args[index];
+    return text_slice(ins.text, arg.start, arg.end);
+}
+
+pub fn arg_starts(ins: Ins, index: int, byte: int) -> bool {
+    let arg = ins.args[index];
+    return arg.start < arg.end && text_byte(ins.text, arg.start) == byte;
+}
+
+pub fn args_same(a: Ins, i: int, b: Ins, j: int) -> bool {
+    let left = a.args[i];
+    let right = b.args[j];
+    if left.end - left.start != right.end - right.start {
+        return false;
+    }
+    var index = 0;
+    while index < left.end - left.start {
+        if text_byte(a.text, left.start + index) != text_byte(b.text, right.start + index) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+pub fn same_texts(a: Ins, b: Ins) -> bool {
+    if a.args.len() != b.args.len() {
+        return false;
+    }
+    var index = 0;
+    while index < a.args.len() {
+        if !args_same(a, index, b, index) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+pub fn same_reg(a: Loc, b: Loc) -> bool {
+    return a.kind == b.kind && a.num == b.num;
+}
+
+pub fn exact(a: Loc, b: Loc) -> bool {
+    return a.kind == b.kind && a.num == b.num && a.bytes == b.bytes;
+}
+
+pub fn reg_is(ins: Ins, index: int, loc: Loc) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg
+        && exact(ins.args[index].reg, loc);
+}
+
+pub fn scratch(loc: Loc, cpu: Isa) -> bool {
+    if cpu == Isa.Arm64 {
+        return loc.bytes == 8 && (loc.kind == RegKind.General || loc.kind == RegKind.Zero);
+    }
+    return loc.kind == RegKind.General && loc.bytes == 8
+        && gpr_code(loc.num).role() == Role.Scratch;
+}
+
+pub fn scratch_at(ins: Ins, index: int, cpu: Isa) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg
+        && scratch(ins.args[index].reg, cpu);
+}
+
+pub fn names_wide(args: List[Operand], loc: Loc) -> bool {
+    let wanted = wide_bit(loc);
+    for arg in args {
+        if arg.mask & wanted != 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn mentions(args: List[Operand], from: int, loc: Loc) -> bool {
+    let wanted = bit(loc);
+    var index = from;
+    while index < args.len() {
+        if args[index].mask & wanted != 0 {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}

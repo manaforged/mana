@@ -7,11 +7,11 @@ import runtime.{std_file};
 import source.{Span};
 import syntax.{rank};
 import rt.text.{text_append};
-import tgen_a64 as a64;
-import tgen_x64 as x64;
+import tgen_isa as isa;
 import type_model.{pointer_element};
 import types.{view_inner, view_type, view_writable};
 import scalars.{is_bool, is_char, is_float, is_numeric, is_signed};
+import tgen_reg.{Reg};
 
 pub struct Tgen {
     pub out: str;
@@ -231,67 +231,35 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
 }
 
 pub fn taddr_of(g: write Tgen, off: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.addr(write g.out, "x9", off);
-        return;
-    }
-    x64.addr(write g.out, "rax", off);
+    isa.addr(write g, Reg.X9, off);
 }
 
 pub fn tfval(g: write Tgen, off: int, ty: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.fload(write g.out, "x9", off, ty);
-        return;
-    }
-    x64.fload(write g.out, x64_reg(ty), off, ty);
-}
-
-fn x64_reg(ty: int) -> str {
-    if float_ty(ty) {
-        return "xmm8";
-    }
-    return "rax";
+    isa.load(write g, Reg.X9, off, ty);
 }
 
 pub fn tfst(g: write Tgen, off: int, ty: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.fstore(write g.out, off, "x9", ty);
-        return;
-    }
-    x64.fstore(write g.out, off, x64_reg(ty), ty);
+    isa.store(write g, off, Reg.X9, ty);
 }
 
 pub fn taval(g: write Tgen, ty: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.pload(write g.out, "x9", "x10", 0, ty);
-        return;
-    }
-    x64.pload(write g.out, x64_reg(ty), "r10", 0, ty);
+    isa.pload(write g, Reg.X9, Reg.X10, 0, ty);
 }
 
 pub fn tast(g: write Tgen, ty: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.pstore(write g.out, "x10", 0, "x9", ty);
-        return;
-    }
-    x64.pstore(write g.out, "r10", 0, x64_reg(ty), ty);
+    isa.pstore(write g, Reg.X10, 0, Reg.X9, ty);
 }
 
 pub fn tli(g: write Tgen, v: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.li(write g.out, "x9", v);
-        return;
-    }
-    x64.li(write g.out, "rax", v);
+    isa.li(write g, Reg.X9, v);
 }
 
 pub fn tlit(g: write Tgen, text: str) {
-    if g.target.isa == Isa.Arm64 {
-        a64.lit(write g.out, "x9", text);
-        return;
-    }
-    x64.lit(write g.out, "rax", text);
+    isa.lit(write g, Reg.X9, text);
 }
+
+pub const DIE: str = "tgen_die";
+pub const WHERE_LABEL: str = "Ltw";
 
 pub fn tcall(g: write Tgen, sym: str) {
     if g.target.isa == Isa.Arm64 {
@@ -306,11 +274,12 @@ pub fn tdiestr(g: write Tgen, sym: str) {
     if g.target.isa == Isa.Arm64 {
         tputs(
             write g,
-            "adrp x0, " + lab + "@PAGE\nadd x0, x0, " + lab + "@PAGEOFF\nbl _tgen_die\n",
+            "adrp x0, " + lab + "@PAGE\nadd x0, x0, " + lab + "@PAGEOFF\n",
         );
-        return;
+    } else {
+        tputs(write g, "lea rdi, [rip+" + lab + "]\n");
     }
-    tputs(write g, "lea rdi, [rip+" + lab + "]\ncall tgen_die\n");
+    tcall(write g, DIE);
 }
 
 pub fn tunimpl(g: write Tgen, what: str) {
@@ -357,7 +326,7 @@ pub fn emit_where(compiler: Compiler, g: write Tgen, span: Span) {
 }
 
 pub fn where_row(g: write Tgen, path: str, pos: int) {
-    let lab = "Ltw" + list_len(g.wlabs).to_str();
+    let lab = WHERE_LABEL + list_len(g.wlabs).to_str();
     tputs(write g, lab + ":\n");
     list_push(g.wlabs, own lab);
     list_push(g.wpaths, own copy(path));

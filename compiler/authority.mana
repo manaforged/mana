@@ -8,7 +8,7 @@ import origin.{moved_value, write_hint};
 import poison.{poisoned};
 import slice_returns.{check_slice_write};
 import materialize.{materialize_str, materialize_view};
-import syntax.{Authority, is_own, is_read, is_write};
+import syntax.{Authority};
 import types.{view_inner, view_type, view_writable};
 import view_types.{region_result};
 import places.{list_view, path_name, paths_overlap, root_local};
@@ -29,7 +29,7 @@ pub fn check_access(
         let loan = list_get(compiler.flow.loans, index);
         let inner = index >= value.loans_from && index < value.loans_to;
         if !inner && paths_overlap(compiler, loan.path, value.path)
-            && (!is_read(loan.mode) || !is_read(mode))
+            && (loan.mode != Authority.Read || mode != Authority.Read)
             && live_loan(compiler, loan, token.span.start) {
             loan_conflict(compiler, loan, value.path, mode, token)?;
         }
@@ -76,7 +76,8 @@ pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! Fron
         diagnostic(Code.Authority, token, "WRITE requires a writable binding or field")?;
     }
     let binding = local_binding(compiler, index);
-    if (!binding.mutable || is_read(binding.mode)) && !poisoned(compiler, binding.type_id) {
+    let read_only = !binding.mutable || binding.mode == Authority.Read;
+    if read_only && !poisoned(compiler, binding.type_id) {
         var message = "cannot grant WRITE to '" + path_name(compiler, value.path) + "'";
         message = message + write_hint(compiler, index);
         diagnostic(Code.Authority, token, message)?;
@@ -97,10 +98,10 @@ pub fn pass_value(
     mode: Authority,
     token: Token,
 ) -> int ! FrontendError {
-    if is_own(mode) {
+    if mode == Authority.Own {
         return own_value(write compiler, value, token)?;
     }
-    if is_write(mode) {
+    if mode == Authority.Write {
         require_write(write compiler, value, token)?;
     }
     borrow(write compiler, value, mode, token)?;
@@ -151,7 +152,7 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
     let index = root_local(compiler, value.path);
     var local = list_get(compiler.flow.locals, index);
     let binding = list_get(compiler.bindings, local.binding);
-    if !is_own(binding.mode) || local.moved {
+    if binding.mode != Authority.Own || local.moved {
         if is_str(value.type_id) {
             return materialize_str(write compiler, value, token)?;
         }

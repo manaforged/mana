@@ -1,8 +1,10 @@
-import target.{Isa, Os};
+import target.{Isa, ObjFormat, Os};
 import tgen.{Tgen, tputs, where_row};
 import tgen_a64 as a64;
-import tgen_isa.{xr};
+import tgen_reg.{Reg};
 import tgen_x64 as x64;
+
+const STATIC_CELLS: int = 64;
 
 pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
     if g.target.isa == Isa.Arm64 {
@@ -14,14 +16,13 @@ pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
 }
 
 pub fn where_table(g: write Tgen) {
-    var prefix = "";
-    if g.target.isa == Isa.Arm64 {
-        tputs(write g, ".section __DATA,__const\n.p2align 3\n.globl _tgen_wtab\n");
-        prefix = "_";
+    let table = g.target.symbol("tgen_wtab");
+    if g.target.format() == ObjFormat.MachO {
+        tputs(write g, ".section __DATA,__const\n");
     } else {
-        tputs(write g, ".section .data.rel.ro,\"aw\"\n.p2align 3\n.globl tgen_wtab\n");
+        tputs(write g, ".section .data.rel.ro,\"aw\"\n");
     }
-    tputs(write g, prefix + "tgen_wtab:\n");
+    tputs(write g, ".p2align 3\n.globl " + table + "\n" + table + ":\n");
     var index = 0;
     while index < list_len(g.wlabs) {
         var path = list_get(g.wpaths, index);
@@ -33,10 +34,10 @@ pub fn where_table(g: write Tgen) {
         tputs(write g, row);
         index = index + 1;
     }
+    let count = g.target.symbol("tgen_wtab_n");
     tputs(
         write g,
-        ".globl " + prefix + "tgen_wtab_n\n" + prefix + "tgen_wtab_n:\n.quad "
-            + list_len(g.wlabs).to_str() + "\n",
+        ".globl " + count + "\n" + count + ":\n.quad " + list_len(g.wlabs).to_str() + "\n",
     );
 }
 
@@ -81,7 +82,7 @@ pub fn helper_leave(g: write Tgen) {
 }
 
 pub fn text_section(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
+    if g.target.format() == ObjFormat.MachO {
         tputs(write g, ".section __TEXT,__text,regular,pure_instructions\n");
         return;
     }
@@ -89,22 +90,38 @@ pub fn text_section(g: write Tgen) {
 }
 
 pub fn statics(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
-        tputs(write g, ".globl _tgen_statics\n.zerofill __DATA,__bss,_tgen_statics,512,3\n");
+    if g.target.format() == ObjFormat.MachO {
+        tputs(
+            write g,
+            ".globl _tgen_statics\n.zerofill __DATA,__bss,_tgen_statics,"
+                + (STATIC_CELLS * 8).to_str() + ",3\n",
+        );
         return;
     }
-    tputs(write g, ".bss\n.p2align 3\n.globl tgen_statics\ntgen_statics:\n.zero 512\n");
+    tputs(
+        write g,
+        ".bss\n.p2align 3\n.globl tgen_statics\ntgen_statics:\n.zero " + (STATIC_CELLS * 8).to_str()
+            + "\n",
+    );
 }
 
 pub fn const_section(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
+    if g.target.format() == ObjFormat.MachO {
         tputs(write g, ".section __TEXT,__const\n");
         return;
     }
     tputs(write g, ".section .rodata\n");
 }
 
-pub fn entry_stub(g: write Tgen, entry: int, fallible: bool, size: int, eoff: int, show: str) {
+pub fn entry_stub(
+    g: write Tgen,
+    entry: int,
+    fallible: bool,
+    size: int,
+    eoff: int,
+    show: str,
+    thunk_cell: int,
+) {
     let target = "tgen_f" + entry.to_str();
     let buf = size.to_str();
     let all = (size + 32).to_str();
@@ -140,7 +157,8 @@ pub fn entry_stub(g: write Tgen, entry: int, fallible: bool, size: int, eoff: in
             ".intel_syntax noprefix\n.text\n.globl mainCRTStartup\n"
                 + "mainCRTStartup:\nand rsp, -16\n"
                 + "lea r10, [rip+tgen_statics]\nlea rax, [rip+tgen_w64_thread]\n"
-                + "mov qword ptr [r10+128], rax\n" + "sub rsp, 32\ncall tgen_start\n"
+                + "mov qword ptr [r10+" + (thunk_cell * 8).to_str() + "], rax\n"
+                + "sub rsp, 32\ncall tgen_start\n"
                 + ".globl tgen_w64_thread\ntgen_w64_thread:\nmov rdi, rcx\n"
                 + "jmp tgen_thread_main\n"
                 + ".globl tgen_w64_frame\ntgen_w64_frame:\nmov rax, rbp\nret\n"
@@ -190,20 +208,20 @@ pub fn stack_release(g: write Tgen, bytes: int) {
     tputs(write g, "add rsp, " + bytes.to_str() + "\n");
 }
 
-pub fn stack_put(g: write Tgen, reg: str, k: int) {
+pub fn stack_put(g: write Tgen, reg: Reg, k: int) {
     if g.target.isa == Isa.Arm64 {
-        tputs(write g, "str " + reg + ", [sp, #" + (k * 8).to_str() + "]\n");
+        tputs(write g, "str " + reg.a64() + ", [sp, #" + (k * 8).to_str() + "]\n");
         return;
     }
-    tputs(write g, "mov [rsp+" + (k * 8).to_str() + "], " + xr(reg) + "\n");
+    tputs(write g, "mov [rsp+" + (k * 8).to_str() + "], " + reg.x64() + "\n");
 }
 
-pub fn stack_arg(g: write Tgen, reg: str, k: int) {
+pub fn stack_arg(g: write Tgen, reg: Reg, k: int) {
     if g.target.isa == Isa.Arm64 {
-        tputs(write g, "ldr " + reg + ", [x29, #" + (16 + k * 8).to_str() + "]\n");
+        tputs(write g, "ldr " + reg.a64() + ", [x29, #" + (16 + k * 8).to_str() + "]\n");
         return;
     }
-    tputs(write g, "mov " + xr(reg) + ", [rbp+" + (16 + k * 8).to_str() + "]\n");
+    tputs(write g, "mov " + reg.x64() + ", [rbp+" + (16 + k * 8).to_str() + "]\n");
 }
 
 pub fn show_enter(g: write Tgen) {
@@ -246,18 +264,10 @@ pub fn show_leave(g: write Tgen) {
     tputs(write g, "add rsp, 8\npop r12\npop rbx\nret\n");
 }
 
-pub fn call_reg(g: write Tgen, reg: str) {
+pub fn call_reg(g: write Tgen, reg: Reg) {
     if g.target.isa == Isa.Arm64 {
-        tputs(write g, "blr " + reg + "\n");
+        tputs(write g, "blr " + reg.a64() + "\n");
         return;
     }
-    tputs(write g, "call " + xr(reg) + "\n");
-}
-
-pub fn branch_ge(g: write Tgen, left: str, right: str, target: str) {
-    if g.target.isa == Isa.Arm64 {
-        tputs(write g, "cmp " + left + ", " + right + "\nb.ge " + target + "\n");
-        return;
-    }
-    tputs(write g, "cmp " + xr(left) + ", " + xr(right) + "\njge " + target + "\n");
+    tputs(write g, "call " + reg.x64() + "\n");
 }

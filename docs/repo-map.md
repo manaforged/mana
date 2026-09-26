@@ -15,11 +15,13 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 - `std/*.mana`: bundled library modules, one singular domain name each.
   `std/prelude.mana` defines the implicit scope.
 - `std/<module>/*.mana`: submodules of `std/<module>.mana`: `json/parse`,
-  `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`.
+  `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`,
+  and the `compress/` deflate modules.
 - `std/crypto/*.mana`: the public `crypto` namespace, one primitive per
   module.
 - `std/os/*.mana`: OS and FFI bindings (`sys`, `net`, `tls`, `sqlite`,
-  `mem`, `bytes`, `socket`, `spawn`, `target`).
+  `mem`, `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
+  `target`).
 - `std/os/<variant>/`: per-target files that mirror `std/`; `win` is the
   Windows variant.
 - `std/rt/*.mana`, `std/rt/tgen_*.c`: runtime support in Mana and the C
@@ -42,24 +44,34 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 
 | Responsibility | Owner under `compiler/` unless stated |
 | --- | --- |
-| Commands and build invocation | `driver.mana`, `command_line.mana`, root `mana` |
-| Files, tokens, source locations | `modules.mana`, `lexer.mana` |
-| Syntax and parsing | `parser.mana`, `parse_*.mana` |
+| Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, root `mana` |
+| Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana` |
+| Syntax and parsing | `syntax.mana`, `parser.mana`, `parse_*.mana` |
 | Names and declaration headers | `name_index.mana`, `names.mana`, `declarations.mana` |
-| Types and generic instances | `generics.mana`, `functions.mana`, `infer.mana` |
+| Attributes (`@lang`, `@noalloc`, `@os`, and others) | `attributes.mana` |
+| Types and generic instances | `types.mana`, `type_model.mana`, `generics.mana`, `functions.mana`, `infer.mana` |
 | Traits, impls, derives, lang items | `traits.mana`, `derive_traits.mana`, `lang_items.mana` |
-| Expressions and control flow | `checker.mana`, `expressions.mana`, `conditions.mana` |
+| Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana` |
 | Methods and loops | `methods.mana`, `method_calls.mana`, `loops.mana`, `for_loop.mana` |
-| Calls and intrinsic signatures | `calls.mana`, `intrinsics.mana`, `intrinsic_kind.mana` |
-| Authority, loans, moves | `authority.mana`, `field_moves.mana`, `deferred_loans.mana` |
+| Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana` |
+| Place paths and overlap | `places.mana` |
+| Loans | `loans.mana`, `deferred_loans.mana` |
+| Authority and moves | `authority.mana`, `field_moves.mana`, `origin.mana` |
+| Regions and views | `return_region.mana`, `view_types.mana`, `view_stores.mana` |
 | Thread boundaries | `sendable.mana` |
 | Canonical formatting (`mana fmt`) | `format.mana`, `format_*.mana` |
 | Errors and error sets | `errors.mana`, `error_from.mana` |
-| Numbers and operators | `numbers.mana`, `operators.mana` |
+| Numbers, literals, operators | `numbers.mana`, `literals.mana`, `operators.mana`, `operator_kind.mana` |
 | Checked representation | `ir.mana` |
-| Native output and linking | `tgen*.mana`, `link.mana` |
+| Native code generation | `tgen*.mana` |
+| Registers, condition codes, call convention, binary operators | `tgen_reg.mana`, `tgen_gpr.mana`, `tgen_cond.mana`, `tgen_conv.mana`, `tgen_binop.mana` |
+| Parsed instructions for backend passes | `tgen_ins.mana`, `tgen_op.mana` |
+| Assembler and byte encoding | `asm*.mana`, `asm_bytes.mana` |
+| Object files and linking | `obj.mana` (ELF), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
 | Diagnostics and inspection | `diagnostics.mana`, `inspection.mana`, `inspect_*.mana` |
-| Runtime and OS bridge | `std/rt/`, `std/os/` |
+| Runtime cells and text | `std/rt/cells.mana`, `std/rt/text.mana`, `std/rt/` |
+| OS bridge | `std/os/`: `ffi.mana` (C strings), `errno.mana` (error kinds), `bytes.mana` (byte buffers), `heap.mana` (C allocator), `socket_abi.mana` (socket constants) |
+| Shared parser state for `json` and `toml` | `std/cursor.mana`, `std/document.mana` |
 | Repeatable proof | `test_*.mana`, `tests/verify.sh` |
 
 New behavior extends the owner. Do not add a second parser, checker, type

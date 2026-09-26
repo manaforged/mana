@@ -1,9 +1,14 @@
 import target.{Isa};
 import tgen.{Tgen};
-import tgen_lines.{Parsed, parse};
-import tgen_peep.{fusions, tidy};
+import tgen_gpr.{Gpr};
+import tgen_ins.{Ins, make, names_wide, parse_body};
+import tgen_loc.{reg_named};
+import tgen_op.{Op};
+import tgen_lines.{AccessKind, Parsed, analyze};
+import tgen_peep.{Edit, fusions, tidy};
 import tgen_slots.{classify, frame_objects};
-import tgen_webs.{assign, scan};
+import tgen_webs.{Owner, Webs, assign, scan};
+import tgen_reg.{Reg, promotable};
 
 struct Plan {
     chosen: List[int];
@@ -12,33 +17,42 @@ struct Plan {
     bigger: int;
 }
 
-fn free_regs(body: str, cpu: Isa) -> List[str] {
-    var all = ["rbx", "r12", "r13"];
-    if cpu == Isa.Arm64 {
-        all = ["x19", "x22", "x23", "x24", "x25", "x26", "x27", "x28"];
+fn used(lines: List[Ins], name: str, cpu: Isa) -> bool {
+    let wanted = reg_named(name, cpu);
+    for ins in lines {
+        if names_wide(ins.args, wanted) {
+            return true;
+        }
     }
+    return false;
+}
+
+fn free_regs(lines: List[Ins], cpu: Isa) -> List[str] {
     var free: List[str] = [];
-    for reg in all {
-        if !body.contains(reg) {
+    for reg in promotable(cpu) {
+        if !used(lines, reg, cpu) {
             free.push(own copy(reg));
         }
     }
     return free;
 }
 
-fn score(uses: List[int], flags: List[int], off: int) -> int {
-    return uses[off] * (1 + 999 * (flags[off] / 2));
+fn score(uses: List[int], found: Webs, off: int) -> int {
+    if found.live_in[off] {
+        return uses[off] * 1000;
+    }
+    return uses[off];
 }
 
-fn choose(state: List[int], counts: List[int], flags: List[int], count: int) -> List[int] {
+fn choose(state: List[int], counts: List[int], found: Webs, count: int) -> List[int] {
     var uses = copy(counts);
     var chosen: List[int] = [];
     while chosen.len() < count {
         var best = -1;
         var off = 0;
         while off < state.len() {
-            if state[off] == 1 && flags[off] % 2 == 0 && uses[off] > 0
-                && (best < 0 || score(uses, flags, off) > score(uses, flags, best)) {
+            if state[off] == 1 && !found.aliased[off] && uses[off] > 0
+                && (best < 0 || score(uses, found, off) > score(uses, found, best)) {
                 best = off;
             }
             off += 1;
@@ -52,103 +66,160 @@ fn choose(state: List[int], counts: List[int], flags: List[int], count: int) -> 
     return chosen;
 }
 
-fn slot_reg(plan: Plan, off: int) -> str {
+fn frame_slot(cpu: Isa, off: int) -> str {
+    if cpu == Isa.Arm64 {
+        return "[" + Reg.X20.a64() + ", #" + off.to_str() + "]";
+    }
+    return "qword ptr [" + Gpr.R15.q() + "+" + off.to_str() + "]";
+}
+
+fn save_line(cpu: Isa, reg: str, off: int, load: bool) -> Ins {
+    if cpu == Isa.Arm64 {
+        return make(if load { Op.Ldr } else { Op.Str }, [copy(reg), frame_slot(cpu, off)], cpu);
+    }
+    if load {
+        return make(Op.Mov, [copy(reg), frame_slot(cpu, off)], cpu);
+    }
+    return make(Op.Mov, [frame_slot(cpu, off), copy(reg)], cpu);
+}
+
+fn add(lines: write List[Ins], out: write List[int], ins: own Ins) {
+    lines.push(own ins);
+    out.push(lines.len() - 1);
+}
+
+fn saves(lines: write List[Ins], out: write List[int], plan: Plan, cpu: Isa, load: bool) {
+    var index = 0;
+    while index < plan.chosen.len() {
+        let save = save_line(cpu, plan.regs[index], plan.frame + 8 * index, load);
+        add(write lines, write out, own save);
+        index += 1;
+    }
+}
+
+fn stack_step(cpu: Isa, op: Op, size: int) -> Ins {
+    if cpu == Isa.Arm64 {
+        return make(op, ["sp", "sp", "#" + size.to_str()], cpu);
+    }
+    return make(op, [Gpr.Rsp.q(), size.to_str()], cpu);
+}
+
+fn anchors(cpu: Isa, frame: int) -> List[Ins] {
+    if cpu == Isa.Arm64 {
+        return [
+            stack_step(cpu, Op.Sub, frame),
+            make(Op.Mov, [Reg.X20.a64(), "sp"], cpu),
+            stack_step(cpu, Op.Add, frame),
+            make(Op.Ldp, [Reg.X20.a64(), Reg.X21.a64(), "[sp]", "#16"], cpu),
+        ];
+    }
+    return [
+        stack_step(cpu, Op.Sub, frame),
+        make(Op.Mov, [Gpr.R15.q(), Gpr.Rsp.q()], cpu),
+        make(Op.Lea, [Gpr.Rsp.q(), "[" + Gpr.Rbp.q() + "-16]"], cpu),
+        make(Op.Pop, [Gpr.R14.q()], cpu),
+    ];
+}
+
+fn slot_owner(plan: Plan, off: int) -> Owner {
     var index = 0;
     while index < plan.chosen.len() {
         if plan.chosen[index] == off {
-            return copy(plan.regs[index]);
+            return Owner.Reg(name = copy(plan.regs[index]));
         }
         index += 1;
     }
-    return "";
+    return Owner.Memory;
 }
 
-fn save_line(cpu: Isa, reg: str, off: int, load: bool) -> str {
-    if cpu == Isa.Arm64 {
-        var op = "str ";
-        if load {
-            op = "ldr ";
-        }
-        return op + reg + ", [x20, #" + off.to_str() + "]";
-    }
-    if load {
-        return "mov " + reg + ", qword ptr [r15+" + off.to_str() + "]";
-    }
-    return "mov qword ptr [r15+" + off.to_str() + "], " + reg;
+fn is_line(lines: List[Ins], at: int, mark: Ins) -> bool {
+    return at < lines.len() && lines[at].text == mark.text;
 }
 
-fn saves(out: write List[str], plan: Plan, cpu: Isa, load: bool) {
-    var index = 0;
-    while index < plan.chosen.len() {
-        out.push(own save_line(cpu, plan.regs[index], plan.frame + 8 * index, load));
-        index += 1;
-    }
-}
-
-fn anchors(cpu: Isa, frame: int) -> List[str] {
-    if cpu == Isa.Arm64 {
-        return [
-            "sub sp, sp, #" + frame.to_str(),
-            "mov x20, sp",
-            "add sp, sp, #" + frame.to_str(),
-            "ldp x20, x21, [sp], #16"
-        ];
-    }
-    return ["sub rsp, " + frame.to_str(), "mov r15, rsp", "lea rsp, [rbp-16]", "pop r14"];
-}
-
-fn emit(parsed: Parsed, cpu: Isa, plan: Plan, owner: List[str], edits: List[str]) -> List[str] {
+fn emit(
+    lines: write List[Ins],
+    parsed: Parsed,
+    cpu: Isa,
+    plan: Plan,
+    owner: List[Owner],
+    edits: List[Edit],
+) -> List[int] {
     let marks = anchors(cpu, plan.frame);
     let promoting = plan.chosen.len() > 0;
-    var out: List[str] = [];
+    let count = parsed.refs.len();
+    var out: List[int] = [];
     var opened = 0;
     var closed = 0;
     var at = 0;
-    while at < parsed.lines.len() {
-        let line = parsed.lines[at];
-        var next = "";
-        if at + 1 < parsed.lines.len() {
-            next = copy(parsed.lines[at + 1]);
-        }
+    while at < count {
         let access = copy(parsed.found[at]);
-        var reg = "";
-        if promoting && access.kind != 0 {
-            reg = slot_reg(plan, access.off);
+        var reg = Owner.Memory;
+        if promoting && access.kind != AccessKind.Other {
+            reg = slot_owner(plan, access.off);
         }
-        if reg == "" && owner[at] != "" {
-            reg = copy(owner[at]);
+        match reg {
+            .Memory => {
+                reg = copy(owner[at]);
+            },
+            _ => {},
         }
-        if edits[at] == "-" || reg == "-" {
+        var skip = false;
+        match reg {
+            .Dead => {
+                skip = true;
+            },
+            _ => {},
+        }
+        match edits[at] {
+            .Drop => {
+                skip = true;
+            },
+            .Replace(ins) => {
+                if !skip {
+                    add(write lines, write out, own copy(ins));
+                }
+                skip = true;
+            },
+            .Keep => {},
+        }
+        if skip {
             at += 1;
             continue;
         }
-        if edits[at] != "" {
-            out.push(own copy(edits[at]));
-        } else if reg != "" {
-            if access.kind == 1 && access.reg != reg {
-                out.push(own "mov " + access.reg + ", " + reg);
-            } else if access.kind == 2 && access.reg != reg {
-                out.push(own "mov " + reg + ", " + access.reg);
-            }
-        } else if promoting && line == marks[0] && next == marks[1] {
+        match reg {
+            .Reg(name) => {
+                if access.kind == AccessKind.Load && access.reg != name {
+                    let moved = make(Op.Mov, [copy(access.reg), copy(name)], cpu);
+                    add(write lines, write out, own moved);
+                } else if access.kind == AccessKind.Store && access.reg != name {
+                    let moved = make(Op.Mov, [copy(name), copy(access.reg)], cpu);
+                    add(write lines, write out, own moved);
+                }
+                at += 1;
+                continue;
+            },
+            _ => {},
+        }
+        let opening = is_line(lines, at, marks[0]) && at + 1 < count
+            && is_line(lines, at + 1, marks[1]);
+        let closing = is_line(lines, at, marks[2]) && at + 1 < count
+            && is_line(lines, at + 1, marks[3]);
+        let anchored = is_line(lines, at, marks[1]);
+        if promoting && opening {
             opened += 1;
-            if cpu == Isa.Arm64 {
-                out.push(own "sub sp, sp, #" + plan.bigger.to_str());
-            } else {
-                out.push(own "sub rsp, " + plan.bigger.to_str());
-            }
-        } else if promoting && line == marks[2] && next == marks[3] {
+            add(write lines, write out, own stack_step(cpu, Op.Sub, plan.bigger));
+        } else if promoting && closing {
             closed += 1;
-            saves(write out, plan, cpu, true);
+            saves(write lines, write out, plan, cpu, true);
             if cpu == Isa.Arm64 {
-                out.push(own "add sp, sp, #" + plan.bigger.to_str());
+                add(write lines, write out, own stack_step(cpu, Op.Add, plan.bigger));
             } else {
-                out.push(own copy(line));
+                out.push(at);
             }
         } else {
-            out.push(own copy(line));
-            if promoting && line == marks[1] {
-                saves(write out, plan, cpu, false);
+            out.push(at);
+            if promoting && anchored {
+                saves(write lines, write out, plan, cpu, false);
             }
         }
         at += 1;
@@ -159,14 +230,15 @@ fn emit(parsed: Parsed, cpu: Isa, plan: Plan, owner: List[str], edits: List[str]
     return out;
 }
 
-fn plain(parsed: Parsed, edits: List[str]) -> List[str] {
-    var out: List[str] = [];
+fn plain(lines: write List[Ins], edits: List[Edit]) -> List[int] {
+    var out: List[int] = [];
+    let count = edits.len();
     var at = 0;
-    while at < parsed.lines.len() {
-        if edits[at] == "" {
-            out.push(own copy(parsed.lines[at]));
-        } else if edits[at] != "-" {
-            out.push(own copy(edits[at]));
+    while at < count {
+        match edits[at] {
+            .Keep => out.push(at),
+            .Replace(ins) => add(write lines, write out, own copy(ins)),
+            .Drop => {},
         }
         at += 1;
     }
@@ -175,11 +247,13 @@ fn plain(parsed: Parsed, edits: List[str]) -> List[str] {
 
 pub fn promote(g: write Tgen, frame: int) {
     let cpu = g.target.isa;
-    let parsed = parse(g.out, cpu);
+    var lines = parse_body(g.out, cpu);
+    let parsed = analyze(lines, cpu);
     let limit = frame + 8;
-    let edits = fusions(parsed, cpu, limit);
+    let edits = fusions(lines, parsed, cpu, limit);
     if !parsed.known {
-        g.out = tidy(plain(parsed, edits), cpu);
+        let order = plain(write lines, edits);
+        g.out = tidy(write lines, order, cpu);
         return;
     }
     let objects = frame_objects(g, limit);
@@ -189,15 +263,15 @@ pub fn promote(g: write Tgen, frame: int) {
         uses.push(0);
     }
     for access in parsed.found {
-        if access.kind != 0 && access.off < limit && state[access.off] == 1 {
+        if access.kind != AccessKind.Other && access.off < limit && state[access.off] == 1 {
             uses[access.off] = uses[access.off] + 1;
         }
     }
     let found = scan(parsed, state, objects);
-    let regs = free_regs(g.out, cpu);
+    let regs = free_regs(lines, cpu);
     var chosen: List[int] = [];
     if cpu == Isa.X64 || frame + 8 * regs.len() + 16 < 4096 {
-        chosen = choose(state, uses, found.flags, regs.len());
+        chosen = choose(state, uses, found, regs.len());
     }
     var skip: List[bool] = [];
     while skip.len() < limit {
@@ -206,13 +280,13 @@ pub fn promote(g: write Tgen, frame: int) {
     for off in chosen {
         skip[off] = true;
     }
-    let owner = assign(parsed, cpu, found, skip);
+    let owner = assign(lines, parsed, cpu, found, skip);
     let bigger = frame + (8 * chosen.len() + 15) / 16 * 16;
     var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger);
-    var lines = emit(parsed, cpu, plan, owner, edits);
-    if lines.len() == 0 {
+    var order = emit(write lines, parsed, cpu, plan, owner, edits);
+    if order.len() == 0 {
         plan.chosen = [];
-        lines = emit(parsed, cpu, plan, owner, edits);
+        order = emit(write lines, parsed, cpu, plan, owner, edits);
     }
-    g.out = tidy(lines, cpu);
+    g.out = tidy(write lines, order, cpu);
 }

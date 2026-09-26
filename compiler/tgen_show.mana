@@ -4,24 +4,14 @@ import symbols.{spelling};
 import syntax.{Range};
 import rt.text.{text_len};
 import tgen.{Tgen, intern_text, reach, repr_ty, scalar_ty, tcall, tputs};
-import tgen_own.{drop_symbol};
+import tgen_own.{drop_symbol, remember};
 import tgen_asm as asm;
 import tgen_isa as isa;
-import tgen_ops.{float_type};
 import displays.{display_type};
 import types.{enum_type};
-import scalars.{is_bool, is_char, is_scalar, is_str, unsigned_int};
-
-fn remember(list: write List[int], ty: int) {
-    var i = 0;
-    while i < list_len(list) {
-        if list_get(list, i) == ty {
-            return;
-        }
-        i = i + 1;
-    }
-    list_push(list, own ty);
-}
+import scalars.{is_bool, is_char, is_float, is_scalar, is_str, unsigned_int};
+import tgen_cond.{Cond};
+import tgen_reg.{Reg};
 
 pub fn show_symbol(g: write Tgen, ty: int) -> str {
     remember(write g.shows, ty);
@@ -34,9 +24,9 @@ pub fn showable(compiler: Compiler, ty: int) -> bool {
 
 fn literal(g: write Tgen, text: str) {
     let lab = intern_text(write g, text);
-    isa.mov(write g, "x0", "x22");
-    isa.label_addr(write g, "x1", lab);
-    isa.li(write g, "x2", text_len(text));
+    isa.mov(write g, Reg.X0, Reg.X22);
+    isa.label_addr(write g, Reg.X1, lab);
+    isa.li(write g, Reg.X2, text_len(text));
     tcall(write g, "tgen_append_raw");
 }
 
@@ -45,26 +35,26 @@ fn field(compiler: Compiler, g: write Tgen, fid: int) {
     let off = field_offset(g.lay, fid);
     if display_type(compiler, ty) {
         let sym = show_symbol(write g, ty);
-        isa.mov(write g, "x0", "x22");
-        isa.lea(write g, "x1", "x19", off);
+        isa.mov(write g, Reg.X0, Reg.X22);
+        isa.lea(write g, Reg.X1, Reg.X19, off);
         tcall(write g, sym);
         return;
     }
     if is_str(ty) {
-        isa.mov(write g, "x0", "x22");
-        isa.lea(write g, "x1", "x19", off);
+        isa.mov(write g, Reg.X0, Reg.X22);
+        isa.lea(write g, Reg.X1, Reg.X19, off);
         tcall(write g, "tgen_append_quoted");
         return;
     }
     if !scalar_ty(compiler, ty) || is_scalar(ty, .Void) {
         return;
     }
-    if float_type(ty) {
-        isa.pload(write g, "x0", "x19", off, ty);
+    if is_float(ty) {
+        isa.pload(write g, Reg.X0, Reg.X19, off, ty);
         if is_scalar(ty, .F32) {
             isa.widen_f32_arg(write g);
         }
-        isa.mov(write g, "x0", "x22");
+        isa.mov(write g, Reg.X0, Reg.X22);
         if is_scalar(ty, .F32) {
             tcall(write g, "tgen_append_f32");
         } else {
@@ -72,8 +62,8 @@ fn field(compiler: Compiler, g: write Tgen, fid: int) {
         }
         return;
     }
-    isa.pload(write g, "x1", "x19", off, ty);
-    isa.mov(write g, "x0", "x22");
+    isa.pload(write g, Reg.X1, Reg.X19, off, ty);
+    isa.mov(write g, Reg.X0, Reg.X22);
     var sym = "tgen_append_i64";
     if is_char(ty) {
         sym = "tgen_append_char";
@@ -140,7 +130,7 @@ pub fn show_helper(compiler: Compiler, g: write Tgen, ty: int) {
     while v < info.variants.count {
         let variant = list_get(compiler.types.variants, info.variants.start + v);
         let skip = "Lw" + ty.to_str() + "_" + v.to_str();
-        isa.branch_tag(write g, "x19", v, "ne", skip);
+        isa.branch_tag(write g, Reg.X19, v, Cond.Ne, skip);
         let vname = spelling(compiler.symbols, variant.name);
         if union {
             field(compiler, write g, variant.fields.start);

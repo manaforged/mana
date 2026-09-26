@@ -1,19 +1,19 @@
-import asm.{ABS32, ABS64, Asm, asm_error, parse_lines};
-import asm_enc.{encode, ins_size, is_branch, near_size, put, put16, put32, put64, rel, sym_target};
+import asm.{Asm, LineKind, RelocKind, SecKind, asm_error, parse_lines};
+import asm_enc.{encode, ins_size, is_branch, near_size, rel, sym_target};
 import asm_ops.{is_num, num_text, split_ops, trim};
 import rt.text.{text_byte, text_len};
+import asm_bytes.{align_up, put, put16, put32, put64};
 
 fn pad_size(off: int, align: int) -> int {
-    let step = 1 << align;
-    return (step - off % step) % step;
+    return align_up(off, 1 << align) - off;
 }
 
 fn line_size(g: Asm, i: int) -> int {
     let line = list_get(g.lines, i);
-    if line.kind == 2 && (line.mne == ".p2align" || line.mne == ".balign") {
+    if line.kind == LineKind.Directive && (line.mne == ".p2align" || line.mne == ".balign") {
         return pad_size(line.off, line.size);
     }
-    if line.kind == 1 && is_branch(line.mne) {
+    if line.kind == LineKind.Code && is_branch(line.mne) {
         if line.wide {
             return near_size(line.mne);
         }
@@ -39,7 +39,7 @@ fn layout(g: write Asm, ends: write List[int]) -> bool {
     while i < list_len(g.lines) {
         let wide = list_get(g.lines, i).wide;
         let mne = copy(list_get(g.lines, i).mne);
-        if list_get(g.lines, i).kind == 1 && is_branch(mne) && !wide {
+        if list_get(g.lines, i).kind == LineKind.Code && is_branch(mne) && !wide {
             let tail = copy(list_get(g.lines, i).tail);
             let off = list_get(g.lines, i).off;
             let target = sym_target(g, i, tail, false);
@@ -114,7 +114,7 @@ fn emit_pad(g: write Asm, i: int) {
     let line = list_get(g.lines, i);
     let pad = pad_size(line.off, line.size);
     let sec = line.sec;
-    if g.secs[sec].exec {
+    if g.secs[sec].kind == SecKind.Text {
         emit_nop(write g.secs[sec].bytes, pad);
         return;
     }
@@ -132,14 +132,15 @@ fn emit(g: write Asm) {
         let sec = list_get(g.lines, i).sec;
         let mne = copy(list_get(g.lines, i).mne);
         let tail = copy(list_get(g.lines, i).tail);
-        let dead = list_get(g.secs, sec).bss || list_get(g.secs, sec).discard;
-        if kind == 1 {
+        let dead = list_get(g.secs, sec).kind == SecKind.Bss
+            || list_get(g.secs, sec).kind == SecKind.Discard;
+        if kind == LineKind.Code {
             if dead {
                 asm_error(write g, "code in " + copy(list_get(g.secs, sec).name));
             } else {
                 encode(write g, i);
             }
-        } else if kind == 2 {
+        } else if kind == LineKind.Directive {
             if mne == ".p2align" || mne == ".balign" {
                 if !dead {
                     emit_pad(write g, i);
@@ -163,12 +164,16 @@ fn measure(g: write Asm) {
     var i = 0;
     while i < list_len(g.lines) {
         let kind = list_get(g.lines, i).kind;
-        if kind == 1 {
+        if kind == LineKind.Code {
             g.lines[i].size = ins_size(write g, i);
-        } else if kind == 2 {
+        } else if kind == LineKind.Directive {
             let mne = copy(list_get(g.lines, i).mne);
             let tail = copy(list_get(g.lines, i).tail);
             g.lines[i].size = dir_size(write g, mne, tail);
+            let sec = list_get(g.lines, i).sec;
+            if (mne == ".p2align" || mne == ".balign") && g.lines[i].size > g.secs[sec].align {
+                g.secs[sec].align = g.lines[i].size;
+            }
         }
         i = i + 1;
     }
@@ -365,10 +370,10 @@ fn dir_bytes(g: write Asm, mne: str, tail: str, i: int) -> List[u8] {
                     put64(write out, v);
                 }
             } else if wide == 8 {
-                rel(write g, i, list_len(out), ABS64, item, 0);
+                rel(write g, i, list_len(out), RelocKind.Abs64, item, 0);
                 put64(write out, 0);
             } else if wide == 4 {
-                rel(write g, i, list_len(out), ABS32, item, 0);
+                rel(write g, i, list_len(out), RelocKind.Abs32, item, 0);
                 put32(write out, 0);
             } else {
                 asm_error(write g, "bad datum: " + item);

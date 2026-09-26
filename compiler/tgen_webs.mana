@@ -1,7 +1,15 @@
 import target.{Isa};
-import rt.text.{text_byte, text_len, text_slice};
-import tgen_lines.{Parsed, noreturn_call};
+import tgen_ins.{Ins, mentions};
+import tgen_loc.{Loc, reg_named};
+import tgen_lines.{AccessKind, Parsed, noreturn_call};
 import tgen_slots.{Frame, exposed, pool_word};
+import tgen_reg.{web_pool};
+
+pub enum Owner {
+    Memory;
+    Dead;
+    Reg(name: str);
+}
 
 pub struct Web {
     slot: int;
@@ -13,17 +21,14 @@ pub struct Web {
 
 pub struct Webs {
     list: List[Web];
-    pub flags: List[int];
+    pub live_in: List[bool];
+    pub aliased: List[bool];
 }
 
 struct Open {
     web: List[int];
     stamp: List[int];
     segment: int;
-}
-
-fn call_line(line: str) -> bool {
-    return line.starts_with("call ") || line.starts_with("bl ") || line.starts_with("blr ");
 }
 
 fn current(open: Open, slot: int) -> int {
@@ -70,52 +75,49 @@ fn touch(
     } else if !pool_word(frame, off) {
         return;
     }
-    let plain = !address && parsed.found[line].kind != 0;
+    let plain = !address && parsed.found[line].kind != AccessKind.Other;
     var word = from;
     if word < 0 {
         word = 0;
     }
     while word < to && word < state.len() {
         if state[word] == 1 && !(plain && word == off) {
-            if current(open, word) == -1 && found.flags[word] < 2 {
-                found.flags[word] += 2;
+            if current(open, word) == -1 {
+                found.live_in[word] = true;
             }
             to_memory(write found, write open, word);
-            if found.flags[word] % 2 == 0 {
-                found.flags[word] += 1;
-            }
+            found.aliased[word] = true;
         }
         word += 1;
     }
 }
 
 pub fn scan(parsed: Parsed, state: List[int], frame: Frame) -> Webs {
-    var found = Webs(list = [], flags = []);
+    var found = Webs(list = [], live_in = [], aliased = []);
     var open = Open(web = [], stamp = [], segment = 0);
-    while found.flags.len() < state.len() {
-        found.flags.push(0);
+    while found.live_in.len() < state.len() {
+        found.live_in.push(false);
+        found.aliased.push(false);
         open.web.push(-1);
         open.stamp.push(-1);
     }
     var line = 0;
-    while line < parsed.lines.len() {
+    while line < parsed.refs.len() {
         if parsed.merge[line] {
             open.segment += 1;
         }
         touch(parsed, line, state, frame, write found, write open);
         let access = copy(parsed.found[line]);
         let slot = access.off;
-        if access.kind != 0 && slot < state.len() && state[slot] == 1 {
-            if access.kind == 2 {
+        if access.kind != AccessKind.Other && slot < state.len() && state[slot] == 1 {
+            if access.kind == AccessKind.Store {
                 set_current(write open, slot, found.list.len());
                 let web = Web(slot = slot, first = line, last = line, loads = 0, memory = false);
                 found.list.push(own web);
             } else {
                 let web = current(open, slot);
                 if web == -1 {
-                    if found.flags[slot] < 2 {
-                        found.flags[slot] += 2;
-                    }
+                    found.live_in[slot] = true;
                 } else if web >= 0 {
                     var growing = found.list[web];
                     growing.last = line;
@@ -129,69 +131,23 @@ pub fn scan(parsed: Parsed, state: List[int], frame: Frame) -> Webs {
     return found;
 }
 
-fn word(byte: int) -> bool {
-    return (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
-        || byte == 95;
-}
-
-fn mentions(line: str, name: str) -> bool {
-    var at = line.find_from(name, 0) ?? -1;
-    while at >= 0 {
-        let end = at + text_len(name);
-        let before = at == 0 || !word(text_byte(line, at - 1));
-        let after = end >= text_len(line) || !word(text_byte(line, end));
-        if before && after {
-            return true;
-        }
-        at = line.find_from(name, at + 1) ?? -1;
-    }
-    return false;
-}
-
-fn aliases(reg: str, cpu: Isa) -> List[str] {
-    if cpu == Isa.Arm64 {
-        return [copy(reg), "w" + text_slice(reg, 1, text_len(reg))];
-    }
-    if reg == "rcx" {
-        return ["rcx", "ecx", "cx", "cl"];
-    }
-    if reg == "rsi" {
-        return ["rsi", "esi", "si", "sil"];
-    }
-    if reg == "rdi" {
-        return ["rdi", "edi", "di", "dil"];
-    }
-    return [copy(reg), reg + "d", reg + "w", reg + "b"];
-}
-
-fn scratch(cpu: Isa) -> List[str] {
-    if cpu == Isa.Arm64 {
-        return ["x12", "x13", "x14", "x15", "x11", "x7", "x6"];
-    }
-    return ["rcx", "rsi", "rdi", "r8", "r9", "r11"];
-}
-
-fn clear(lines: List[str], web: Web, names: List[str]) -> bool {
+fn clear(lines: List[Ins], web: Web, loc: Loc, cpu: Isa) -> bool {
     var at = web.first;
     while at <= web.last {
-        let trap = at + 1 < lines.len() && noreturn_call(lines[at + 1]);
-        if !trap {
-            for name in names {
-                if mentions(lines[at], name) {
-                    return false;
-                }
-            }
+        let trap = at + 1 < lines.len() && noreturn_call(lines[at + 1], cpu);
+        if !trap && mentions(lines[at].args, 0, loc) {
+            return false;
         }
         at += 1;
     }
     return true;
 }
 
-fn call_counts(lines: List[str]) -> List[int] {
+fn call_counts(lines: List[Ins], cpu: Isa) -> List[int] {
     var counts: List[int] = [];
     var seen = 0;
     for line in lines {
-        if call_line(line) && !noreturn_call(line) {
+        if line.op.call() && !noreturn_call(line, cpu) {
             seen += 1;
         }
         counts.push(seen);
@@ -199,42 +155,49 @@ fn call_counts(lines: List[str]) -> List[int] {
     return counts;
 }
 
-pub fn assign(parsed: Parsed, cpu: Isa, found: Webs, skip: List[bool]) -> List[str] {
-    var owner: List[str] = [];
-    while owner.len() < parsed.lines.len() {
-        owner.push(own "");
+pub fn assign(
+    lines: List[Ins],
+    parsed: Parsed,
+    cpu: Isa,
+    found: Webs,
+    skip: List[bool],
+) -> List[Owner] {
+    var owner: List[Owner] = [];
+    while owner.len() < lines.len() {
+        owner.push(own Owner.Memory);
     }
-    let calls = call_counts(parsed.lines);
-    let pool = scratch(cpu);
+    let calls = call_counts(lines, cpu);
+    let pool = web_pool(cpu);
     var busy: List[int] = [];
     while busy.len() < pool.len() {
         busy.push(-1);
     }
     for web in found.list {
-        if found.flags[web.slot] >= 2 || web.memory || skip[web.slot]
+        if found.live_in[web.slot] || web.memory || skip[web.slot]
             || calls[web.last] != calls[web.first] {
             continue;
         }
         if web.loads == 0 {
-            owner[web.first] = "-";
+            owner[web.first] = Owner.Dead;
             continue;
         }
         var index = 0;
         var picked = "";
         while index < pool.len() && picked == "" {
-            if busy[index] < web.first && clear(parsed.lines, web, aliases(pool[index], cpu)) {
+            let loc = reg_named(pool[index], cpu);
+            if busy[index] < web.first && clear(lines, web, loc, cpu) {
                 picked = copy(pool[index]);
                 busy[index] = web.last;
             }
             index += 1;
         }
         if picked != "" {
-            owner[web.first] = copy(picked);
+            owner[web.first] = Owner.Reg(name = copy(picked));
             var at = web.first + 1;
             while at <= web.last {
                 let access = copy(parsed.found[at]);
-                if access.kind == 1 && access.off == web.slot {
-                    owner[at] = copy(picked);
+                if access.kind == AccessKind.Load && access.off == web.slot {
+                    owner[at] = Owner.Reg(name = copy(picked));
                 }
                 at += 1;
             }

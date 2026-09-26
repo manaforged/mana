@@ -15,6 +15,7 @@ import lang_items.{LangItem};
 import type_display.{conversion_hint, type_name};
 import scalars.{is_bool, is_char, is_integer, is_numeric, is_str, is_unsigned};
 import loans.{end_loans};
+import operator_kind.{BinOp, UnaryOp, bin_op, unary_op};
 
 pub fn precedence(operator: str) -> int {
     if operator == "??" {
@@ -91,14 +92,13 @@ fn option_payload(compiler: Compiler, type_id: int) -> int {
     return view_inner(compiler, list_get(compiler.types.fields, fields.start).type_id);
 }
 
-pub fn binary(
+fn operands(
     compiler: write Compiler,
     lhs: int,
     rhs: int,
     operator: Token,
-    at: int,
-) -> Expr ! FrontendError {
-    let operator_text = token_text(compiler.symbols, operator);
+    coalesce: bool,
+) -> (Expr, Expr) ! FrontendError {
     let left = expression(write compiler, lhs)?;
     let base = list_len(compiler.flow.loans);
     borrow(write compiler, left, Authority.Read, operator)?;
@@ -107,50 +107,113 @@ pub fn binary(
     if is_numeric(view_inner(compiler, left.type_id)) {
         compiler.expected = view_inner(compiler, left.type_id);
     }
-    if operator_text == "??" {
+    if coalesce {
         compiler.expected = option_payload(compiler, left.type_id);
     }
     let right = expression(write compiler, rhs)?;
     compiler.expected = saved;
     borrow(write compiler, right, Authority.Read, operator)?;
     end_loans(write compiler, base);
-    if left.type_id == never_id() || right.type_id == never_id() {
-        return Expr(id = left.id, type_id = never_id(), path = -1, borrowed = false);
+    return (left, right);
+}
+
+fn diverges(left: Expr, right: Expr) -> bool {
+    return left.type_id == never_id() || right.type_id == never_id();
+}
+
+fn never(left: Expr) -> Expr {
+    return Expr(id = left.id, type_id = never_id(), path = -1, borrowed = false);
+}
+
+fn coalesce(compiler: write Compiler, lhs: int, rhs: int, operator: Token) -> Expr ! FrontendError {
+    let pair = operands(write compiler, lhs, rhs, operator, true)?;
+    let (left, right) = pair;
+    if diverges(left, right) {
+        return never(left);
+    }
+    let right_ty = view_inner(compiler, right.type_id);
+    let variant_index = present_variant(compiler, left.type_id);
+    if variant_index < 0 {
+        diagnostic(Code.Type, operator, "?? needs an Option or a Result with a value")?;
+    }
+    let variants = list_get(compiler.types.values, left.type_id).variants;
+    let payload = list_get(compiler.types.variants, variants.start + variant_index).fields.start;
+    let field = list_get(compiler.types.fields, payload);
+    var result_type = field.type_id;
+    if view_inner(compiler, field.type_id) == right_ty && trivial_type(compiler, right_ty) {
+        result_type = right_ty;
+    }
+    if view_inner(compiler, field.type_id) != right_ty {
+        diagnostic(Code.Type, operator, "?? needs a matching fallback")?;
+    }
+    check_temporary_drop(write compiler, left, operator)?;
+    return checked(
+        write compiler,
+        own Operation.Coalesce(
+            value = left.id,
+            fallback = right.id,
+            variant = variant_index,
+            field = payload,
+        ),
+        result_type,
+        operator,
+    );
+}
+
+fn scalar(type_id: int) -> bool {
+    return is_numeric(type_id) || is_str(type_id) || is_bool(type_id) || is_char(type_id);
+}
+
+pub fn binary(
+    compiler: write Compiler,
+    lhs: int,
+    rhs: int,
+    operator: Token,
+    at: int,
+) -> Expr ! FrontendError {
+    let operator_text = token_text(compiler.symbols, operator);
+    if operator_text == "??" {
+        return coalesce(write compiler, lhs, rhs, operator)?;
+    }
+    guard .Some(op) = bin_op(operator_text) else {
+        diagnostic(Code.Type, operator, "unknown operator " + operator_text)?;
+        return Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
+    }
+    let pair = operands(write compiler, lhs, rhs, operator, false)?;
+    let (left, right) = pair;
+    if diverges(left, right) {
+        return never(left);
     }
     var type_id = 1;
     let left_ty = view_inner(compiler, left.type_id);
     let right_ty = view_inner(compiler, right.type_id);
-    if operator_text == "&&" || operator_text == "||" {
+    if op.short_circuit() {
         if !is_bool(left_ty) || !is_bool(right_ty) {
             diagnostic(Code.Type, operator, "logical operators require bool operands")?;
         }
-    } else if operator_text == "==" || operator_text == "!=" {
-        let scalar = is_numeric(left_ty) || is_str(left_ty) || is_bool(left_ty)
-            || is_char(left_ty);
-        if !scalar && left_ty == right_ty {
+    } else if op.equality() {
+        if !scalar(left_ty) && left_ty == right_ty {
             let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, operator, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
         }
-        if left_ty != right_ty || !scalar {
+        if left_ty != right_ty || !scalar(left_ty) {
             diagnostic(
                 Code.Type,
                 operator,
                 "== needs matching types that implement Eq; got " + type_name(compiler, left_ty),
             )?;
         }
-    } else if precedence(operator_text) == 15 {
-        let ordered_scalar = is_numeric(left_ty) || is_str(left_ty) || is_bool(left_ty)
-            || is_char(left_ty);
-        if !ordered_scalar && left_ty == right_ty {
+    } else if op.ordering() {
+        if !scalar(left_ty) && left_ty == right_ty {
             let ordered = LangItem.Ord;
             let dispatched = trait_compare(write compiler, left, right, ordered, operator, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
         }
-        if !ordered_scalar || left_ty != right_ty {
+        if !scalar(left_ty) || left_ty != right_ty {
             diagnostic(
                 Code.Type,
                 operator,
@@ -159,38 +222,7 @@ pub fn binary(
         }
     } else {
         type_id = left_ty;
-        if operator_text == "??" {
-            let variant_index = present_variant(compiler, left.type_id);
-            if variant_index < 0 {
-                diagnostic(Code.Type, operator, "?? needs an Option or a Result with a value")?;
-            }
-            let variants = list_get(compiler.types.values, left.type_id).variants;
-            let payload = list_get(
-                compiler.types.variants,
-                variants.start + variant_index,
-            ).fields.start;
-            let field = list_get(compiler.types.fields, payload);
-            var result_type = field.type_id;
-            if view_inner(compiler, field.type_id) == right_ty && trivial_type(compiler, right_ty) {
-                result_type = right_ty;
-            }
-            if view_inner(compiler, field.type_id) != right_ty {
-                diagnostic(Code.Type, operator, "?? needs a matching fallback")?;
-            }
-            check_temporary_drop(write compiler, left, operator)?;
-            return checked(
-                write compiler,
-                own Operation.Coalesce(
-                    value = left.id,
-                    fallback = right.id,
-                    variant = variant_index,
-                    field = payload,
-                ),
-                result_type,
-                operator,
-            );
-        }
-        if operator_text == "+" && is_str(left_ty) && is_str(right_ty) {
+        if op == BinOp.Add && is_str(left_ty) && is_str(right_ty) {
             type_id = 2;
             note_alloc(write compiler, operator, "string concatenation")?;
         } else if !is_numeric(left_ty) || left_ty != right_ty {
@@ -205,15 +237,13 @@ pub fn binary(
                     + " and " + type_name(compiler, right_ty) + hint,
             )?;
         }
-        let bitwise = operator_text == "&" || operator_text == "|" || operator_text == "^"
-            || operator_text == "<<" || operator_text == ">>";
-        if (operator_text == "%" || bitwise) && !is_integer(left_ty) {
+        if (op == BinOp.Rem || op.bitwise() || op.shift()) && !is_integer(left_ty) {
             diagnostic(Code.Type, operator, operator_text + " requires integer operands")?;
         }
     }
     let result = checked(
         write compiler,
-        own Operation.Binary(operator = operator.symbol, left = left.id, right = right.id),
+        own Operation.Binary(operator = op, left = left.id, right = right.id),
         type_id,
         operator,
     );
@@ -228,7 +258,11 @@ pub fn unary(
     token: Token,
 ) -> Expr ! FrontendError {
     let name = spelling(compiler.symbols, operator);
-    if name == "-" {
+    guard .Some(op) = unary_op(name) else {
+        diagnostic(Code.Type, token, "unknown operator " + name)?;
+        return Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
+    }
+    if op == UnaryOp.Neg {
         let literal = list_get(compiler.tree.nodes, value);
         match literal.kind {
             .Number(symbol) => {
@@ -241,23 +275,29 @@ pub fn unary(
     }
     let operand = expression(write compiler, value)?;
     if operand.type_id == never_id() {
-        return Expr(id = operand.id, type_id = never_id(), path = -1, borrowed = false);
+        return never(operand);
     }
     own_value(write compiler, operand, token)?;
-    if name == "!" {
-        if !is_bool(operand.type_id) {
-            diagnostic(Code.Type, token, "! requires bool")?;
-        }
-    } else if name == "~" {
-        if !is_integer(operand.type_id) {
-            diagnostic(Code.Type, token, "~ requires an integer operand")?;
-        }
-    } else if !is_numeric(operand.type_id) || is_unsigned(operand.type_id) {
-        diagnostic(Code.Type, token, "unary - requires a signed number")?;
+    match op {
+        .Not => {
+            if !is_bool(operand.type_id) {
+                diagnostic(Code.Type, token, "! requires bool")?;
+            }
+        },
+        .BitNot => {
+            if !is_integer(operand.type_id) {
+                diagnostic(Code.Type, token, "~ requires an integer operand")?;
+            }
+        },
+        .Neg => {
+            if !is_numeric(operand.type_id) || is_unsigned(operand.type_id) {
+                diagnostic(Code.Type, token, "unary - requires a signed number")?;
+            }
+        },
     }
     return checked(
         write compiler,
-        own Operation.Unary(operator = operator, value = operand.id),
+        own Operation.Unary(operator = op, value = operand.id),
         operand.type_id,
         token,
     );

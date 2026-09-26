@@ -1,3 +1,4 @@
+import der.{DER_INTEGER, DER_SEQUENCE, der_expect, der_unsigned, der_write};
 import error.{SignatureError};
 import hmac.{hmac};
 import limbs.{equal, is_zero, to_bytes, trim_bytes};
@@ -22,33 +23,19 @@ fn fixed(data: Slice[u8]) -> List[u8] ! SignatureError {
     return out;
 }
 
-fn der_integer(data: Slice[u8], at: int) -> (List[u8], int) ! SignatureError {
-    if at + 2 > data.len() || int(data[at]) != 2 {
-        return .Err(.Format);
+fn der_integer(data: Slice[u8], at: int, limit: int) -> (List[u8], int) ! SignatureError {
+    match der_unsigned(data, at, limit) {
+        .Some(value) => return (fixed(data.slice(value.start, value.end))?, value.end),
+        .None => return .Err(.Format),
     }
-    let length = int(data[at + 1]);
-    let start = at + 2;
-    if length == 0 || length > 127 || start + length > data.len() {
-        return .Err(.Format);
-    }
-    let first = int(data[start]);
-    if first >= 128 {
-        return .Err(.Format);
-    }
-    if first == 0 && length > 1 && int(data[start + 1]) < 128 {
-        return .Err(.Format);
-    }
-    return (fixed(data.slice(start, start + length))?, start + length);
 }
 
-fn der_append(out: write List[u8], value: Slice[u8]) {
+fn integer_body(value: Slice[u8]) -> List[u8] {
     var body = trim_bytes(value);
     if body.len() == 0 || int(body[0]) >= 128 {
         body.insert(0, u8(0));
     }
-    out.push(u8(2));
-    out.push(u8(body.len()));
-    out.extend(own body);
+    return body;
 }
 
 impl EcdsaSignature {
@@ -62,18 +49,20 @@ impl EcdsaSignature {
     }
 
     pub fn from_der(data: Slice[u8]) -> EcdsaSignature ! SignatureError {
-        if data.len() < 2 || int(data[0]) != 48 || int(data[1]) > 127 {
-            return .Err(.Format);
+        match der_expect(data, 0, data.len(), DER_SEQUENCE) {
+            .Some(outer) => {
+                if outer.end != data.len() {
+                    return .Err(.Format);
+                }
+                let (r, middle) = der_integer(data, outer.start, outer.end)?;
+                let (s, end) = der_integer(data, middle, outer.end)?;
+                if end != outer.end {
+                    return .Err(.Format);
+                }
+                return EcdsaSignature(r = r, s = s);
+            },
+            .None => return .Err(.Format),
         }
-        if int(data[1]) + 2 != data.len() {
-            return .Err(.Format);
-        }
-        let (r, middle) = der_integer(data, 2)?;
-        let (s, end) = der_integer(data, middle)?;
-        if end != data.len() {
-            return .Err(.Format);
-        }
-        return EcdsaSignature(r = r, s = s);
     }
 
     pub fn to_bytes(self) -> List[u8] {
@@ -84,10 +73,10 @@ impl EcdsaSignature {
 
     pub fn to_der(self) -> List[u8] {
         var body: List[u8] = [];
-        der_append(write body, self.r);
-        der_append(write body, self.s);
-        var out: List[u8] = [u8(48), u8(body.len())];
-        out.extend(own body);
+        der_write(write body, DER_INTEGER, integer_body(self.r));
+        der_write(write body, DER_INTEGER, integer_body(self.s));
+        var out: List[u8] = [];
+        der_write(write out, DER_SEQUENCE, body);
         return out;
     }
 }

@@ -1,6 +1,7 @@
 import asm.{Asm, asm_error};
-import asm_enc.{emit_rm, put, rex_rm};
-import asm_ops.{O_MEM, O_REG, Op};
+import asm_enc.{emit_rm, rex_rm};
+import asm_ops.{Op, OpKind};
+import asm_bytes.{put};
 
 fn sse_op(
     g: write Asm,
@@ -25,80 +26,77 @@ fn sse_op(
     emit_rm(write g, write out, i, rm, reg.reg);
 }
 
-fn scalar_code(mne: str) -> int {
-    let names = [
-        "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd", "sqrtss", "sqrtsd",
-        "minss", "minsd", "maxss", "maxsd",
+struct SseForm {
+    mne: str;
+    pre: int;
+    mid: int;
+    code: int;
+    imm: bool;
+}
+
+fn form(mne: str, pre: int, mid: int, code: int, imm: bool) -> SseForm {
+    return SseForm(mne = mne, pre = pre, mid = mid, code = code, imm = imm);
+}
+
+fn sse_forms() -> List[SseForm] {
+    return [
+        form("addss", 243, 0, 88, false),
+        form("addsd", 242, 0, 88, false),
+        form("subss", 243, 0, 92, false),
+        form("subsd", 242, 0, 92, false),
+        form("mulss", 243, 0, 89, false),
+        form("mulsd", 242, 0, 89, false),
+        form("divss", 243, 0, 94, false),
+        form("divsd", 242, 0, 94, false),
+        form("sqrtss", 243, 0, 81, false),
+        form("sqrtsd", 242, 0, 81, false),
+        form("minss", 243, 0, 93, false),
+        form("minsd", 242, 0, 93, false),
+        form("maxss", 243, 0, 95, false),
+        form("maxsd", 242, 0, 95, false),
+        form("ucomiss", 0, 0, 46, false),
+        form("ucomisd", 102, 0, 46, false),
+        form("comiss", 0, 0, 47, false),
+        form("comisd", 102, 0, 47, false),
+        form("pxor", 102, 0, 239, false),
+        form("paddd", 102, 0, 254, false),
+        form("punpckldq", 102, 0, 98, false),
+        form("punpckhdq", 102, 0, 106, false),
+        form("pshufb", 102, 56, 0, false),
+        form("sha256rnds2", 0, 56, 203, false),
+        form("sha256msg1", 0, 56, 204, false),
+        form("sha256msg2", 0, 56, 205, false),
+        form("pshufd", 102, 0, 112, true),
+        form("palignr", 102, 58, 15, true),
+        form("pblendw", 102, 58, 14, true),
+        form("shufps", 0, 0, 198, true),
+        form("shufpd", 102, 0, 198, true),
     ];
-    let pres = [243, 242, 243, 242, 243, 242, 243, 242, 243, 242, 243, 242, 243, 242];
-    let codes = [88, 88, 92, 92, 89, 89, 94, 94, 81, 81, 93, 93, 95, 95];
-    var k = 0;
-    while k < list_len(names) {
-        if list_get(names, k) == mne {
-            return list_get(pres, k) * 256 + list_get(codes, k);
+}
+
+fn enc_form(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
+    for found in sse_forms() {
+        if found.mne != mne {
+            continue;
         }
-        k = k + 1;
-    }
-    return -1;
-}
-
-fn enc_imm3(
-    g: write Asm,
-    out: write List[u8],
-    i: int,
-    pre: int,
-    mid: int,
-    code: int,
-    ops: List[Op],
-) {
-    sse_op(
-        write g,
-        write out,
-        i,
-        pre,
-        mid,
-        code,
-        copy(list_get(ops, 0)),
-        copy(list_get(ops, 1)),
-        false,
-    );
-    put(write out, copy(list_get(ops, 2)).num);
-}
-
-pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    let sc = scalar_code(mne);
-    if sc >= 0 {
-        if list_len(ops) == 2 {
-            sse_op(
-                write g,
-                write out,
-                i,
-                sc >> 8,
-                0,
-                sc & 255,
-                copy(list_get(ops, 0)),
-                copy(list_get(ops, 1)),
-                false,
-            );
-        } else {
+        let arity = if found.imm { 3 } else { 2 };
+        if list_len(ops) != arity {
             asm_error(write g, "arity: " + mne);
+            return true;
+        }
+        let reg = copy(list_get(ops, 0));
+        let rm = copy(list_get(ops, 1));
+        sse_op(write g, write out, i, found.pre, found.mid, found.code, reg, rm, false);
+        if found.imm {
+            put(write out, copy(list_get(ops, 2)).num);
         }
         return true;
     }
-    if mne == "ucomiss" || mne == "ucomisd" || mne == "comiss" || mne == "comisd" {
-        let pre = if mne == "ucomisd" || mne == "comisd" { 102 } else { 0 };
-        let code = if mne == "ucomiss" || mne == "ucomisd" { 46 } else { 47 };
-        sse_op(
-            write g,
-            write out,
-            i,
-            pre,
-            0,
-            code,
-            copy(list_get(ops, 0)),
-            copy(list_get(ops, 1)),
-            false,
-        );
+    return false;
+}
+
+pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
+    if enc_form(write g, write out, i, mne, ops) {
         return true;
     }
     if mne == "cvtss2sd" || mne == "cvtsd2ss" || mne == "cvtss2si" || mne == "cvtsd2si"
@@ -145,8 +143,8 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
         let pre = if mne == "movsd" { 242 } else { 243 };
-        if b.kind == O_MEM || b.kind == O_REG {
-            if a.kind == O_MEM {
+        if b.kind == OpKind.Mem || b.kind == OpKind.Reg {
+            if a.kind == OpKind.Mem {
                 sse_op(write g, write out, i, pre, 0, 17, b, a, false);
             } else {
                 sse_op(write g, write out, i, pre, 0, 16, a, b, false);
@@ -158,7 +156,7 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
         let pre = if mne == "movdqa" { 102 } else { 243 };
-        if a.kind == O_MEM {
+        if a.kind == OpKind.Mem {
             sse_op(write g, write out, i, pre, 0, 127, b, a, false);
         } else {
             sse_op(write g, write out, i, pre, 0, 111, a, b, false);
@@ -183,82 +181,6 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         } else {
             sse_op(write g, write out, i, 102, 0, 126, b, a, false);
         }
-        return true;
-    }
-    if mne == "pxor" || mne == "paddd" || mne == "punpckldq" || mne == "punpckhdq" {
-        var code = 239;
-        if mne == "paddd" {
-            code = 254;
-        } else if mne == "punpckldq" {
-            code = 98;
-        } else if mne == "punpckhdq" {
-            code = 106;
-        }
-        sse_op(
-            write g,
-            write out,
-            i,
-            102,
-            0,
-            code,
-            copy(list_get(ops, 0)),
-            copy(list_get(ops, 1)),
-            false,
-        );
-        return true;
-    }
-    if mne == "pshufb" {
-        sse_op(
-            write g,
-            write out,
-            i,
-            102,
-            56,
-            0,
-            copy(list_get(ops, 0)),
-            copy(list_get(ops, 1)),
-            false,
-        );
-        return true;
-    }
-    if mne == "pshufd" {
-        enc_imm3(write g, write out, i, 102, 0, 112, ops);
-        return true;
-    }
-    if mne == "palignr" {
-        enc_imm3(write g, write out, i, 102, 58, 15, ops);
-        return true;
-    }
-    if mne == "pblendw" {
-        enc_imm3(write g, write out, i, 102, 58, 14, ops);
-        return true;
-    }
-    if mne == "shufps" {
-        enc_imm3(write g, write out, i, 0, 0, 198, ops);
-        return true;
-    }
-    if mne == "shufpd" {
-        enc_imm3(write g, write out, i, 102, 0, 198, ops);
-        return true;
-    }
-    if mne == "sha256rnds2" || mne == "sha256msg1" || mne == "sha256msg2" {
-        var code = 203;
-        if mne == "sha256msg1" {
-            code = 204;
-        } else if mne == "sha256msg2" {
-            code = 205;
-        }
-        sse_op(
-            write g,
-            write out,
-            i,
-            0,
-            56,
-            code,
-            copy(list_get(ops, 0)),
-            copy(list_get(ops, 1)),
-            false,
-        );
         return true;
     }
     return false;

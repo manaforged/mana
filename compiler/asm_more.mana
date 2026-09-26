@@ -1,17 +1,10 @@
 import asm.{Asm, asm_error};
-import asm_enc.{cc_code, emit_rm, fits8, put, put16, put32, rex_rm};
-import asm_ops.{O_IMM, O_REG, Op};
+import asm_enc.{cc_code, emit_rm, fits8, rex_rm};
+import asm_ops.{Op, OpKind, name_code};
+import asm_bytes.{put, put16, put32};
 
 fn unary_code(mne: str) -> int {
-    let names = ["inc", "dec", "not", "neg", "mul", "imul", "div", "idiv"];
-    var i = 0;
-    while i < list_len(names) {
-        if list_get(names, i) == mne {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
+    return name_code(["inc", "dec", "not", "neg", "mul", "imul", "div", "idiv"], mne);
 }
 
 fn enc_one(g: write Asm, out: write List[u8], i: int, a: Op, regf: int) {
@@ -33,15 +26,7 @@ fn enc_f7(g: write Asm, out: write List[u8], i: int, a: Op, regf: int) {
 }
 
 fn shift_code(mne: str) -> int {
-    let names = ["rol", "ror", "rcl", "rcr", "shl", "shr", "sal", "sar"];
-    var i = 0;
-    while i < list_len(names) {
-        if list_get(names, i) == mne {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
+    return name_code(["rol", "ror", "rcl", "rcr", "shl", "shr", "sal", "sar"], mne);
 }
 
 fn enc_shift(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
@@ -51,7 +36,7 @@ fn enc_shift(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op])
     if a.size == 2 {
         put(write out, 102);
     }
-    if b.kind == O_IMM {
+    if b.kind == OpKind.Imm {
         if b.num == 1 {
             rex_rm(write out, a.size == 8, code, a);
             put(write out, if a.size == 1 { 208 } else { 209 });
@@ -70,15 +55,7 @@ fn enc_shift(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op])
 }
 
 fn bt_of(mne: str) -> int {
-    let names = ["bt", "bts", "btr", "btc"];
-    var i = 0;
-    while i < list_len(names) {
-        if list_get(names, i) == mne {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
+    return name_code(["bt", "bts", "btr", "btc"], mne);
 }
 
 fn enc_bt(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
@@ -86,7 +63,7 @@ fn enc_bt(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
     let a = copy(list_get(ops, 0));
     let b = copy(list_get(ops, 1));
     let w = a.size == 8;
-    if b.kind == O_IMM {
+    if b.kind == OpKind.Imm {
         rex_rm(write out, w, code + 4, a);
         put(write out, 15);
         put(write out, 186);
@@ -100,13 +77,36 @@ fn enc_bt(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
     emit_rm(write g, write out, i, a, b.reg);
 }
 
-fn enc_fix(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    if mne == "nop" {
-        put(write out, 144);
-        return true;
-    }
+fn fixed_codes() -> List[(str, List[int])] {
+    return [
+        ("nop", [144]),
+        ("leave", [201]),
+        ("int3", [204]),
+        ("cqo", [72, 153]),
+        ("cdq", [153]),
+        ("cwd", [102, 153]),
+        ("cbw", [102, 152]),
+        ("cwde", [152]),
+        ("cdqe", [72, 152]),
+        ("syscall", [15, 5]),
+        ("cpuid", [15, 162]),
+        ("ud2", [15, 11]),
+        ("pause", [243, 144]),
+        ("mfence", [15, 174, 240]),
+        ("lfence", [15, 174, 232]),
+        ("sfence", [15, 174, 248]),
+        ("clc", [248]),
+        ("stc", [249]),
+        ("cld", [252]),
+        ("std", [253]),
+        ("cmc", [245]),
+        ("hlt", [244]),
+    ];
+}
+
+fn enc_fix(out: write List[u8], mne: str, ops: List[Op]) -> bool {
     if mne == "ret" {
-        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == O_IMM {
+        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Imm {
             put(write out, 194);
             put16(write out, copy(list_get(ops, 0)).num);
         } else {
@@ -114,103 +114,13 @@ fn enc_fix(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -
         }
         return true;
     }
-    if mne == "leave" {
-        put(write out, 201);
-        return true;
-    }
-    if mne == "int3" {
-        put(write out, 204);
-        return true;
-    }
-    if mne == "cqo" {
-        put(write out, 72);
-        put(write out, 153);
-        return true;
-    }
-    if mne == "cdq" {
-        put(write out, 153);
-        return true;
-    }
-    if mne == "cwd" {
-        put(write out, 102);
-        put(write out, 153);
-        return true;
-    }
-    if mne == "cbw" {
-        put(write out, 102);
-        put(write out, 152);
-        return true;
-    }
-    if mne == "cwde" {
-        put(write out, 152);
-        return true;
-    }
-    if mne == "cdqe" {
-        put(write out, 72);
-        put(write out, 152);
-        return true;
-    }
-    if mne == "syscall" {
-        put(write out, 15);
-        put(write out, 5);
-        return true;
-    }
-    if mne == "cpuid" {
-        put(write out, 15);
-        put(write out, 162);
-        return true;
-    }
-    if mne == "ud2" {
-        put(write out, 15);
-        put(write out, 11);
-        return true;
-    }
-    if mne == "pause" {
-        put(write out, 243);
-        put(write out, 144);
-        return true;
-    }
-    if mne == "mfence" {
-        put(write out, 15);
-        put(write out, 174);
-        put(write out, 240);
-        return true;
-    }
-    if mne == "lfence" {
-        put(write out, 15);
-        put(write out, 174);
-        put(write out, 232);
-        return true;
-    }
-    if mne == "sfence" {
-        put(write out, 15);
-        put(write out, 174);
-        put(write out, 248);
-        return true;
-    }
-    if mne == "clc" {
-        put(write out, 248);
-        return true;
-    }
-    if mne == "stc" {
-        put(write out, 249);
-        return true;
-    }
-    if mne == "cld" {
-        put(write out, 252);
-        return true;
-    }
-    if mne == "std" {
-        put(write out, 253);
-        return true;
-    }
-    if mne == "cmc" {
-        put(write out, 245);
-        return true;
-    }
-    if mne == "hlt" {
-        put(write out, 244);
-        return true;
+    for (name, codes) in fixed_codes() {
+        if name == mne {
+            for code in codes {
+                put(write out, code);
+            }
+            return true;
+        }
     }
     return false;
 }
@@ -241,7 +151,7 @@ fn enc_movx(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) 
 }
 
 pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    if enc_fix(write g, write out, i, mne, ops) {
+    if enc_fix(write out, mne, ops) {
         return true;
     }
     if mne == "push" {
@@ -250,7 +160,7 @@ pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
             return true;
         }
         let a = copy(list_get(ops, 0));
-        if a.kind == O_IMM {
+        if a.kind == OpKind.Imm {
             if fits8(a.num) {
                 put(write out, 106);
                 put(write out, a.num);
@@ -260,7 +170,7 @@ pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
             }
             return true;
         }
-        if a.kind == O_REG {
+        if a.kind == OpKind.Reg {
             rex_rm(write out, false, 0, a);
             put(write out, 80 + (a.reg & 7));
             return true;
@@ -272,7 +182,7 @@ pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
     }
     if mne == "pop" {
         let a = copy(list_get(ops, 0));
-        if a.kind == O_REG {
+        if a.kind == OpKind.Reg {
             rex_rm(write out, false, 0, a);
             put(write out, 88 + (a.reg & 7));
             return true;
@@ -297,7 +207,7 @@ pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
     if mne == "imul" && list_len(ops) == 2 {
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
-        if b.kind == O_IMM {
+        if b.kind == OpKind.Imm {
             asm_error(write g, "operands: imul");
             return true;
         }
@@ -352,7 +262,8 @@ pub fn enc_more(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
     if mne == "xchg" && list_len(ops) == 2 {
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
-        if a.kind == O_REG && b.kind == O_REG && (a.reg == 0 || b.reg == 0) && a.size == 8 {
+        if a.kind == OpKind.Reg && b.kind == OpKind.Reg && (a.reg == 0 || b.reg == 0)
+            && a.size == 8 {
             let other = if a.reg == 0 { b.reg } else { a.reg };
             put(write out, if other >= 8 { 73 } else { 72 });
             put(write out, 144 + (other & 7));
