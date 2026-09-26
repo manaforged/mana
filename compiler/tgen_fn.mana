@@ -1,6 +1,9 @@
+import diagnostics.{location};
+import source.{Span};
 import exports.{export_symbol, exported_functions};
 import tgen_rt.{function_symbol};
-import target.{Isa, Os, Target, host_target};
+import os.target.{Os};
+import target.{Isa, Target, host_target};
 import io.{IOError};
 import tgen_w64.{link_imports};
 import option.{Option};
@@ -38,9 +41,7 @@ pub fn reset(g: write Tgen) {
     g.breaks = List[str]();
     g.continues = List[str]();
     g.slots = [];
-    g.pool = List[int]();
-    g.palign = List[int]();
-    g.poff = List[int]();
+    g.temps = [];
     g.wheresrc = -1;
     g.wlline = -1;
     g.kept = false;
@@ -110,9 +111,6 @@ fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
         j = j + 1;
     }
     tscan(compiler, write g, cf.body, 0);
-    while list_len(g.poff) < list_len(g.pool) {
-        list_push(g.poff, 0);
-    }
     let laid = lay_frame(compiler, write g);
     var frame = laid + 16;
     if g.kept {
@@ -303,9 +301,7 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
         slots = [],
         pstart = 0,
         pcount = 0,
-        pool = List[int](),
-        palign = List[int](),
-        poff = List[int](),
+        temps = [],
         wheresrc = -1,
         wlline = -1,
         sret = false,
@@ -324,7 +320,8 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
         lut = lookup(compiler),
         routines = [],
         inline_depth = 0,
-        unsupported = List[str](),
+        unsupported = [],
+        at = Span(source = -1, start = 0, end = 0),
     );
     let lut = copy(g.lut);
     let entry = compiler.entry;
@@ -376,8 +373,11 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
     }
     if !g.unsupported.is_empty() {
         var message = "";
-        for line in g.unsupported {
-            message = message + line + "\n";
+        for item in g.unsupported {
+            if item.span.source >= 0 {
+                message = message + location(compiler.sources, compiler.sysroot, item.span) + ": ";
+            }
+            message = message + item.message + "\n";
         }
         return .Err(IOError.InvalidInput(message = message));
     }

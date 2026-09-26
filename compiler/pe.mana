@@ -1,4 +1,4 @@
-import asm.{Asm, AsmSym, SecKind};
+import asm.{Asm, AsmSym, SecKind, asm_error};
 import rt.text.{text_byte, text_len};
 import asm_bytes.{align_up, put16, put32, put64, put_text, set32, set64};
 
@@ -92,15 +92,6 @@ pub fn find_import(imports: List[PeImport], name: str) -> int {
     return -1;
 }
 
-const DEFAULT_LIBRARY: str = "kernel32";
-
-fn library_of(g: Asm, symbol: str) -> str {
-    if let .Some(library) = g.links.at(symbol) {
-        return copy(library);
-    }
-    return DEFAULT_LIBRARY;
-}
-
 fn dll_slot(dlls: write List[PeDll], library: str) -> int {
     let name = library + ".dll";
     var d = 0;
@@ -114,13 +105,21 @@ fn dll_slot(dlls: write List[PeDll], library: str) -> int {
     return dlls.len() - 1;
 }
 
-pub fn collect_imports(g: Asm, dlls: write List[PeDll], imports: write List[PeImport]) {
-    for rl in g.relocs {
-        let sym = list_get(g.syms, rl.symbol);
+pub fn collect_imports(g: write Asm, dlls: write List[PeDll], imports: write List[PeImport]) {
+    for rl in copy(g.relocs) {
+        let sym = copy(list_get(g.syms, rl.symbol));
         if sym.line < 0 && find_import(imports, sym.name) < 0 {
-            let dll = dll_slot(write dlls, library_of(g, sym.name));
-            dlls[dll].names.push(copy(sym.name));
-            imports.push(PeImport(name = copy(sym.name), dll = dll, iat = -1, thunk = -1));
+            match g.links.at(sym.name) {
+                .Some(library) => {
+                    let dll = dll_slot(write dlls, copy(library));
+                    dlls[dll].names.push(copy(sym.name));
+                    imports.push(PeImport(name = copy(sym.name), dll = dll, iat = -1, thunk = -1));
+                },
+                .None => {
+                    asm_error(write g, "undefined symbol " + sym.name + " has no @link library");
+                    imports.push(PeImport(name = copy(sym.name), dll = -1, iat = -1, thunk = -1));
+                },
+            }
         }
     }
 }
