@@ -1,6 +1,8 @@
+import io.{IOError, Reader};
 import str.{Builder};
 import os.bytes.{append};
 import option.{Option};
+import utf8.{decode_lossy};
 
 pub(std) struct Head {
     pub first: str;
@@ -43,6 +45,90 @@ pub(std) fn parse_head(text: str) -> Option[Head] {
         index += 1;
     }
     return .Some(Head(first = copy(lines[0]), headers = headers));
+}
+
+@derive(Eq)
+pub(std) enum Framing {
+    Pending;
+    Complete;
+    UntilClose;
+}
+
+fn bodiless(first: str) -> bool {
+    let words = first.split_whitespace().to_list();
+    if words.len() < 2 {
+        return true;
+    }
+    let status = words[1].to_int() ?? 0;
+    return status < 200 || status == 204 || status == 304;
+}
+
+pub(std) fn response_framing(raw: Slice[u8]) -> Framing {
+    let end = head_end(raw);
+    if end < 0 {
+        return .Pending;
+    }
+    guard .Some(head) = parse_head(decode_lossy(raw.slice(0, end - 4))) else {
+        return .Complete;
+    }
+    if bodiless(head.first) {
+        return .Complete;
+    }
+    let body = raw.slice(end, raw.len());
+    if chunked(head.headers) {
+        if decode_chunked(body).is_some() {
+            return .Complete;
+        }
+        return .Pending;
+    }
+    let length = content_length(head.headers);
+    if length < 0 {
+        return .UntilClose;
+    }
+    if body.len() >= length {
+        return .Complete;
+    }
+    return .Pending;
+}
+
+fn read_failed(error: own IOError, framing: Framing) -> Result[bool, IOError] {
+    match error {
+        .Net(failure) => {
+            match failure {
+                .Closed(_) => return .Ok(framing == Framing.UntilClose),
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return .Err(error);
+}
+
+pub(std) fn read_response[R: Reader](source: write R, max_body: int) -> List[u8] ! IOError {
+    var out: List[u8] = [];
+    while response_framing(out) != Framing.Complete {
+        var count = 0;
+        match own source.read(write out, 65536) {
+            .Ok(got) => {
+                count = got;
+            },
+            .Err(error) => {
+                if read_failed(own error, response_framing(out))? {
+                    return out;
+                }
+            },
+        }
+        if count == 0 {
+            if response_framing(out) == Framing.Pending && head_end(out) >= 0 {
+                return .Err(.InvalidInput(message = "truncated response body"));
+            }
+            return out;
+        }
+        if out.len() > max_body {
+            return .Err(.InvalidInput(message = "response too large"));
+        }
+    }
+    return out;
 }
 
 pub(std) fn content_length(headers: Map[str, str]) -> int {

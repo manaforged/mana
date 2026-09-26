@@ -1,6 +1,7 @@
-import diagnostics.{FrontendError};
-import model.{token_text, Compiler, eat, need, peek, take};
+import diagnostics.{Code, FrontendError};
+import model.{token_text, Compiler, diagnostic, eat, need, peek, take};
 import parse_blocks.{parse_block};
+import parse_literals.{LiteralArm, literal_head, literal_match, literal_pattern};
 import parse_patterns.{pattern_head};
 import parser.{authority_prefix, node, parse_expression};
 import syntax.{Syntax, children};
@@ -77,28 +78,49 @@ pub fn conditional_value(compiler: write Compiler, token: int) -> int ! Frontend
     return node(write compiler, own Syntax.If(condition = condition, yes = yes, no = no), token);
 }
 
-pub fn match_body(compiler: write Compiler, token: int) -> int ! FrontendError {
+pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! FrontendError {
     let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
     need(write compiler, "{")?;
     var arms = List[int]();
+    var literals = List[LiteralArm]();
+    var variant_arm = -1;
     while !eat(write compiler, "}") {
         let arm_token = compiler.position;
-        let head = pattern_head(write compiler)?;
-        need(write compiler, "=>")?;
-        let body = arm_body(write compiler)?;
-        let arm = node(
-            write compiler,
-            own Syntax.Arm(
-                type_name = head.type_name,
-                variant = head.variant,
-                fields = head.fields,
-                body = body,
-            ),
-            arm_token,
-        );
-        list_push(arms, own arm);
+        if literal_head(compiler) {
+            let pattern = literal_pattern(write compiler)?;
+            need(write compiler, "=>")?;
+            let body = arm_body(write compiler)?;
+            list_push(literals, own LiteralArm(pattern = pattern, body = body, token = arm_token));
+        } else {
+            let head = pattern_head(write compiler)?;
+            need(write compiler, "=>")?;
+            let body = arm_body(write compiler)?;
+            if head.variant < 0 && head.fields.count == 0 {
+                list_push(literals, own LiteralArm(pattern = -1, body = body, token = arm_token));
+            } else if variant_arm < 0 {
+                variant_arm = arm_token;
+            }
+            let arm = node(
+                write compiler,
+                own Syntax.Arm(
+                    type_name = head.type_name,
+                    variant = head.variant,
+                    fields = head.fields,
+                    body = body,
+                ),
+                arm_token,
+            );
+            list_push(arms, own arm);
+        }
         eat(write compiler, ",");
+    }
+    if list_len(literals) > list_len(arms) {
+        if variant_arm >= 0 {
+            let at = list_get(compiler.tokens, variant_arm);
+            diagnostic(Code.Match, at, "a match on literals takes literal arms and '_' only")?;
+        }
+        return literal_match(write compiler, value, literals, valued, token)?;
     }
     let range = children(write compiler.tree, arms);
     return node(write compiler, own Syntax.Match(value = value, mode = mode, arms = range), token);

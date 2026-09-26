@@ -25,7 +25,7 @@ pub struct MatchResult {
 
 fn elided(compiler: Compiler, owner: int, variant_id: int, name: int) -> bool {
     match list_get(compiler.types.values, owner).kind {
-        .Result(value = value, error = _) => {
+        .Result(value, error = _) => {
             let first = list_get(compiler.types.values, owner).variants.start;
             let slot = name < 0 || name == find(compiler.symbols, "value");
             return value == 0 && variant_id == first && slot;
@@ -55,17 +55,20 @@ pub fn match_bindings(
     let variant = list_get(compiler.types.variants, variant_id);
     var bindings = List[int]();
     var fields = List[int]();
+    var rest = false;
     var pattern_index = 0;
     while pattern_index < patterns.count {
         let pattern = list_get(compiler.tree.nodes, child(compiler.tree, patterns, pattern_index));
         match pattern.kind {
-            .Pattern(field = name, binding = name_id, nested = nested) => {
+            .Pattern(field = name, binding = name_id, nested) => {
                 if nested >= 0 {
                     diagnostic(Code.Unsupported, token, "nested patterns work in match arms only")?;
                 }
                 var wanted = name;
                 if wanted < 0 && variant.fields.count == 1 {
                     wanted = list_get(compiler.types.fields, variant.fields.start).name;
+                } else if wanted < 0 && variant.fields.count > 1 {
+                    wanted = name_id;
                 }
                 if contains[int](fields, wanted) {
                     diagnostic(Code.Match, token, "duplicate pattern field")?;
@@ -118,11 +121,14 @@ pub fn match_bindings(
                     list_push(bindings, own item);
                 }
             },
+            .Rest => {
+                rest = true;
+            },
             _ => diagnostic(Code.Match, token, "invalid pattern field")?,
         }
         pattern_index = pattern_index + 1;
     }
-    if list_len(fields) != variant.fields.count
+    if !rest && list_len(fields) != variant.fields.count
         && !elided_all(compiler, owner, variant_id, fields) {
         diagnostic(
             Code.Match,
@@ -174,7 +180,7 @@ fn matching(
         var arm_fields = Range(start = 0, count = 0);
         var arm_body = -1;
         match arm.kind {
-            .Arm(type_name = type_syntax, variant = variant, fields = fields, body = body) => {
+            .Arm(type_name = type_syntax, variant, fields, body) => {
                 arm_type_id = type_syntax;
                 arm_variant = variant;
                 arm_fields = fields;

@@ -1,4 +1,5 @@
-import attributes.{Attribute, attribute_values};
+import attributes.{Attribute, attribute_named, attribute_values};
+import option.{Option};
 import model.{Compiler};
 import target.{Os, os_named};
 import literals.{string_value};
@@ -22,6 +23,43 @@ fn single_text(compiler: Compiler, declaration: int, kind: Attribute) -> str {
 
 pub fn export_symbol(compiler: Compiler, declaration: int) -> str {
     return single_text(compiler, declaration, Attribute.Export);
+}
+
+@derive(Eq)
+pub enum LibraryKind {
+    Dylib;
+    Framework;
+}
+
+pub struct Library {
+    pub name: str;
+    pub kind: LibraryKind;
+}
+
+fn library_kinds() -> List[(str, LibraryKind)] {
+    return [("dylib", .Dylib), ("framework", .Framework)];
+}
+
+pub fn library_kind(compiler: Compiler, declaration: int) -> Option[LibraryKind] {
+    let values = attribute_named(compiler, declaration, Attribute.Link, "kind");
+    if values.is_empty() {
+        return .Some(.Dylib);
+    }
+    if values.len() != 1 || values[0] < 0 {
+        return .None;
+    }
+    match list_get(compiler.tree.nodes, values[0]).kind {
+        .Name(symbol) => {
+            let text = spelling(compiler.symbols, symbol);
+            for (label, kind) in library_kinds() {
+                if label == text {
+                    return .Some(copy(kind));
+                }
+            }
+        },
+        _ => {},
+    }
+    return .None;
 }
 
 pub fn link_library(compiler: Compiler, declaration: int, os: Os) -> str {
@@ -68,13 +106,23 @@ pub fn exported_functions(compiler: Compiler) -> List[int] {
     return found;
 }
 
-pub fn linked_libraries(compiler: Compiler, os: Os) -> List[str] {
-    var found = List[str]();
+fn has_library(found: List[Library], name: str) -> bool {
+    for library in found {
+        if library.name == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn linked_libraries(compiler: Compiler, os: Os) -> List[Library] {
+    var found = List[Library]();
     for f in compiler.types.functions {
         if f.external && f.foreign >= 0 {
-            let library = link_library(compiler, f.declaration, os);
-            if library != "" && !found.contains(library) {
-                found.push(own library);
+            let name = link_library(compiler, f.declaration, os);
+            if name != "" && !has_library(found, name) {
+                let kind = library_kind(compiler, f.declaration).unwrap_or(.Dylib);
+                found.push(own Library(name = name, kind = kind));
             }
         }
     }

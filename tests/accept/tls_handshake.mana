@@ -3,7 +3,7 @@ import net;
 import io.{IOError};
 import net.{Listener, NetError};
 import process;
-import os.sys.{exit_now, fork, waitpid};
+import thread;
 import tls;
 import time.{Duration};
 import tls.{TlsConfig, TlsServerConfig};
@@ -24,53 +24,41 @@ fn serve(listener: Listener, fixture: str) ! IOError {
     return .Ok;
 }
 
-fn start_server(listener: Listener, fixture: str) -> int {
-    unsafe {
-        let pid = fork();
-        if pid == 0 {
-            var status = 0;
-            match own serve(listener, fixture) {
-                .Ok => {},
-                .Err(_) => {
-                    status = 1;
-                },
-            }
-            exit_now(status);
+fn start_server(listener: own Listener, fixture: str) -> thread.Thread {
+    let name = copy(fixture);
+    return thread.spawn(own own fn() {
+        match own serve(listener, name) {
+            .Ok => {},
+            .Err(_) => {},
         }
-        return pid;
-    }
-}
-
-fn finish(pid: int) {
-    unsafe {
-        let nothing: Ptr[u8] = ptr_cast(0);
-        waitpid(pid, nothing, 0);
-    }
+    });
 }
 
 fn handshake(fixture: str) ! IOError {
     let listener = net.listen("127.0.0.1", 0)?;
-    let pid = start_server(listener, fixture);
-    let conn = net.connect("127.0.0.1", listener.port(), .Some(Duration.millis(2000)))?;
+    let port = listener.port();
+    let server = start_server(own listener, fixture);
+    let conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
     var connection = tls.connect(own conn, "localhost", TlsConfig(roots = fixture + ".pem"))?;
     connection.write_all("ping".bytes())?;
     var reply: List[u8] = [];
     connection.read(write reply, 64)?;
     print("handshake: " + decode_lossy(reply));
     own connection.close()?;
-    finish(pid);
+    own server.join();
     return .Ok;
 }
 
 fn mismatch(fixture: str) ! NetError {
     let listener = net.listen("127.0.0.1", 0)?;
-    let pid = start_server(listener, fixture);
-    let conn = net.connect("127.0.0.1", listener.port(), .Some(Duration.millis(2000)))?;
+    let port = listener.port();
+    let server = start_server(own listener, fixture);
+    let conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
     match own tls.connect(own conn, "wrong.example", TlsConfig(roots = fixture + ".pem")) {
         .Ok(_) => print("mismatch: accepted"),
         .Err(error) => print(f"mismatch: {error}"),
     }
-    finish(pid);
+    own server.join();
     return .Ok;
 }
 

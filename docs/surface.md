@@ -222,6 +222,7 @@ for word in write words { ... }
 for (index, word) in words.iter().enumerate() { ... }
 for i in 0..words.len() { ... }
 while running { ... }
+while let .Some(job) = jobs.pop() { ... }
 ```
 
 A container yields READ views; `own` moves it and each element; `write`
@@ -313,7 +314,9 @@ let port = raw.to_int() ?? 8080;
 if let .Some(word) = words.at(0) { ... }
 ```
 
-A pattern binds any number of fields, `.Pair(left = a, right = b)`, and
+A pattern binds any number of fields, `.Pair(left = a, right = b)`; a bare
+name binds the field of that name, `.Pair(left, right)`, and a final `..`
+skips the rest, `.Pair(left, ..)`. A pattern
 nests one level: `.Ok(.Some(item))` matches only an `Ok` holding `Some`.
 Arms of one outer variant are tried in order, and a later plain
 `.Ok(other)` arm catches the rest. A pattern binding is read-only unless
@@ -328,6 +331,9 @@ for line in lines {
     };
 }
 ```
+
+A match on an integer, `char`, or `str` takes literal arms and ends with
+`_`: `let text = match status { 200 => "ok", 404 => "missing", _ => "other" };`.
 
 An error set names enums only; `! str` is `E_ERROR_SET`. To fail `main`
 with a message, `eprint` it and `process.exit(1)`.

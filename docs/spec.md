@@ -153,12 +153,25 @@ for i in 0..words.len() { ... }    // half-open Range
 at scope exit, in reverse order, on every exit path including `?`.
 
 `match` is exhaustive. `guard pattern = expr else { diverge }` binds for
-the rest of the block. `if let` matches one variant.
+the rest of the block. `if let` matches one variant. `while let pattern =
+expr { ... }` evaluates `expr` before each pass and stops when the pattern
+does not match; its bindings follow the `if let` rules.
+
+A match on an integer, `char`, `u8`, or `str` value takes literal arms:
+`8 =>`, `-1 =>`, `'a' =>`, `"get" =>`. Arms are tested in order with `==`.
+These domains are open, so a literal match ends with a `_` arm; an arm
+after `_` or a repeated literal is `E_MATCH`. Literal and variant arms do
+not mix. A value match on literals whose scrutinee is not a name or field
+path is the whole initializer of a `let`, a `return`, or an assignment;
+elsewhere, bind the scrutinee first (`E_UNSUPPORTED`).
 
 A variant with one field matches positionally: `.Ok(v)`, `.Err(e)`,
 `.Some(item)`. The named form `.Ok(value = v)` stays legal, and `mana fmt`
 rewrites it to the positional form. A variant with several fields names each
-field.
+field. A bare name binds the field of that name: `.Rect(w, h)` is
+`.Rect(w = w, h = h)`, and a bare name that is not a field is `E_MATCH`.
+`..` as the last element skips the fields the pattern does not name:
+`.Os(code = code, ..)`.
 
 In statement position an arm body is a block, or one expression
 statement written `=> expr,`. The expression's value is discarded as in
@@ -266,6 +279,14 @@ the common file. A foreign declaration marked `@os("linux", "macos")` is
 available only on the listed targets; a build for another target that
 calls it fails with `E_TARGET`.
 
+`@link("name")` on a foreign declaration names the library that defines
+it. Extra positional labels restrict the library to those targets:
+`@link("ws2_32", "windows")`. The named argument `kind` selects the
+library kind: `dylib` (the default, linked as `-lname`) or `framework`
+(a macOS framework, linked as `-framework name`), as in
+`@link("Security", kind = framework)`. Any other named argument or kind
+is `E_TARGET`.
+
 `todo` is an expression of any expected type: it compiles, fails at
 runtime if reached, and is a tracked hole. `example name for f { ... }`
 at module scope is compiled and run as a test reaching `f`; every `pub`
@@ -279,6 +300,10 @@ callers do not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`,
 `@derive`, `@send`. A new marker follows the same rule. `pub(std)`,
 `@export`, and `@lang` are for the standard library; outside the std
 sysroot each is `E_MODULE`.
+
+`unsafe { ... }` in statement position is a block. Where a value is
+expected, `unsafe { expr }` holds one expression, as a value branch does:
+`let base: Ptr[u8] = unsafe { ptr_cast(raw) };`.
 
 `@derive`, `@noalloc` (a signature budget and a requirement on callees),
 `@renamed` (workspace-written alias; calls are `W_RENAMED`), `@send` (a

@@ -1,0 +1,186 @@
+import diagnostics.{Code, FrontendError};
+import model.{token_text, Compiler, diagnostic, eat, look, peek, take};
+import parser.{char_literal, node, number_literal, string_literal};
+import symbols.{intern, spelling};
+import syntax.{Syntax, add, children};
+
+pub struct LiteralArm {
+    pub pattern: int;
+    pub body: int;
+    pub token: int;
+}
+
+fn literal_token(text: str) -> bool {
+    return number_literal(text) || char_literal(text) || string_literal(text);
+}
+
+pub fn literal_head(compiler: Compiler) -> bool {
+    let text = token_text(compiler.symbols, peek(compiler));
+    if text == "-" {
+        return number_literal(token_text(compiler.symbols, look(compiler, 1)));
+    }
+    return literal_token(text);
+}
+
+pub fn literal_pattern(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    let negative = eat(write compiler, "-");
+    let text = token_text(compiler.symbols, peek(compiler));
+    take(write compiler)?;
+    let literal = intern(write compiler.symbols, text);
+    var kind = Syntax.Number(symbol = literal);
+    if char_literal(text) {
+        kind = Syntax.Character(symbol = literal);
+    } else if string_literal(text) {
+        kind = Syntax.String(symbol = literal);
+    }
+    let value = node(write compiler, own kind, compiler.position - 1);
+    if !negative {
+        return value;
+    }
+    let operator = intern(write compiler.symbols, "-");
+    return node(write compiler, own Syntax.Unary(operator = operator, value = value), token);
+}
+
+fn place(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Name(_) => return true,
+        .Field(value = base, name = _) => return place(compiler, base),
+        .TupleField(value = base, name = _) => return place(compiler, base),
+        _ => return false,
+    }
+}
+
+fn like(compiler: write Compiler, kind: own Syntax, from: int) -> int {
+    let source = list_get(compiler.tree.nodes, from);
+    return add(write compiler.tree, own kind, source.span, source.token);
+}
+
+fn clone_place(compiler: write Compiler, id: int) -> int {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Field(value = base, name = member) => {
+            let inner = clone_place(write compiler, base);
+            return like(write compiler, own Syntax.Field(value = inner, name = member), id);
+        },
+        .TupleField(value = base, name = member) => {
+            let inner = clone_place(write compiler, base);
+            return like(write compiler, own Syntax.TupleField(value = inner, name = member), id);
+        },
+        .Name(symbol) => return like(write compiler, own Syntax.Name(symbol = symbol), id),
+        _ => return id,
+    }
+}
+
+fn literal_spelling(compiler: Compiler, id: int) -> str {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Number(symbol) => return spelling(compiler.symbols, symbol),
+        .Character(symbol) => return spelling(compiler.symbols, symbol),
+        .String(symbol) => return spelling(compiler.symbols, symbol),
+        .Unary(operator = _, value = inner) => return "-" + literal_spelling(compiler, inner),
+        _ => return "",
+    }
+}
+
+fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) ! FrontendError {
+    var seen = List[str]();
+    var index = 0;
+    while index < list_len(arms) {
+        let arm = list_get(arms, index);
+        let at = list_get(compiler.tokens, arm.token);
+        if arm.pattern < 0 && index + 1 < list_len(arms) {
+            let next = list_get(compiler.tokens, list_get(arms, index + 1).token);
+            diagnostic(Code.Match, next, "unreachable match arm")?;
+        }
+        if arm.pattern >= 0 {
+            let text = literal_spelling(compiler, arm.pattern);
+            for other in seen {
+                if other == text {
+                    diagnostic(Code.Match, at, "duplicate match arm")?;
+                }
+            }
+            list_push(seen, own text);
+        }
+        index = index + 1;
+    }
+    if list_get(arms, list_len(arms) - 1).pattern >= 0 {
+        let at = list_get(compiler.tokens, token);
+        diagnostic(Code.Match, at, "non-exhaustive match on literals; add '_ =>'")?;
+    }
+}
+
+fn statement_body(compiler: write Compiler, body: int) -> int {
+    match list_get(compiler.tree.nodes, body).kind {
+        .Branch(value) => {
+            let evaluated = like(write compiler, own Syntax.Evaluate(value = value), body);
+            let range = children(write compiler.tree, [evaluated]);
+            return like(write compiler, own Syntax.Block(statements = range), body);
+        },
+        _ => return body,
+    }
+}
+
+pub fn literal_match(
+    compiler: write Compiler,
+    value: int,
+    arms: List[LiteralArm],
+    valued: bool,
+    token: int,
+) -> int ! FrontendError {
+    check_arms(compiler, arms, token)?;
+    var subject = value;
+    var prelude = -1;
+    if !place(compiler, value) {
+        let temp = intern(write compiler.symbols, "match$" + token.to_str());
+        prelude = like(
+            write compiler,
+            own Syntax.Binding(name = temp, mutable = false, hint = -1, value = value, kw = true),
+            value,
+        );
+        subject = like(write compiler, own Syntax.Name(symbol = temp), value);
+    }
+    let equal = intern(write compiler.symbols, "==");
+    var result = -1;
+    var index = list_len(arms) - 1;
+    while index >= 0 {
+        let arm = list_get(arms, index);
+        var body = arm.body;
+        if !valued {
+            body = statement_body(write compiler, body);
+        }
+        if arm.pattern < 0 {
+            result = body;
+        } else {
+            let left = clone_place(write compiler, subject);
+            let condition = like(
+                write compiler,
+                own Syntax.Binary(operator = equal, left = left, right = arm.pattern),
+                arm.pattern,
+            );
+            result = like(
+                write compiler,
+                own Syntax.If(condition = condition, yes = body, no = result),
+                arm.pattern,
+            );
+        }
+        index = index - 1;
+    }
+    if prelude < 0 {
+        return result;
+    }
+    if valued {
+        if compiler.prelude >= 0 {
+            let at = list_get(compiler.tokens, token);
+            diagnostic(Code.Unsupported, at, nested_message())?;
+        }
+        compiler.prelude = prelude;
+        compiler.prelude_owner = result;
+        return result;
+    }
+    let range = children(write compiler.tree, [prelude, result]);
+    return like(write compiler, own Syntax.Block(statements = range), value);
+}
+
+pub fn nested_message() -> str {
+    return "a value match on literals inside a larger expression needs a named value; "
+        + "bind it with let first";
+}
