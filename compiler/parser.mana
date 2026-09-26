@@ -220,7 +220,7 @@ fn bracket_value(compiler: write Compiler, token: int) -> int ! FrontendError {
 
 fn apply_or_index(compiler: write Compiler, value: int, token: int) -> int ! FrontendError {
     let saved = compiler.position;
-    match own type_arguments(write compiler) {
+    match type_arguments(write compiler) {
         .Ok(arguments) => {
             let kind = Syntax.Apply(value = value, arguments = arguments);
             return node(write compiler, kind, token);
@@ -232,6 +232,68 @@ fn apply_or_index(compiler: write Compiler, value: int, token: int) -> int ! Fro
     let index = parse_expression(write compiler, 0)?;
     need(write compiler, "]")?;
     return node(write compiler, Syntax.Index(value = value, index = index), token);
+}
+
+fn copied(compiler: write Compiler, kind: own Syntax, from: int) -> int {
+    let source = list_get(compiler.tree.nodes, from);
+    return add(write compiler.tree, kind, source.span, source.token);
+}
+
+fn rooted_path(compiler: write Compiler, path: int, receiver: int) -> int {
+    if path == receiver {
+        return owned_prefix(compiler.tree, receiver);
+    }
+    match list_get(compiler.tree.nodes, path).kind {
+        .Field(value, name = member) => {
+            let base = rooted_path(write compiler, value, receiver);
+            if base >= 0 {
+                return copied(write compiler, Syntax.Field(value = base, name = member), path);
+            }
+        },
+        .TupleField(value, name = member) => {
+            let base = rooted_path(write compiler, value, receiver);
+            if base >= 0 {
+                let kind = Syntax.TupleField(value = base, name = member);
+                return copied(write compiler, kind, path);
+            }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
+fn owned_receiver(compiler: write Compiler, callee: int, receiver: int) -> int {
+    var method = callee;
+    var explicit = Range(start = 0, count = 0);
+    var applied = false;
+    match list_get(compiler.tree.nodes, callee).kind {
+        .Apply(value, arguments) => {
+            method = value;
+            explicit = arguments;
+            applied = true;
+        },
+        _ => {},
+    }
+    match list_get(compiler.tree.nodes, method).kind {
+        .Field(value, name = member) => {
+            let path = rooted_path(write compiler, value, receiver);
+            if path < 0 {
+                return -1;
+            }
+            let start = list_get(compiler.tree.nodes, receiver);
+            var span = start.span;
+            span.end = list_get(compiler.tree.nodes, value).span.end;
+            let kind = Syntax.Prefixed(mode = Authority.Own, value = path);
+            let owned = add(write compiler.tree, kind, span, start.token);
+            let field = copied(write compiler, Syntax.Field(value = owned, name = member), method);
+            if !applied {
+                return field;
+            }
+            let apply = Syntax.Apply(value = field, arguments = explicit);
+            return copied(write compiler, apply, callee);
+        },
+        _ => return -1,
+    }
 }
 
 fn postfix(compiler: write Compiler) -> int ! FrontendError {
@@ -280,6 +342,13 @@ fn postfix(compiler: write Compiler) -> int ! FrontendError {
             }
         } else if eat(write compiler, "(") {
             stray = stray && !field_of(compiler.tree, value, receiver);
+            if stray {
+                let moved = owned_receiver(write compiler, value, receiver);
+                if moved >= 0 {
+                    value = moved;
+                    stray = false;
+                }
+            }
             let arguments = call_arguments(write compiler)?;
             value = node(
                 write compiler,

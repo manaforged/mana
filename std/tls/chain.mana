@@ -2,7 +2,9 @@ import crypto.subtle.{constant_time_eq};
 import fs.{is_file};
 import os.trust.{platform_verify, system_root_files};
 import time.{system_now};
+import option.{Option};
 import alert.{TlsFailure, failure};
+import constraints.{names_permitted};
 import hostname.{host_matches};
 import pem.{read_pem};
 import signature.{verify_certificate_signature};
@@ -14,7 +16,7 @@ pub(std) fn load_roots(path: str) -> List[Certificate] ! TlsFailure {
     var out: List[Certificate] = [];
     for block in read_pem(path)? {
         if block.label == "CERTIFICATE" {
-            match own parse_certificate(block.der) {
+            match parse_certificate(block.der) {
                 .Ok(certificate) => out.push(own certificate),
                 .Err(_) => {},
             }
@@ -51,13 +53,72 @@ fn check_time(certificate: Certificate, now: int) ! TlsFailure {
     }
 }
 
-fn is_trusted(certificate: Certificate, roots: Slice[Certificate]) -> bool {
+enum Anchor {
+    Missing;
+    Itself;
+    IssuedBy(root: Certificate);
+}
+
+fn find_anchor(certificate: Certificate, roots: Slice[Certificate]) -> Anchor {
     for root in roots {
-        if constant_time_eq(root.der, certificate.der) || issued_by(certificate, root) {
-            return true;
+        if constant_time_eq(root.der, certificate.der) {
+            return .Itself;
+        }
+        if issued_by(certificate, root) {
+            return .IssuedBy(root = copy(root));
         }
     }
-    return false;
+    return .Missing;
+}
+
+fn find_issuer(current: Certificate, presented: Slice[Certificate]) -> Option[Certificate] {
+    var index = 1;
+    while index < presented.len() {
+        let candidate = presented[index];
+        if candidate.is_ca && candidate.can_sign_certificates && issued_by(current, candidate) {
+            return .Some(copy(candidate));
+        }
+        index += 1;
+    }
+    return .None;
+}
+
+fn rejected(message: str) -> TlsFailure {
+    return failure(.BadCertificate, message);
+}
+
+fn check_issuer(issuer: Certificate, below: Slice[Certificate]) ! TlsFailure {
+    if !issuer.server_auth {
+        return .Err(rejected("issuer not valid for server authentication"));
+    }
+    if let .Some(limit) = issuer.path_len {
+        if below.len() - 1 > limit {
+            return .Err(rejected("certificate path length constraint violated"));
+        }
+    }
+    if let .Some(names) = issuer.name_constraints {
+        for certificate in below {
+            if !names_permitted(names, certificate.dns_names, certificate.ip_addresses) {
+                return .Err(rejected("certificate name constraints violated"));
+            }
+        }
+    }
+}
+
+fn check_path(path: Slice[Certificate]) ! TlsFailure {
+    for certificate in path {
+        if certificate.unhandled_critical {
+            return .Err(failure(.UnsupportedCertificate, "unsupported critical extension"));
+        }
+    }
+    if !path[0].server_auth {
+        return .Err(rejected("certificate not valid for server authentication"));
+    }
+    var index = 1;
+    while index < path.len() {
+        check_issuer(path[index], path.slice(0, index))?;
+        index += 1;
+    }
 }
 
 pub(std) fn verify_chain(
@@ -65,27 +126,26 @@ pub(std) fn verify_chain(
     roots: Slice[Certificate],
     now: int,
 ) ! TlsFailure {
-    var current = copy(presented[0]);
-    var depth = 0;
-    while depth < MAX_CHAIN_DEPTH {
+    var path: List[Certificate] = [copy(presented[0])];
+    while path.len() <= MAX_CHAIN_DEPTH {
+        let current = copy(path[path.len() - 1]);
         check_time(current, now)?;
-        if is_trusted(current, roots) {
-            return .Ok;
+        match find_anchor(current, roots) {
+            .Itself => {
+                check_path(path)?;
+                return .Ok;
+            },
+            .IssuedBy(root) => {
+                path.push(own root);
+                check_path(path)?;
+                return .Ok;
+            },
+            .Missing => {},
         }
-        var found = false;
-        var index = 1;
-        while index < presented.len() && !found {
-            let candidate = presented[index];
-            if candidate.is_ca && candidate.can_sign_certificates && issued_by(current, candidate) {
-                current = copy(candidate);
-                found = true;
-            }
-            index += 1;
-        }
-        if !found {
+        guard .Some(issuer) = find_issuer(current, presented) else {
             return .Err(failure(.UnknownCa, "unknown certificate authority"));
         }
-        depth += 1;
+        path.push(own issuer);
     }
     return .Err(failure(.UnknownCa, "certificate chain too long"));
 }

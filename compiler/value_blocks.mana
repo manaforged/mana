@@ -4,7 +4,8 @@ import ir.{Operation, checked, edges};
 import loans.{end_loans};
 import model.{Compiler, Expr, Token, diagnostic, node_token};
 import places.{root_local};
-import scope_drops.{drops_from};
+import authority.{own_value};
+import scope_drops.{drops_from, end_defers, owned_scope_value};
 import statements.{statement};
 import syntax.{Range, child};
 
@@ -37,6 +38,7 @@ pub fn valued_block(compiler: write Compiler, token: Token, id: int) -> Expr ! F
         diagnostic(Code.Type, token, "a value block ends with an expression and no ';'")?;
     }
     let base = list_len(compiler.flow.locals);
+    let defers = list_len(compiler.flow.defers);
     let body = leading(compiler, id);
     var parts = List[int]();
     var index = 0;
@@ -62,11 +64,16 @@ pub fn valued_block(compiler: write Compiler, token: Token, id: int) -> Expr ! F
             "a block value cannot borrow a local declared in the block",
         )?;
     }
-    let drops = drops_from(write compiler, token, base, -1)?;
+    var stored = value.id;
+    if owned_scope_value(compiler, value, base) {
+        stored = own_value(write compiler, value, token)?;
+    }
+    let drops = drops_from(write compiler, token, base, defers, -1)?;
     while list_len(compiler.flow.locals) > base {
         list_pop(compiler.flow.locals);
     }
+    end_defers(write compiler, defers);
     let statements = edges(write compiler, parts);
-    let sequence = Operation.Sequence(statements = statements, value = value.id, drops = drops);
+    let sequence = Operation.Sequence(statements = statements, value = stored, drops = drops);
     return checked(write compiler, sequence, value.type_id, token);
 }

@@ -1,0 +1,178 @@
+import crypto.der.{DER_SEQUENCE, DerValue, der_expect, der_read};
+import alert.{TlsFailure, failure};
+import utf8.{decode_lossy};
+
+const DNS_NAME: int = 130;
+const IP_ADDRESS: int = 135;
+const PERMITTED_SUBTREES: int = 160;
+const EXCLUDED_SUBTREES: int = 161;
+
+pub(std) struct NameConstraints {
+    pub permitted_dns: List[str] = [];
+    pub excluded_dns: List[str] = [];
+    pub permitted_ip: List[List[u8]] = [];
+    pub excluded_ip: List[List[u8]] = [];
+}
+
+fn unsupported() -> TlsFailure {
+    return failure(.UnsupportedCertificate, "unsupported name constraint");
+}
+
+fn read(data: Slice[u8], at: int, limit: int) -> DerValue ! TlsFailure {
+    guard .Some(value) = der_read(data, at, limit) else {
+        return .Err(failure(.BadCertificate, "malformed name constraints"));
+    }
+    return value;
+}
+
+pub(std) fn normalize_dns_name(name: str) -> str {
+    var text = name.lower();
+    if text.ends_with(".") {
+        text = text.slice(0, text.len() - 1).to_str();
+    }
+    return text;
+}
+
+fn read_subtrees(
+    data: Slice[u8],
+    list: DerValue,
+    dns: write List[str],
+    ip: write List[List[u8]],
+) ! TlsFailure {
+    var at = list.start;
+    while at < list.end {
+        let subtree = read(data, at, list.end)?;
+        if subtree.tag != DER_SEQUENCE {
+            return .Err(unsupported());
+        }
+        let base = read(data, subtree.start, subtree.end)?;
+        if base.end != subtree.end {
+            return .Err(unsupported());
+        }
+        let body = data.slice(base.start, base.end);
+        if base.tag == DNS_NAME {
+            dns.push(normalize_dns_name(decode_lossy(body)));
+        } else if base.tag == IP_ADDRESS && (body.len() == 8 || body.len() == 32) {
+            ip.push(body.to_list());
+        } else {
+            return .Err(unsupported());
+        }
+        at = subtree.end;
+    }
+}
+
+pub(std) fn parse_name_constraints(
+    data: Slice[u8],
+    value: DerValue,
+) -> NameConstraints ! TlsFailure {
+    guard .Some(outer) = der_expect(data, value.start, value.end, DER_SEQUENCE) else {
+        return .Err(failure(.BadCertificate, "malformed name constraints"));
+    }
+    var out = NameConstraints();
+    var at = outer.start;
+    while at < outer.end {
+        let part = read(data, at, outer.end)?;
+        if part.tag == PERMITTED_SUBTREES {
+            read_subtrees(data, part, write out.permitted_dns, write out.permitted_ip)?;
+        } else if part.tag == EXCLUDED_SUBTREES {
+            read_subtrees(data, part, write out.excluded_dns, write out.excluded_ip)?;
+        } else {
+            return .Err(unsupported());
+        }
+        at = part.end;
+    }
+    return out;
+}
+
+fn within(name: str, constraint: str) -> bool {
+    if constraint.len() == 0 {
+        return true;
+    }
+    if constraint.starts_with(".") {
+        return name.ends_with(constraint);
+    }
+    return name == constraint || name.ends_with("." + constraint);
+}
+
+fn excludes(name: str, constraint: str) -> bool {
+    if within(name, constraint) {
+        return true;
+    }
+    if !name.starts_with("*.") {
+        return false;
+    }
+    var inner = constraint.to_str();
+    if inner.starts_with(".") {
+        inner = inner.slice(1, inner.len()).to_str();
+    }
+    return within(inner, name.slice(2, name.len()));
+}
+
+fn in_subnet(address: Slice[u8], subnet: Slice[u8]) -> bool {
+    let count = address.len();
+    if subnet.len() != count * 2 {
+        return false;
+    }
+    var index = 0;
+    while index < count {
+        let mask = int(subnet[count + index]);
+        if int(address[index]) & mask != int(subnet[index]) & mask {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn dns_permitted(constraints: NameConstraints, name: str) -> bool {
+    let key = normalize_dns_name(name);
+    for excluded in constraints.excluded_dns {
+        if excludes(key, excluded) {
+            return false;
+        }
+    }
+    if constraints.permitted_dns.is_empty() {
+        return true;
+    }
+    for permitted in constraints.permitted_dns {
+        if within(key, permitted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn ip_permitted(constraints: NameConstraints, address: Slice[u8]) -> bool {
+    for excluded in constraints.excluded_ip {
+        if in_subnet(address, excluded) {
+            return false;
+        }
+    }
+    if constraints.permitted_ip.is_empty() {
+        return true;
+    }
+    for permitted in constraints.permitted_ip {
+        if in_subnet(address, permitted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub(std) fn names_permitted(
+    constraints: NameConstraints,
+    dns_names: Slice[str],
+    ip_addresses: Slice[List[u8]],
+) -> bool {
+    for name in dns_names {
+        if !dns_permitted(constraints, name) {
+            return false;
+        }
+    }
+    for address in ip_addresses {
+        if !ip_permitted(constraints, address) {
+            return false;
+        }
+    }
+    return true;
+}

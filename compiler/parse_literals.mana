@@ -5,7 +5,7 @@ import symbols.{intern, spelling};
 import syntax.{Syntax, add, children};
 
 pub struct LiteralArm {
-    pub pattern: int;
+    pub patterns: List[int];
     pub body: int;
     pub token: int;
 }
@@ -22,7 +22,15 @@ pub fn literal_head(compiler: Compiler) -> bool {
     return literal_token(text);
 }
 
-pub fn literal_pattern(compiler: write Compiler) -> int ! FrontendError {
+pub fn literal_patterns(compiler: write Compiler) -> List[int] ! FrontendError {
+    var patterns = [literal_pattern(write compiler)?];
+    while eat(write compiler, "|") {
+        patterns.push(literal_pattern(write compiler)?);
+    }
+    return patterns;
+}
+
+fn literal_pattern(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     let negative = eat(write compiler, "-");
     let text = token_text(compiler.symbols, peek(compiler));
@@ -87,12 +95,12 @@ fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) ! Frontend
     while index < list_len(arms) {
         let arm = list_get(arms, index);
         let at = list_get(compiler.tokens, arm.token);
-        if arm.pattern < 0 && index + 1 < list_len(arms) {
+        if arm.patterns.len() == 0 && index + 1 < list_len(arms) {
             let next = list_get(compiler.tokens, list_get(arms, index + 1).token);
             diagnostic(Code.Match, next, "unreachable match arm")?;
         }
-        if arm.pattern >= 0 {
-            let text = literal_spelling(compiler, arm.pattern);
+        for pattern in arm.patterns {
+            let text = literal_spelling(compiler, pattern);
             for other in seen {
                 if other == text {
                     diagnostic(Code.Match, at, "duplicate match arm")?;
@@ -102,10 +110,34 @@ fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) ! Frontend
         }
         index = index + 1;
     }
-    if list_get(arms, list_len(arms) - 1).pattern >= 0 {
+    if list_get(arms, list_len(arms) - 1).patterns.len() > 0 {
         let at = list_get(compiler.tokens, token);
         diagnostic(Code.Match, at, "non-exhaustive match on literals; add '_ =>'")?;
     }
+}
+
+fn arm_condition(compiler: write Compiler, subject: int, patterns: List[int]) -> int {
+    let equal = intern(write compiler.symbols, "==");
+    let either = intern(write compiler.symbols, "||");
+    var condition = -1;
+    for pattern in patterns {
+        let left = clone_place(write compiler, subject);
+        let test = like(
+            write compiler,
+            Syntax.Binary(operator = equal, left = left, right = pattern),
+            pattern,
+        );
+        if condition < 0 {
+            condition = test;
+        } else {
+            condition = like(
+                write compiler,
+                Syntax.Binary(operator = either, left = condition, right = test),
+                pattern,
+            );
+        }
+    }
+    return condition;
 }
 
 fn statement_body(compiler: write Compiler, body: int) -> int {
@@ -138,7 +170,6 @@ pub fn literal_match(
         );
         subject = like(write compiler, Syntax.Name(symbol = temp), value);
     }
-    let equal = intern(write compiler.symbols, "==");
     var result = -1;
     var index = list_len(arms) - 1;
     while index >= 0 {
@@ -147,19 +178,14 @@ pub fn literal_match(
         if !valued {
             body = statement_body(write compiler, body);
         }
-        if arm.pattern < 0 {
+        if arm.patterns.len() == 0 {
             result = body;
         } else {
-            let left = clone_place(write compiler, subject);
-            let condition = like(
-                write compiler,
-                Syntax.Binary(operator = equal, left = left, right = arm.pattern),
-                arm.pattern,
-            );
+            let condition = arm_condition(write compiler, subject, arm.patterns);
             result = like(
                 write compiler,
                 Syntax.If(condition = condition, yes = body, no = result),
-                arm.pattern,
+                arm.patterns[0],
             );
         }
         index = index - 1;

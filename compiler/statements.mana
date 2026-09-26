@@ -19,7 +19,7 @@ import model.{node_token};
 import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
 import loops.{extra_statement, loop_body, loop_moves};
-import scope_drops.{drops_from, exit_drops};
+import scope_drops.{drops_from, end_defers, exit_drops};
 import drops.{check_noalloc_drop};
 import index_access.{index_assign};
 import calls.{shorthand_value};
@@ -45,6 +45,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
         collect_uses(write compiler, id);
     }
     let base = list_len(compiler.flow.locals);
+    let defers = list_len(compiler.flow.defers);
     var checked_statements = List[int]();
     var returns = false;
     var index = 0;
@@ -57,9 +58,10 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
             let saved_locals = copy(compiler.flow.locals);
             let saved_loans = copy(compiler.flow.loans);
             let saved_bindings = list_len(compiler.bindings);
+            let saved_defers = list_len(compiler.flow.defers);
             let saved_unsafe = compiler.flow.unsafe;
             let saved_expected = compiler.expected;
-            match own statement(write compiler, list_get(statements, index)) {
+            match statement(write compiler, list_get(statements, index)) {
                 .Ok(checked) => {
                     if checked.id >= 0 {
                         list_push(checked_statements, checked.id);
@@ -71,6 +73,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     record(write compiler.diagnostics, own error);
                     compiler.flow.locals = saved_locals;
                     compiler.flow.loans = saved_loans;
+                    end_defers(write compiler, saved_defers);
                     while list_len(compiler.bindings) > saved_bindings {
                         list_pop(compiler.bindings);
                     }
@@ -89,7 +92,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
     }
     if id != list_get(compiler.types.functions, compiler.flow.function).body {
         if !returns {
-            let drops = drops_from(write compiler, node_token(compiler, id), base, -1)?;
+            let drops = drops_from(write compiler, node_token(compiler, id), base, defers, -1)?;
             if drops >= 0 {
                 list_push(checked_statements, drops);
             }
@@ -97,6 +100,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
         while list_len(compiler.flow.locals) > base {
             list_pop(compiler.flow.locals);
         }
+        end_defers(write compiler, defers);
     }
     let range = edges(write compiler, checked_statements);
     let token = node_token(compiler, id);
@@ -234,7 +238,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
         },
         .TupleBinding(names, value) => {
             var pair = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
-            match own expression(write compiler, value) {
+            match expression(write compiler, value) {
                 .Ok(checked_pair) => {
                     pair = checked_pair;
                 },

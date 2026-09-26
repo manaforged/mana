@@ -62,22 +62,22 @@ trivial and copy on assignment.
 
 ## 4. Types
 
-- Integers: `int` is `i64`; `i8` to `i64` and `u8` to `u64`; `usize`
-  is unsigned and 64 bits wide, with the range of `u64`; floats
-  `f32`, `f64`. Literals take the expected type, else `int`; out of
+- Integers: `int` is `i64`; `i8` to `i64` and `u8` to `u64`; `usize` is
+  unsigned and 64 bits wide, with the range of `u64`; floats `f32`, `f64`.
+  Literals take any numeric expected type, `usize` too, else `int`; out of
   range is a compile error. Division truncates toward zero; division by
-  zero and overflow fail at runtime in every build. Widening is
-  explicit: `i64(x)`. A conversion `u8(x)` is checked: a value out of
-  range fails at runtime. `truncate[u8](x)` converts one integer type to
-  another and keeps the low bits of the two's complement value, so
-  `truncate[u8](300)` is `44` and `truncate[i8](200)` is `-56`. Every
-  integer type has `wrapping_add`, `wrapping_sub`, and `wrapping_mul`,
-  which keep the low bits instead of failing. Converting a float to an
-  integer truncates toward zero and fails at runtime when the value is NaN
-  or out of range.
+  zero and overflow fail at runtime in every build. Widening is explicit:
+  `i64(x)`. A conversion `u8(x)` is checked: a value out of range fails at
+  runtime. `truncate[u8](x)` converts one integer type to another and
+  keeps the low bits of the two's complement value, so `truncate[u8](300)`
+  is `44` and `truncate[i8](200)` is `-56`. Every integer type has
+  `wrapping_add`, `wrapping_sub`, and `wrapping_mul`, which keep the low
+  bits instead of failing. Converting a float to an integer truncates
+  toward zero and fails at runtime when the value is NaN or out of range.
 - `<<` and `>>` take a count of any integer type; the result has the
   type of the left operand. A count below zero or at or above the bit
-  width of that type fails at runtime; the count is never masked. `<<`
+  width of that type fails at runtime with `shift count out of range`,
+  whatever the count's type; the count is never masked. `<<`
   discards the bits shifted past the width. `>>` is arithmetic on signed
   types and logical on unsigned types.
 - Printing or displaying a float writes the shortest decimal that reads
@@ -97,10 +97,9 @@ trivial and copy on assignment.
   the declaration `N` is a type argument of `Array[T, N]` and an `int`
   value in expressions. A type where `N` is expected, or an integer where
   a type is expected, is `E_TYPE`. Each distinct argument list is its own
-  instance, a monomorphization fact like any other. `N` is inferred only
-  from a generic type that carries it, such as `Ring[T, N]`; a parameter
-  of type `Array[T, N]` does not fix `N`, so the call names it:
-  `total[4](values)`.
+  instance, a monomorphization fact like any other. `N` is inferred from
+  a generic type that carries it, such as `Ring[T, N]`, and from the length
+  of an argument to a parameter of type `Array[T, N]`: `total(values)`.
 - `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
   existing key replaces its value and keeps its position; removing a key
   closes the gap.
@@ -128,13 +127,14 @@ fn rename(user: write User, name: str) { ... }
 fn enqueue(user: own User) { ... }
 ```
 
-A parameter is READ unless spelled `write` or `own`. The call spells
-`write` on every WRITE argument and `own` on every named binding that
-moves into an OWN parameter. A temporary can only move, so it passes
-bare. A view passes bare too; the copy that materializes it is a
-recorded allocation. One `own` before `x.m()` moves the receiver of an
-`own self` method in any position, and `own` before a closure makes an
-`own fn`:
+A parameter is READ unless spelled `write` or `own`. The call spells `write`
+on every WRITE argument and `own` on every named binding that moves into an
+OWN parameter. A temporary can only move, so it passes bare. A view passes
+bare too; the copy that materializes it is a recorded allocation. One `own`
+before `x.m()` moves the receiver of an `own self` method in any position;
+the receiver is the whole place path (`own self.bag.drain()` moves the field
+`bag`), and explicit type arguments keep the rule (`own x.m[T]()`). `own`
+before a closure makes an `own fn`:
 
 ```mana
 rename(write user, "new");
@@ -181,8 +181,14 @@ for (i, word) in words.iter().enumerate() { ... }
 for i in 0..words.len() { ... }    // half-open Range
 ```
 
-`for` iterates any `Iterator`; adaptors are lazy. `defer { ... }` runs
-at scope exit, in reverse order, on every exit path including `?`.
+`for` iterates any `Iterator`; adaptors are lazy. `own` before a `match` or
+`for` scrutinee moves a named binding or its field, as at a call; before a
+temporary it is `E_AUTHORITY`. A temporary scrutinee is bare: `match` moves
+its parts into the bindings, and `for` yields views of it. `defer { ... }`
+runs at scope exit on every exit path: fallthrough, `return`, `.Err`, `?`,
+`break`, and `continue`. Locals and defers share one cleanup order, the
+reverse of their lexical order: a defer runs before every local declared ahead
+of it drops, and after every local declared behind it drops.
 
 `match` is exhaustive. `guard pattern = expr else { diverge }` binds for
 the rest of the block. `if let` matches one variant. `while let pattern =
@@ -191,9 +197,12 @@ does not match; its bindings follow the `if let` rules.
 
 A match on an integer, `char`, `u8`, or `str` value takes literal arms:
 `8 =>`, `-1 =>`, `'a' =>`, `"get" =>`. Arms are tested in order with `==`.
-These domains are open, so a literal match ends with a `_` arm; an arm
-after `_` or a repeated literal is `E_MATCH`. Literal and variant arms do
-not mix.
+These domains are open, so a literal match ends with a `_` arm; an arm after
+`_` or a repeated literal is `E_MATCH`. Literal and variant arms do not mix.
+An arm lists alternatives with `|`: `34 | 92 =>`, `.Red | .Blue =>`. An
+alternative binds no names: each is a literal, or a variant whose fields are
+`_` or `..`; a binding, `_` as an alternative, or a repeated alternative is
+`E_MATCH`. Exhaustiveness counts every alternative.
 
 A variant with one field matches positionally: `.Ok(v)`, `.Err(e)`,
 `.Some(item)`. The named form `.Ok(value = v)` stays legal, and `mana fmt`
@@ -219,15 +228,14 @@ match load(path) {
 ## 7. Errors
 
 `fn f() -> T ! E` returns `Result[T, E]`; `fn f() ! E` returns
-`Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum with
-one variant per member; a union lists each member once. `return .Err(e)`
-fails; `return .Ok(v)` or `.Ok` succeeds; `?` propagates, wrapping on
-subset. `?` on `Option[T]` in an `Option` function returns `.None`. `a ?? b`
-is `unwrap_or`. There is no `unwrap`, no `throw`, no exceptions. An enum in
-an error set must implement `Display`, usually with `@display` on each
-variant. A `Result` must be consumed or stored. A
-function with `->` ends every path in `return`; a function `! E` with no
-value may end without `return .Ok;`.
+`Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum with one
+variant per member; a union lists each member once. `return .Err(e)` fails;
+`return .Ok(v)` or `.Ok` succeeds; `?` propagates, wrapping on subset. `?` on
+`Option[T]` in an `Option` function returns `.None`. `a ?? b` is `unwrap_or`.
+There is no `unwrap`, no `throw`, no exceptions. An enum in an error set must
+implement `Display`, usually with `@display` on each variant. A `Result` must
+be consumed or stored. A function with `->` ends every path in `return`; a
+function `! E` with no value may end without `return .Ok;`.
 
 When `?` meets an error outside the declared set, it uses the one
 `impl From[F] for E` whose argument is the callee's error `F` and whose
@@ -273,29 +281,29 @@ index is data.
 ## 9. Equality, derives, destruction
 
 `==` needs `Eq`; `<` needs `Ord`. `@derive(Eq, Ord, Hash, Display, Copy)`
-generates impls from fields in order. A derived `Display` renders a
-struct as `Name(field = value, ...)` and a variant as its name, followed
-by `(field = value, ...)` when it has fields; `str` fields are quoted
-and other fields use their own display. `@display("missing key {key}")`
-on a struct, or on every variant of an enum, generates the `Display` impl
-instead: the text is written as is, each hole `{name}` writes that field
-of the struct or variant with its own `Display`, and `{{` and `}}` write
-braces. A hole that names no field, a variant without `@display` when
-another variant has one, and `@display` together with `@derive(Display)`
-are `E_DERIVE`. `@derive(Variants)` on an enum
-without fields generates `T.variants()`, a list of every variant in
-declaration order. A user derive is a pure Mana
-declaration that receives the field list as data and returns
-declarations; it runs inside the compiler with no IO. A type owning a
-resource implements `Drop`; locals and temporaries drop in reverse
-creation order on every exit. A value inside a list, an enum payload, or
-a field drops when its owner drops, and a list drops its elements in
-index order. Assignment drops the old value before it stores the new
-one. A closure owns its captures and drops them with itself. By default
-it cannot move out a captured value whose type owns a `Drop` value. An
-`own fn` may list such captures in `moves(a, b)` after its parameters;
-its body may then move them, and the closure drops only what the body
-did not move.
+generates impls from fields in order. A derived `Display` renders a struct as
+`Name(field = value, ...)` and a variant as its name, followed by
+`(field = value, ...)` when it has fields; `str` fields are quoted and other
+fields use their own display. `@display("missing key {key}")` on a struct, or
+on variants of an enum, generates the `Display` impl instead: the text is
+written as is, each hole `{name}` writes that field of the struct or variant
+with its own `Display`, and `{{` and `}}` write braces. A variant without
+`@display` in such an enum displays in the derived form. A hole that names no
+field, and `@display` together with `@derive(Display)`, are `E_DERIVE`.
+`@derive(Variants)` on an enum without fields generates `T.variants()`, a list
+of every variant in declaration order; `v.ordinal()`, the index of `v` in that
+list; and `T.from_ordinal(i)`, `.Some` of the variant at index `i` or `.None`
+out of range. A user derive is a pure Mana declaration that receives the field
+list as data and returns declarations; it runs inside the compiler with no IO.
+A type owning a resource implements `Drop`; locals and temporaries drop in
+reverse creation order on every exit. A value inside a list, an enum payload,
+or a field drops when its owner drops, and a list drops its elements in index
+order. Assignment evaluates the new value first, then drops the old value,
+then stores the new one, so the new value may read the old. A closure owns its
+captures and drops them with itself. By default it cannot move out a captured
+value whose type owns a `Drop` value. An `own fn` may list such captures in
+`moves(a, b)` after its parameters; its body may then move them, and the
+closure drops only what the body did not move.
 
 A `Thread` joins when it drops, so no thread outlives the scope that
 holds it. A `Channel` handle is not copied; `share()` returns another
@@ -307,9 +315,8 @@ drops the values still queued.
 ## 10. Modules and targets
 
 `import fs;` binds a module name; calls are qualified (`fs.read(path)?`).
-`import time.{Duration};` selects names, for types. Declarations are
-private unless `pub`; a `pub` signature cannot expose a private type.
-Order is free.
+`import time.{Duration};` selects names, for types. Declarations are private
+unless `pub`; a `pub` signature cannot expose a private type. Order is free.
 
 Per-target code lives in `std/os/<variant>/`, a tree that mirrors
 `std/`. When the build target has a variant (`win` for Windows), an import
@@ -318,13 +325,13 @@ the common file. A foreign declaration marked `@os("linux", "macos")` is
 available only on the listed targets; a build for another target that
 calls it fails with `E_TARGET`.
 
-`@link("name")` on a foreign declaration names the library that defines
-it. Extra positional labels restrict the library to those targets:
-`@link("ws2_32", "windows")`. The named argument `kind` selects the
-library kind: `dylib` (the default, linked as `-lname`) or `framework`
-(a macOS framework, linked as `-framework name`), as in
-`@link("Security", kind = framework)`. Any other named argument or kind
-is `E_TARGET`.
+`@link("name")` on a foreign declaration names the library that defines it.
+Extra positional labels restrict the library to those targets:
+`@link("ws2_32", "windows")`. The named argument `kind` selects the library
+kind: `dylib` (the default, linked as `-lname`) or `framework` (a macOS
+framework, linked as `-framework name`), as in
+`@link("Security", kind = framework)`. Any other named argument or kind is
+`E_TARGET`.
 
 `todo` is an expression of any expected type: it compiles, fails at
 runtime if reached, and is a tracked hole. `example name for f { ... }`

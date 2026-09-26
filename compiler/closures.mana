@@ -12,7 +12,9 @@ import expressions.{expression};
 import ir.{Operation, append, checked, edges};
 import type_intern.{intern_type};
 import model.{Compiler, Expr, Token, bind, contains, diagnostic, local_index};
+import calls.{invoke_source};
 import resolve_types.{resolve_type};
+import scope_drops.{take_defers};
 import statements.{block};
 import noalloc.{check_noalloc, note_alloc};
 import symbols.{spelling};
@@ -127,6 +129,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
             }
             let saved = copy(compiler.flow.locals);
             let saved_frame = compiler.flow.frame;
+            let saved_defers = take_defers(write compiler);
             compiler.flow.frame = list_len(saved);
             let saved_result = compiler.flow.result;
             clear_written(write compiler);
@@ -201,6 +204,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
             }
             compiler.flow.locals = saved;
             compiler.flow.frame = saved_frame;
+            compiler.flow.defers = saved_defers;
             var views = false;
             var can_send = true;
             var capture_mode = mode;
@@ -301,12 +305,17 @@ pub fn invoke_fn(
                 if local.moved {
                     diagnostic(Code.CallOnce, token, "own fn is callable once")?;
                 }
+                if list_get(compiler.bindings, local.binding).mode != Authority.Own {
+                    let message = "own fn is callable once; call it through an owned binding";
+                    diagnostic(Code.CallOnce, token, message)?;
+                }
                 local.moved = true;
                 list_set(compiler.flow.locals, root, local);
             }
             check_arity(argument_range.count, params.count, token)?;
             let base = list_len(compiler.flow.loans);
             var checked_arguments = List[int]();
+            var values = List[Expr]();
             var index = 0;
             while index < argument_range.count {
                 let node = child(compiler.tree, argument_range, index);
@@ -329,12 +338,16 @@ pub fn invoke_fn(
                     token,
                 );
                 list_push(checked_arguments, item);
+                list_push(values, value);
                 index = index + 1;
             }
             end_loans(write compiler, base);
+            let source = invoke_source(write compiler, params, result, values, token);
             let range = edges(write compiler, checked_arguments);
             let kind = Operation.Invoke(value = callee.id, arguments = range);
-            return checked(write compiler, kind, result, token);
+            var invoked = checked(write compiler, kind, result, token);
+            invoked.path = source;
+            return invoked;
         },
         _ => {},
     }

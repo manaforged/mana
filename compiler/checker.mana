@@ -1,12 +1,12 @@
 import attributes.{Attribute, attribute_of};
 import displays.{resolve_displays};
 import declarations.{declaration_token, declarations};
-import diagnostics.{Code, Diagnostic, FrontendError, record};
+import diagnostics.{Code, Diagnostic, Fix, FrontendError, record};
 import ir.{CheckedFunction};
 import lang_items.{collect_lang_items};
 import layouts.{layout_order};
 import drops.{holds_drop, resolve_drops};
-import scope_drops.{fall_off_drops};
+import scope_drops.{end_defers, fall_off_drops};
 import model.{Compiler, Loan, Local, Token, bind, diagnostic, local_binding, warn};
 import poison.{error_since};
 import warnings.{shadowed_names, unused_imports, unused_lets};
@@ -41,6 +41,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     compiler.flow.frame = 0;
     compiler.flow.locals = List[Local]();
     compiler.flow.loans = List[Loan]();
+    end_defers(write compiler, 0);
     let parameters = Range(start = list_len(compiler.bindings), count = function.params.count);
     let first_diagnostic = list_len(compiler.diagnostics);
     let first_binding = list_len(compiler.bindings);
@@ -201,6 +202,7 @@ fn unsupported(compiler: write Compiler) {
                     message = message,
                     related_span = Span(source = -1, start = 0, end = 0),
                     related_message = "",
+                    fix = Fix.None,
                 ),
             );
         }
@@ -213,7 +215,7 @@ pub fn check(compiler: write Compiler) {
     if list_len(compiler.diagnostics) > 0 {
         return;
     }
-    match own collect_lang_items(write compiler) {
+    match collect_lang_items(write compiler) {
         .Ok => {},
         .Err(error) => {
             record(write compiler.diagnostics, own error);
@@ -231,18 +233,18 @@ pub fn check(compiler: write Compiler) {
     var index = 0;
     let token = list_get(compiler.tokens, 0);
     while true {
-        match own resolve_drops(write compiler, token) {
+        match resolve_drops(write compiler, token) {
             .Ok => {},
             .Err(error) => record(write compiler.diagnostics, own error),
         }
-        match own resolve_displays(write compiler, token) {
+        match resolve_displays(write compiler, token) {
             .Ok => {},
             .Err(error) => record(write compiler.diagnostics, own error),
         }
         if index >= list_len(compiler.types.functions) {
             break;
         }
-        match own function_body(write compiler, index) {
+        match function_body(write compiler, index) {
             .Ok => {},
             .Err(error) => record(write compiler.diagnostics, own error),
         }
@@ -257,7 +259,7 @@ pub fn check(compiler: write Compiler) {
         holds_drop(write compiler, type_id);
         type_id = type_id + 1;
     }
-    match own layout_order(compiler) {
+    match layout_order(compiler) {
         .Ok(order) => {
             compiler.layout = order;
         },

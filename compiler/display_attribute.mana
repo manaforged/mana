@@ -9,10 +9,12 @@ import symbols.{intern, spelling};
 import synth;
 import syntax.{Authority, Range, Syntax, child, children};
 import rt.text.{text_byte, text_len, text_slice};
+import scalars.{scalar_named};
 
 struct Piece {
     text: str;
     field: int;
+    quoted: bool = false;
 }
 
 struct Holes {
@@ -161,12 +163,52 @@ fn pieces(compiler: Compiler, template: int, names: List[int]) -> List[Piece] ! 
     return out;
 }
 
-fn hole_value(compiler: write Compiler, holes: Holes, field: int) -> int {
+fn hole_value(compiler: write Compiler, holes: Holes, piece: Piece) -> int {
     if holes.record {
         let base = synth.name(write compiler, holes.mine, holes.at);
-        return synth.field(write compiler, base, holes.names[field], holes.at);
+        return synth.field(write compiler, base, holes.names[piece.field], holes.at);
     }
-    return synth.name(write compiler, holes.labels[field], holes.at);
+    let value = synth.name(write compiler, holes.labels[piece.field], holes.at);
+    if !piece.quoted {
+        return value;
+    }
+    let quote = intern(write compiler.symbols, "quote");
+    return synth.method(write compiler, value, quote, [], holes.at);
+}
+
+fn text_field(compiler: Compiler, member: int) -> bool {
+    match list_get(compiler.tree.nodes, member).kind {
+        .Member(name = _, type_name, default = _, exported = _) => {
+            match list_get(compiler.tree.nodes, type_name).kind {
+                .Name(symbol) => {
+                    match scalar_named(spelling(compiler.symbols, symbol)) {
+                        .Some(.Str) => return true,
+                        _ => return false,
+                    }
+                },
+                _ => return false,
+            }
+        },
+        _ => return false,
+    }
+}
+
+fn derived_pieces(compiler: Compiler, name: int, fields: Range, names: List[int]) -> List[Piece] {
+    let label = spelling(compiler.symbols, name);
+    if fields.count == 0 {
+        return [Piece(text = label, field = -1)];
+    }
+    var out = List[Piece]();
+    var index = 0;
+    while index < fields.count {
+        let lead = if index == 0 { label + "(" } else { ", " };
+        let text = lead + spelling(compiler.symbols, names[index]) + " = ";
+        let quoted = text_field(compiler, child(compiler.tree, fields, index));
+        out.push(Piece(text = text, field = index, quoted = quoted));
+        index = index + 1;
+    }
+    out.push(Piece(text = ")", field = -1));
+    return out;
 }
 
 fn formatted(compiler: write Compiler, parts: List[Piece], holes: Holes) -> int {
@@ -178,7 +220,7 @@ fn formatted(compiler: write Compiler, parts: List[Piece], holes: Holes) -> int 
             nodes.push(node(write compiler, Syntax.FText(symbol = symbol), at));
         }
         if piece.field >= 0 {
-            let value = hole_value(write compiler, holes, piece.field);
+            let value = hole_value(write compiler, holes, piece);
             nodes.push(node(write compiler, Syntax.FHole(value = value), at));
         }
     }
@@ -227,7 +269,12 @@ fn variant_arm(
         _ => {},
     }
     let names = member_names(compiler, fields);
-    let parts = pieces(compiler, template, names)?;
+    var parts = List[Piece]();
+    if template >= 0 {
+        parts = pieces(compiler, template, names)?;
+    } else {
+        parts = derived_pieces(compiler, name, fields, names);
+    }
     var labels = List[int]();
     var patterns = List[int]();
     var index = 0;
@@ -245,33 +292,33 @@ fn variant_arm(
     return synth.arm(write compiler, name, patterns, body, at);
 }
 
+fn variant_template(compiler: Compiler, variant: int) -> int ! FrontendError {
+    match list_get(compiler.tree.nodes, variant).kind {
+        .Variant(attributes, ..) => return template_of(compiler, attributes)?,
+        _ => return -1,
+    }
+}
+
 fn enum_display(compiler: write Compiler, owner: int, variants: Range) ! FrontendError {
     let at = list_get(compiler.declarations, owner).name_token;
-    var arms = List[int]();
-    var missing = false;
+    var templates = List[int]();
+    var written = false;
     var index = 0;
     while index < variants.count {
-        let variant = child(compiler.tree, variants, index);
-        var template = -1;
-        match list_get(compiler.tree.nodes, variant).kind {
-            .Variant(attributes, ..) => {
-                template = template_of(compiler, attributes)?;
-            },
-            _ => {},
-        }
-        if template < 0 {
-            missing = true;
-        } else {
-            arms.push(variant_arm(write compiler, variant, template, at)?);
-        }
+        let template = variant_template(compiler, child(compiler.tree, variants, index))?;
+        written = written || template >= 0;
+        templates.push(template);
         index = index + 1;
     }
-    if arms.is_empty() {
+    if !written {
         return;
     }
-    if missing {
-        let message = "@display on one variant needs @display on every variant";
-        diagnostic(Code.Derive, list_get(compiler.tokens, at), message)?;
+    var arms = List[int]();
+    index = 0;
+    while index < variants.count {
+        let variant = child(compiler.tree, variants, index);
+        arms.push(variant_arm(write compiler, variant, templates[index], at)?);
+        index = index + 1;
     }
     let subject = synth.name(write compiler, intern(write compiler.symbols, "self"), at);
     let chosen = synth.matching(write compiler, subject, Authority.Read, arms, at);

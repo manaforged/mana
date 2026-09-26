@@ -20,6 +20,8 @@ pub enum HttpError {
     Net(error: NetError);
     @display("http protocol: {message}")
     Protocol(message: str);
+    @display("http config: {message}")
+    Config(message: str);
 }
 
 @derive(Display)
@@ -180,10 +182,13 @@ fn parse_response(raw: List[u8]) -> Response ! HttpError {
     }
     var body = raw.slice(end, raw.len()).to_list();
     if chunked(head.headers) {
-        guard .Some(decoded) = decode_chunked(body) else {
-            return .Err(.Protocol(message = "invalid chunked body"));
+        match decode_chunked(body) {
+            .Decoded(decoded) => {
+                body = decoded;
+            },
+            .Incomplete => return .Err(.Protocol(message = "incomplete chunked body")),
+            .Invalid => return .Err(.Protocol(message = "invalid chunked body")),
         }
-        body = decoded;
     } else {
         let length = content_length(head.headers);
         if length >= 0 && length < body.len() {
@@ -323,11 +328,10 @@ impl Server {
     }
 
     pub fn serve(self, handler: fn(Request) -> Response, settings: ServerConfig) ! HttpError {
-        var capacity = settings.workers;
-        if capacity < 1 {
-            capacity = 1;
+        if settings.workers < 1 {
+            return .Err(.Config(message = f"workers must be positive, got {settings.workers}"));
         }
-        let jobs = Channel[Conn].bounded(capacity);
+        let jobs = Channel[Conn].bounded(settings.workers);
         var workers: List[thread.Thread] = [];
         var index = 0;
         while index < settings.workers {
@@ -337,7 +341,7 @@ impl Server {
             workers.push(thread.spawn(own fn() {
                 var running = true;
                 while running {
-                    match own queue.recv() {
+                    match queue.recv() {
                         .Some(conn) => handle(own conn, work, local),
                         .None => {
                             running = false;

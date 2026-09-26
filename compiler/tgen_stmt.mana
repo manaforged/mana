@@ -19,27 +19,6 @@ import tgen_intr.{get_addr, write_get};
 import tgen_own.{drop_at, drop_in_x0, holds};
 import tgen_reg.{Reg};
 
-pub fn run_defers(compiler: Compiler, g: write Tgen, from: int, base: int) {
-    let saved = copy(g.defers);
-    let loops = copy(g.loops);
-    g.defers = List[int]();
-    g.loops = List[int]();
-    var i = list_len(saved) - 1;
-    while i >= from {
-        stmt(compiler, write g, list_get(saved, i), base);
-        i = i - 1;
-    }
-    g.defers = saved;
-    g.loops = loops;
-}
-
-fn loop_from(g: Tgen) -> int {
-    if list_len(g.loops) == 0 {
-        return 0;
-    }
-    return list_get(g.loops, list_len(g.loops) - 1);
-}
-
 fn bind(compiler: Compiler, g: write Tgen, name: int, v: int, base: int) {
     let binding = list_get(compiler.bindings, name);
     let slot = bslot(compiler, write g, name);
@@ -174,7 +153,7 @@ fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int)
     return true;
 }
 
-fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
+fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, release: int, base: int) {
     let ty = repr_ty(compiler, list_get(compiler.checked.nodes, t).type_id);
     if !is_place(compiler, t) {
         if !computed_assign(compiler, write g, t, v, base) {
@@ -196,6 +175,7 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
         }
     }
     rvalue(compiler, write g, v, tmp, base + 2);
+    stmt(compiler, write g, release, base + 2);
     if scalar_ty(compiler, ty) {
         match list_get(compiler.checked.nodes, t).kind {
             .Local(name) => {
@@ -231,7 +211,6 @@ fn emit_return(compiler: Compiler, g: write Tgen, v: int, drops: int, base: int)
         rvalue(compiler, write g, v, tmp, base + 1);
     }
     stmt(compiler, write g, drops, base + 1);
-    run_defers(compiler, write g, 0, base + 1);
     if g.out_ty != g.ok_ty {
         emit_ok(compiler, write g, v, tmp);
     } else if v >= 0 && !is_scalar(g.out_ty, .Void) {
@@ -252,15 +231,10 @@ fn block(compiler: Compiler, g: write Tgen, id: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
         .Block(range) => {
-            let mark = list_len(g.defers);
             var i = 0;
             while i < range.count {
                 stmt(compiler, write g, edge(compiler, range, i), base);
                 i = i + 1;
-            }
-            run_defers(compiler, write g, mark, base);
-            while list_len(g.defers) > mark {
-                list_pop(g.defers);
             }
         },
         _ => {},
@@ -275,7 +249,6 @@ fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, step: int, b
         next = tfresh(write g);
     }
     let flag = toff(g, base);
-    list_push(g.loops, list_len(g.defers));
     list_push(g.breaks, copy(out));
     list_push(g.continues, copy(next));
     tlabel(write g, top);
@@ -288,7 +261,6 @@ fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, step: int, b
     }
     tjump(write g, top);
     tlabel(write g, out);
-    list_pop(g.loops);
     list_pop(g.breaks);
     list_pop(g.continues);
 }
@@ -301,7 +273,7 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
     match node.kind {
         .Block(_) => block(compiler, write g, id, base),
         .Bind(name = name, value = v) => bind(compiler, write g, name, v, base),
-        .Assign(target = t, value = v) => assign(compiler, write g, t, v, base),
+        .Assign(target = t, value = v, release = r) => assign(compiler, write g, t, v, r, base),
         .Evaluate(v) => {
             let at = toff(g, base);
             value(compiler, write g, v, at, base + 1);
@@ -334,18 +306,14 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
             while_loop(compiler, write g, c, body, step, base);
         },
         .Break => {
-            let from = loop_from(g);
-            run_defers(compiler, write g, from, base);
             let target = list_get(g.breaks, list_len(g.breaks) - 1);
             tjump(write g, target);
         },
         .Continue => {
-            let from = loop_from(g);
-            run_defers(compiler, write g, from, base);
             let target = list_get(g.continues, list_len(g.continues) - 1);
             tjump(write g, target);
         },
-        .Defer(body) => list_push(g.defers, body),
+        .Defer(_) => {},
         .Todo(_) => {
             emit_where(compiler, write g, node.span);
             tdiestr(write g, "todo reached");

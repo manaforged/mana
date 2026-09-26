@@ -1,9 +1,15 @@
 import diagnostics.{Code, FrontendError};
-import impl_checks.{method_result, sole_method, sole_required};
+import impl_checks.{method_name, method_result, required_methods};
 import lang_items.{LangItem, derive_node, lang_decl};
 import model.{Compiler, diagnostic};
+import symbols.{intern};
 import synth;
 import syntax.{Range, child};
+
+struct Form {
+    names: List[int];
+    at: int;
+}
 
 pub fn derive_variants(compiler: write Compiler) ! FrontendError {
     let total = list_len(compiler.declarations);
@@ -40,29 +46,111 @@ fn variant_names(compiler: Compiler, value: int) -> List[int] {
     return names;
 }
 
+fn method_parameters(compiler: Compiler, method: int) -> List[int] {
+    var out = List[int]();
+    match list_get(compiler.tree.nodes, method).kind {
+        .Method(name = _, value, exported = _, parameters = _, bounds = _, attributes = _) => {
+            match list_get(compiler.tree.nodes, value).kind {
+                .Function(parameters, result = _, error = _, body = _) => {
+                    var index = 0;
+                    while index < parameters.count {
+                        out.push(child(compiler.tree, parameters, index));
+                        index = index + 1;
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return out;
+}
+
+fn parameter_label(compiler: Compiler, parameter: int) -> (int, bool) {
+    match list_get(compiler.tree.nodes, parameter).kind {
+        .Parameter(name, type_name = _, mode = _, receiver) => return (name, receiver),
+        _ => return (-1, false),
+    }
+}
+
+fn listing(compiler: write Compiler, form: Form) -> int {
+    var values = List[int]();
+    for name in form.names {
+        values.push(synth.shorthand(write compiler, name, [], form.at));
+    }
+    let listed = synth.list(write compiler, values, form.at);
+    return synth.block(write compiler, [synth.returns(write compiler, listed, form.at)], form.at);
+}
+
+fn intrinsic(compiler: write Compiler, form: Form, name: str, subject: int) -> int {
+    let callee = synth.name(write compiler, intern(write compiler.symbols, name), form.at);
+    let value = synth.name(write compiler, subject, form.at);
+    return synth.call(write compiler, callee, [value], form.at);
+}
+
+fn ordinal_body(compiler: write Compiler, form: Form, subject: int) -> int {
+    let ordinal = intrinsic(write compiler, form, "ordinal$", subject);
+    return synth.block(write compiler, [synth.returns(write compiler, ordinal, form.at)], form.at);
+}
+
+fn compare(compiler: write Compiler, form: Form, subject: int, operator: str, bound: str) -> int {
+    let value = synth.name(write compiler, subject, form.at);
+    let number = synth.number(write compiler, bound, form.at);
+    return synth.binary(write compiler, operator, value, number, form.at);
+}
+
+fn from_ordinal_body(compiler: write Compiler, form: Form, subject: int) -> int {
+    let some = intern(write compiler.symbols, "Some");
+    let none = intern(write compiler.symbols, "None");
+    let low = compare(write compiler, form, subject, "<", "0");
+    let count = form.names.len().to_str();
+    let high = compare(write compiler, form, subject, ">=", count);
+    let outside = synth.binary(write compiler, "||", low, high, form.at);
+    let early = synth.shorthand(write compiler, none, [], form.at);
+    let left = synth.returns(write compiler, early, form.at);
+    let exit = synth.block(write compiler, [left], form.at);
+    let guard = synth.when(write compiler, outside, exit, form.at);
+    let variant = intrinsic(write compiler, form, "variant$", subject);
+    let wrapped = synth.shorthand(write compiler, some, [variant], form.at);
+    let found = synth.returns(write compiler, wrapped, form.at);
+    return synth.block(write compiler, [guard, found], form.at);
+}
+
+fn variant_method(compiler: write Compiler, form: Form, method: int) -> int {
+    let parameters = method_parameters(compiler, method);
+    var body = -1;
+    if parameters.len() == 0 {
+        body = listing(write compiler, form);
+    } else {
+        let (label, receiver) = parameter_label(compiler, parameters[0]);
+        if receiver {
+            body = ordinal_body(write compiler, form, label);
+        } else {
+            body = from_ordinal_body(write compiler, form, label);
+        }
+    }
+    let result = method_result(compiler, method);
+    let function = synth.function(write compiler, parameters, result, body, form.at);
+    return synth.method_item(write compiler, method_name(compiler, method), function, form.at);
+}
+
 fn variants_impl(compiler: write Compiler, owner: int, derived: int) ! FrontendError {
     let item = copy(list_get(compiler.declarations, owner));
     let at = item.name_token;
     let token = list_get(compiler.tokens, at);
-    let names = variant_names(compiler, item.value);
-    if names.len() == 0 || item.parameters.count > 0 {
+    let form = Form(names = variant_names(compiler, item.value), at = at);
+    if form.names.len() == 0 || item.parameters.count > 0 {
         diagnostic(Code.Derive, token, "Variants needs a non-generic enum without fields")?;
     }
-    let trait_id = lang_decl(compiler, LangItem.Variants);
-    let method_name = sole_method(compiler, trait_id);
-    if method_name < 0 {
-        diagnostic(Code.Derive, token, "a derived trait needs exactly one method")?;
+    let required = required_methods(compiler, lang_decl(compiler, LangItem.Variants));
+    if required.len() == 0 {
+        diagnostic(Code.Derive, token, "a derived trait needs a method")?;
     }
-    var values = List[int]();
-    for name in names {
-        values.push(synth.shorthand(write compiler, name, [], at));
+    var methods = List[int]();
+    for method in required {
+        methods.push(variant_method(write compiler, form, method));
     }
-    let listed = synth.list(write compiler, values, at);
-    let body = synth.block(write compiler, [synth.returns(write compiler, listed, at)], at);
     let target = synth.name(write compiler, item.name, at);
-    let result = method_result(compiler, sole_required(compiler, trait_id));
-    let function = synth.function(write compiler, [], result, body, at);
-    let method = synth.method_item(write compiler, method_name, function, at);
     let none = Range(start = 0, count = 0);
-    synth.push_impl(write compiler, item, target, derived, [method], none, at);
+    synth.push_impl(write compiler, item, target, derived, methods, none, at);
 }

@@ -1,4 +1,5 @@
 import sendable.{check_send_args};
+import closures.{fn_mode};
 import authority.{borrow, moves_binding, own_value, require_write, trivial_type};
 import call_checks.{
     argument_spelling, argument_text, check_argument_type, check_arity, check_noalloc_callee,
@@ -21,7 +22,7 @@ import drops.{check_noalloc_drop, holds_drop};
 import type_display.{type_name};
 import view_types.{holds_view, region_names, region_source};
 import view_stores.{check_call_stores};
-import type_model.{parameter_at};
+import type_model.{argument, parameter_at};
 import places.{place};
 import receivers.{argument_expression};
 import loans.{end_loans, loan_mode, push_loan};
@@ -200,6 +201,14 @@ pub fn call(
                     + "; it holds a Drop value",
             )?;
         }
+        if fn_mode(compiler, result_id) == Authority.Own {
+            diagnostic(
+                Code.Type,
+                token,
+                "copy cannot duplicate " + type_name(compiler, result_id)
+                    + "; an own fn owns its captures and is callable once",
+            )?;
+        }
         operation = Operation.Copy(value = list_get(arguments, 0).id);
         let may_allocate = !trivial_type(compiler, result_id);
         let function = compiler.flow.function;
@@ -284,4 +293,32 @@ fn result_loans(
         }
         index = index + 1;
     }
+}
+
+pub fn invoke_source(
+    compiler: write Compiler,
+    params: Range,
+    result: int,
+    arguments: List[Expr],
+    token: Token,
+) -> int {
+    if !holds_view(compiler, result) {
+        return -1;
+    }
+    let mode = loan_mode(compiler, result);
+    var source = -1;
+    var index = 0;
+    while index < params.count && index < list_len(arguments) {
+        let path = list_get(arguments, index).path;
+        let want = argument(compiler.types, params, index);
+        let candidate = region_source(compiler, Authority.Read, want);
+        if path >= 0 && candidate && source < 0 {
+            source = path;
+        } else if path >= 0 && candidate {
+            let loan = Loan(path = path, mode = mode, span = token.span, holder = -1);
+            push_loan(write compiler, loan);
+        }
+        index = index + 1;
+    }
+    return source;
 }

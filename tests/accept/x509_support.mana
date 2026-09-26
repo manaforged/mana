@@ -1,0 +1,47 @@
+import io.{IOError};
+import net;
+import net.{Listener, NetError};
+import process;
+import thread;
+import time.{Duration};
+import tls;
+import tls.{TlsConfig, TlsServerConfig};
+
+fn serve(listener: Listener, fixture: str) ! IOError {
+    let conn = listener.accept()?;
+    let config = TlsServerConfig(certificate = fixture + ".pem", key = fixture + ".key");
+    let connection = tls.accept(own conn, config)?;
+    own connection.close()?;
+    return .Ok;
+}
+
+fn start_server(listener: own Listener, fixture: str) -> thread.Thread {
+    let name = copy(fixture);
+    return thread.spawn(own fn() {
+        match serve(listener, name) {
+            .Ok => {},
+            .Err(_) => {},
+        }
+    });
+}
+
+pub fn verify(name: str, host: str) -> str ! NetError {
+    return verify_roots(name, host, "root")?;
+}
+
+pub fn verify_roots(name: str, host: str, roots: str) -> str ! NetError {
+    let dir = process.sysroot() + "/tests/accept/x509/";
+    let listener = net.listen("127.0.0.1", 0)?;
+    let port = listener.port();
+    let server = start_server(own listener, dir + name);
+    let conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
+    var result = "accepted";
+    match tls.connect(own conn, host, TlsConfig(roots = dir + roots + ".pem")) {
+        .Ok(_) => {},
+        .Err(error) => {
+            result = f"{error}";
+        },
+    }
+    own server.join();
+    return result;
+}

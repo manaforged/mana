@@ -74,14 +74,13 @@ fn main() ! TodoError {
 }
 ```
 
-The rules this program follows are in the reference, sections 1 to 7.
-`@derive(...)` sits on the line before a `struct` or `enum`. Bindings use
-`let`/`var`; parameters and call sites use `write`/`own`, and the two
-pairs do not mix. `if`, `for`, and `while` take no parentheses. No
+The rules this program follows are in the reference, sections 1 to 7. `@derive(...)` sits on the
+line before a `struct` or `enum`. Bindings use `let`/`var`; parameters and call sites use
+`write`/`own`, and the two pairs do not mix. `if`, `for`, and `while` take no parentheses. No
 ternary; `if` in value position is the conditional expression.
 
-Rejected: `let mut`. No other reference language but Rust uses it, and 40%
-of bindings in the compiler are mutable.
+Rejected: `let mut`. No other reference language but Rust uses it, and 40% of bindings in the
+compiler are mutable.
 
 ## 1. Authority is spelled at every call
 
@@ -103,10 +102,10 @@ rename(write user);
 let taken = words.take();
 ```
 
-OWN reduces to WRITE reduces to READ, never the other way (Pillar 1).
-`own` binds to the whole place path before a method name, so
-`own words.take()` moves `words`. The assignment operator never takes
-`own`; `a = b;` already moves.
+OWN reduces to WRITE reduces to READ, never the other way (Pillar 1). `own` binds to the whole place
+path before a method name, so `own words.take()` moves `words`, `own self.bag.drain()` moves the
+field `bag`, and `own x.m[T]()` moves `x`. The assignment operator never takes `own`; `a = b;`
+already moves.
 
 A direct field may move out of an OWN local or parameter: `send(own message.body)` leaves `message`
 partially moved. The moved field and the whole value cannot be used again, and only the remaining
@@ -114,10 +113,9 @@ fields drop. Moving a field out of a READ or WRITE place, or out of a type with 
 `E_MOVE_FIELD`: pass `copy(user.name)`, or edit in place with `replace`, `swap`, or `position` and
 `remove(index)`.
 
-Rejected: `own` on temporaries. It carried no information, because a
-temporary has no later use to warn about, and it was the most frequent
-complaint from cold readers. Rejected: bare WRITE arguments. The doctrine
-that the next line's authority is visible applies to WRITE more often than
+Rejected: `own` on temporaries. It carried no information, because a temporary has no later use to
+warn about, and it was the most frequent complaint from cold readers. Rejected: bare WRITE
+arguments. The doctrine that the next line's authority is visible applies to WRITE more often than
 to OWN.
 
 ## 2. Methods are functions in an `impl` block
@@ -136,8 +134,8 @@ impl[T] List[T] {
 `self` is READ. `write self` needs a WRITE-capable receiver: a `var` binding, a `write` or `own`
 parameter, or a field path under one. `own self` needs `own` before the receiver place.
 
-Rejected: type-prefixed free functions (`list_push`) and extension methods
-outside an `impl` for the type or a trait.
+Rejected: type-prefixed free functions (`list_push`) and extension methods outside an `impl` for the
+type or a trait.
 
 ## 3. Type arguments are inferred from signatures only
 
@@ -145,7 +143,7 @@ The expected type comes from a binding annotation, a parameter type, a field typ
 function's return type. `empty[List[int]]()` stays explicit because nothing fixes `T`. An ambiguous
 call names the unfixed parameter. Trait bounds are `[T: Eq + Hash]`. A const parameter is
 `[T, const N: int]`, used as `Array[T, N]` and as the value `N`; its argument is a literal or a
-`const`: `Ring[int, 16]`.
+`const`: `Ring[int, 16]`. An `Array[T, N]` argument fixes `N` by its length: `total(xs)`.
 
 Rejected: whole-function inference. It derives a fact from a body. Rejected: `<T>`. Brackets parse
 without lookahead; cold reads never guessed wrong here. Rejected: expressions in const arguments
@@ -179,10 +177,9 @@ than two are rejected.
 
 ## 5. Indexing
 
-`items[i] = value` replaces an element and moves the value.
-`items[i].field = value` writes through a `write ref` view and needs a
-WRITE-capable list. An indexed projection overlaps every element of the
-list for authority checking.
+`items[i] = value` replaces an element and moves the value. `items[i].field = value` writes through
+a `write ref` view and needs a WRITE-capable list. An indexed projection overlaps every element of
+the list for authority checking.
 
 ```mana
 let name = words[0];
@@ -191,8 +188,8 @@ tasks[0].done = true;
 let retained = copy(words[0]);
 ```
 
-Rejected: indexing that returns `Option`. Out of range is a bug.
-`items.at(i)` returns `Option[ref T]` when the index is data.
+Rejected: indexing that returns `Option`. Out of range is a bug. `items.at(i)` returns `Option[ref
+T]` when the index is data.
 
 ```mana
 var state: Array[int, 8] = [0; 8];
@@ -201,9 +198,8 @@ fn total(values: Slice[int]) -> int { ... }
 total(numbers.slice(1, 3));
 ```
 
-Slice methods (`len`, `[i]`, `for`, `sort`, `reverse`) serve lists and
-arrays alike. Rejected: Go-style slices that share capacity and grow; a
-slice never changes length.
+Slice methods (`len`, `[i]`, `for`, `sort`, `reverse`) serve lists and arrays alike. Rejected:
+Go-style slices that share capacity and grow; a slice never changes length.
 
 ## 6. Loops and iteration
 
@@ -217,15 +213,15 @@ while running { ... }
 while let .Some(job) = jobs.pop() { ... }
 ```
 
-A container yields READ views; `own` moves it and each element; `write`
-yields `write ref` views. The loop binding is fresh each iteration, so
-`kept.push(own word)` is legal inside `for word in own words`. `0..n` is a
-half-open `Range[int]`, itself an `Iterator`. Adaptors (`map`, `filter`,
+A container yields READ views; `own` moves it and each element; `write` yields `write ref` views.
+The loop binding is fresh each iteration, so `kept.push(own word)` is legal inside `for word in own
+words`. `0..n` is a half-open `Range[int]`, itself an `Iterator`. Adaptors (`map`, `filter`,
 `enumerate`) are lazy; `to_list()` collects.
 
-A destructuring match consumes a whole value: `match own pair { (a, b) =>
-... }` moves the parts out together. `replace(write place, own value) ->
-T`, `swap`, and `Option.take(write self)` update a field in place.
+A destructuring match consumes a whole value: `match own pair { (a, b) => ... }` moves the parts out
+together. `own` on a scrutinee ends a named binding, as at a call; a temporary scrutinee is bare,
+`match parse(text) { ... }`, and `for x in make()` yields views of the temporary. `replace(write
+place, own value) -> T`, `swap`, and `Option.take(write self)` update a field in place.
 
 ## 7. Strings and characters
 
@@ -237,19 +233,16 @@ runtime failure. `chars()` is a lazy `Iterator[char]`. `split_whitespace` and `t
 `White_Space`; `lower` and `upper` are full simple case mapping, locale independent. `lines`
 splits on `\n` or `\r\n` with no empty tail.
 
-A `var` binding of `str` is owned storage; `var out = ""; out.append(x);` is
-legal and the literal is materialized once. `+` concatenates and allocates.
-`trim` returns a view; `lower` and `upper` allocate. A plain `"..."`
-never interpolates. An `f` string allocates once.
+A `var` binding of `str` is owned storage; `var out = ""; out.append(x);` is legal and the literal
+is materialized once. `+` concatenates and allocates. `trim` returns a view; `lower` and `upper`
+allocate. A plain `"..."` never interpolates. An `f` string allocates once.
 
-`int(c)` and `char(n)` convert explicitly. A `char` displays as its
-character. `int`, sized integers, floats, `bool`, `char`, and `str`
-implement `Display`. `str` implements `Eq`, `Ord`, and `Hash` as real
-impls, not by fiat.
+`int(c)` and `char(n)` convert explicitly. A `char` displays as its character. `int`, sized
+integers, floats, `bool`, `char`, and `str` implement `Display`. `str` implements `Eq`, `Ord`, and
+`Hash` as real impls, not by fiat.
 
-Rejected: a scalar-indexed `str`. Byte offsets are O(1) and what parsers
-need. Rejected: unmarked interpolation. Brace-heavy text would need escaping
-and the allocation would hide in the plain form.
+Rejected: a scalar-indexed `str`. Byte offsets are O(1) and what parsers need. Rejected: unmarked
+interpolation. Brace-heavy text would need escaping and the allocation would hide in the plain form.
 
 ## 8. Copies and views
 
@@ -301,13 +294,11 @@ let port = raw.to_int() ?? 8080;
 if let .Some(word) = words.at(0) { ... }
 ```
 
-A pattern binds any number of fields, `.Pair(left = a, right = b)`; a bare
-name binds the field of that name, `.Pair(left, right)`, and a final `..`
-skips the rest, `.Pair(left, ..)`. A pattern
-nests one level: `.Ok(.Some(item))` matches only an `Ok` holding `Some`.
-Arms of one outer variant are tried in order, and a later plain
-`.Ok(other)` arm catches the rest. A pattern binding is read-only unless
-the match is spelled `match write value`.
+A pattern binds any number of fields, `.Pair(left = a, right = b)`; a bare name binds the field of
+that name, `.Pair(left, right)`, and a final `..` skips the rest, `.Pair(left, ..)`. A pattern nests
+one level: `.Ok(.Some(item))` matches only an `Ok` holding `Some`. Arms of one outer variant are
+tried in order, and a later plain `.Ok(other)` arm catches the rest. A pattern binding is read-only
+unless the match is spelled `match write value`.
 
 ```mana
 for line in lines {
@@ -319,26 +310,30 @@ for line in lines {
 }
 ```
 
-A match on an integer, `char`, or `str` takes literal arms and ends with
-`_`: `let text = match status { 200 => "ok", 404 => "missing", _ => "other" };`.
-A value branch block ends with its value and no `;`: `if ok { let n = f(); n + 1 } else { 0 }`.
+A match on an integer, `char`, or `str` takes literal arms and ends with `_`: `let text = match
+status { 200 => "ok", 404 => "missing", _ => "other" };`. A value branch block ends with its value
+and no `;`: `if ok { let n = f(); n + 1 } else { 0 }`. An arm lists alternatives that bind no names:
+`34 | 92 =>`, `.Red | .Blue =>`. Rejected: alternatives that bind names. Each name would need one
+type in every alternative, and the arm would hide which variant was present.
 
 An error set names enums only; `! str` is `E_ERROR_SET`. To fail `main`
 with a message, `eprint` it and `process.exit(1)`.
 
-Rejected: `throw`. Every reference language reads it as unwinding.
-Rejected: `unwrap`. It is the most regretted item in the Rust API and the
-first thing a Rust-trained agent reaches for.
+Rejected: `throw`. Every reference language reads it as unwinding. Rejected: `unwrap`. It is the
+most regretted item in the Rust API and the first thing a Rust-trained agent reaches for.
 
 ## 10. Equality, ordering, derives, and destruction
 
-No derive, no equality. `defer { ... }` runs at scope exit. A local drops
+No derive, no equality. `defer { ... }` runs at scope exit, in the same
+reverse lexical order as the locals around it. A local drops
 at the end of the block that declares it, so a lock guard in a loop body
 unlocks on each pass, and `break` and `continue` drop the locals of the
 loop body first.
 
-`@derive(Display)` covers enums. `@display("...")` on a struct or on each variant writes the text
-with holes that name fields. Any type can also implement `Display` by hand.
+`@derive(Display)` covers enums. `@display("...")` on a struct or on a variant writes the text with
+holes that name fields; a variant without it uses the derived form. Any type can also implement
+`Display` by hand. `@derive(Variants)` on a field-less enum gives `T.variants()`, `v.ordinal()`, and
+`T.from_ordinal(i) -> Option[T]`.
 
 ```mana
 enum ConfigError {
@@ -348,23 +343,20 @@ enum ConfigError {
 ```
 
 Rejected: a hand-written `Display` match per error type, and a hole that takes any expression. A
-hole names a field so the compiler checks every name.
+hole names a field so the compiler checks every name. Rejected: `v as int`; a cast hides the
+unchecked way back, and an index is a derived fact of the declaration order.
 
 ## 11. Closures
 
-The body is a bare expression or a block with `return`. Parameter types
-may be omitted when the expected function type fixes them. The function
-type records the highest capture authority: `fn(int) -> int`,
-`write fn(int) -> int`, `own fn() -> ()`. An `own fn` moves every binding
-it captures into the closure, so the closure holds no loan; a second call
-is `E_CALL_ONCE`.
+The body is a bare expression or a block with `return`. Parameter types may be omitted when the
+expected function type fixes them. The function type records the highest capture authority: `fn(int)
+-> int`, `write fn(int) -> int`, `own fn() -> ()`. An `own fn` moves every binding it captures into
+the closure, so the closure holds no loan; a second call is `E_CALL_ONCE`.
 
-A closure takes its authority from the expected function type, so a
-closure passed where `own fn()` is expected is an `own fn` without a
-spelling. Written before a closure, `own` is the closure's authority, not
-an argument's: `thread.spawn(own fn() { ... })`. An `own fn` may consume
-captured resources it names in `moves(...)`:
-`thread.spawn(own fn() moves(server) { server.close(); })`.
+A closure takes its authority from the expected function type, so a closure passed where `own fn()`
+is expected is an `own fn` without a spelling. Written before a closure, `own` is the closure's
+authority, not an argument's: `thread.spawn(own fn() { ... })`. An `own fn` may consume captured
+resources it names in `moves(...)`: `thread.spawn(own fn() moves(server) { server.close(); })`.
 
 ```mana
 let doubled = numbers.map(fn(n) n * 2).to_list();
@@ -392,8 +384,9 @@ silences either. A local or parameter that shadows a type, a trait, or an import
 in user files. `mana allocs` lists every allocation site in user files: copies, string `+` and `f`
 strings, list literals and growth, boxes, and closure environments. `@renamed(from = "old")` is
 written only by a `rename` transaction and a call through it is `W_RENAMED`. Implicit numeric
-widening is rejected; use `i64(x)`. `u8(x)` is checked and `truncate[u8](x)` keeps the low bits;
-every integer type has `wrapping_add`, `wrapping_sub`, and `wrapping_mul`. A shift count is any
-integer type; a shift result is masked to the width of its type, and a count below zero or at or
-above that width traps. Rejected: `x as u8`. A silent truncating cast is the default spelling in C
-and Rust, and the lossy form must be the one that reads as lossy.
+widening is rejected; use `i64(x)`. A literal takes any numeric expected type: `let n: usize = 7;`.
+`u8(x)` is checked and `truncate[u8](x)` keeps the low bits; every integer type has `wrapping_add`,
+`wrapping_sub`, and `wrapping_mul`. A shift count is any integer type; a shift result is masked to
+the width of its type, and a count below zero or at or above that width traps with `shift count out
+of range`. Rejected: `x as u8`. A silent truncating cast is the default spelling in C and Rust, and
+the lossy form must be the one that reads as lossy.

@@ -125,11 +125,30 @@ pub fn is_warning(code: Code) -> bool {
     return category(code) == Category.Warning;
 }
 
-fn fix_json(code: Code) -> str {
-    match code {
-        .UnusedVar => return "{\"op\":\"drop_var\"}",
-        .Authority => return "{\"op\":\"spell\"}",
-        _ => return "null",
+@derive(Display)
+pub enum Fix {
+    None;
+    Edit(span: Span, text: str);
+}
+
+fn span_json(span: Span) -> str {
+    return "{\"start\":" + span.start.to_str() + ",\"end\":" + span.end.to_str() + "}";
+}
+
+fn source_path(sources: List[Source], span: Span) -> str {
+    if span.source < 0 {
+        return "";
+    }
+    return copy(list_get(sources, span.source).path);
+}
+
+fn fix_json(sources: List[Source], fix: Fix) -> str {
+    match fix {
+        .None => return "null",
+        .Edit(span, text) => {
+            return "{\"op\":\"edit\",\"file\":" + source_path(sources, span).quote()
+                + ",\"span\":" + span_json(span) + ",\"text\":" + text.quote() + "}";
+        },
     }
 }
 
@@ -160,6 +179,7 @@ pub struct Diagnostic {
     pub message: str;
     pub related_span: Span;
     pub related_message: str;
+    pub fix: Fix = Fix.None;
 }
 
 pub fn record(diagnostics: write List[Diagnostic], error: own FrontendError) {
@@ -223,12 +243,13 @@ pub fn location(sources: List[Source], sysroot: str, span: Span) -> str {
         + column_at(sources, span).to_str();
 }
 
-fn related_json(item: Diagnostic) -> str {
+fn related_json(sources: List[Source], item: Diagnostic) -> str {
     if item.related_span.source < 0 {
         return "[]";
     }
-    return "[{\"message\":" + item.related_message.quote() + ",\"span\":{\"start\":"
-        + item.related_span.start.to_str() + ",\"end\":" + item.related_span.end.to_str() + "}}]";
+    return "[{\"message\":" + item.related_message.quote() + ",\"file\":"
+        + source_path(sources, item.related_span).quote() + ",\"span\":"
+        + span_json(item.related_span) + "}]";
 }
 
 pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) {
@@ -236,10 +257,7 @@ pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) 
     var index = 0;
     while index < list_len(diagnostics) {
         let item = copy(list_get(diagnostics, index));
-        var path = "";
-        if item.span.source >= 0 {
-            path = copy(list_get(sources, item.span.source).path);
-        }
+        let path = source_path(sources, item.span);
         let line = line_at(sources, item.span);
         let column = column_at(sources, item.span);
         if json {
@@ -250,13 +268,12 @@ pub fn render(diagnostics: List[Diagnostic], sources: List[Source], json: bool) 
             if is_warning(item.code) {
                 severity = "warning";
             }
-            var fix = fix_json(item.code);
+            let fix = fix_json(sources, item.fix);
             let code = code_text(item.code);
             output = output + "{\"code\":" + code.quote() + ",\"severity\":" + severity.quote()
                 + ",\"message\":" + item.message.quote() + ",\"file\":" + path.quote()
-                + ",\"span\":{\"start\":" + item.span.start.to_str() + ",\"end\":"
-                + item.span.end.to_str() + "}" + ",\"related\":" + related_json(item) + ",\"fix\":"
-                + fix;
+                + ",\"span\":" + span_json(item.span) + ",\"related\":"
+                + related_json(sources, item) + ",\"fix\":" + fix;
             if fix == "null" {
                 output = output + ",\"no_fix\":" + no_fix_reason(item.code).quote();
             }

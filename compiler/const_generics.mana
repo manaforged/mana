@@ -8,7 +8,7 @@ import syntax.{Declaration, Range, child};
 import type_intern.{intern_type};
 import type_model.{TypeKind, argument};
 import sequence_types.{literal_count};
-import types.{primitive_id};
+import types.{primitive_id, view_inner, view_type};
 
 pub fn const_parameter(compiler: Compiler, item: Declaration, name: int) -> bool {
     var index = 0;
@@ -111,5 +111,48 @@ pub fn constant_count(compiler: Compiler, target: int) -> int {
     match list_get(compiler.tree.nodes, item.value).kind {
         .Constant(type_name = _, value) => return literal_count(compiler, value, item.scope),
         _ => return -1,
+    }
+}
+
+fn unviewed(compiler: Compiler, type_id: int) -> int {
+    if view_type(compiler, type_id) {
+        return view_inner(compiler, type_id);
+    }
+    return type_id;
+}
+
+pub fn bind_count(
+    compiler: write Compiler,
+    pattern: int,
+    got: int,
+    slots: write List[int],
+    token: Token,
+) ! FrontendError {
+    var slot = -1;
+    match list_get(compiler.types.values, unviewed(compiler, pattern)).kind {
+        .GenericArray(element = _, count_type) => {
+            match list_get(compiler.types.values, count_type).kind {
+                .Parameter(declaration = _, index) => {
+                    slot = index;
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    if slot < 0 || slot >= list_len(slots) {
+        return .Ok;
+    }
+    match list_get(compiler.types.values, unviewed(compiler, got)).kind {
+        .Array(element = _, count) => {
+            let bound = const_type(write compiler, count, token)?;
+            let known = list_get(slots, slot);
+            if known < 0 {
+                list_set(slots, slot, bound);
+            } else if known != bound {
+                diagnostic(Code.Infer, token, "conflicting type argument")?;
+            }
+        },
+        _ => {},
     }
 }

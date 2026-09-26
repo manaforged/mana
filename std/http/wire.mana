@@ -76,10 +76,10 @@ pub(std) fn response_framing(raw: Slice[u8]) -> Framing {
     }
     let body = raw.slice(end, raw.len());
     if chunked(head.headers) {
-        if decode_chunked(body).is_some() {
-            return .Complete;
+        match decode_chunked(body) {
+            .Incomplete => return .Pending,
+            _ => return .Complete,
         }
-        return .Pending;
     }
     let length = content_length(head.headers);
     if length < 0 {
@@ -108,7 +108,7 @@ pub(std) fn read_response[R: Reader](source: write R, max_body: int) -> List[u8]
     var out: List[u8] = [];
     while response_framing(out) != Framing.Complete {
         var count = 0;
-        match own source.read(write out, 65536) {
+        match source.read(write out, 65536) {
             .Ok(got) => {
                 count = got;
             },
@@ -159,34 +159,80 @@ fn line_end(body: Slice[u8], from: int) -> int {
     return -1;
 }
 
-pub(std) fn decode_chunked(body: Slice[u8]) -> Option[List[u8]] {
+const CHUNK_SIZE_LIMIT: int = 576460752303423488;
+
+pub(std) enum Chunks {
+    Incomplete;
+    Invalid;
+    Decoded(body: List[u8]);
+}
+
+fn chunk_extension(byte: int) -> bool {
+    return byte == 59 || byte == 32 || byte == 9;
+}
+
+fn delimiter_fault(body: Slice[u8], at: int) -> Option[Chunks] {
+    if at + 2 > body.len() {
+        return .Some(.Incomplete);
+    }
+    if body[at] != 13 || body[at + 1] != 10 {
+        return .Some(.Invalid);
+    }
+    return .None;
+}
+
+fn trailers_complete(body: Slice[u8], from: int) -> bool {
+    var at = from;
+    while at < body.len() {
+        let end = line_end(body, at);
+        if end < 0 {
+            return false;
+        }
+        if end == at {
+            return true;
+        }
+        at = end + 2;
+    }
+    return false;
+}
+
+pub(std) fn decode_chunked(body: Slice[u8]) -> Chunks {
     var out: List[u8] = [];
     var at = 0;
     while at < body.len() {
         let end = line_end(body, at);
         if end < 0 {
-            return .None;
+            return .Incomplete;
         }
         var size = 0;
         var index = at;
         while index < end && int(body[index]).hex_value().is_some() {
+            if size >= CHUNK_SIZE_LIMIT {
+                return .Invalid;
+            }
             size = size * 16 + (int(body[index]).hex_value() ?? 0);
             index += 1;
         }
-        if index == at {
-            return .None;
-        }
-        if size == 0 {
-            return .Some(out);
+        if index == at || (index < end && !chunk_extension(int(body[index]))) {
+            return .Invalid;
         }
         let start = end + 2;
-        if start + size > body.len() {
-            return .None;
+        if size == 0 {
+            if trailers_complete(body, start) {
+                return .Decoded(out);
+            }
+            return .Incomplete;
+        }
+        if size > body.len() - start {
+            return .Incomplete;
+        }
+        if let .Some(fault) = delimiter_fault(body, start + size) {
+            return fault;
         }
         append(write out, body.slice(start, start + size));
         at = start + size + 2;
     }
-    return .None;
+    return .Incomplete;
 }
 
 fn reasons() -> List[(int, str)] {

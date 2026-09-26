@@ -1,10 +1,11 @@
 import diagnostics.{Code, FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, look, need, peek, take};
 import parse_blocks.{parse_block};
-import parse_literals.{LiteralArm, literal_head, literal_match, literal_pattern};
+import parse_literals.{LiteralArm, literal_head, literal_match, literal_patterns};
 import parse_patterns.{pattern_head};
 import parser.{authority_prefix, node, parse_expression};
-import syntax.{Syntax, child, children};
+import symbols.{spelling};
+import syntax.{PatternHead, Syntax, child, children};
 
 fn jump_keyword(text: str) -> bool {
     return text == "return" || text == "break" || text == "continue";
@@ -100,6 +101,38 @@ pub fn conditional_value(compiler: write Compiler, token: int) -> int ! Frontend
     return node(write compiler, Syntax.If(condition = condition, yes = yes, no = no), token);
 }
 
+fn pattern_heads(compiler: write Compiler) -> List[PatternHead] ! FrontendError {
+    var heads = [pattern_head(write compiler)?];
+    while eat(write compiler, "|") {
+        let at = peek(compiler);
+        let head = pattern_head(write compiler)?;
+        if head.variant < 0 || heads[0].variant < 0 || binds(compiler, head) {
+            diagnostic(Code.Match, at, "an alternative is a variant that binds no names")?;
+        }
+        heads.push(head);
+    }
+    if heads.len() > 1 && binds(compiler, heads[0]) {
+        diagnostic(Code.Match, peek(compiler), "an alternative is a variant that binds no names")?;
+    }
+    return heads;
+}
+
+fn binds(compiler: Compiler, head: PatternHead) -> bool {
+    var index = 0;
+    while index < head.fields.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, head.fields, index)).kind {
+            .Pattern(field = _, binding, nested) => {
+                if nested >= 0 || spelling(compiler.symbols, binding) != "_" {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
 pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! FrontendError {
     let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
@@ -110,30 +143,37 @@ pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! F
     while !eat(write compiler, "}") {
         let arm_token = compiler.position;
         if literal_head(compiler) {
-            let pattern = literal_pattern(write compiler)?;
+            let patterns = literal_patterns(write compiler)?;
             need(write compiler, "=>")?;
             let body = arm_body(write compiler, valued)?;
-            list_push(literals, LiteralArm(pattern = pattern, body = body, token = arm_token));
+            list_push(literals, LiteralArm(patterns = patterns, body = body, token = arm_token));
         } else {
-            let head = pattern_head(write compiler)?;
+            let heads = pattern_heads(write compiler)?;
             need(write compiler, "=>")?;
-            let body = arm_body(write compiler, valued)?;
-            if head.variant < 0 && head.fields.count == 0 {
-                list_push(literals, LiteralArm(pattern = -1, body = body, token = arm_token));
-            } else if variant_arm < 0 {
-                variant_arm = arm_token;
+            let body_token = compiler.position;
+            var index = 0;
+            while index < heads.len() {
+                compiler.position = body_token;
+                let head = heads[index];
+                let body = arm_body(write compiler, valued)?;
+                if head.variant < 0 && head.fields.count == 0 {
+                    list_push(literals, LiteralArm(patterns = [], body = body, token = arm_token));
+                } else if variant_arm < 0 {
+                    variant_arm = arm_token;
+                }
+                let arm = node(
+                    write compiler,
+                    Syntax.Arm(
+                        type_name = head.type_name,
+                        variant = head.variant,
+                        fields = head.fields,
+                        body = body,
+                    ),
+                    arm_token,
+                );
+                list_push(arms, arm);
+                index = index + 1;
             }
-            let arm = node(
-                write compiler,
-                Syntax.Arm(
-                    type_name = head.type_name,
-                    variant = head.variant,
-                    fields = head.fields,
-                    body = body,
-                ),
-                arm_token,
-            );
-            list_push(arms, arm);
         }
         eat(write compiler, ",");
     }

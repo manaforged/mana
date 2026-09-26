@@ -1,5 +1,5 @@
 import option.{Option};
-import os.mem.{alloc, fill_bytes};
+import os.mem.{alloc_counted, free, header, release_last, retain};
 import rt.thread.{
     AtomicOp, atomic_op, channel_bounded, channel_close, channel_free, channel_new, channel_recv,
     channel_release, channel_send, channel_share, thread_join, thread_spawn,
@@ -89,13 +89,18 @@ impl[T] Drop for Channel[T] {
 
 impl AtomicInt {
     pub fn new(value: int) -> AtomicInt {
+        let result = AtomicInt(cell = alloc_counted(8));
         unsafe {
-            let cell = alloc(8);
-            fill_bytes(cell, 0, 8);
-            let result = AtomicInt(cell = i64(cell));
             atomic_op(AtomicOp.Store, result.cell, value, 0);
-            return result;
         }
+        return result;
+    }
+
+    pub fn share(self) -> AtomicInt {
+        unsafe {
+            retain(header(self.cell));
+        }
+        return AtomicInt(cell = self.cell);
     }
 
     pub fn load(self) -> int {
@@ -120,5 +125,19 @@ impl AtomicInt {
         unsafe {
             return atomic_op(AtomicOp.CompareExchange, self.cell, expected, desired) != 0;
         }
+    }
+}
+
+impl Drop for AtomicInt {
+    fn drop(write self) {
+        if self.cell == 0 {
+            return;
+        }
+        unsafe {
+            if release_last(header(self.cell)) {
+                free(header(self.cell));
+            }
+        }
+        self.cell = 0;
     }
 }

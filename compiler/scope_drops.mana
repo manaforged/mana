@@ -3,7 +3,8 @@ import diagnostics.{FrontendError};
 import drops.{check_noalloc_drop, holds_drop};
 import ir.{Operation, append, edges};
 import field_moves.{moved_slot};
-import model.{Block, Compiler, Local, Token};
+import model.{Block, Compiler, Deferred, Expr, Local, Token};
+import places.{root_local};
 import syntax.{Authority};
 
 fn release_local(compiler: write Compiler, binding: int, token: Token) -> int ! FrontendError {
@@ -68,20 +69,43 @@ fn release_place(
     return append(write compiler, Operation.Evaluate(value = call_id), 0, token);
 }
 
+pub fn push_defer(compiler: write Compiler, body: int) {
+    let after = list_len(compiler.flow.locals);
+    list_push(compiler.flow.defers, Deferred(body = body, after = after));
+}
+
+pub fn take_defers(compiler: write Compiler) -> List[Deferred] {
+    let saved = copy(compiler.flow.defers);
+    end_defers(write compiler, 0);
+    return saved;
+}
+
+pub fn end_defers(compiler: write Compiler, from: int) {
+    while list_len(compiler.flow.defers) > from {
+        list_pop(compiler.flow.defers);
+    }
+}
+
 pub fn exit_drops(compiler: write Compiler, token: Token, skip: int) -> int ! FrontendError {
     let frame = compiler.flow.frame;
-    return drops_from(write compiler, token, frame, skip)?;
+    return drops_from(write compiler, token, frame, 0, skip)?;
 }
 
 pub fn drops_from(
     compiler: write Compiler,
     token: Token,
     from: int,
+    defers: int,
     skip: int,
 ) -> int ! FrontendError {
     var statements = List[int]();
+    var deferred = list_len(compiler.flow.defers) - 1;
     var index = list_len(compiler.flow.locals) - 1;
     while index >= from && index >= compiler.flow.frame {
+        while deferred >= defers && list_get(compiler.flow.defers, deferred).after > index {
+            list_push(statements, list_get(compiler.flow.defers, deferred).body);
+            deferred = deferred - 1;
+        }
         let local = list_get(compiler.flow.locals, index);
         let binding = list_get(compiler.bindings, local.binding);
         if index != skip && binding.mode == Authority.Own && !local.moved
@@ -92,6 +116,10 @@ pub fn drops_from(
             }
         }
         index = index - 1;
+    }
+    while deferred >= defers {
+        list_push(statements, list_get(compiler.flow.defers, deferred).body);
+        deferred = deferred - 1;
     }
     if list_len(statements) == 0 {
         return -1;
@@ -118,4 +146,33 @@ pub fn fall_off_drops(
     let range = edges(write compiler, parts);
     let id = append(write compiler, Operation.Block(statements = range), 0, token);
     return Block(id = id, returns = false);
+}
+
+pub fn scope_end(
+    compiler: write Compiler,
+    body: int,
+    base: int,
+    type_id: int,
+    token: Token,
+) -> int ! FrontendError {
+    let defers = list_len(compiler.flow.defers);
+    let drops = drops_from(write compiler, token, base, defers, -1)?;
+    if drops < 0 {
+        return body;
+    }
+    if type_id == 0 {
+        let range = edges(write compiler, [body, drops]);
+        return append(write compiler, Operation.Block(statements = range), 0, token);
+    }
+    let none = edges(write compiler, List[int]());
+    let sequence = Operation.Sequence(statements = none, value = body, drops = drops);
+    return append(write compiler, sequence, type_id, token);
+}
+
+pub fn owned_scope_value(compiler: Compiler, value: Expr, base: int) -> bool {
+    if value.path < 0 || root_local(compiler, value.path) < base {
+        return false;
+    }
+    let local = list_get(compiler.flow.locals, root_local(compiler, value.path));
+    return list_get(compiler.bindings, local.binding).mode == Authority.Own;
 }

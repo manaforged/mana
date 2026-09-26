@@ -1,7 +1,11 @@
-import crypto.der.{DER_BIT_STRING, DER_OID, DER_SEQUENCE, DerValue, der_expect, der_read};
+import crypto.der.{
+    DER_BIT_STRING, DER_INTEGER, DER_OID, DER_SEQUENCE, DerValue, der_expect, der_read,
+    der_unsigned,
+};
 import encoding.{hex};
 import option.{Option};
 import alert.{TlsFailure, failure};
+import constraints.{NameConstraints, parse_name_constraints};
 import signature.{SignatureAlgorithm};
 import utf8.{decode_lossy};
 
@@ -17,6 +21,11 @@ const KEY_CERT_SIGN: int = 4;
 const OID_KEY_USAGE: str = "551d0f";
 const OID_SUBJECT_ALT_NAME: str = "551d11";
 const OID_BASIC_CONSTRAINTS: str = "551d13";
+const OID_EXTENDED_KEY_USAGE: str = "551d25";
+const OID_NAME_CONSTRAINTS: str = "551d1e";
+const OID_SERVER_AUTH: str = "2b06010505070301";
+const OID_ANY_EXTENDED_KEY_USAGE: str = "551d2500";
+const MAX_PATH_LEN_BYTES: int = 4;
 
 pub(std) struct Certificate {
     pub der: List[u8];
@@ -32,6 +41,10 @@ pub(std) struct Certificate {
     pub ip_addresses: List[List[u8]];
     pub is_ca: bool;
     pub can_sign_certificates: bool;
+    pub path_len: Option[int];
+    pub server_auth: bool;
+    pub name_constraints: Option[NameConstraints];
+    pub unhandled_critical: bool;
 }
 
 fn signature_algorithms() -> List[(str, SignatureAlgorithm)] {
@@ -42,13 +55,6 @@ fn signature_algorithms() -> List[(str, SignatureAlgorithm)] {
         ("2a8648ce3d040302", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha256)),
         ("2a8648ce3d040303", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha384)),
         ("2a8648ce3d040304", SignatureAlgorithm(kind = .Ecdsa, hash = .Sha512)),
-    ];
-}
-
-fn known_extensions() -> List[str] {
-    return [
-        "551d0f", "551d11", "551d13", "551d25", "551d20", "551d23", "551d0e", "551d1f", "551d1e",
-        "551d24", "551d36", "2b06010505070101",
     ];
 }
 
@@ -152,6 +158,49 @@ fn read_names(data: Slice[u8], value: DerValue, certificate: write Certificate) 
     }
 }
 
+fn read_basic_constraints(
+    data: Slice[u8],
+    value: DerValue,
+    certificate: write Certificate,
+) ! TlsFailure {
+    let constraints = expect(data, value.start, value.end, DER_SEQUENCE)?;
+    var at = constraints.start;
+    while at < constraints.end {
+        let field = element(data, at, constraints.end)?;
+        if field.tag == DER_BOOLEAN && field.end - field.start == 1 {
+            certificate.is_ca = int(data[field.start]) != 0;
+        } else if field.tag == DER_INTEGER {
+            guard .Some(limit) = der_unsigned(data, at, constraints.end) else {
+                return .Err(bad_certificate());
+            }
+            if limit.end - limit.start > MAX_PATH_LEN_BYTES {
+                return .Err(bad_certificate());
+            }
+            var length = 0;
+            for byte in data.slice(limit.start, limit.end) {
+                length = length * 256 + int(byte);
+            }
+            certificate.path_len = .Some(length);
+        } else {
+            return .Err(bad_certificate());
+        }
+        at = field.end;
+    }
+}
+
+fn allows_server_auth(data: Slice[u8], value: DerValue) -> bool ! TlsFailure {
+    let purposes = expect(data, value.start, value.end, DER_SEQUENCE)?;
+    var allowed = false;
+    var at = purposes.start;
+    while at < purposes.end {
+        let purpose = expect(data, at, purposes.end, DER_OID)?;
+        let name = hex(data.slice(purpose.start, purpose.end));
+        allowed = allowed || name == OID_SERVER_AUTH || name == OID_ANY_EXTENDED_KEY_USAGE;
+        at = purpose.end;
+    }
+    return allowed;
+}
+
 fn read_extension(
     data: Slice[u8],
     at: int,
@@ -173,17 +222,17 @@ fn read_extension(
     if name == OID_SUBJECT_ALT_NAME {
         read_names(data, next, write certificate)?;
     } else if name == OID_BASIC_CONSTRAINTS {
-        let constraints = expect(data, next.start, next.end, DER_SEQUENCE)?;
-        if constraints.start < constraints.end {
-            let flag = element(data, constraints.start, constraints.end)?;
-            certificate.is_ca = flag.tag == DER_BOOLEAN && int(data[flag.start]) != 0;
-        }
+        read_basic_constraints(data, next, write certificate)?;
+    } else if name == OID_EXTENDED_KEY_USAGE {
+        certificate.server_auth = allows_server_auth(data, next)?;
+    } else if name == OID_NAME_CONSTRAINTS {
+        certificate.name_constraints = .Some(parse_name_constraints(data, next)?);
     } else if name == OID_KEY_USAGE {
         let usage = expect(data, next.start, next.end, DER_BIT_STRING)?;
         let bits = usage.end - usage.start > 1 && int(data[usage.start + 1]) & KEY_CERT_SIGN != 0;
         certificate.can_sign_certificates = bits;
-    } else if critical && !known_extensions().contains(name) {
-        return .Err(failure(.UnsupportedCertificate, "unsupported critical extension"));
+    } else if critical {
+        certificate.unhandled_critical = true;
     }
     return extension.end;
 }
@@ -226,6 +275,10 @@ pub(std) fn parse_certificate(der: Slice[u8]) -> Certificate ! TlsFailure {
         ip_addresses = [],
         is_ca = false,
         can_sign_certificates = true,
+        path_len = .None,
+        server_auth = true,
+        name_constraints = .None,
+        unhandled_critical = false,
     );
     at = spki.end;
     while at < tbs.end {
