@@ -7,6 +7,8 @@ const LOW32: u64 = 0xffffffff;
 pub(std) struct Aes {
     keys: List[u64];
     rounds: int;
+    round_keys: List[u64];
+    hardware: bool;
 }
 
 fn swap(q: Ptr[u64], a: int, b: int, low: u64, shift: u64) {
@@ -178,7 +180,25 @@ fn schedule(key: Slice[u8], q: Ptr[u64], rounds: int) -> List[u64] {
         words.push(word);
         index += 1;
     }
-    return expand(words, q);
+    return words;
+}
+
+fn hardware_keys(words: List[u64], rounds: int) -> List[u64] {
+    var out: List[u64] = [u64(rounds)];
+    var index = 0;
+    while index < words.len() {
+        out.push(words[index] | words[index + 1] << 32);
+        index += 2;
+    }
+    return out;
+}
+
+fn hardware_present(round_keys: List[u64]) -> bool {
+    let none: Ptr[u8] = ptr_cast(0);
+    unsafe {
+        let keys: Ptr[int] = ptr_cast(slice_ptr(slice_of(round_keys)));
+        return aes_hw(keys, none, 0);
+    }
 }
 
 fn expand(words: List[u64], q: Ptr[u64]) -> List[u64] {
@@ -220,15 +240,39 @@ fn expand(words: List[u64], q: Ptr[u64]) -> List[u64] {
 }
 
 impl Aes {
-    pub fn new(key: Slice[u8], q: Ptr[u64]) -> Aes ! CryptoError {
+    pub fn new(key: Slice[u8], q: Ptr[u64], hardware: bool) -> Aes ! CryptoError {
         let rounds = key.len() / 4 + 6;
         if key.len() != 16 && key.len() != 24 && key.len() != 32 {
             return .Err(CryptoError.KeySize(size = key.len()));
         }
-        return Aes(keys = schedule(key, q, rounds), rounds = rounds);
+        let words = schedule(key, q, rounds);
+        let round_keys = hardware_keys(words, rounds);
+        let present = hardware && hardware_present(round_keys);
+        return Aes(
+            keys = expand(words, q),
+            rounds = rounds,
+            round_keys = round_keys,
+            hardware = present,
+        );
     }
 
-    pub fn encrypt4(self, blocks: Ptr[u8], q: Ptr[u64]) {
+    pub fn encrypt(self, blocks: Ptr[u8], count: int, q: Ptr[u64]) {
+        if self.hardware {
+            unsafe {
+                let keys: Ptr[int] = ptr_cast(slice_ptr(slice_of(self.round_keys)));
+                if aes_hw(keys, blocks, count) {
+                    return;
+                }
+            }
+        }
+        var index = 0;
+        while index < count {
+            self.encrypt4(ptr_add(blocks, index * 16), q);
+            index += 4;
+        }
+    }
+
+    fn encrypt4(self, blocks: Ptr[u8], q: Ptr[u64]) {
         unsafe {
             var index = 0;
             while index < 4 {

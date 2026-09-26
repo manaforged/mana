@@ -6,7 +6,7 @@ import intrinsic_kind.{
     safe_pointer, signature, wrapping,
 };
 import generics.{intern_view};
-import sequence_types.{intern_slice};
+import sequence_types.{intern_slice, slice_type};
 import type_intern.{intern_type};
 import type_model.{TypeKind, never_id, pointer_element};
 import types.{element_type, list_type, sequence_type, types_match, view_inner, view_type};
@@ -46,6 +46,15 @@ pub fn intrinsic_result(
             diagnostic(Code.Call, token, message)?;
         }
         return left;
+    }
+    if kind == Intrinsic.Truncate {
+        let target = compiler.expected;
+        if list_len(arguments) != 1 || !is_integer(target)
+            || !is_integer(view_inner(compiler, list_get(arguments, 0).type_id)) {
+            let message = "truncate[T](value) converts an integer to integer type T";
+            diagnostic(Code.Call, token, message)?;
+        }
+        return target;
     }
     if kind == Intrinsic.Panic {
         if list_len(arguments) != 1 || !is_str(list_get(arguments, 0).type_id) {
@@ -118,6 +127,20 @@ pub fn intrinsic_result(
     if kind == Intrinsic.ListReserve && !is_scalar(list_get(arguments, 1).type_id, .Int) {
         diagnostic(Code.Call, token, "list capacity must be int")?;
     }
+    if kind == Intrinsic.ListFill {
+        let value = view_inner(compiler, list_get(arguments, 1).type_id);
+        if !types_match(compiler, value, element)
+            || !is_scalar(list_get(arguments, 2).type_id, .Int) {
+            diagnostic(Code.Call, token, "list_fill expects an element value and an int count")?;
+        }
+    }
+    if kind == Intrinsic.ListAppend {
+        let items = view_inner(compiler, list_get(arguments, 1).type_id);
+        if !slice_type(compiler, items)
+            || !types_match(compiler, element_type(compiler, items), element) {
+            diagnostic(Code.Call, token, "list_append expects a slice of the element type")?;
+        }
+    }
     if kind == Intrinsic.ListLen || kind == Intrinsic.ListCapacity {
         return 3;
     }
@@ -183,7 +206,7 @@ fn pointer_result(
         if list_len(arguments) != 1 || !is_str(list_get(arguments, 0).type_id) {
             diagnostic(Code.Call, token, "str_bytes expects one str")?;
         }
-        return intern_type(write compiler.types, own TypeKind.Pointer(element = 7), token)?;
+        return intern_type(write compiler.types, TypeKind.Pointer(element = 7), token)?;
     }
     if routine(kind) {
         let state = list_get(arguments, 0).type_id;
@@ -309,14 +332,14 @@ fn box_result(
         if view_type(compiler, source) || holds_view(compiler, source) {
             diagnostic(Code.Call, token, "ptr_new cannot store a view")?;
         }
-        return intern_type(write compiler.types, own TypeKind.Pointer(element = source), token)?;
+        return intern_type(write compiler.types, TypeKind.Pointer(element = source), token)?;
     }
     if kind == Intrinsic.SlicePtr {
         let item = element_type(compiler, view_inner(compiler, source));
         if item < 0 {
             diagnostic(Code.Call, token, "slice_ptr expects a Slice[T], List[T], or array")?;
         }
-        return intern_type(write compiler.types, own TypeKind.Pointer(element = item), token)?;
+        return intern_type(write compiler.types, TypeKind.Pointer(element = item), token)?;
     }
     let element = pointer_element(compiler.types, source);
     if element < 0 {

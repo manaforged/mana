@@ -1,9 +1,8 @@
 import tgen_lit.{li as arm_li, li_text};
-import rt.text.{text_len, text_slice};
 import scalars.{is_bool, is_char, is_scalar};
 import target.{Isa};
 import tgen_ins.{ArgKind, Ins, InsRole, MemSep, mentions};
-import tgen_emit.{directive, label, make, make_role, respell};
+import tgen_emit.{directive, label, make, make_role, rewrite};
 import tgen_loc.{RegKind, reg_named};
 import tgen_op.{Op};
 import tgen_reg.{Reg, reg_at};
@@ -74,7 +73,7 @@ fn slot(base: str, off: int) -> str {
 }
 
 fn access(out: write List[Ins], kind: (Op, str), base: str, off: int) {
-    out.push(own ins(kind.0, [copy(kind.1), slot(base, off)]));
+    out.push(ins(kind.0, [copy(kind.1), slot(base, off)]));
 }
 
 pub fn lit(out: write List[Ins], reg: Reg, text: str) {
@@ -84,11 +83,11 @@ pub fn lit(out: write List[Ins], reg: Reg, text: str) {
 pub fn addr(out: write List[Ins], reg: Reg, off: int) {
     let name = reg.a64();
     if off < 4096 && off >= 0 {
-        out.push(own ins(Op.Add, [copy(name), "x20", "#" + off.to_str()]));
+        out.push(ins(Op.Add, [copy(name), "x20", "#" + off.to_str()]));
         return;
     }
     arm_li(write out, name, off);
-    out.push(own ins(Op.Add, [copy(name), "x20", copy(name)]));
+    out.push(ins(Op.Add, [copy(name), "x20", copy(name)]));
 }
 
 pub fn fload(out: write List[Ins], reg: Reg, off: int, ty: int) {
@@ -153,37 +152,37 @@ pub fn frame_to_x10(out: write List[Ins], src: int, size: int) {
 
 fn stack_frame(out: write List[Ins], role: InsRole, op: Op, size: int) {
     if size < 4096 {
-        out.push(own frame_as(role, op, ["sp", "sp", "#" + size.to_str()]));
+        out.push(frame_as(role, op, ["sp", "sp", "#" + size.to_str()]));
         return;
     }
     arm_li(write out, "x9", size);
-    out.push(own frame_as(role, op, ["sp", "sp", "x9"]));
+    out.push(frame_as(role, op, ["sp", "sp", "x9"]));
 }
 
 pub fn prologue(out: write List[Ins], name: str, exported: str, size: int) {
-    out.push(own directive(".p2align 2"));
+    out.push(directive(".p2align 2"));
     if exported != "" {
-        out.push(own directive(".globl _" + exported));
-        out.push(own label("_" + exported));
+        out.push(directive(".globl _" + exported));
+        out.push(label("_" + exported));
     }
-    out.push(own label("_" + name));
-    out.push(own frame(Op.Stp, ["x29", "x30", "[sp, #-16]!"]));
-    out.push(own frame(Op.Mov, ["x29", "sp"]));
-    out.push(own frame(Op.Stp, ["x20", "x21", "[sp, #-16]!"]));
+    out.push(label("_" + name));
+    out.push(frame(Op.Stp, ["x29", "x30", "[sp, #-16]!"]));
+    out.push(frame(Op.Mov, ["x29", "sp"]));
+    out.push(frame(Op.Stp, ["x20", "x21", "[sp, #-16]!"]));
     if size > 0 {
         stack_frame(write out, InsRole.FrameAlloc, Op.Sub, size);
     }
-    out.push(own frame_as(InsRole.FrameBase, Op.Mov, ["x20", "sp"]));
-    out.push(own frame(Op.Mov, ["x21", "x8"]));
+    out.push(frame_as(InsRole.FrameBase, Op.Mov, ["x20", "sp"]));
+    out.push(frame(Op.Mov, ["x21", "x8"]));
 }
 
 pub fn teardown(out: write List[Ins], size: int) {
     if size > 0 {
         stack_frame(write out, InsRole.FrameFree, Op.Add, size);
     }
-    out.push(own frame_as(InsRole.FrameRestore, Op.Ldp, ["x20", "x21", "[sp]", "#16"]));
-    out.push(own frame(Op.Ldp, ["x29", "x30", "[sp]", "#16"]));
-    out.push(own frame(Op.Ret, []));
+    out.push(frame_as(InsRole.FrameRestore, Op.Ldp, ["x20", "x21", "[sp]", "#16"]));
+    out.push(frame(Op.Ldp, ["x29", "x30", "[sp]", "#16"]));
+    out.push(frame(Op.Ret, []));
 }
 
 pub fn arg_in(out: write List[Ins], i: int, off: int, ty: int) {
@@ -213,12 +212,12 @@ fn far_offset(line: Ins) -> (int, int) {
         let arg = line.args[index];
         let based = arg.reg.kind == RegKind.General && arg.reg.num == x20.num;
         if arg.kind == ArgKind.Mem && based && arg.sep == MemSep.Imm && arg.disp >= 4096 {
-            return (arg.start + 1, arg.disp);
+            return (index, arg.disp);
         }
         if arg.kind == ArgKind.Reg && based && arg.reg.bytes == 8 && index + 1 < line.args.len() {
             let next = line.args[index + 1];
             if next.kind == ArgKind.Imm && next.disp >= 4096 && next.start == arg.end + 2 {
-                return (arg.start, next.disp);
+                return (index + 1, next.disp);
             }
         }
         index += 1;
@@ -231,14 +230,12 @@ pub fn legalize(lines: own List[Ins]) -> List[Ins] {
     for line in lines {
         let far = far_offset(line);
         if far.0 < 0 {
-            out.push(own copy(line));
+            out.push(copy(line));
             continue;
         }
         arm_li(write out, "x16", far.1);
-        let stop = far.0 + 6 + text_len(far.1.to_str());
-        let text = text_slice(line.text, 0, far.0) + "x20, x16"
-            + text_slice(line.text, stop, text_len(line.text));
-        out.push(own respell(line, text, Isa.Arm64));
+        let arg = if line.args[far.0].kind == ArgKind.Mem { "[x20, x16]" } else { "x16" };
+        out.push(rewrite(line, far.0, arg, Isa.Arm64));
     }
     return out;
 }

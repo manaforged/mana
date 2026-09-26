@@ -1,6 +1,5 @@
 import authority.{trivial_type};
 import builtin_types.{names_builtin};
-import calls.{call};
 import construct.{construct, enum_value, expected_record, infer_record};
 import declarations.{constant_index, constant_value};
 import diagnostics.{Code, FrontendError, location};
@@ -20,7 +19,8 @@ import matching.{match_value};
 import ir.{Operation, checked};
 import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
 import names.{field_access, method_head, resolve_symbol, settle_apply, visible_declaration};
-import numbers.{number_cast, number_literal};
+import const_generics.{const_use};
+import numbers.{number_cast, number_literal, plain_intrinsic, truncate_call, truncating};
 import operators.{binary, unary};
 import origin.{moved_value};
 import resolve_types.{current_type, type_arguments, type_binding};
@@ -53,7 +53,7 @@ fn invocation(
             }
             let intrinsic = intrinsic_of(text);
             if intrinsic.is_some() && visible_declaration(compiler, compiler.flow.scope, name) < 0 {
-                return call(write compiler, -1, intrinsic, token, arguments)?;
+                return plain_intrinsic(write compiler, intrinsic, token, arguments)?;
             }
             let bound = type_binding(compiler, name);
             var scalar = primitive_id(text);
@@ -85,7 +85,7 @@ fn invocation(
                 if list_type(compiler, bound) && arguments.count == 0 {
                     return checked(
                         write compiler,
-                        own Operation.Construct(variant = -1, arguments = arguments),
+                        Operation.Construct(variant = -1, arguments = arguments),
                         bound,
                         token,
                     );
@@ -103,6 +103,9 @@ fn invocation(
     var values = Range(start = 0, count = 0);
     match node.kind {
         .Apply(value, arguments = nodes) => {
+            if truncating(compiler, value) {
+                return truncate_call(write compiler, nodes, arguments, token)?;
+            }
             base = value;
             let function = list_get(compiler.types.functions, compiler.flow.function);
             values = type_arguments(
@@ -124,7 +127,7 @@ fn invocation(
         }
         return checked(
             write compiler,
-            own Operation.Construct(variant = -1, arguments = arguments),
+            Operation.Construct(variant = -1, arguments = arguments),
             type_id,
             token,
         );
@@ -222,7 +225,7 @@ fn field_value(
     }
     var result = checked(
         write compiler,
-        own Operation.Field(
+        Operation.Field(
             value = value.id,
             name = member_id,
             owned = value.path < 0 && !value.borrowed,
@@ -252,7 +255,7 @@ pub fn local_value(
     }
     var result = checked(
         write compiler,
-        own Operation.Local(name = local.binding),
+        Operation.Local(name = local.binding),
         binding.type_id,
         token,
     );
@@ -284,6 +287,10 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
                 return Expr(id = item.value, type_id = item.type_id, path = -1, borrowed = false);
             }
             if local_index(compiler, symbol) < 0 {
+                let bound = const_use(write compiler, symbol, token)?;
+                if bound.id >= 0 {
+                    return bound;
+                }
                 let declaration = function_named(compiler, symbol);
                 if declaration >= 0 {
                     return function_value(write compiler, declaration, symbol, token, node.token)?;
@@ -298,10 +305,10 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
         .String(symbol) => {
             let value = string_value(spelling(compiler.symbols, symbol));
             let name_id = intern(write compiler.checked.literals, value);
-            return checked(write compiler, own Operation.String(value = name_id), 2, token);
+            return checked(write compiler, Operation.String(value = name_id), 2, token);
         },
         .Boolean(value) => {
-            return checked(write compiler, own Operation.Boolean(value = value), 1, token);
+            return checked(write compiler, Operation.Boolean(value = value), 1, token);
         },
         .Unary(operator, value) => {
             return unary(write compiler, operator, value, token)?;
@@ -350,8 +357,8 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
             let expected = compiler.expected;
             let where = location(compiler.sources, compiler.sysroot, token.span);
             let literal = intern(write compiler.checked.literals, where);
-            list_push(compiler.holes, own token);
-            return checked(write compiler, own Operation.Todo(value = literal), expected, token);
+            list_push(compiler.holes, token);
+            return checked(write compiler, Operation.Todo(value = literal), expected, token);
         },
         .If(condition = condition_id, yes = yes_id, no = no_id) => {
             return conditional_value(write compiler, token, condition_id, yes_id, no_id)?;

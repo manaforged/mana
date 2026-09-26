@@ -1,3 +1,4 @@
+import asm_dir.{Directive, directive_named};
 import asm_ops.{AsmOperand, parse_op, skip_space, split_ops, trim};
 import target.{Isa};
 import tgen_ins.{Ins, parse_ins};
@@ -80,7 +81,7 @@ pub struct AsmSection {
 pub struct AsmLine {
     pub sec: int;
     pub kind: LineKind;
-    pub mne: str;
+    pub dir: Directive;
     pub tail: str;
     pub ins: Ins;
     pub args: List[AsmOperand];
@@ -127,14 +128,14 @@ pub fn new_asm() -> Asm {
 
 fn link_import(g: write Asm, tail: str) {
     if let .Some(pair) = tail.split_once(",") {
-        g.links.insert(own copy(pair.0.trim()), own copy(pair.1.trim()));
+        g.links.insert(copy(pair.0.trim()), copy(pair.1.trim()));
         return;
     }
     asm_error(write g, "bad .link_import: " + tail);
 }
 
 pub fn asm_error(g: write Asm, message: str) {
-    list_push(g.errors, own message);
+    list_push(g.errors, message);
 }
 
 pub fn section_named(g: write Asm, name: str) -> int {
@@ -147,7 +148,7 @@ pub fn section_named(g: write Asm, name: str) -> int {
     }
     list_push(
         g.secs,
-        own AsmSection(
+        AsmSection(
             name = copy(name),
             bytes = List[u8](),
             size = 0,
@@ -165,10 +166,10 @@ pub fn sym_index(g: write Asm, name: str) -> int {
     }
     list_push(
         g.syms,
-        own AsmSym(name = copy(name), section = -1, offset = 0, global = false, line = -1),
+        AsmSym(name = copy(name), section = -1, offset = 0, global = false, line = -1),
     );
     let index = list_len(g.syms) - 1;
-    g.symat.insert(own copy(name), own index);
+    g.symat.insert(copy(name), index);
     return index;
 }
 
@@ -184,9 +185,9 @@ fn define_label(g: write Asm, name: str, line: int) {
         return;
     }
     if text_len(name) == 1 && text_byte(name, 0) >= 48 && text_byte(name, 0) <= 57 {
-        list_push(g.numline, own line);
-        list_push(g.numnum, own text_byte(name, 0) - 48);
-        list_push(g.numsec, own g.cur);
+        list_push(g.numline, line);
+        list_push(g.numnum, text_byte(name, 0) - 48);
+        list_push(g.numsec, g.cur);
         return;
     }
     let index = sym_index(write g, copy(name));
@@ -203,6 +204,47 @@ fn define_label(g: write Asm, name: str, line: int) {
         }
         i = i + 1;
     }
+}
+
+fn directive_line(g: write Asm, dir: Directive, mne: str, tail: str) -> LineKind {
+    match dir {
+        .Section => {
+            var take = 0;
+            while take < text_len(tail) {
+                let b = text_byte(tail, take);
+                if b == 32 || b == 44 {
+                    break;
+                }
+                take = take + 1;
+            }
+            g.cur = section_named(write g, text_slice(tail, 0, take));
+        },
+        .Text => {
+            g.cur = section_named(write g, ".text");
+        },
+        .Data => {
+            g.cur = section_named(write g, ".data");
+        },
+        .Bss => {
+            g.cur = section_named(write g, ".bss");
+        },
+        .Globl => {
+            let index = sym_index(write g, copy(tail));
+            g.syms[index].global = true;
+            list_push(g.global_pending, copy(tail));
+        },
+        .IntelSyntax => {},
+        .LinkImport => {
+            link_import(write g, tail);
+        },
+        .None => {
+            asm_error(write g, "unknown directive: " + mne);
+        },
+        _ => {
+            return .Directive;
+        },
+    }
+    return .Label;
 }
 
 fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
@@ -225,7 +267,7 @@ fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
             stop = stop + 1;
         }
         if stop < end && text_byte(raw, stop) == 58 && stop > at {
-            list_push(labels, own text_slice(raw, at, stop));
+            list_push(labels, text_slice(raw, at, stop));
             at = skip_space(raw, stop + 1);
         } else {
             scanning = false;
@@ -250,36 +292,10 @@ fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
             kind = .Code;
         }
     }
-    if kind == LineKind.Directive && mne == ".section" {
-        var take = 0;
-        while take < text_len(tail) {
-            let b = text_byte(tail, take);
-            if b == 32 || b == 44 {
-                break;
-            }
-            take = take + 1;
-        }
-        g.cur = section_named(write g, text_slice(tail, 0, take));
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".text" {
-        g.cur = section_named(write g, ".text");
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".data" {
-        g.cur = section_named(write g, ".data");
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".bss" {
-        g.cur = section_named(write g, ".bss");
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".globl" {
-        let index = sym_index(write g, copy(tail));
-        g.syms[index].global = true;
-        list_push(g.global_pending, own copy(tail));
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".intel_syntax" {
-        kind = .Label;
-    } else if kind == LineKind.Directive && mne == ".link_import" {
-        link_import(write g, tail);
-        kind = .Label;
+    var dir = Directive.None;
+    if kind == LineKind.Directive {
+        dir = directive_named(mne);
+        kind = directive_line(write g, dir, mne, tail);
     }
     var ins = blank();
     var args: List[AsmOperand] = [];
@@ -289,7 +305,7 @@ fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
             let operands = text_slice(ins.text, ins.args[0].start, text_len(ins.text));
             for part in split_ops(operands) {
                 if text_len(trim(part)) > 0 {
-                    args.push(own parse_op(write g, part));
+                    args.push(parse_op(write g, part));
                 }
             }
         }
@@ -297,11 +313,11 @@ fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
     let index = list_len(g.lines);
     list_push(
         g.lines,
-        own AsmLine(
+        AsmLine(
             sec = g.cur,
             kind = kind,
-            mne = mne,
-            tail = tail,
+            dir = dir,
+            tail = if kind == LineKind.Directive { tail } else { "" },
             ins = ins,
             args = args,
             wide = false,

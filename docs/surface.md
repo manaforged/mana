@@ -85,16 +85,15 @@ of bindings in the compiler are mutable.
 
 ## 1. Authority is spelled at every call
 
-`write` appears on every argument passed to a WRITE parameter. `own` appears on every named,
-non-trivial place passed to an OWN parameter, because it ends that binding's life. A temporary
-(a literal, an `f` string, a call result, a constructor) can only move, so it passes bare. A
-trivial value (`numbers.push(42)`, `names.push(user.name)` for a view) passes bare; `own` on a
-trivial argument is accepted and `mana fmt` removes it.
+`write` appears on every argument passed to a WRITE parameter. `own` appears on every named
+binding that moves into an OWN parameter, because it ends that binding's life; an `own` that
+moves no binding is `E_AUTHORITY`, and the message shows the bare spelling. A temporary (a
+literal, a call result, a constructor, `copy(...)`) and a trivial value (`push(42)`) pass bare.
 
-The spelling follows the parameter's instantiated type: `push` on a
-`List[str]` takes `own` for a named `str`, even for a view argument that
-materializes; `push` on a `List[ref str]` is bare. A WRITE receiver is
-bare; an OWN receiver takes `own` before the place.
+A view passes bare: `names.push(user.name)` on a `List[str]` materializes the view with a recorded
+copy that `mana allocs` lists, and `user` stays usable. `push` on a `List[ref str]` stores the
+view. A WRITE receiver is bare. One `own` before `x.m()` moves the receiver of an `own self`
+method, in any position: `keep(own bag.take())`.
 
 ```mana
 words.push("batteries");
@@ -109,12 +108,11 @@ OWN reduces to WRITE reduces to READ, never the other way (Pillar 1).
 `own words.take()` moves `words`. The assignment operator never takes
 `own`; `a = b;` already moves.
 
-A direct field may move out of an OWN local or parameter:
-`send(own message.body)` leaves `message` partially moved. The moved field
-and the whole value cannot be used again, and only the remaining fields
-drop. Moving a field out of a READ or WRITE place, or out of a type with
-its own `Drop`, is `E_MOVE_FIELD`: pass `copy(user.name)`, or edit in
-place with `replace`, `swap`, or `position` and `remove(index)`.
+A direct field may move out of an OWN local or parameter: `send(own message.body)` leaves `message`
+partially moved. The moved field and the whole value cannot be used again, and only the remaining
+fields drop. Moving a field out of a READ or WRITE place, or out of a type with its own `Drop`, is
+`E_MOVE_FIELD`: pass `copy(user.name)`, or edit in place with `replace`, `swap`, or `position` and
+`remove(index)`.
 
 Rejected: `own` on temporaries. It carried no information, because a
 temporary has no later use to warn about, and it was the most frequent
@@ -124,9 +122,8 @@ to OWN.
 
 ## 2. Methods are functions in an `impl` block
 
-The first parameter is `self` with a spelled authority. Method form is
-canonical in stored source; `List.push(words, own x)` is accepted and
-formatted to `words.push(own x)`.
+The first parameter is `self` with a spelled authority. Method form is canonical in stored source;
+`List.push(words, own x)` is accepted and formatted to `words.push(own x)`.
 
 ```mana
 impl[T] List[T] {
@@ -136,23 +133,23 @@ impl[T] List[T] {
 }
 ```
 
-`self` is READ. `write self` needs a WRITE-capable receiver: a `var`
-binding, a `write` or `own` parameter, or a field path under one.
-`own self` needs `own` before the receiver place.
+`self` is READ. `write self` needs a WRITE-capable receiver: a `var` binding, a `write` or `own`
+parameter, or a field path under one. `own self` needs `own` before the receiver place.
 
 Rejected: type-prefixed free functions (`list_push`) and extension methods
 outside an `impl` for the type or a trait.
 
 ## 3. Type arguments are inferred from signatures only
 
-The expected type comes from a binding annotation, a parameter type, a
-field type, or the enclosing function's return type. `empty[List[int]]()`
-stays explicit because nothing fixes `T`. An ambiguous call names the
-unfixed parameter. Trait bounds are `[T: Eq + Hash]`.
+The expected type comes from a binding annotation, a parameter type, a field type, or the enclosing
+function's return type. `empty[List[int]]()` stays explicit because nothing fixes `T`. An ambiguous
+call names the unfixed parameter. Trait bounds are `[T: Eq + Hash]`. A const parameter is
+`[T, const N: int]`, used as `Array[T, N]` and as the value `N`; its argument is a literal or a
+`const`: `Ring[int, 16]`.
 
-Rejected: whole-function inference. It derives a fact from a body.
-Rejected: `<T>`. Brackets parse without lookahead; cold reads never guessed
-wrong here.
+Rejected: whole-function inference. It derives a fact from a body. Rejected: `<T>`. Brackets parse
+without lookahead; cold reads never guessed wrong here. Rejected: expressions in const arguments
+(`Ring[int, N + 1]`). Type identity would depend on evaluating code inside the type checker.
 
 ## 4. Literals and construction
 
@@ -261,27 +258,24 @@ resource handle, or a struct or list that contains one, cannot be
 duplicated. Storage is the compiler's choice where semantics permit, and
 every allocation and copy is a recorded fact.
 
-Owned storage is a list element, a struct field, a map value, the payload of
-an OWN parameter, a `var str` binding, and a `-> T` return. A READ `str`
-parameter is a view, normatively. A `ref`-typed slot is not owned storage.
-A `ref` to a trivial type is the value itself: `Option[ref int]` reads as
-`Option[int]`. Materialization is structural: `(ref str, int)` entering a
-`(str, int)` slot copies the string.
+Owned storage is a list element, a struct field, a map value, the payload of an OWN parameter, a
+`var str` binding, and a `-> T` return. A READ `str` parameter is a view, normatively. A `ref`-typed
+slot is not owned storage. A `ref` to a trivial type is the value itself: `Option[ref int]` reads as
+`Option[int]`. Materialization is structural: `(ref str, int)` entering a `(str, int)` slot copies
+the string.
 
 ```mana
-words.push(own line.slice(0, 5));
+words.push(line.slice(0, 5));
 user.name = name.trim();
 return words[0];
 ```
 
-A `let` of a field or element binds a read view of that place, not a
-move: `let first = users[0];` reads `first.name` without copying, and
-`users` cannot change while `first` is still used. Storing or returning
-the view (`saved.push(own first)`) materializes it with a recorded copy;
-a view of a type that holds a `Drop` value cannot be stored. `var` from a
-field or element still needs `copy(...)`, and `let y = x;` of a whole
-local still moves. A `str` projection materializes, so a string read from
-a field does not hold its owner.
+A `let` of a field or element binds a read view of that place, not a move: `let first = users[0];`
+reads `first.name` without copying, and `users` cannot change while `first` is still used. Storing
+or returning the view (`saved.push(first)`) materializes it with a recorded copy; a view of a type
+that holds a `Drop` value cannot be stored. `var` from a field or element still needs `copy(...)`,
+and `let y = x;` of a whole local still moves. A `str` projection materializes, so a string read
+from a field does not hold its owner.
 
 `ref T` carries a region from the signature, never from a body. The rules,
 elision, `write ref`, and the corpus are on the [regions page](regions.md).
@@ -343,15 +337,18 @@ at the end of the block that declares it, so a lock guard in a loop body
 unlocks on each pass, and `break` and `continue` drop the locals of the
 loop body first.
 
-`@derive(Display)` covers enums. Any type can implement it by hand:
+`@derive(Display)` covers enums. `@display("...")` on a struct or on each variant writes the text
+with holes that name fields. Any type can also implement `Display` by hand.
 
 ```mana
-impl Display for Point {
-    fn display(self) -> str {
-        return f"({self.x}, {self.y})";
-    }
+enum ConfigError {
+    @display("missing key {key}")
+    Missing(key: str);
 }
 ```
+
+Rejected: a hand-written `Display` match per error type, and a hole that takes any expression. A
+hole names a field so the compiler checks every name.
 
 ## 11. Closures
 
@@ -363,10 +360,11 @@ it captures into the closure, so the closure holds no loan; a second call
 is `E_CALL_ONCE`.
 
 A closure takes its authority from the expected function type, so a
-closure passed where `own fn()` is expected is an `own fn` without the
-second spelling: in `thread.spawn(own fn() { ... })` the `own` is the
-argument's authority. An `own fn` may consume captured resources it names
-in `moves(...)`: `thread.spawn(own fn() moves(server) { server.close(); })`.
+closure passed where `own fn()` is expected is an `own fn` without a
+spelling. Written before a closure, `own` is the closure's authority, not
+an argument's: `thread.spawn(own fn() { ... })`. An `own fn` may consume
+captured resources it names in `moves(...)`:
+`thread.spawn(own fn() moves(server) { server.close(); })`.
 
 ```mana
 let doubled = numbers.map(fn(n) n * 2).to_list();
@@ -388,13 +386,14 @@ library's API rules are in [api-contract.md](api-contract.md).
 
 ## 13. Small syntax
 
-`else if` chains. A `var` binding that is never assigned or written is
-`W_VAR`. An unused `let` binding is `W_UNUSED` and an unused import is
-`W_IMPORT`, both in user files only; a leading `_` silences either. A
-local or parameter that shadows a type, a trait, or an import name is
-`W_SHADOW` in user files. `mana allocs` lists every allocation site in user
-files: copies, string `+` and `f` strings, list literals and growth, boxes,
-and closure environments. `@renamed(from = "old")` is written only by a
-`rename` transaction and a call through it is `W_RENAMED`. Implicit
-numeric widening is rejected; use `i64(x)`. A shift result is masked to
-the width of its type, and a shift count at or above that width traps.
+`else if` chains. A `var` binding that is never assigned or written is `W_VAR`. An unused `let`
+binding is `W_UNUSED` and an unused import is `W_IMPORT`, both in user files only; a leading `_`
+silences either. A local or parameter that shadows a type, a trait, or an import name is `W_SHADOW`
+in user files. `mana allocs` lists every allocation site in user files: copies, string `+` and `f`
+strings, list literals and growth, boxes, and closure environments. `@renamed(from = "old")` is
+written only by a `rename` transaction and a call through it is `W_RENAMED`. Implicit numeric
+widening is rejected; use `i64(x)`. `u8(x)` is checked and `truncate[u8](x)` keeps the low bits;
+every integer type has `wrapping_add`, `wrapping_sub`, and `wrapping_mul`. A shift count is any
+integer type; a shift result is masked to the width of its type, and a count below zero or at or
+above that width traps. Rejected: `x as u8`. A silent truncating cast is the default spelling in C
+and Rust, and the lossy form must be the one that reads as lossy.

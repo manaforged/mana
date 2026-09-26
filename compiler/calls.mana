@@ -1,14 +1,13 @@
 import sendable.{check_send_args};
-import authority.{borrow, own_value, require_write, trivial_type};
+import authority.{borrow, moves_binding, own_value, require_write, trivial_type};
 import call_checks.{
-    argument_spelling, check_argument_type, check_arity, check_noalloc_callee, check_overlap,
-    check_spelling, check_unsafe_callee,
+    argument_spelling, argument_text, check_argument_type, check_arity, check_noalloc_callee,
+    check_overlap, check_spelling, check_unsafe_callee, spelled_own, unneeded_own,
 };
 import deferred_loans.{borrow_deferred};
 import noalloc.{note_alloc, note_call};
 import slices.{coerce_sequence, note_list_write, note_slice_source, slice_argument};
 import diagnostics.{Code, FrontendError};
-import expressions.{expression};
 import generics.{result_type};
 import intrinsic_kind.{
     Borrow, Intrinsic, allocation, intrinsic_mode, intrinsic_text, signature, slicing,
@@ -20,10 +19,11 @@ import model.{Compiler, CopyFact, EXPECT_WRITE, Expr, Loan, Token, diagnostic};
 import syntax.{Authority, Range, argument_value, child};
 import drops.{check_noalloc_drop, holds_drop};
 import type_display.{type_name};
-import view_types.{holds_view, region_names, region_result, region_source};
+import view_types.{holds_view, region_names, region_source};
 import view_stores.{check_call_stores};
 import type_model.{parameter_at};
 import places.{place};
+import receivers.{argument_expression};
 import loans.{end_loans, loan_mode, push_loan};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
@@ -89,8 +89,7 @@ pub fn call(
             parameter_name = parameter.name;
         }
         let node = child(compiler.tree, nodes, index);
-        let spelled = argument_spelling(compiler, node, token)?;
-        let value_id = argument_value(compiler.tree, node);
+        var spelled = argument_spelling(compiler, node, token)?;
         compiler.expected = parameter_type;
         if !declared {
             compiler.expected = -1;
@@ -98,33 +97,45 @@ pub fn call(
         if mode == Authority.Write {
             compiler.expected = EXPECT_WRITE;
         }
-        var value = expression(write compiler, value_id)?;
+        var value = argument_expression(write compiler, node, write spelled)?;
         compiler.expected = -1;
         value = coerce_sequence(write compiler, value, parameter_type, mode, token)?;
         if named {
             value = slice_argument(write compiler, kind, index, value, mode, token)?;
         }
         if declared {
-            check_spelling(compiler, spelled, mode, parameter_name, parameter_type, value, token)?;
+            check_spelling(
+                write compiler,
+                node,
+                spelled,
+                mode,
+                parameter_name,
+                parameter_type,
+                value,
+                token,
+            )?;
         } else if spelled == Authority.Write && signature(kind).spelled_write == index {
             mode = Authority.Write;
         } else if spelled != Authority.Read && spelled != mode {
             diagnostic(Code.Call, token, "OWN arguments require 'own'; WRITE stays bare")?;
-        } else if mode == Authority.Own && spelled != Authority.Own && value.path >= 0
-            && !trivial_type(compiler, value.type_id) && !region_result(compiler, value) {
+        } else if mode == Authority.Own && spelled != Authority.Own
+            && moves_binding(compiler, value) {
             diagnostic(Code.Authority, token, "a named value moves with 'own'")?;
+        } else if mode == Authority.Own && spelled == Authority.Own
+            && !moves_binding(compiler, value) && spelled_own(compiler, node) {
+            unneeded_own(write compiler, node, argument_text(compiler, node));
         }
         if index == 0 {
             first_mode = mode;
         }
-        list_push(modes, own mode);
+        list_push(modes, mode);
         var stored = value.id;
         if mode == Authority.Own {
             stored = own_value(write compiler, value, token)?;
-            list_push(owned, own value);
+            list_push(owned, value);
         } else if mode == Authority.Write {
             require_write(write compiler, value, token)?;
-            list_push(deferred, own value);
+            list_push(deferred, value);
         } else {
             borrow(write compiler, value, mode, token)?;
         }
@@ -133,12 +144,12 @@ pub fn call(
         }
         let item = append(
             write compiler,
-            own Operation.Argument(value = stored, mode = mode, field = index),
+            Operation.Argument(value = stored, mode = mode, field = index),
             value.type_id,
             token,
         );
-        list_push(checked_arguments, own item);
-        list_push(arguments, own value);
+        list_push(checked_arguments, item);
+        list_push(arguments, value);
     }
     if function_id >= 0 {
         let declaration = list_get(compiler.types.functions, function_id).declaration;
@@ -194,7 +205,7 @@ pub fn call(
         let function = compiler.flow.function;
         list_push(
             compiler.copies,
-            own CopyFact(
+            CopyFact(
                 function = function,
                 type_id = result_id,
                 token = token,
@@ -206,7 +217,7 @@ pub fn call(
         }
     }
     let result_type_id = result_type(write compiler, result_id, error_id, token)?;
-    var result = checked(write compiler, own operation, result_type_id, token);
+    var result = checked(write compiler, operation, result_type_id, token);
     let borrowed = signature(kind).borrow;
     if named && borrowed == Borrow.Element && !trivial_type(compiler, result_id) {
         let path = list_get(arguments, 0).path;

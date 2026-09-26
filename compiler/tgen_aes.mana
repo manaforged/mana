@@ -1,0 +1,221 @@
+import tgen.{Tgen, tdirective, temit, temit_cond, tlabel};
+import tgen_cond.{Cond};
+import tgen_op.{Op};
+import tgen_probe.{CpuFeature, probe, x86_answer};
+
+fn aes_feature() -> CpuFeature {
+    return CpuFeature(leaf = 1, reg = "ecx", mask = 33554946);
+}
+
+fn xmm(index: int) -> str {
+    return "xmm" + index.to_str();
+}
+
+fn at(base: str, off: int) -> str {
+    if off == 0 {
+        return "xmmword ptr [" + base + "]";
+    }
+    return "xmmword ptr [" + base + "+" + off.to_str() + "]";
+}
+
+fn x86_blocks(g: write Tgen, count: int, prefix: str) {
+    var index = 0;
+    while index < count {
+        temit(write g, Op.Movdqu, [xmm(index), at("rsi", 16 * index)]);
+        index += 1;
+    }
+    temit(write g, Op.Movdqu, [xmm(4), at("rdi", 8)]);
+    index = 0;
+    while index < count {
+        temit(write g, Op.Pxor, [xmm(index), xmm(4)]);
+        index += 1;
+    }
+    temit(write g, Op.Lea, ["rax", "[rdi+24]"]);
+    temit(write g, Op.Mov, ["r8", "rcx"]);
+    temit(write g, Op.Dec, ["r8"]);
+    tlabel(write g, prefix + "_round");
+    temit(write g, Op.Movdqu, [xmm(4), at("rax", 0)]);
+    index = 0;
+    while index < count {
+        temit(write g, Op.Aesenc, [xmm(index), xmm(4)]);
+        index += 1;
+    }
+    temit(write g, Op.Add, ["rax", "16"]);
+    temit(write g, Op.Dec, ["r8"]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, [prefix + "_round"]);
+    temit(write g, Op.Movdqu, [xmm(4), at("rax", 0)]);
+    index = 0;
+    while index < count {
+        temit(write g, Op.Aesenclast, [xmm(index), xmm(4)]);
+        temit(write g, Op.Movdqu, [at("rsi", 16 * index), xmm(index)]);
+        index += 1;
+    }
+    temit(write g, Op.Add, ["rsi", (16 * count).to_str()]);
+    temit(write g, Op.Sub, ["rdx", count.to_str()]);
+}
+
+pub fn x86_aes(g: write Tgen) {
+    probe(write g, "tgen_aes_hw", "Ltgen_aes", aes_feature());
+    temit(write g, Op.Mov, ["rcx", "qword ptr [rdi]"]);
+    tlabel(write g, "Ltgen_aes_four");
+    temit(write g, Op.Cmp, ["rdx", "4"]);
+    temit_cond(write g, Op.Jcc, Cond.Lo, ["Ltgen_aes_one"]);
+    x86_blocks(write g, 4, "Ltgen_aes_four");
+    temit(write g, Op.Jmp, ["Ltgen_aes_four"]);
+    tlabel(write g, "Ltgen_aes_one");
+    temit(write g, Op.Test, ["rdx", "rdx"]);
+    temit_cond(write g, Op.Jcc, Cond.Eq, ["Ltgen_aes_yes"]);
+    x86_blocks(write g, 1, "Ltgen_aes_one");
+    temit(write g, Op.Jmp, ["Ltgen_aes_one"]);
+    x86_answer(write g, "Ltgen_aes");
+}
+
+fn x86_product(g: write Tgen, dst: int, imm: str) {
+    temit(write g, Op.Movdqa, [xmm(dst), xmm(0)]);
+    temit(write g, Op.Pclmulqdq, [xmm(dst), xmm(1), copy(imm)]);
+}
+
+fn x86_shifted(g: write Tgen, op: Op, dst: int, src: int, bits: int) {
+    temit(write g, Op.Movdqa, [xmm(dst), xmm(src)]);
+    temit(write g, op, [xmm(dst), bits.to_str()]);
+}
+
+fn x86_multiply(g: write Tgen) {
+    x86_product(write g, 3, "0x00");
+    x86_product(write g, 4, "0x10");
+    x86_product(write g, 5, "0x01");
+    x86_product(write g, 6, "0x11");
+    temit(write g, Op.Pxor, [xmm(4), xmm(5)]);
+    x86_shifted(write g, Op.Pslldq, 5, 4, 8);
+    temit(write g, Op.Psrldq, [xmm(4), "8"]);
+    temit(write g, Op.Pxor, [xmm(3), xmm(5)]);
+    temit(write g, Op.Pxor, [xmm(6), xmm(4)]);
+    x86_shifted(write g, Op.Psrld, 7, 3, 31);
+    x86_shifted(write g, Op.Psrld, 8, 6, 31);
+    temit(write g, Op.Pslld, [xmm(3), "1"]);
+    temit(write g, Op.Pslld, [xmm(6), "1"]);
+    x86_shifted(write g, Op.Psrldq, 9, 7, 12);
+    temit(write g, Op.Pslldq, [xmm(8), "4"]);
+    temit(write g, Op.Pslldq, [xmm(7), "4"]);
+    temit(write g, Op.Por, [xmm(3), xmm(7)]);
+    temit(write g, Op.Por, [xmm(6), xmm(8)]);
+    temit(write g, Op.Por, [xmm(6), xmm(9)]);
+    x86_shifted(write g, Op.Pslld, 7, 3, 31);
+    x86_shifted(write g, Op.Pslld, 8, 3, 30);
+    x86_shifted(write g, Op.Pslld, 9, 3, 25);
+    temit(write g, Op.Pxor, [xmm(7), xmm(8)]);
+    temit(write g, Op.Pxor, [xmm(7), xmm(9)]);
+    x86_shifted(write g, Op.Psrldq, 8, 7, 4);
+    temit(write g, Op.Pslldq, [xmm(7), "12"]);
+    temit(write g, Op.Pxor, [xmm(3), xmm(7)]);
+    x86_shifted(write g, Op.Psrld, 2, 3, 1);
+    x86_shifted(write g, Op.Psrld, 4, 3, 2);
+    x86_shifted(write g, Op.Psrld, 5, 3, 7);
+    temit(write g, Op.Pxor, [xmm(2), xmm(4)]);
+    temit(write g, Op.Pxor, [xmm(2), xmm(5)]);
+    temit(write g, Op.Pxor, [xmm(2), xmm(8)]);
+    temit(write g, Op.Pxor, [xmm(3), xmm(2)]);
+    temit(write g, Op.Pxor, [xmm(6), xmm(3)]);
+    temit(write g, Op.Movdqa, [xmm(0), xmm(6)]);
+}
+
+pub fn x86_ghash(g: write Tgen) {
+    probe(write g, "tgen_ghash_hw", "Ltgen_gh", aes_feature());
+    temit(write g, Op.Movdqa, [xmm(11), "xmmword ptr [rip+Ltgen_gh_swap]"]);
+    temit(write g, Op.Movdqu, [xmm(0), at("rdi", 0)]);
+    temit(write g, Op.Pshufb, [xmm(0), xmm(11)]);
+    temit(write g, Op.Movdqu, [xmm(1), at("rdi", 16)]);
+    temit(write g, Op.Pshufb, [xmm(1), xmm(11)]);
+    tlabel(write g, "Ltgen_gh_loop");
+    temit(write g, Op.Movdqu, [xmm(2), at("rsi", 0)]);
+    temit(write g, Op.Pshufb, [xmm(2), xmm(11)]);
+    temit(write g, Op.Pxor, [xmm(0), xmm(2)]);
+    x86_multiply(write g);
+    temit(write g, Op.Add, ["rsi", "16"]);
+    temit(write g, Op.Dec, ["rdx"]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, ["Ltgen_gh_loop"]);
+    temit(write g, Op.Pshufb, [xmm(0), xmm(11)]);
+    temit(write g, Op.Movdqu, [at("rdi", 0), xmm(0)]);
+    x86_answer(write g, "Ltgen_gh");
+    tdirective(write g, ".p2align 4");
+    tlabel(write g, "Ltgen_gh_swap");
+    tdirective(write g, ".byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0");
+}
+
+pub fn arm_aes(g: write Tgen) {
+    probe(write g, "tgen_aes_hw", "Ltgen_aes", aes_feature());
+    temit(write g, Op.Cbz, ["x2", "Ltgen_aes_done"]);
+    temit(write g, Op.Ldr, ["x3", "[x0]"]);
+    tlabel(write g, "Ltgen_aes_loop");
+    temit(write g, Op.Ldr, ["q0", "[x1]"]);
+    temit(write g, Op.Add, ["x4", "x0", "#8"]);
+    temit(write g, Op.Sub, ["x5", "x3", "#1"]);
+    tlabel(write g, "Ltgen_aes_round");
+    temit(write g, Op.Ldr, ["q1", "[x4]", "#16"]);
+    temit(write g, Op.Aese, ["v0.16b", "v1.16b"]);
+    temit(write g, Op.Aesmc, ["v0.16b", "v0.16b"]);
+    temit(write g, Op.Subs, ["x5", "x5", "#1"]);
+    temit_cond(write g, Op.BCond, Cond.Ne, ["Ltgen_aes_round"]);
+    temit(write g, Op.Ldr, ["q1", "[x4]", "#16"]);
+    temit(write g, Op.Aese, ["v0.16b", "v1.16b"]);
+    temit(write g, Op.Ldr, ["q1", "[x4]"]);
+    temit(write g, Op.Eor, ["v0.16b", "v0.16b", "v1.16b"]);
+    temit(write g, Op.Str, ["q0", "[x1]", "#16"]);
+    temit(write g, Op.Subs, ["x2", "x2", "#1"]);
+    temit_cond(write g, Op.BCond, Cond.Ne, ["Ltgen_aes_loop"]);
+    tlabel(write g, "Ltgen_aes_done");
+    temit(write g, Op.Mov, ["x0", "#1"]);
+    temit(write g, Op.Ret, []);
+}
+
+fn arm_high(g: write Tgen, dst: str, src: str) {
+    temit(write g, Op.Ext, ["v16.16b", copy(src), "v3.16b", "#8"]);
+    temit(write g, Op.Eor, [copy(dst), copy(dst), "v16.16b"]);
+}
+
+fn arm_low(g: write Tgen, dst: str, src: str) {
+    temit(write g, Op.Ext, ["v16.16b", "v3.16b", copy(src), "#8"]);
+    temit(write g, Op.Eor, [copy(dst), copy(dst), "v16.16b"]);
+}
+
+fn arm_multiply(g: write Tgen) {
+    temit(write g, Op.Pmull, ["v5.1q", "v0.1d", "v1.1d"]);
+    temit(write g, Op.Pmull2, ["v6.1q", "v0.2d", "v1.2d"]);
+    temit(write g, Op.Pmull, ["v7.1q", "v0.1d", "v2.1d"]);
+    temit(write g, Op.Pmull2, ["v16.1q", "v0.2d", "v2.2d"]);
+    temit(write g, Op.Eor, ["v7.16b", "v7.16b", "v16.16b"]);
+    arm_low(write g, "v5.16b", "v7.16b");
+    arm_high(write g, "v6.16b", "v7.16b");
+    temit(write g, Op.Pmull, ["v7.1q", "v6.1d", "v4.1d"]);
+    temit(write g, Op.Eor, ["v5.16b", "v5.16b", "v7.16b"]);
+    temit(write g, Op.Pmull2, ["v7.1q", "v6.2d", "v4.2d"]);
+    arm_low(write g, "v5.16b", "v7.16b");
+    temit(write g, Op.Ext, ["v16.16b", "v7.16b", "v3.16b", "#8"]);
+    temit(write g, Op.Pmull, ["v16.1q", "v16.1d", "v4.1d"]);
+    temit(write g, Op.Eor, ["v0.16b", "v5.16b", "v16.16b"]);
+}
+
+pub fn arm_ghash(g: write Tgen) {
+    probe(write g, "tgen_ghash_hw", "Ltgen_gh", aes_feature());
+    temit(write g, Op.Cbz, ["x2", "Ltgen_gh_done"]);
+    temit(write g, Op.Ldr, ["q0", "[x0]"]);
+    temit(write g, Op.Rbit, ["v0.16b", "v0.16b"]);
+    temit(write g, Op.Ldr, ["q1", "[x0, #16]"]);
+    temit(write g, Op.Rbit, ["v1.16b", "v1.16b"]);
+    temit(write g, Op.Ext, ["v2.16b", "v1.16b", "v1.16b", "#8"]);
+    temit(write g, Op.Movi, ["v3.16b", "#0"]);
+    temit(write g, Op.Mov, ["x3", "#135"]);
+    temit(write g, Op.Dup, ["v4.2d", "x3"]);
+    tlabel(write g, "Ltgen_gh_loop");
+    temit(write g, Op.Ldr, ["q5", "[x1]", "#16"]);
+    temit(write g, Op.Rbit, ["v5.16b", "v5.16b"]);
+    temit(write g, Op.Eor, ["v0.16b", "v0.16b", "v5.16b"]);
+    arm_multiply(write g);
+    temit(write g, Op.Subs, ["x2", "x2", "#1"]);
+    temit_cond(write g, Op.BCond, Cond.Ne, ["Ltgen_gh_loop"]);
+    temit(write g, Op.Rbit, ["v0.16b", "v0.16b"]);
+    temit(write g, Op.Str, ["q0", "[x0]"]);
+    tlabel(write g, "Ltgen_gh_done");
+    temit(write g, Op.Mov, ["x0", "#1"]);
+    temit(write g, Op.Ret, []);
+}

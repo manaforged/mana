@@ -1,0 +1,67 @@
+import target.{Isa};
+import tgen.{Tgen, tdirective, temit, temit_cond, tlabel};
+import tgen_cond.{Cond};
+import tgen_op.{Op};
+
+pub struct CpuFeature {
+    pub leaf: int;
+    pub reg: str;
+    pub mask: int;
+}
+
+pub fn probe(g: write Tgen, symbol: str, prefix: str, feature: CpuFeature) {
+    if g.target.isa == Isa.Arm64 {
+        arm_probe(write g, symbol);
+    } else {
+        x86_probe(write g, symbol, prefix, feature);
+    }
+}
+
+fn arm_probe(g: write Tgen, symbol: str) {
+    tdirective(write g, ".p2align 2");
+    tlabel(write g, g.target.symbol(symbol));
+    if !g.target.crypto {
+        temit(write g, Op.Mov, ["x0", "#0"]);
+        temit(write g, Op.Ret, []);
+    }
+}
+
+fn x86_probe(g: write Tgen, symbol: str, prefix: str, feature: CpuFeature) {
+    tdirective(write g, ".data");
+    tdirective(write g, ".p2align 3");
+    tdirective(write g, prefix + "_ok: .quad 0");
+    tdirective(write g, ".text");
+    tdirective(write g, ".p2align 4");
+    tlabel(write g, symbol);
+    temit(write g, Op.Mov, ["rax", "qword ptr [rip+" + prefix + "_ok]"]);
+    temit(write g, Op.Test, ["rax", "rax"]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, [prefix + "_known"]);
+    temit(write g, Op.Push, ["rbx"]);
+    temit(write g, Op.Push, ["rdx"]);
+    temit(write g, Op.Mov, ["eax", feature.leaf.to_str()]);
+    temit(write g, Op.Xor, ["ecx", "ecx"]);
+    temit(write g, Op.Cpuid, []);
+    temit(write g, Op.And, [copy(feature.reg), feature.mask.to_str()]);
+    temit(write g, Op.Cmp, [copy(feature.reg), feature.mask.to_str()]);
+    temit(write g, Op.Mov, ["eax", "2"]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, [prefix + "_store"]);
+    temit(write g, Op.Mov, ["eax", "1"]);
+    tlabel(write g, prefix + "_store");
+    temit(write g, Op.Mov, ["qword ptr [rip+" + prefix + "_ok]", "rax"]);
+    temit(write g, Op.Pop, ["rdx"]);
+    temit(write g, Op.Pop, ["rbx"]);
+    tlabel(write g, prefix + "_known");
+    temit(write g, Op.Cmp, ["rax", "1"]);
+    temit_cond(write g, Op.Jcc, Cond.Ne, [prefix + "_no"]);
+    temit(write g, Op.Test, ["rdx", "rdx"]);
+    temit_cond(write g, Op.Jcc, Cond.Eq, [prefix + "_yes"]);
+}
+
+pub fn x86_answer(g: write Tgen, prefix: str) {
+    tlabel(write g, prefix + "_yes");
+    temit(write g, Op.Mov, ["eax", "1"]);
+    temit(write g, Op.Ret, []);
+    tlabel(write g, prefix + "_no");
+    temit(write g, Op.Xor, ["eax", "eax"]);
+    temit(write g, Op.Ret, []);
+}

@@ -66,8 +66,19 @@ trivial and copy on assignment.
   `f32`, `f64`. Literals take the expected type, else `int`; out of
   range is a compile error. Division truncates toward zero; division by
   zero and overflow fail at runtime in every build. Widening is
-  explicit: `i64(x)`. Converting a float to an integer truncates toward
-  zero and fails at runtime when the value is NaN or out of range.
+  explicit: `i64(x)`. A conversion `u8(x)` is checked: a value out of
+  range fails at runtime. `truncate[u8](x)` converts one integer type to
+  another and keeps the low bits of the two's complement value, so
+  `truncate[u8](300)` is `44` and `truncate[i8](200)` is `-56`. Every
+  integer type has `wrapping_add`, `wrapping_sub`, and `wrapping_mul`,
+  which keep the low bits instead of failing. Converting a float to an
+  integer truncates toward zero and fails at runtime when the value is NaN
+  or out of range.
+- `<<` and `>>` take a count of any integer type; the result has the
+  type of the left operand. A count below zero or at or above the bit
+  width of that type fails at runtime; the count is never masked. `<<`
+  discards the bits shifted past the width. `>>` is arithmetic on signed
+  types and logical on unsigned types.
 - Printing or displaying a float writes the shortest decimal that reads
   back as the same value of its own type, in `%g` form: `1234567`, `0.1`,
   `0.30000000000000004`, `1e+30`, `inf`, `nan`.
@@ -79,12 +90,22 @@ trivial and copy on assignment.
 - Generics: `List[T]`, `Array[T, N]`, `Slice[T]`, `Map[K, V]`, `Set[T]`,
   `Option[T]`, `Result[T, E]`. Type arguments are inferred from argument
   types and the expected type only; explicit `[T]` always wins.
+- A generic parameter list may declare an integer constant:
+  `struct Ring[T, const N: int]`. The argument for `N` is an integer
+  literal or a `const` name, never an expression: `Ring[int, 16]`. Inside
+  the declaration `N` is a type argument of `Array[T, N]` and an `int`
+  value in expressions. A type where `N` is expected, or an integer where
+  a type is expected, is `E_TYPE`. Each distinct argument list is its own
+  instance, a monomorphization fact like any other. `N` is inferred only
+  from a generic type that carries it, such as `Ring[T, N]`; a parameter
+  of type `Array[T, N]` does not fix `N`, so the call names it:
+  `total[4](values)`.
 - `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
   existing key replaces its value and keeps its position; removing a key
   closes the gap.
 - `ref T` and `write ref T` are view types; see section 8.
 - `Array[T, N]` holds exactly `N` elements inline; `N` is an integer
-  literal or a `const`. It allocates nothing, and it is trivial when `T`
+  literal, a `const`, or a const parameter. It allocates nothing, and it is trivial when `T`
   is trivial. `[v; N]` repeats one value; a list literal of length `N`
   converts under an expected `Array[T, N]`. Indexing out of range is a
   runtime failure.
@@ -107,18 +128,24 @@ fn enqueue(user: own User) { ... }
 ```
 
 A parameter is READ unless spelled `write` or `own`. The call spells
-`write` on every WRITE argument and `own` on every non-trivial place
-passed to an OWN parameter. A temporary can only move, so it passes
-bare:
+`write` on every WRITE argument and `own` on every named binding that
+moves into an OWN parameter. A temporary can only move, so it passes
+bare. A view passes bare too; the copy that materializes it is a
+recorded allocation. One `own` before `x.m()` moves the receiver of an
+`own self` method in any position, and `own` before a closure makes an
+`own fn`:
 
 ```mana
 rename(write user, "new");
 queue.push(own user);
 queue.push(build_user());
+keep(own bag.take());
+thread.spawn(own fn() { ... });
 ```
 
-Trivial arguments pass bare; `own` on a trivial argument is accepted and
-`mana fmt` removes it. A `write` or `own` parameter is a `var`
+Trivial arguments pass bare. Each `own` in source moves a named binding;
+an `own` that moves none is `E_AUTHORITY`, and the message shows the
+bare spelling. A `write` or `own` parameter is a `var`
 binding inside the function. OWN reduces to WRITE reduces to READ, never
 the reverse. A direct field may move out of an OWN local or parameter:
 the value is then partially moved, the field and the whole value cannot
@@ -196,7 +223,8 @@ one variant per member; a union lists each member once. `return .Err(e)`
 fails; `return .Ok(v)` or `.Ok` succeeds; `?` propagates, wrapping on
 subset. `?` on `Option[T]` in an `Option` function returns `.None`. `a ?? b`
 is `unwrap_or`. There is no `unwrap`, no `throw`, no exceptions. An enum in
-an error set must derive `Display`. A `Result` must be consumed or stored. A
+an error set must implement `Display`, usually with `@display` on each
+variant. A `Result` must be consumed or stored. A
 function with `->` ends every path in `return`; a function `! E` with no
 value may end without `return .Ok;`.
 
@@ -247,7 +275,15 @@ index is data.
 generates impls from fields in order. A derived `Display` renders a
 struct as `Name(field = value, ...)` and a variant as its name, followed
 by `(field = value, ...)` when it has fields; `str` fields are quoted
-and other fields use their own display. A user derive is a pure Mana
+and other fields use their own display. `@display("missing key {key}")`
+on a struct, or on every variant of an enum, generates the `Display` impl
+instead: the text is written as is, each hole `{name}` writes that field
+of the struct or variant with its own `Display`, and `{{` and `}}` write
+braces. A hole that names no field, a variant without `@display` when
+another variant has one, and `@display` together with `@derive(Display)`
+are `E_DERIVE`. `@derive(Variants)` on an enum
+without fields generates `T.variants()`, a list of every variant in
+declaration order. A user derive is a pure Mana
 declaration that receives the field list as data and returns
 declarations; it runs inside the compiler with no IO. A type owning a
 resource implements `Drop`; locals and temporaries drop in reverse
@@ -299,7 +335,7 @@ library entry point must have one.
 A keyword changes what a caller may write: `unsafe`, `pub`, `own`,
 `write`. An attribute states a checked property or a linkage that
 callers do not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`,
-`@derive`, `@send`. A new marker follows the same rule. `pub(std)`,
+`@derive`, `@display`, `@send`. A new marker follows the same rule. `pub(std)`,
 `@export`, and `@lang` are for the standard library; outside the std
 sysroot each is `E_MODULE`.
 

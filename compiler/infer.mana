@@ -6,7 +6,7 @@ import call_checks.{
 };
 import calls.{call};
 import diagnostics.{Code, FrontendError};
-import expressions.{expression};
+import receivers.{argument_expression};
 import functions.{specialize};
 import infer_error.{identity_function, missing_argument};
 import ir.{Operation, append, checked, edges};
@@ -74,7 +74,7 @@ pub fn unify_types(
             }
             let known = list_get(slots, index);
             if known < 0 {
-                list_set(slots, index, own got);
+                list_set(slots, index, got);
                 return true;
             }
             return known == got || !exact && types_match(compiler, known, got);
@@ -86,6 +86,12 @@ pub fn unify_types(
             }
         },
         .Slice(element) => {
+            let inner = element_type(compiler, view_inner(compiler, got));
+            if !exact && inner >= 0 {
+                return unify_types(compiler, element, inner, write slots, exact);
+            }
+        },
+        .GenericArray(element, count_type = _) => {
             let inner = element_type(compiler, view_inner(compiler, got));
             if !exact && inner >= 0 {
                 return unify_types(compiler, element, inner, write slots, exact);
@@ -196,7 +202,7 @@ fn infer_slots(
         if slot < 0 {
             missing_argument(write compiler, declaration, index, token)?;
         }
-        list_push(values, own slot);
+        list_push(values, slot);
         index = index + 1;
     }
     return arguments(write compiler.types, values);
@@ -240,16 +246,19 @@ pub fn call_decl(
     var args = List[Expr]();
     var deferred = false;
     var index = 0;
+    var spellings = List[Authority]();
     while index < nodes.count {
-        let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
+        let node = child(compiler.tree, nodes, index);
+        var spelled = argument_spelling(compiler, node, token)?;
         var value = Expr(id = -1, type_id = -1, path = -1, borrowed = false);
-        if deferred_node(compiler, value_id) {
+        if deferred_node(compiler, argument_value(compiler.tree, node)) {
             deferred = true;
         } else {
             compiler.expected = parameter_hint(write compiler, declaration, hints, index, token)?;
-            value = expression(write compiler, value_id)?;
+            value = argument_expression(write compiler, node, write spelled)?;
         }
-        list_push(args, own value);
+        list_push(args, value);
+        list_push(spellings, spelled);
         index = index + 1;
     }
     if deferred {
@@ -262,10 +271,12 @@ pub fn call_decl(
         index = 0;
         while index < nodes.count {
             if list_get(args, index).type_id < 0 {
-                let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
+                let node = child(compiler.tree, nodes, index);
+                var spelled = list_get(spellings, index);
                 compiler.expected = parameter_type(compiler, pattern, index);
-                let value = expression(write compiler, value_id)?;
-                list_set(args, index, own value);
+                let value = argument_expression(write compiler, node, write spelled)?;
+                list_set(args, index, value);
+                list_set(spellings, index, spelled);
             }
             index = index + 1;
         }
@@ -273,13 +284,14 @@ pub fn call_decl(
     let bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
     let function_id = specialize(write compiler, declaration, bindings, token, -1)?;
     check_bounds(compiler, declaration, bindings, token)?;
-    return finish_call(write compiler, function_id, args, nodes, token)?;
+    return finish_call(write compiler, function_id, args, spellings, nodes, token)?;
 }
 
 pub fn finish_call(
     compiler: write Compiler,
     function_id: int,
     args: List[Expr],
+    spellings: List[Authority],
     nodes: Range,
     token: Token,
 ) -> Expr ! FrontendError {
@@ -304,19 +316,21 @@ pub fn finish_call(
             token,
         )?;
         check_argument_type(compiler, parameter, value.type_id, token)?;
-        let spelled = argument_spelling(compiler, child(compiler.tree, nodes, index), token)?;
+        let spelled = list_get(spellings, index);
         let name = parameter.name;
-        check_spelling(compiler, spelled, parameter.mode, name, parameter.type_id, value, token)?;
+        let node = child(compiler.tree, nodes, index);
+        let mode = parameter.mode;
+        check_spelling(write compiler, node, spelled, mode, name, parameter.type_id, value, token)?;
         let stored = pass_value(write compiler, value, parameter.mode, token)?;
-        list_push(modes, own parameter.mode);
-        list_push(passed, own value);
+        list_push(modes, parameter.mode);
+        list_push(passed, value);
         let item = append(
             write compiler,
-            own Operation.Argument(value = stored, mode = parameter.mode, field = index),
+            Operation.Argument(value = stored, mode = parameter.mode, field = index),
             value.type_id,
             token,
         );
-        list_push(checked_arguments, own item);
+        list_push(checked_arguments, item);
         index = index + 1;
     }
     check_overlap(compiler, passed, modes, token)?;
@@ -324,7 +338,7 @@ pub fn finish_call(
     let range = edges(write compiler, checked_arguments);
     return checked(
         write compiler,
-        own Operation.Call(function = function_id, arguments = range),
+        Operation.Call(function = function_id, arguments = range),
         function.output,
         token,
     );

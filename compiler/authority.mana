@@ -59,7 +59,7 @@ pub fn mark_written(compiler: write Compiler, path: int) {
     }
     var local = list_get(compiler.flow.locals, index);
     local.written = true;
-    list_set(compiler.flow.locals, index, own local);
+    list_set(compiler.flow.locals, index, local);
 }
 
 pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
@@ -108,64 +108,106 @@ pub fn pass_value(
     return value.id;
 }
 
-pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
+@derive(Eq)
+enum OwnAction {
+    CopyStr;
+    CopyView;
+    Pass;
+    Share;
+    RefuseBorrowed;
+    MoveField;
+    CopyBinding;
+    RefuseTransfer;
+    Move;
+}
+
+fn own_action(compiler: Compiler, value: Expr) -> OwnAction {
     if view_type(compiler, value.type_id) && is_str(view_inner(compiler, value.type_id)) {
-        return materialize_str(write compiler, value, token)?;
+        return OwnAction.CopyStr;
     }
     if view_writable(compiler, value.type_id) {
-        return value.id;
+        return OwnAction.Pass;
     }
     if view_type(compiler, value.type_id)
         && !trivial_type(compiler, view_inner(compiler, value.type_id)) {
-        return materialize_view(write compiler, value, token)?;
+        return OwnAction.CopyView;
     }
     if trivial_type(compiler, value.type_id) || region_result(compiler, value) {
-        check_access(compiler, value, Authority.Read, token)?;
-        return value.id;
+        return OwnAction.Share;
     }
     if is_str(value.type_id) && value.path >= 0 {
         let place = list_get(compiler.places, value.path);
         if place.parent < 0 && !is_str(list_get(compiler.bindings, place.root).type_id) {
-            check_access(compiler, value, Authority.Read, token)?;
-            return value.id;
+            return OwnAction.Share;
         }
         if value.borrowed {
-            check_access(compiler, value, Authority.Read, token)?;
-            return value.id;
+            return OwnAction.Share;
         }
     }
     let field = value.path >= 0 && list_get(compiler.places, value.path).parent >= 0
         && !list_view(compiler, value.path);
     if value.borrowed && !field {
         if is_str(value.type_id) {
-            return materialize_str(write compiler, value, token)?;
+            return OwnAction.CopyStr;
         }
-        diagnostic(Code.Authority, token, "cannot move a borrowed value; use copy(...)")?;
+        return OwnAction.RefuseBorrowed;
     }
     if value.path < 0 {
-        return value.id;
+        return OwnAction.Pass;
     }
     if field {
-        return move_field(write compiler, value, token)?;
+        return OwnAction.MoveField;
+    }
+    let local = list_get(compiler.flow.locals, root_local(compiler, value.path));
+    if list_get(compiler.bindings, local.binding).mode != Authority.Own || local.moved {
+        if is_str(value.type_id) {
+            return OwnAction.CopyBinding;
+        }
+        return OwnAction.RefuseTransfer;
+    }
+    return OwnAction.Move;
+}
+
+pub fn moves_binding(compiler: Compiler, value: Expr) -> bool {
+    let action = own_action(compiler, value);
+    return action == OwnAction.RefuseBorrowed || action == OwnAction.MoveField
+        || action == OwnAction.RefuseTransfer || action == OwnAction.Move;
+}
+
+pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
+    let action = own_action(compiler, value);
+    match action {
+        .CopyStr => return materialize_str(write compiler, value, token)?,
+        .CopyView => return materialize_view(write compiler, value, token)?,
+        .Pass => return value.id,
+        .Share => {
+            check_access(compiler, value, Authority.Read, token)?;
+            return value.id;
+        },
+        .RefuseBorrowed => {
+            diagnostic(Code.Authority, token, "cannot move a borrowed value; use copy(...)")?;
+        },
+        .MoveField => return move_field(write compiler, value, token)?,
+        _ => {},
     }
     check_access(compiler, value, Authority.Own, token)?;
     let index = root_local(compiler, value.path);
-    var local = list_get(compiler.flow.locals, index);
-    let binding = list_get(compiler.bindings, local.binding);
-    if binding.mode != Authority.Own || local.moved {
-        if is_str(value.type_id) {
-            return materialize_str(write compiler, value, token)?;
-        }
-        diagnostic(
-            Code.Authority,
-            token,
-            "cannot transfer OWN from '" + path_name(compiler, value.path) + "'",
-        )?;
+    match action {
+        .CopyBinding => return materialize_str(write compiler, value, token)?,
+        .RefuseTransfer => {
+            diagnostic(
+                Code.Authority,
+                token,
+                "cannot transfer OWN from '" + path_name(compiler, value.path) + "'",
+            )?;
+        },
+        _ => {},
     }
+    var local = list_get(compiler.flow.locals, index);
     local.moved = true;
     local.moved_at = token.span;
-    list_set(compiler.flow.locals, index, own local);
-    return append(write compiler, own Operation.Move(value = value.id), value.type_id, token);
+    list_set(compiler.flow.locals, index, local);
+    return append(write compiler, Operation.Move(value = value.id), value.type_id, token);
 }
 
 pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
@@ -183,7 +225,7 @@ pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
         if list_get(branch, index).loans_from < local.loans_from {
             local.loans_from = list_get(branch, index).loans_from;
         }
-        list_set(compiler.flow.locals, index, own local);
+        list_set(compiler.flow.locals, index, local);
         index = index + 1;
     }
 }
@@ -194,7 +236,7 @@ pub fn merge_written(compiler: write Compiler, branch: List[Local]) {
         if list_get(branch, index).written {
             var local = list_get(compiler.flow.locals, index);
             local.written = true;
-            list_set(compiler.flow.locals, index, own local);
+            list_set(compiler.flow.locals, index, local);
         }
         index = index + 1;
     }

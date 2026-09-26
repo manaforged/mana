@@ -71,14 +71,19 @@ its own `Drop`, is rejected; `copy` it or replace it.
 ### Call-site spelling
 
 A call names every argument authority above READ on a named value:
-`enqueue(own user)`, `rename(write user)`, `inspect(user)`. Receivers
-stay bare for WRITE (`users.push(own user)`) and name OWN
-(`own users.take()`). `own` is written only on named values. A
-temporary can only move, so it passes bare: `queue.push(build_user())`.
-Trivial arguments also pass bare. Each `own` in source marks a named
-value that moves at that call, so the rule stays greppable. This is
-Swift's `&` model with one more level; it is a readability decision,
-not an invariant.
+`enqueue(own user)`, `rename(write user)`, `inspect(user)`. Each `own`
+in source ends the life of a named binding at that call, so the rule
+stays greppable. A temporary (a literal, a call result, a constructor,
+`copy(...)`) can only move, so it passes bare: `queue.push(build_user())`.
+Trivial arguments pass bare. A view passed to an OWN parameter passes
+bare too: its binding stays alive, and the copy that materializes it is
+a recorded allocation fact that `mana allocs` lists (Invariant 6).
+Receivers stay bare for WRITE (`users.push(own user)`). One `own` before
+`x.m()` moves the receiver when `m` takes `own self`, in any position:
+`keep(own bag.take())`. Before a closure, `own` makes an `own fn`:
+`thread.spawn(own fn() { ... })`. The compiler rejects an `own` that
+moves no binding and shows the bare spelling. This is Swift's `&` model
+with one more level; it is a readability decision, not an invariant.
 
 ### Interior mutability
 

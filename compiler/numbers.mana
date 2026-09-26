@@ -4,10 +4,17 @@ import diagnostics.{Code, FrontendError};
 import authority.{own_value};
 import expressions.{expression};
 import model.{Compiler, Expr, Token, diagnostic};
-import rt.text.{text_byte, text_char, text_float_valid, text_len, text_slice};
+import rt.float_parse.{text_float_valid};
+import rt.text.{text_byte, text_char, text_len, text_slice};
 import type_model.{char_id, pointer_element};
 import types.{primitive_id, primitive_name, view_inner};
 import scalars.{is_integer, is_numeric};
+import calls.{call};
+import option.{Option};
+import intrinsic_kind.{Intrinsic, intrinsic_of};
+import names.{visible_declaration};
+import resolve_types.{current_type};
+import syntax.{Range, child};
 
 fn integer_limit(type_name: str, negative: bool) -> str {
     if type_name == "u8" {
@@ -193,7 +200,7 @@ pub fn number_literal(
     let literal = intern(write compiler.checked.literals, normalized);
     return checked(
         write compiler,
-        own Operation.Number(value = literal),
+        Operation.Number(value = literal),
         primitive_id(type_name),
         token,
     );
@@ -218,7 +225,7 @@ pub fn number_cast(
     }
     check_constant(compiler, value.id, type_id, token)?;
     let stored = own_value(write compiler, value, token)?;
-    return checked(write compiler, own Operation.Cast(value = stored), type_id, token);
+    return checked(write compiler, Operation.Cast(value = stored), type_id, token);
 }
 
 fn small_constant(value: int) -> bool {
@@ -279,4 +286,48 @@ pub fn check_constant(compiler: Compiler, id: int, type_id: int, token: Token) !
                 + "; it would trap at run time",
         )?;
     }
+}
+
+pub fn truncating(compiler: Compiler, id: int) -> bool {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Name(name) => {
+            if let .Some(kind) = intrinsic_of(spelling(compiler.symbols, name)) {
+                return kind == Intrinsic.Truncate
+                    && visible_declaration(compiler, compiler.flow.scope, name) < 0;
+            }
+            return false;
+        },
+        _ => return false,
+    }
+}
+
+pub fn truncate_call(
+    compiler: write Compiler,
+    types: Range,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    if types.count != 1 {
+        diagnostic(Code.Call, token, "truncate takes one target type: truncate[u8](value)")?;
+    }
+    let target = current_type(write compiler, child(compiler.tree, types, 0))?;
+    let saved = compiler.expected;
+    compiler.expected = target;
+    let result = call(write compiler, -1, .Some(Intrinsic.Truncate), token, arguments)?;
+    compiler.expected = saved;
+    return result;
+}
+
+pub fn plain_intrinsic(
+    compiler: write Compiler,
+    intrinsic: Option[Intrinsic],
+    token: Token,
+    arguments: Range,
+) -> Expr ! FrontendError {
+    if let .Some(kind) = intrinsic {
+        if kind == Intrinsic.Truncate {
+            diagnostic(Code.Call, token, "truncate needs a target type: truncate[u8](value)")?;
+        }
+    }
+    return call(write compiler, -1, intrinsic, token, arguments)?;
 }

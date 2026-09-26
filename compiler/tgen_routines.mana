@@ -1,11 +1,36 @@
 import target.{Isa};
+import intrinsic_kind.{Intrinsic};
+import option.{Option};
 import tgen.{Tgen, tdirective, temit, temit_alias, temit_cond, tlabel};
+import tgen_aes.{arm_aes, arm_ghash, x86_aes, x86_ghash};
+import tgen_probe.{CpuFeature, probe, x86_answer};
 import tgen_cond.{Cond};
 import tgen_op.{Op};
 
 @derive(Eq)
 pub enum Routine {
     Sha256;
+    Aes;
+    Ghash;
+}
+
+impl Routine {
+    pub fn symbol(self) -> str {
+        match self {
+            .Sha256 => return "tgen_sha256_hw",
+            .Aes => return "tgen_aes_hw",
+            .Ghash => return "tgen_ghash_hw",
+        }
+    }
+}
+
+pub fn routine_of(kind: Intrinsic) -> Option[Routine] {
+    match kind {
+        .Sha256Hw => return .Some(.Sha256),
+        .AesHw => return .Some(.Aes),
+        .GhashHw => return .Some(.Ghash),
+        _ => return .None,
+    }
 }
 
 fn round_constants() -> List[int] {
@@ -38,6 +63,10 @@ fn constants(g: write Tgen) {
     }
 }
 
+fn sha_feature() -> CpuFeature {
+    return CpuFeature(leaf = 7, reg = "ebx", mask = 536870912);
+}
+
 fn vector(index: int) -> str {
     return "v" + (16 + index % 4).to_str() + ".4s";
 }
@@ -61,8 +90,7 @@ fn arm_rounds(g: write Tgen) {
 }
 
 fn arm_sha256(g: write Tgen) {
-    tdirective(write g, ".p2align 2");
-    tlabel(write g, "_tgen_sha256_hw");
+    probe(write g, "tgen_sha256_hw", "Ltgen_sha", sha_feature());
     temit(write g, Op.Cbz, ["x2", "Ltgen_sha_done"]);
     temit(write g, Op.Ldp, ["q16", "q17", "[x0]"]);
     temit(write g, Op.Uzp1, ["v0.4s", "v16.4s", "v17.4s"]);
@@ -127,36 +155,6 @@ fn x86_rounds(g: write Tgen) {
     }
 }
 
-fn x86_probe(g: write Tgen) {
-    tdirective(write g, ".data");
-    tdirective(write g, ".p2align 3");
-    tdirective(write g, "Ltgen_sha_ok: .quad 0");
-    tdirective(write g, ".text");
-    tdirective(write g, ".p2align 4");
-    tlabel(write g, "tgen_sha256_hw");
-    temit(write g, Op.Mov, ["rax", "qword ptr [rip+Ltgen_sha_ok]"]);
-    temit(write g, Op.Test, ["rax", "rax"]);
-    temit_alias(write g, Op.Jcc, "nz", ["Ltgen_sha_known"]);
-    temit(write g, Op.Push, ["rbx"]);
-    temit(write g, Op.Push, ["rdx"]);
-    temit(write g, Op.Mov, ["eax", "7"]);
-    temit(write g, Op.Xor, ["ecx", "ecx"]);
-    temit(write g, Op.Cpuid, []);
-    temit(write g, Op.Mov, ["eax", "2"]);
-    temit(write g, Op.Bt, ["ebx", "29"]);
-    temit_cond(write g, Op.Jcc, Cond.NoCarry, ["Ltgen_sha_store"]);
-    temit(write g, Op.Mov, ["eax", "1"]);
-    tlabel(write g, "Ltgen_sha_store");
-    temit(write g, Op.Mov, ["qword ptr [rip+Ltgen_sha_ok]", "rax"]);
-    temit(write g, Op.Pop, ["rdx"]);
-    temit(write g, Op.Pop, ["rbx"]);
-    tlabel(write g, "Ltgen_sha_known");
-    temit(write g, Op.Cmp, ["rax", "1"]);
-    temit_cond(write g, Op.Jcc, Cond.Ne, ["Ltgen_sha_no"]);
-    temit(write g, Op.Test, ["rdx", "rdx"]);
-    temit_alias(write g, Op.Jcc, "z", ["Ltgen_sha_yes"]);
-}
-
 fn x86_load_state(g: write Tgen) {
     temit(write g, Op.Movdqu, ["xmm1", "xmmword ptr [rdi]"]);
     temit(write g, Op.Movdqu, ["xmm3", "xmmword ptr [rdi+16]"]);
@@ -186,7 +184,7 @@ fn x86_store_half(g: write Tgen, from: str, off: int) {
 }
 
 fn x86_sha256(g: write Tgen) {
-    x86_probe(write g);
+    probe(write g, "tgen_sha256_hw", "Ltgen_sha", sha_feature());
     x86_load_state(write g);
     tlabel(write g, "Ltgen_sha_loop");
     temit(write g, Op.Movdqa, ["xmm9", "xmm1"]);
@@ -205,12 +203,7 @@ fn x86_sha256(g: write Tgen) {
     temit(write g, Op.Pxor, ["xmm3", "xmm3"]);
     x86_store_half(write g, "xmm1", 0);
     x86_store_half(write g, "xmm2", 32);
-    tlabel(write g, "Ltgen_sha_yes");
-    temit(write g, Op.Mov, ["eax", "1"]);
-    temit(write g, Op.Ret, []);
-    tlabel(write g, "Ltgen_sha_no");
-    temit(write g, Op.Xor, ["eax", "eax"]);
-    temit(write g, Op.Ret, []);
+    x86_answer(write g, "Ltgen_sha");
     tdirective(write g, ".p2align 4");
     tlabel(write g, "Ltgen_sha_mask");
     tdirective(write g, ".byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12");
@@ -227,12 +220,27 @@ pub fn request(routines: write List[Routine], routine: Routine) {
 }
 
 pub fn emit_routine(g: write Tgen, routine: Routine) {
+    let arm = g.target.isa == Isa.Arm64;
     match routine {
         .Sha256 => {
-            if g.target.isa == Isa.Arm64 {
+            if arm {
                 arm_sha256(write g);
             } else {
                 x86_sha256(write g);
+            }
+        },
+        .Aes => {
+            if arm {
+                arm_aes(write g);
+            } else {
+                x86_aes(write g);
+            }
+        },
+        .Ghash => {
+            if arm {
+                arm_ghash(write g);
+            } else {
+                x86_ghash(write g);
             }
         },
     }

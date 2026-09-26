@@ -1,0 +1,299 @@
+import attributes.{Attribute, attribute_of};
+import derive_traits.{bounds, member_names, target_type, trait_result};
+import diagnostics.{Code, FrontendError};
+import impl_checks.{sole_method};
+import lang_items.{LangItem, derive_node, lang_decl};
+import model.{Compiler, Token, diagnostic, node_token};
+import parser.{node};
+import symbols.{intern, spelling};
+import synth;
+import syntax.{Authority, Range, Syntax, child, children};
+import rt.text.{text_byte, text_len, text_slice};
+
+struct Piece {
+    text: str;
+    field: int;
+}
+
+struct Holes {
+    names: List[int];
+    labels: List[int];
+    record: bool;
+    mine: int;
+    at: int;
+}
+
+pub fn display_impls(compiler: write Compiler) ! FrontendError {
+    let total = list_len(compiler.declarations);
+    var index = 0;
+    while index < total {
+        let item = copy(list_get(compiler.declarations, index));
+        let template = template_of(compiler, item.attributes)?;
+        match list_get(compiler.tree.nodes, item.value).kind {
+            .Record(fields) => {
+                if template >= 0 {
+                    record_display(write compiler, index, fields, template)?;
+                }
+            },
+            .Enumeration(variants) => {
+                misplaced(compiler, template, item.name_token)?;
+                enum_display(write compiler, index, variants)?;
+            },
+            _ => misplaced(compiler, template, item.name_token)?,
+        }
+        index = index + 1;
+    }
+}
+
+fn misplaced(compiler: Compiler, template: int, at: int) ! FrontendError {
+    if template >= 0 {
+        let token = list_get(compiler.tokens, at);
+        diagnostic(Code.Derive, token, "@display goes on a struct or on each enum variant")?;
+    }
+}
+
+fn template_of(compiler: Compiler, attributes: Range) -> int ! FrontendError {
+    var found = -1;
+    var index = 0;
+    while index < attributes.count {
+        let id = child(compiler.tree, attributes, index);
+        match list_get(compiler.tree.nodes, id).kind {
+            .Attribute(name, arguments) => {
+                if let .Some(kind) = attribute_of(compiler, name) {
+                    if kind == Attribute.Display {
+                        let token = node_token(compiler, id);
+                        if found >= 0 || arguments.count != 1 {
+                            diagnostic(Code.Derive, token, "@display takes one string")?;
+                        }
+                        found = literal(compiler, child(compiler.tree, arguments, 0), token)?;
+                    }
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+fn literal(compiler: Compiler, id: int, token: Token) -> int ! FrontendError {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Argument(name, value, mode = _) => {
+            match list_get(compiler.tree.nodes, value).kind {
+                .String(_) => {
+                    if name < 0 {
+                        return value;
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    diagnostic(Code.Derive, token, "@display takes a plain string whose holes name fields")?;
+    return -1;
+}
+
+fn field_slot(compiler: Compiler, names: List[int], label: str) -> int {
+    var index = 0;
+    while index < names.len() {
+        if spelling(compiler.symbols, names[index]) == label {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn closing(raw: str, from: int) -> int {
+    var index = from;
+    while index < text_len(raw) {
+        if text_byte(raw, index) == 125 {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn pieces(compiler: Compiler, template: int, names: List[int]) -> List[Piece] ! FrontendError {
+    let token = node_token(compiler, template);
+    var quoted = "";
+    match list_get(compiler.tree.nodes, template).kind {
+        .String(symbol) => {
+            quoted = spelling(compiler.symbols, symbol);
+        },
+        _ => {},
+    }
+    let raw = text_slice(quoted, 1, text_len(quoted) - 1);
+    var out = List[Piece]();
+    var start = 0;
+    var index = 0;
+    while index < text_len(raw) {
+        let byte = text_byte(raw, index);
+        var next = 0;
+        if index + 1 < text_len(raw) {
+            next = text_byte(raw, index + 1);
+        }
+        if (byte == 123 || byte == 125) && next == byte {
+            index = index + 2;
+        } else if byte == 123 {
+            let stop = closing(raw, index + 1);
+            if stop < 0 {
+                diagnostic(Code.Derive, token, "unclosed hole in @display")?;
+            }
+            let label = text_slice(raw, index + 1, stop);
+            let field = field_slot(compiler, names, label);
+            if field < 0 {
+                let message = "@display names {" + label + "}, which is not a field";
+                diagnostic(Code.Derive, token, message)?;
+            }
+            out.push(Piece(text = text_slice(raw, start, index), field = field));
+            index = stop + 1;
+            start = index;
+        } else if byte == 125 {
+            diagnostic(Code.Derive, token, "a literal } in @display is written }}")?;
+        } else {
+            index = index + 1;
+        }
+    }
+    out.push(Piece(text = text_slice(raw, start, text_len(raw)), field = -1));
+    return out;
+}
+
+fn hole_value(compiler: write Compiler, holes: Holes, field: int) -> int {
+    if holes.record {
+        let base = synth.name(write compiler, holes.mine, holes.at);
+        return synth.field(write compiler, base, holes.names[field], holes.at);
+    }
+    return synth.name(write compiler, holes.labels[field], holes.at);
+}
+
+fn formatted(compiler: write Compiler, parts: List[Piece], holes: Holes) -> int {
+    let at = holes.at;
+    var nodes = List[int]();
+    for piece in parts {
+        if text_len(piece.text) > 0 {
+            let symbol = intern(write compiler.symbols, piece.text);
+            nodes.push(node(write compiler, Syntax.FText(symbol = symbol), at));
+        }
+        if piece.field >= 0 {
+            let value = hole_value(write compiler, holes, piece.field);
+            nodes.push(node(write compiler, Syntax.FHole(value = value), at));
+        }
+    }
+    let range = children(write compiler.tree, nodes);
+    let text = node(write compiler, Syntax.FString(parts = range), at);
+    return synth.block(write compiler, [synth.returns(write compiler, text, at)], at);
+}
+
+fn record_display(
+    compiler: write Compiler,
+    owner: int,
+    fields: Range,
+    template: int,
+) ! FrontendError {
+    let at = list_get(compiler.declarations, owner).name_token;
+    let names = member_names(compiler, fields);
+    let parts = pieces(compiler, template, names)?;
+    let mine = intern(write compiler.symbols, "self");
+    let holes = Holes(names = names, labels = [], record = true, mine = mine, at = at);
+    let body = formatted(write compiler, parts, holes);
+    push_display(write compiler, owner, body)?;
+}
+
+fn used(parts: List[Piece], field: int) -> bool {
+    for piece in parts {
+        if piece.field == field {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn variant_arm(
+    compiler: write Compiler,
+    variant: int,
+    template: int,
+    at: int,
+) -> int ! FrontendError {
+    var name = -1;
+    var fields = Range(start = 0, count = 0);
+    match list_get(compiler.tree.nodes, variant).kind {
+        .Variant(name = label, fields = members, ..) => {
+            name = label;
+            fields = members;
+        },
+        _ => {},
+    }
+    let names = member_names(compiler, fields);
+    let parts = pieces(compiler, template, names)?;
+    var labels = List[int]();
+    var patterns = List[int]();
+    var index = 0;
+    while index < names.len() {
+        var label = intern(write compiler.symbols, "_");
+        if used(parts, index) {
+            label = intern(write compiler.symbols, "shown$" + index.to_str());
+        }
+        labels.push(label);
+        patterns.push(synth.pattern(write compiler, names[index], label, at));
+        index = index + 1;
+    }
+    let holes = Holes(names = names, labels = labels, record = false, mine = -1, at = at);
+    let body = formatted(write compiler, parts, holes);
+    return synth.arm(write compiler, name, patterns, body, at);
+}
+
+fn enum_display(compiler: write Compiler, owner: int, variants: Range) ! FrontendError {
+    let at = list_get(compiler.declarations, owner).name_token;
+    var arms = List[int]();
+    var missing = false;
+    var index = 0;
+    while index < variants.count {
+        let variant = child(compiler.tree, variants, index);
+        var template = -1;
+        match list_get(compiler.tree.nodes, variant).kind {
+            .Variant(attributes, ..) => {
+                template = template_of(compiler, attributes)?;
+            },
+            _ => {},
+        }
+        if template < 0 {
+            missing = true;
+        } else {
+            arms.push(variant_arm(write compiler, variant, template, at)?);
+        }
+        index = index + 1;
+    }
+    if arms.is_empty() {
+        return;
+    }
+    if missing {
+        let message = "@display on one variant needs @display on every variant";
+        diagnostic(Code.Derive, list_get(compiler.tokens, at), message)?;
+    }
+    let subject = synth.name(write compiler, intern(write compiler.symbols, "self"), at);
+    let chosen = synth.matching(write compiler, subject, Authority.Read, arms, at);
+    push_display(write compiler, owner, synth.block(write compiler, [chosen], at))?;
+}
+
+fn push_display(compiler: write Compiler, owner: int, body: int) ! FrontendError {
+    let item = copy(list_get(compiler.declarations, owner));
+    let at = item.name_token;
+    let token = list_get(compiler.tokens, at);
+    let trait_id = lang_decl(compiler, LangItem.Display);
+    if derive_node(compiler, owner, LangItem.Display) >= 0 {
+        diagnostic(Code.Derive, token, "@display replaces @derive(Display); keep one")?;
+    }
+    let method_name = sole_method(compiler, trait_id);
+    let target = target_type(write compiler, item, at);
+    let result = trait_result(compiler, trait_id, target);
+    let mine = intern(write compiler.symbols, "self");
+    let parameters = [synth.parameter(write compiler, mine, -1, at)];
+    let function = synth.function(write compiler, parameters, result, body, at);
+    let method = synth.method_item(write compiler, method_name, function, at);
+    let trait_node = synth.direct(write compiler, trait_id, [], at);
+    let range = bounds(write compiler, item, trait_node, at);
+    synth.push_impl(write compiler, item, target, trait_node, [method], range, at);
+}

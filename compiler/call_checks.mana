@@ -1,15 +1,15 @@
 import closures.{fn_mode};
 import diagnostics.{Code, FrontendError};
-import authority.{trivial_type};
-import model.{Compiler, Expr, Token, diagnostic, diagnostic_related};
+import authority.{moves_binding, trivial_type};
+import model.{Compiler, Expr, Token, diagnostic, diagnostic_related, fail};
+import rt.text.{text_slice};
 import symbols.{spelling};
-import syntax.{Authority, rank};
+import syntax.{Authority, argument_value, rank};
 import type_display.{type_name};
 import type_intern.{borrowed_fn};
 import type_model.{Parameter, never_id};
 import types.{fn_type, types_match};
 import unsafe_context.{require_unsafe};
-import view_types.{region_result};
 import places.{paths_overlap};
 
 pub fn check_unsafe_callee(compiler: Compiler, function_id: int, token: Token) ! FrontendError {
@@ -68,8 +68,39 @@ pub fn argument_spelling(compiler: Compiler, node: int, token: Token) -> Authori
     }
 }
 
+fn generic_body(compiler: Compiler) -> bool {
+    let function = compiler.flow.function;
+    return function >= 0 && list_get(compiler.types.functions, function).arguments.count > 0;
+}
+
+pub fn spelled_own(compiler: Compiler, node: int) -> bool {
+    let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
+    if generic_body(compiler) || spelling(compiler.symbols, written.symbol) != "own" {
+        return false;
+    }
+    for seen in compiler.diagnostics {
+        if seen.span.source == written.span.source && seen.span.start == written.span.start {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn unneeded_own(compiler: write Compiler, node: int, fix: str) {
+    let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
+    let message = "own is written only where a named binding moves; write " + fix;
+    fail(write compiler, Code.Authority, written, message);
+}
+
+pub fn argument_text(compiler: Compiler, node: int) -> str {
+    let span = list_get(compiler.tree.nodes, node).span;
+    let start = list_get(compiler.tree.nodes, argument_value(compiler.tree, node)).span.start;
+    return text_slice(list_get(compiler.sources, span.source).text, start, span.end);
+}
+
 pub fn check_spelling(
-    compiler: Compiler,
+    compiler: write Compiler,
+    node: int,
     spelled: Authority,
     mode: Authority,
     parameter: int,
@@ -90,7 +121,10 @@ pub fn check_spelling(
         }
         return;
     }
-    if trivial_type(compiler, type_id) || value.path < 0 || region_result(compiler, value) {
+    if trivial_type(compiler, type_id) || !moves_binding(compiler, value) {
+        if spelled == Authority.Own && spelled_own(compiler, node) {
+            unneeded_own(write compiler, node, argument_text(compiler, node));
+        }
         return;
     }
     if spelled != Authority.Own {

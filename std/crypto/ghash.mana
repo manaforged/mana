@@ -7,6 +7,7 @@ pub(std) struct Ghash {
     h1r: u64;
     y0: u64 = 0;
     y1: u64 = 0;
+    hardware: bool;
 }
 
 fn bmul64(x: u64, y: u64) -> u64 {
@@ -47,11 +48,43 @@ fn rev64(value: u64) -> u64 {
 }
 
 impl Ghash {
-    pub fn new(key: Slice[u8]) -> Ghash {
+    pub fn new(key: Slice[u8], hardware: bool) -> Ghash {
         unsafe {
             let h1 = load_be64(slice_ptr(key));
             let h0 = load_be64(ptr_add(slice_ptr(key), 8));
-            return Ghash(h0 = h0, h1 = h1, h0r = rev64(h0), h1r = rev64(h1));
+            let h0r = rev64(h0);
+            let h1r = rev64(h1);
+            return Ghash(h0 = h0, h1 = h1, h0r = h0r, h1r = h1r, hardware = hardware);
+        }
+    }
+
+    fn hardware_blocks(write self, p: Ptr[u8], count: int) -> bool {
+        let state: List[int] = [0, 0, 0, 0];
+        unsafe {
+            let words = slice_ptr(slice_of(state));
+            let bytes: Ptr[u8] = ptr_cast(words);
+            store_be64(bytes, self.y1);
+            store_be64(ptr_add(bytes, 8), self.y0);
+            store_be64(ptr_add(bytes, 16), self.h1);
+            store_be64(ptr_add(bytes, 24), self.h0);
+            if !ghash_hw(words, p, count) {
+                return false;
+            }
+            self.y1 = load_be64(bytes);
+            self.y0 = load_be64(ptr_add(bytes, 8));
+        }
+        return true;
+    }
+
+    fn blocks(write self, p: Ptr[u8], count: int) {
+        let hardware = copy(self.hardware);
+        if count == 0 || hardware && self.hardware_blocks(p, count) {
+            return;
+        }
+        var index = 0;
+        while index < count {
+            self.block(ptr_add(p, index * 16));
+            index += 1;
         }
     }
 
@@ -87,18 +120,15 @@ impl Ghash {
 
     pub fn update_padded(write self, data: Slice[u8]) {
         unsafe {
-            let p = slice_ptr(data);
-            var at = 0;
-            while data.len() - at >= 16 {
-                self.block(ptr_add(p, at));
-                at += 16;
-            }
+            let full = data.len() / 16;
+            self.blocks(slice_ptr(data), full);
+            let at = full * 16;
             if at < data.len() {
                 var last = data.slice(at, data.len()).to_list();
                 while last.len() < 16 {
                     last.push(u8(0));
                 }
-                self.block(slice_ptr(slice_of(last)));
+                self.blocks(slice_ptr(slice_of(last)), 1);
             }
         }
     }

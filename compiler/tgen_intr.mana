@@ -4,7 +4,7 @@ import source.{Span};
 import syntax.{Authority, Range};
 import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
 import tgen.{view_ptr};
-import tgen_routines.{Routine, request};
+import tgen_routines.{request, routine_of};
 import tgen_isa as isa;
 import tgen_show.{show_symbol, showable};
 import tgen_call.{arg_mode, arg_node, release_value, ty_of};
@@ -12,6 +12,7 @@ import tgen_list.{element_size, list_op};
 import tgen_seq.{element_address, sequence_intrinsic, sequence_op, slice_pointer};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue, value};
 import tgen_imm.{emit_binary};
+import tgen_ops.{wrap};
 import intrinsic_kind.{Intrinsic, atomic, float_bits, intrinsic_text, kind_in, wrapping};
 import scalars.{is_bool, is_char, is_float, is_scalar, is_str, scalar_id, unsigned_int};
 import tgen_pointer.{
@@ -235,13 +236,13 @@ fn ptr_op(
         slice_pointer(compiler, write g, arg, dst, toff(g, base), base + args.count + 1);
         return true;
     }
-    if kind == Intrinsic.Sha256Hw {
+    if let .Some(found) = routine_of(kind) {
         ptr_args(compiler, write g, args, base);
         arg_load(compiler, write g, Reg.X0, args, 0, base);
         arg_load(compiler, write g, Reg.X1, args, 1, base);
         arg_load(compiler, write g, Reg.X2, args, 2, base);
-        request(write g.routines, Routine.Sha256);
-        tcall(write g, "tgen_sha256_hw");
+        request(write g.routines, copy(found));
+        tcall(write g, found.symbol());
         isa.result_to(write g, dst, 1);
         return true;
     }
@@ -303,6 +304,13 @@ pub fn intrinsic(
 ) {
     if float_bits(kind) {
         bits_move(compiler, write g, kind, args, dst, base);
+        return;
+    }
+    if kind == Intrinsic.Truncate {
+        let arg = arg_node(compiler, args, 0);
+        let src = toff(g, base);
+        rvalue(compiler, write g, arg, src, base + 1);
+        wrap(write g, value_ty(compiler, ty_of(compiler, arg)), ty, src, dst);
         return;
     }
     if wrapping(kind) {

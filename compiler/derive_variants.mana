@@ -1,0 +1,75 @@
+import diagnostics.{Code, FrontendError};
+import impl_checks.{sole_method};
+import lang_items.{LangItem, derive_node, lang_decl};
+import model.{Compiler, diagnostic};
+import parser.{node};
+import synth;
+import syntax.{Range, Syntax, child, children};
+
+pub fn derive_variants(compiler: write Compiler) ! FrontendError {
+    let total = list_len(compiler.declarations);
+    var index = 0;
+    while index < total {
+        let derived = derive_node(compiler, index, LangItem.Variants);
+        if derived >= 0 {
+            variants_impl(write compiler, index, derived)?;
+        }
+        index = index + 1;
+    }
+}
+
+fn variant_names(compiler: Compiler, value: int) -> List[int] {
+    var names = List[int]();
+    match list_get(compiler.tree.nodes, value).kind {
+        .Enumeration(variants) => {
+            var index = 0;
+            while index < variants.count {
+                match list_get(compiler.tree.nodes, child(compiler.tree, variants, index)).kind {
+                    .Variant(name, fields, ..) => {
+                        if fields.count > 0 {
+                            return [];
+                        }
+                        names.push(name);
+                    },
+                    _ => {},
+                }
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return names;
+}
+
+fn variants_impl(compiler: write Compiler, owner: int, derived: int) ! FrontendError {
+    let item = copy(list_get(compiler.declarations, owner));
+    let at = item.name_token;
+    let token = list_get(compiler.tokens, at);
+    let names = variant_names(compiler, item.value);
+    if names.len() == 0 || item.parameters.count > 0 {
+        diagnostic(Code.Derive, token, "Variants needs a non-generic enum without fields")?;
+    }
+    let trait_id = lang_decl(compiler, LangItem.Variants);
+    let method_name = sole_method(compiler, trait_id);
+    if method_name < 0 {
+        diagnostic(Code.Derive, token, "a derived trait needs exactly one method")?;
+    }
+    var values = List[int]();
+    for name in names {
+        values.push(synth.shorthand(write compiler, name, [], at));
+    }
+    let listed = synth.list(write compiler, values, at);
+    let body = synth.block(write compiler, [synth.returns(write compiler, listed, at)], at);
+    let target = synth.name(write compiler, item.name, at);
+    let list_type = lang_decl(compiler, LangItem.List);
+    let list_symbol = list_get(compiler.declarations, list_type).name;
+    let list_name = synth.name(write compiler, list_symbol, at);
+    let element = synth.name(write compiler, item.name, at);
+    let arguments = children(write compiler.tree, [element]);
+    let applied = Syntax.Apply(value = list_name, arguments = arguments);
+    let result = node(write compiler, applied, at);
+    let function = synth.function(write compiler, [], result, body, at);
+    let method = synth.method_item(write compiler, method_name, function, at);
+    let none = Range(start = 0, count = 0);
+    synth.push_impl(write compiler, item, target, derived, [method], none, at);
+}
