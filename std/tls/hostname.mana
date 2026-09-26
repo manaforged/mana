@@ -1,0 +1,74 @@
+import crypto.subtle.{constant_time_eq};
+import option.{Option};
+import x509.{Certificate};
+
+fn normalized(name: str) -> str {
+    var text = name.lower();
+    if text.ends_with(".") {
+        text = text.slice(0, text.len() - 1).to_str();
+    }
+    return text;
+}
+
+fn label_count(name: str) -> int {
+    return name.split(".").to_list().len();
+}
+
+fn pattern_matches(pattern: str, host: str) -> bool {
+    let wanted = normalized(pattern);
+    if wanted.len() == 0 || host.len() == 0 {
+        return false;
+    }
+    if !wanted.starts_with("*.") {
+        return wanted == host;
+    }
+    let suffix = wanted.slice(1, wanted.len()).to_str();
+    if label_count(wanted) < 3 || suffix.contains("*") {
+        return false;
+    }
+    guard .Some(dot) = host.find(".") else {
+        return false;
+    }
+    return dot > 0 && host.slice(dot, host.len()) == suffix;
+}
+
+pub(std) fn ipv4_bytes(host: str) -> Option[List[u8]] {
+    let parts = host.split(".").to_list();
+    if parts.len() != 4 {
+        return .None;
+    }
+    var out: List[u8] = [];
+    for part in parts {
+        if part.len() == 0 || part.len() > 3 {
+            return .None;
+        }
+        let value = part.to_int() ?? -1;
+        if value < 0 || value > 255 {
+            return .None;
+        }
+        out.push(u8(value));
+    }
+    return .Some(out);
+}
+
+pub(std) fn is_ip_literal(host: str) -> bool {
+    return host.contains(":") || ipv4_bytes(host).is_some();
+}
+
+pub(std) fn host_matches(certificate: Certificate, host: str) -> bool {
+    if let .Some(address) = ipv4_bytes(host) {
+        for item in certificate.ip_addresses {
+            if constant_time_eq(item, address) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let wanted = normalized(host);
+    for pattern in certificate.dns_names {
+        if pattern_matches(pattern, wanted) {
+            return true;
+        }
+    }
+    return false;
+}

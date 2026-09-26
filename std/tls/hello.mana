@@ -1,0 +1,316 @@
+import crypto.subtle.{constant_time_eq};
+import encoding.{unhex};
+import option.{Option};
+import alert.{TlsFailure, decode_failure, failure};
+import protocol.{
+    CipherSuite, ExtensionType, HandshakeType, NamedGroup, TLS12, TLS13, cipher_suites, code_of,
+    extension_types, handshake_types, named_groups, signature_schemes, value_of,
+};
+import wire.{WireReader, handshake_message, put_number, put_vector};
+
+const HELLO_RETRY_RANDOM: str = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c";
+
+pub(std) struct Extension {
+    pub kind: int;
+    pub data: List[u8];
+}
+
+pub(std) fn hello_retry_random() -> List[u8] {
+    return unhex(HELLO_RETRY_RANDOM).unwrap_or([]);
+}
+
+pub(std) fn read_extensions(reader: write WireReader) -> List[Extension] ! TlsFailure {
+    var out: List[Extension] = [];
+    if reader.is_empty() {
+        return out;
+    }
+    var list = reader.nested(2)?;
+    while !list.is_empty() {
+        let kind = list.number(2)?;
+        let data = list.vector(2)?;
+        for seen in out {
+            if seen.kind == kind {
+                return .Err(failure(.IllegalParameter, "duplicate extension"));
+            }
+        }
+        out.push(Extension(kind = kind, data = data));
+    }
+    return out;
+}
+
+pub(std) fn find_extension(list: Slice[Extension], kind: ExtensionType) -> Option[List[u8]] {
+    let code = code_of(extension_types(), kind);
+    for item in list {
+        if item.kind == code {
+            return .Some(copy(item.data));
+        }
+    }
+    return .None;
+}
+
+pub(std) fn put_extension(out: write List[u8], kind: ExtensionType, body: Slice[u8]) {
+    put_number(write out, code_of(extension_types(), kind), 2);
+    put_vector(write out, body, 2);
+}
+
+pub(std) struct ClientHelloParams {
+    pub random: List[u8];
+    pub session_id: List[u8];
+    pub host: str;
+    pub group: NamedGroup;
+    pub key_share: List[u8];
+    pub cookie: List[u8];
+}
+
+fn code_list[T](table: List[(int, T)], size: int) -> List[u8] {
+    var out: List[u8] = [];
+    for (code, item) in table {
+        put_number(write out, code, size);
+    }
+    return out;
+}
+
+fn client_extensions(params: ClientHelloParams) -> List[u8] {
+    var out: List[u8] = [];
+    if params.host.len() > 0 {
+        var name: List[u8] = [u8(0)];
+        put_vector(write name, params.host.bytes(), 2);
+        var list: List[u8] = [];
+        put_vector(write list, name, 2);
+        put_extension(write out, .ServerName, list);
+    }
+    var groups: List[u8] = [];
+    put_vector(write groups, code_list(named_groups(), 2), 2);
+    put_extension(write out, .SupportedGroups, groups);
+    var schemes: List[u8] = [];
+    put_vector(write schemes, code_list(signature_schemes(), 2), 2);
+    put_extension(write out, .SignatureAlgorithms, schemes);
+    var versions: List[u8] = [];
+    put_number(write versions, 2, 1);
+    put_number(write versions, TLS13, 2);
+    put_extension(write out, .SupportedVersions, versions);
+    if params.cookie.len() > 0 {
+        var cookie: List[u8] = [];
+        put_vector(write cookie, params.cookie, 2);
+        put_extension(write out, .Cookie, cookie);
+    }
+    var entry: List[u8] = [];
+    put_number(write entry, code_of(named_groups(), params.group), 2);
+    put_vector(write entry, params.key_share, 2);
+    var shares: List[u8] = [];
+    put_vector(write shares, entry, 2);
+    put_extension(write out, .KeyShare, shares);
+    return out;
+}
+
+pub(std) fn client_hello(params: ClientHelloParams) -> List[u8] {
+    var body: List[u8] = [];
+    put_number(write body, TLS12, 2);
+    body.extend(copy(params.random));
+    put_vector(write body, params.session_id, 1);
+    put_vector(write body, code_list(cipher_suites(), 2), 2);
+    put_vector(write body, [u8(0)], 1);
+    put_vector(write body, client_extensions(params), 2);
+    return handshake_message(.ClientHello, body);
+}
+
+pub(std) struct ServerHello {
+    pub random: List[u8];
+    pub session_id: List[u8];
+    pub suite: CipherSuite;
+    pub group: NamedGroup;
+    pub key_share: List[u8];
+    pub cookie: List[u8];
+    pub retry: bool;
+}
+
+pub(std) fn is_message(message: Slice[u8], kind: HandshakeType) -> bool {
+    return message.len() > 0 && int(message[0]) == code_of(handshake_types(), kind);
+}
+
+pub(std) fn message_body(message: Slice[u8], kind: HandshakeType) -> WireReader ! TlsFailure {
+    if message.len() < 4 || int(message[0]) != code_of(handshake_types(), kind) {
+        return .Err(failure(.UnexpectedMessage, "unexpected handshake message"));
+    }
+    return WireReader.new(message.slice(4, message.len()));
+}
+
+fn selected_group(code: int) -> NamedGroup ! TlsFailure {
+    let found: Option[NamedGroup] = value_of(named_groups(), code);
+    guard .Some(group) = found else {
+        return .Err(failure(.IllegalParameter, "server selected an unsupported group"));
+    }
+    return group;
+}
+
+pub(std) fn parse_server_hello(message: Slice[u8]) -> ServerHello ! TlsFailure {
+    var reader = message_body(message, .ServerHello)?;
+    if reader.number(2)? != TLS12 {
+        return .Err(failure(.ProtocolVersion, "unsupported legacy version"));
+    }
+    let random = reader.bytes(32)?;
+    let session_id = reader.vector(1)?;
+    let found: Option[CipherSuite] = value_of(cipher_suites(), reader.number(2)?);
+    guard .Some(suite) = found else {
+        return .Err(failure(.IllegalParameter, "server selected an unsupported cipher suite"));
+    }
+    if reader.number(1)? != 0 {
+        return .Err(failure(.IllegalParameter, "server selected compression"));
+    }
+    let extensions = read_extensions(write reader)?;
+    reader.finish()?;
+    let retry = constant_time_eq(random, hello_retry_random());
+    guard .Some(version) = find_extension(extensions, .SupportedVersions) else {
+        return .Err(failure(.ProtocolVersion, "server does not support TLS 1.3"));
+    }
+    if version.len() != 2 || int(version[0]) * 256 + int(version[1]) != TLS13 {
+        return .Err(failure(.ProtocolVersion, "server does not support TLS 1.3"));
+    }
+    guard .Some(share) = find_extension(extensions, .KeyShare) else {
+        return .Err(failure(.MissingExtension, "server sent no key_share"));
+    }
+    var shares = WireReader.new(share);
+    let group = selected_group(shares.number(2)?)?;
+    var key_share: List[u8] = [];
+    if !retry {
+        key_share = shares.vector(2)?;
+    }
+    shares.finish()?;
+    var cookie: List[u8] = [];
+    if let .Some(data) = find_extension(extensions, .Cookie) {
+        var cookies = WireReader.new(data);
+        cookie = cookies.vector(2)?;
+        cookies.finish()?;
+        if cookie.len() == 0 {
+            return .Err(decode_failure());
+        }
+    }
+    return ServerHello(
+        random = random,
+        session_id = session_id,
+        suite = suite,
+        group = group,
+        key_share = key_share,
+        cookie = cookie,
+        retry = retry,
+    );
+}
+
+pub(std) struct ClientHello {
+    pub session_id: List[u8];
+    pub suites: List[int];
+    pub groups: List[int];
+    pub schemes: List[int];
+    pub shares: List[Extension];
+    pub cookie: List[u8];
+}
+
+fn code_values(data: Slice[u8]) -> List[int] ! TlsFailure {
+    var list = WireReader.new(data);
+    var out: List[int] = [];
+    while !list.is_empty() {
+        out.push(list.number(2)?);
+    }
+    return out;
+}
+
+fn extension_codes(data: Slice[u8]) -> List[int] ! TlsFailure {
+    var reader = WireReader.new(data);
+    let list = reader.vector(2)?;
+    reader.finish()?;
+    return code_values(list)?;
+}
+
+fn supports_tls13(extensions: Slice[Extension]) -> bool ! TlsFailure {
+    guard .Some(data) = find_extension(extensions, .SupportedVersions) else {
+        return false;
+    }
+    var reader = WireReader.new(data);
+    var list = reader.nested(1)?;
+    while !list.is_empty() {
+        if list.number(2)? == TLS13 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn key_shares(extensions: Slice[Extension]) -> List[Extension] ! TlsFailure {
+    var out: List[Extension] = [];
+    guard .Some(data) = find_extension(extensions, .KeyShare) else {
+        return out;
+    }
+    var reader = WireReader.new(data);
+    var list = reader.nested(2)?;
+    reader.finish()?;
+    while !list.is_empty() {
+        let group = list.number(2)?;
+        out.push(Extension(kind = group, data = list.vector(2)?));
+    }
+    return out;
+}
+
+pub(std) fn parse_client_hello(message: Slice[u8]) -> ClientHello ! TlsFailure {
+    var reader = message_body(message, .ClientHello)?;
+    reader.number(2)?;
+    reader.bytes(32)?;
+    let session_id = reader.vector(1)?;
+    let suites = code_values(reader.vector(2)?)?;
+    let compression = reader.vector(1)?;
+    if compression.len() != 1 || int(compression[0]) != 0 {
+        return .Err(failure(.IllegalParameter, "client offered compression"));
+    }
+    let extensions = read_extensions(write reader)?;
+    reader.finish()?;
+    if !supports_tls13(extensions)? {
+        return .Err(failure(.ProtocolVersion, "client does not support TLS 1.3"));
+    }
+    var groups: List[int] = [];
+    if let .Some(data) = find_extension(extensions, .SupportedGroups) {
+        groups = extension_codes(data)?;
+    }
+    var schemes: List[int] = [];
+    if let .Some(data) = find_extension(extensions, .SignatureAlgorithms) {
+        schemes = extension_codes(data)?;
+    }
+    var cookie: List[u8] = [];
+    if let .Some(data) = find_extension(extensions, .Cookie) {
+        var cookies = WireReader.new(data);
+        cookie = cookies.vector(2)?;
+    }
+    return ClientHello(
+        session_id = session_id,
+        suites = suites,
+        groups = groups,
+        schemes = schemes,
+        shares = key_shares(extensions)?,
+        cookie = cookie,
+    );
+}
+
+pub(std) fn server_hello(
+    random: Slice[u8],
+    session_id: Slice[u8],
+    suite: CipherSuite,
+    group: NamedGroup,
+    key_share: Slice[u8],
+) -> List[u8] {
+    var body: List[u8] = [];
+    put_number(write body, TLS12, 2);
+    body.extend(random.to_list());
+    put_vector(write body, session_id, 1);
+    put_number(write body, code_of(cipher_suites(), suite), 2);
+    body.push(u8(0));
+    var extensions: List[u8] = [];
+    var version: List[u8] = [];
+    put_number(write version, TLS13, 2);
+    put_extension(write extensions, .SupportedVersions, version);
+    var share: List[u8] = [];
+    put_number(write share, code_of(named_groups(), group), 2);
+    if key_share.len() > 0 {
+        put_vector(write share, key_share, 2);
+    }
+    put_extension(write extensions, .KeyShare, share);
+    put_vector(write body, extensions, 2);
+    return handshake_message(.ServerHello, body);
+}

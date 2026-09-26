@@ -1,3 +1,5 @@
+import der.{DER_SEQUENCE, der_expect, der_unsigned, parse_spki};
+import encoding.{unhex};
 import subtle.{constant_time_eq};
 import random.{random_bytes};
 import error.{KeyError, SignatureError};
@@ -10,6 +12,7 @@ import signature_hash.{SignatureHash};
 const RSA_MIN_BITS: int = 2048;
 const RSA_MAX_BITS: int = 4096;
 const RSA_MAX_EXPONENT: int = 2147483647;
+const OID_RSA_ENCRYPTION: str = "2a864886f70d010101";
 
 pub struct RsaPublicKey {
     modulus: Modulus;
@@ -43,6 +46,31 @@ impl RsaPublicKey {
             return .Err(.Exponent);
         }
         return RsaPublicKey(modulus = n, exponent = e);
+    }
+
+    pub fn from_spki(data: Slice[u8]) -> RsaPublicKey ! KeyError {
+        guard .Some(info) = parse_spki(data) else {
+            return .Err(.Format);
+        }
+        if !constant_time_eq(info.algorithm, unhex(OID_RSA_ENCRYPTION).unwrap_or([])) {
+            return .Err(.Format);
+        }
+        let key = info.key;
+        guard .Some(outer) = der_expect(key, 0, key.len(), DER_SEQUENCE) else {
+            return .Err(.Format);
+        }
+        guard .Some(n) = der_unsigned(key, outer.start, outer.end) else {
+            return .Err(.Format);
+        }
+        guard .Some(e) = der_unsigned(key, n.end, outer.end) else {
+            return .Err(.Format);
+        }
+        if e.end != outer.end || outer.end != key.len() {
+            return .Err(.Format);
+        }
+        let modulus = key.slice(n.start, n.end);
+        let exponent = key.slice(e.start, e.end);
+        return RsaPublicKey.new(modulus, exponent)?;
     }
 
     pub fn size(self) -> int {

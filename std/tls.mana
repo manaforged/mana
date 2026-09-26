@@ -1,22 +1,15 @@
-import os.mem.{alloc};
-import os.bytes.{append_raw};
 import io.{IOError, Reader, Writer};
-import net;
 import net.{Conn, NetError};
 import option.{Option};
-import os.ffi.{c_int, c_text, cstr};
-import os.sys.{free};
 import rt.text.{text_byte, text_len};
-import time.{Duration, deadline_after};
-import os.tls.{
-    tls_client_method, tls_server_method, ssl_ctx_new, ssl_ctx_free, ssl_ctx_ctrl,
-    ssl_ctx_set_verify, ssl_ctx_default_roots, ssl_ctx_load_roots, ssl_ctx_use_chain,
-    ssl_ctx_use_key, ssl_ctx_check_key, ssl_new, ssl_free, ssl_set_fd, ssl_set1_host, ssl_ctrl,
-    ssl_connect, ssl_accept, ssl_read, ssl_write, ssl_shutdown, ssl_set_quiet_shutdown,
-    ssl_get_error, ssl_get_verify_result, x509_verify_text, err_get_error, err_clear_error,
-    err_error_string, TLS1_2_VERSION, SET_MIN_PROTOCOL, SET_HOST_NAME, VERIFY_PEER, FILETYPE_PEM,
-    ERROR_SSL, ERROR_WANT_READ, ERROR_WANT_WRITE, ERROR_SYSCALL, ERROR_ZERO_RETURN,
-};
+import time.{Duration};
+import tls.alert.{TlsFailure, net_error};
+import tls.chain.{verify_peer};
+import tls.client.{finish_client, start_client};
+import tls.connection.{read_data};
+import tls.hostname.{is_ip_literal};
+import tls.server.{load_identity, server_handshake};
+import tls.session.{Session, new_session};
 
 pub struct TlsConfig {
     pub roots: str = "";
@@ -30,308 +23,109 @@ pub struct TlsServerConfig {
 }
 
 pub struct Tls {
-    ssl: usize;
-    peer: str;
-    conn: Conn;
-    read_timeout: Option[Duration];
-    write_timeout: Option[Duration];
+    session: Session;
+    plaintext: List[u8] = [];
 }
 
-enum Step {
-    Connect;
-    Accept;
-    Read(buffer: Ptr[u8], size: int);
-    Write(buffer: Ptr[u8], size: int);
-    Shutdown;
+fn prepare(conn: own Conn, timeout: Option[Duration]) -> Conn {
+    var owned = conn;
+    owned.set_read_timeout(copy(timeout));
+    owned.set_write_timeout(timeout);
+    return owned;
 }
 
-const CHUNK: int = 1073741824;
+fn client_handshake(session: write Session, host: str, roots: str) ! TlsFailure {
+    var server_name = copy(host);
+    if is_ip_literal(host) {
+        server_name = "";
+    }
+    let pending = start_client(write session, server_name)?;
+    verify_peer(pending.certificates, host, roots)?;
+    finish_client(write session, own pending)?;
+}
+
+pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError {
+    if !valid_host(host) {
+        return .Err(.Tls(operation = "tls handshake", message = "invalid host name: " + host));
+    }
+    let ready = prepare(own conn, copy(config.timeout));
+    var session = new_session(own ready, host);
+    match own client_handshake(write session, host, config.roots) {
+        .Ok => return Tls(session = session),
+        .Err(error) => return .Err(session.fail(own error, "tls handshake")),
+    }
+}
 
 pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError {
     let certificate = config.certificate;
-    unsafe {
-        let context = new_context(tls_server_method(), certificate)?;
-        let chain = cstr(certificate);
-        var loaded = c_int(ssl_ctx_use_chain(context, chain)) == 1;
-        free(chain);
-        if loaded {
-            let key_file = cstr(config.key);
-            loaded = c_int(ssl_ctx_use_key(context, key_file, FILETYPE_PEM)) == 1;
-            free(key_file);
-        }
-        if loaded {
-            loaded = c_int(ssl_ctx_check_key(context)) == 1;
-        }
-        if !loaded {
-            let error = library_error("tls certificate", certificate);
-            ssl_ctx_free(context);
-            return .Err(error);
-        }
-        let connection = attach(context, own conn, certificate, config.timeout)?;
-        let result = drive(connection, .Accept, "tls handshake")?;
-        if result != 1 {
-            let error = handshake_error(connection, result);
-            return .Err(error);
-        }
-        return connection;
+    let identity = match own load_identity(certificate, config.key) {
+        .Ok(found) => found,
+        .Err(error) => return .Err(net_error(own error, "tls certificate " + certificate)),
+    };
+    let ready = prepare(own conn, copy(config.timeout));
+    var session = new_session(own ready, certificate);
+    match own server_handshake(write session, identity) {
+        .Ok => return Tls(session = session),
+        .Err(error) => return .Err(session.fail(own error, "tls handshake")),
     }
 }
 
-fn receive(session: Tls, buffer: write List[u8], limit: int) -> int ! NetError {
+fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! NetError {
     if limit <= 0 {
         return .Err(.Tls(operation = "tls read", message = "limit must be positive"));
     }
-    var size = limit;
-    if size > CHUNK {
-        size = CHUNK;
-    }
-    unsafe {
-        let block = alloc(size);
-        let chunk: Ptr[u8] = ptr_cast(block);
-        let got = match own drive(session, .Read(buffer = chunk, size = size), "tls read") {
-            .Ok(result) => result,
-            .Err(error) => {
-                free(chunk);
-                return .Err(error);
+    if connection.plaintext.len() == 0 {
+        match own read_data(write connection.session, write connection.plaintext) {
+            .Ok(open) => {
+                if !open {
+                    return 0;
+                }
             },
-        };
-        if got > 0 {
-            append_raw(write buffer, chunk, got);
-            free(chunk);
-            return got;
+            .Err(error) => return .Err(connection.session.fail(own error, "tls read")),
         }
-        free(chunk);
-        if c_int(ssl_get_error(session.ssl, got)) == ERROR_ZERO_RETURN {
-            err_clear_error();
-            return 0;
-        }
-        return .Err(ssl_failure(session, got, "tls read"));
     }
+    var count = connection.plaintext.len();
+    if count > limit {
+        count = limit;
+    }
+    buffer.extend(connection.plaintext.slice(0, count).to_list());
+    connection.plaintext = connection.plaintext.slice(count, connection.plaintext.len()).to_list();
+    return count;
 }
 
-fn transmit(session: Tls, data: Slice[u8]) -> int ! NetError {
-    var size = data.len();
-    if size > CHUNK {
-        size = CHUNK;
-    }
-    unsafe {
-        let step = Step.Write(buffer = slice_ptr(data), size = size);
-        let wrote = drive(session, step, "tls write")?;
-        if wrote <= 0 {
-            return .Err(ssl_failure(session, wrote, "tls write"));
-        }
-        return wrote;
+fn transmit(connection: write Tls, data: Slice[u8]) -> int ! NetError {
+    match own connection.session.send_record(.ApplicationData, data) {
+        .Ok => return data.len(),
+        .Err(error) => return .Err(connection.session.fail(own error, "tls write")),
     }
 }
 
 impl Reader for Tls {
     fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
-        return receive(self, write buffer, max)?;
+        return receive(write self, write buffer, max)?;
     }
 }
 
 impl Writer for Tls {
     fn write(write self, data: Slice[u8]) -> int ! IOError {
-        return transmit(self, data)?;
+        return transmit(write self, data)?;
     }
 }
 
 impl Tls {
     pub fn close(own self) ! NetError {
-        unsafe {
-            let result = drive(self, .Shutdown, "tls close")?;
-            if result < 0 {
-                let error = ssl_failure(self, result, "tls close");
-                ssl_free(self.ssl);
-                self.ssl = usize(0);
-                return .Err(error);
-            }
-            ssl_free(self.ssl);
-            self.ssl = usize(0);
-            return .Ok;
+        if !self.session.is_close_sent() {
+            self.session.send_alert(.CloseNotify);
         }
+        return .Ok;
     }
 }
 
 impl Drop for Tls {
     fn drop(write self) {
-        unsafe {
-            if self.ssl != usize(0) {
-                ssl_shutdown(self.ssl);
-                ssl_free(self.ssl);
-            }
+        if !self.session.is_close_sent() {
+            self.session.send_alert(.CloseNotify);
         }
-    }
-}
-
-pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError {
-    let roots = config.roots;
-    if !valid_host(host) {
-        return .Err(.Tls(operation = "tls handshake", message = "invalid host name: " + host));
-    }
-    unsafe {
-        let context = new_context(tls_client_method(), host)?;
-        ssl_ctx_set_verify(context, VERIFY_PEER, usize(0));
-        var loaded = 0;
-        if text_len(roots) == 0 {
-            loaded = c_int(ssl_ctx_default_roots(context));
-        } else {
-            let file = cstr(roots);
-            loaded = c_int(ssl_ctx_load_roots(context, file, usize(0)));
-            free(file);
-        }
-        if loaded != 1 {
-            let error = library_error("tls trust roots", roots);
-            ssl_ctx_free(context);
-            return .Err(error);
-        }
-        let connection = attach(context, own conn, host, config.timeout)?;
-        let name = cstr(host);
-        var named = c_int(ssl_set1_host(connection.ssl, name)) == 1;
-        if named && !ip_literal(host) {
-            named = c_int(ssl_ctrl(connection.ssl, SET_HOST_NAME, 0, name)) == 1;
-        }
-        free(name);
-        if !named {
-            let error = library_error("tls setup", host);
-            return .Err(error);
-        }
-        let result = drive(connection, .Connect, "tls handshake")?;
-        if result != 1 {
-            let error = handshake_error(connection, result);
-            return .Err(error);
-        }
-        return connection;
-    }
-}
-
-fn new_context(method: usize, peer: str) -> usize ! NetError {
-    unsafe {
-        let context = ssl_ctx_new(method);
-        if context == usize(0) {
-            return .Err(library_error("tls setup", peer));
-        }
-        let floor = ssl_ctx_ctrl(context, SET_MIN_PROTOCOL, TLS1_2_VERSION, usize(0));
-        if c_int(floor) != 1 {
-            let error = library_error("tls setup", peer);
-            ssl_ctx_free(context);
-            return .Err(error);
-        }
-        return context;
-    }
-}
-
-fn attach(context: usize, conn: own Conn, peer: str, timeout: Option[Duration]) -> Tls ! NetError {
-    unsafe {
-        let ssl = ssl_new(context);
-        ssl_ctx_free(context);
-        if ssl == usize(0) {
-            return .Err(library_error("tls setup", peer));
-        }
-        if c_int(ssl_set_fd(ssl, net.descriptor(conn))) != 1 {
-            let error = library_error("tls setup", peer);
-            ssl_free(ssl);
-            return .Err(error);
-        }
-        return Tls(
-            ssl = ssl,
-            peer = peer,
-            conn = conn,
-            read_timeout = copy(timeout),
-            write_timeout = timeout,
-        );
-    }
-}
-
-fn call(ssl: usize, step: Step) -> int {
-    unsafe {
-        return match step {
-            .Connect => c_int(ssl_connect(ssl)),
-            .Accept => c_int(ssl_accept(ssl)),
-            .Read(buffer = buffer, size = size) => c_int(ssl_read(ssl, buffer, size)),
-            .Write(buffer = buffer, size = size) => c_int(ssl_write(ssl, buffer, size)),
-            .Shutdown => c_int(ssl_shutdown(ssl)),
-        };
-    }
-}
-
-fn drive(connection: Tls, step: Step, operation: str) -> int ! NetError {
-    let read_end = deadline_after(connection.read_timeout);
-    let write_end = deadline_after(connection.write_timeout);
-    while true {
-        let result = call(connection.ssl, step);
-        if result > 0 {
-            return result;
-        }
-        var events = 0;
-        var end = read_end;
-        unsafe {
-            let kind = c_int(ssl_get_error(connection.ssl, result));
-            if kind == ERROR_WANT_READ {
-                events = 1;
-            } else if kind == ERROR_WANT_WRITE {
-                events = 4;
-                end = write_end;
-            }
-        }
-        if events == 0 {
-            return result;
-        }
-        net.wait(net.descriptor(connection.conn), events, end, operation)?;
-    }
-    return 0;
-}
-
-fn handshake_error(connection: Tls, result: int) -> NetError {
-    unsafe {
-        let verify = ssl_get_verify_result(connection.ssl);
-        if verify != 0 {
-            err_clear_error();
-            return .Tls(
-                operation = "tls handshake " + connection.peer,
-                message = c_text(ptr_cast(x509_verify_text(verify))),
-            );
-        }
-        return ssl_failure(connection, result, "tls handshake");
-    }
-}
-
-fn ssl_failure(connection: Tls, result: int, operation: str) -> NetError {
-    unsafe {
-        let code = sys_errno();
-        let kind = c_int(ssl_get_error(connection.ssl, result));
-        if kind == ERROR_SSL || kind == ERROR_SYSCALL {
-            ssl_set_quiet_shutdown(connection.ssl, 1);
-        }
-        let queued = err_get_error();
-        err_clear_error();
-        let subject = operation + " " + connection.peer;
-        if queued == 0 && kind == ERROR_SYSCALL && code != 0 {
-            return net.classify(subject, code);
-        }
-        return queued_error(subject, queued);
-    }
-}
-
-fn library_error(operation: str, peer: str) -> NetError {
-    unsafe {
-        let code = err_get_error();
-        err_clear_error();
-        return queued_error(operation + " " + peer, code);
-    }
-}
-
-fn queued_error(operation: str, code: int) -> NetError {
-    if code == 0 {
-        return .Closed(operation = operation);
-    }
-    unsafe {
-        let block = alloc(256);
-        let buffer: Ptr[u8] = ptr_cast(block);
-        err_error_string(code, buffer, usize(256));
-        let message = c_text(buffer);
-        free(buffer);
-        return .Tls(operation = operation, message = message);
     }
 }
 
@@ -343,21 +137,6 @@ fn valid_host(host: str) -> bool {
     var i = 0;
     while i < n {
         if text_byte(host, i) == 0 {
-            return false;
-        }
-        i = i + 1;
-    }
-    return true;
-}
-
-fn ip_literal(host: str) -> bool {
-    var i = 0;
-    while i < text_len(host) {
-        let byte = text_byte(host, i);
-        if byte == 58 {
-            return true;
-        }
-        if byte != 46 && (byte < 48 || byte > 57) {
             return false;
         }
         i = i + 1;

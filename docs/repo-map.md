@@ -16,12 +16,12 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
   `std/prelude.mana` defines the implicit scope.
 - `std/<module>/*.mana`: submodules of `std/<module>.mana`: `json/parse`,
   `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`,
-  and the `compress/` deflate modules.
+  the `compress/` deflate modules, and the `tls/` TLS 1.3 modules.
 - `std/crypto/*.mana`: the public `crypto` namespace, one primitive per
   module.
-- `std/os/*.mana`: OS and FFI bindings (`sys`, `net`, `tls`, `sqlite`,
-  `mem`, `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
-  `target`).
+- `std/os/*.mana`: OS and FFI bindings (`sys`, `net`, `sqlite`, `mem`,
+  `heap`, `bytes`, `ffi`, `errno`, `socket`, `socket_abi`, `spawn`,
+  `target`, `entropy`, `trust`).
 - `std/os/<variant>/`: per-target files that mirror `std/`; `win` is the
   Windows variant.
 - `std/rt/*.mana`, `std/rt/tgen_*.c`: runtime support in Mana and the C

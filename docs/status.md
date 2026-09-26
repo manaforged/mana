@@ -83,12 +83,13 @@ The bundled library modules are `str`, `char`, `list`, `slice`, `map`,
 `process`, `io` (`Reader`, `Writer`), `time` (monotonic `now`,
 `Duration`, `Instant`), `cli`, `json`, `toml`, `log`, `regex`,
 `compress`, `url`, `encoding` (hex, base64), `http` (client and
-worker-pool server), `net`, `tls`, `sqlite`, `thread` (threads,
-channels, `AtomicInt`), `sync` (`Mutex`, `RwLock`, `Shared`), and the
-`crypto` namespace in Mana (SHA-2, HMAC, HKDF, AES-GCM,
-ChaCha20-Poly1305, X25519, P-256 ECDSA, RSA). OS bindings are under
-`std/os/`, with Windows variants under `std/os/win/`; the C leaf is
-`std/rt/tgen_*.c`. `fs` has `stat` and `walk`.
+worker-pool server), `net`, `tls` (TLS 1.3 client and server in Mana),
+`sqlite`, `thread` (threads, channels, `AtomicInt`), `sync` (`Mutex`,
+`RwLock`, `Shared`), and the `crypto` namespace in Mana (SHA-2, HMAC,
+HKDF, AES-GCM, ChaCha20-Poly1305, X25519, P-256 ECDSA, P-384 ECDSA
+verification, RSA). OS bindings are under `std/os/`, with Windows
+variants under `std/os/win/`; the C leaf is `std/rt/tgen_*.c`. `fs` has
+`stat` and `walk`.
 
 `mana bench` builds and runs `bench/`. Best of three on 2026-09-25:
 
