@@ -1,253 +1,26 @@
-import os.mem.{alloc};
-import os.bytes.{append, append_raw};
-import compress.{CompressError};
-import net.{NetError};
-import option.{Option};
-import rt.io.{flush_output};
-import str.{Builder, put_slice};
-import os.errno.{error_kind};
-import os.sys.{errno_text, free, read as sys_read, sys_write};
-import utf8.{decode};
+import text.{text_number};
 
+@derive(Display)
 pub enum IOError {
     NotFound(path: str);
     PermissionDenied(path: str);
     InvalidInput(message: str);
-    Os(operation: str, path: str, code: int);
-    Net(error: NetError);
-    Compress(error: CompressError);
+    Failure(operation: str, path: str, code: int, message: str);
 }
 
-impl Display for IOError {
-    fn display(self) -> str {
-        match self {
-            .NotFound(path) => return "not found: " + path,
-            .PermissionDenied(path) => return "permission denied: " + path,
-            .InvalidInput(message) => return copy(message),
-            .Os(operation, path, code) => {
-                return operation + " " + path + ": " + errno_text(code);
-            },
-            .Net(error) => return error.display(),
-            .Compress(error) => return error.display(),
-        }
-    }
-}
-
-impl From[NetError] for IOError {
-    fn from(value: own NetError) -> IOError {
-        return .Net(error = value);
-    }
-}
-
-impl From[CompressError] for IOError {
-    fn from(value: own CompressError) -> IOError {
-        return .Compress(error = value);
-    }
-}
-
-pub(std) fn os_failure(operation: str, path: str) -> IOError {
-    unsafe {
-        return code_failure(operation, path, sys_errno());
-    }
-}
-
-pub(std) fn code_failure(operation: str, path: str, code: int) -> IOError {
-    match error_kind(code) {
-        .NotFound => {
-            return .NotFound(path = path);
+pub fn io_message(error: IOError) -> str {
+    match error {
+        .NotFound(path = path) => {
+            return "not found: " + path;
         },
-        .Denied => {
-            return .PermissionDenied(path = path);
+        .PermissionDenied(path = path) => {
+            return "permission denied: " + path;
         },
-        _ => {
-            return .Os(operation = operation, path = path, code = code);
+        .InvalidInput(message = message) => {
+            return copy(message);
         },
-    }
-}
-
-pub(std) fn utf8_text(data: Slice[u8], source: str) -> str ! IOError {
-    match decode(data) {
-        .Ok(text) => return text,
-        .Err(_) => {
-            let message = source + " is not UTF-8 text; read the bytes instead";
-            return .Err(IOError.InvalidInput(message = message));
+        .Failure(operation = operation, path = path, code = code, message = message) => {
+            return operation + " " + path + ": " + message + " (" + text_number(code) + ")";
         },
-    }
-}
-
-pub trait Reader {
-    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError;
-
-    fn read_all(write self) -> List[u8] ! IOError {
-        var out: List[u8] = [];
-        while self.read(write out, 65536)? > 0 {}
-        return out;
-    }
-
-    fn read_to_str(write self) -> str ! IOError {
-        let data = self.read_all()?;
-        return utf8_text(data, "stream")?;
-    }
-
-    fn read_line(write self) -> Option[str] ! IOError {
-        var line: List[u8] = [];
-        while self.read(write line, 1)? > 0 {
-            var end = line.len() - 1;
-            if line[end] == u8(10) {
-                if end > 0 && line[end - 1] == u8(13) {
-                    end = end - 1;
-                }
-                return .Some(utf8_text(line.slice(0, end), "line")?);
-            }
-        }
-        if line.len() == 0 {
-            return .None;
-        }
-        return .Some(utf8_text(line, "line")?);
-    }
-}
-
-pub trait Writer {
-    fn write(write self, data: Slice[u8]) -> int ! IOError;
-
-    fn flush(write self) ! IOError {
-        return .Ok;
-    }
-
-    fn write_all(write self, data: Slice[u8]) ! IOError {
-        var done = 0;
-        while done < data.len() {
-            let wrote = self.write(data.slice(done, data.len()))?;
-            if wrote <= 0 {
-                return .Err(IOError.InvalidInput(message = "write made no progress"));
-            }
-            done = done + wrote;
-        }
-        return .Ok;
-    }
-
-    fn write_str(write self, text: str) ! IOError {
-        self.write_all(text.bytes())?;
-        return .Ok;
-    }
-}
-
-impl Writer for List[u8] {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        append(write self, data);
-        return data.len();
-    }
-}
-
-impl Writer for Builder {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        put_slice(write self, data);
-        return data.len();
-    }
-}
-
-pub fn copy_stream[R: Reader, W: Writer](reader: write R, writer: write W) -> int ! IOError {
-    var buffer: List[u8] = [];
-    var total = 0;
-    while reader.read(write buffer, 65536)? > 0 {
-        writer.write_all(buffer)?;
-        total = total + buffer.len();
-        buffer.clear();
-    }
-    return total;
-}
-
-pub(std) fn read_fd(fd: int, buffer: write List[u8], max: int, path: str) -> int ! IOError {
-    if max <= 0 {
-        return .Err(IOError.InvalidInput(message = "read size must be positive"));
-    }
-    unsafe {
-        let block = alloc(max);
-        let chunk: Ptr[u8] = ptr_cast(block);
-        let got = sys_read(fd, chunk, max);
-        if got < 0 {
-            let failure = os_failure("read", path);
-            free(chunk);
-            return .Err(failure);
-        }
-        append_raw(write buffer, chunk, got);
-        free(chunk);
-        return got;
-    }
-}
-
-pub(std) fn write_fd(fd: int, data: Slice[u8], path: str) -> int ! IOError {
-    unsafe {
-        let wrote = sys_write(fd, slice_ptr(data), data.len());
-        if wrote < 0 {
-            return .Err(os_failure("write", path));
-        }
-        return wrote;
-    }
-}
-
-pub struct Stdin {
-    pending: List[u8] = [];
-    at: int = 0;
-}
-
-pub struct Stdout {}
-
-pub struct Stderr {}
-
-pub fn stdin() -> Stdin {
-    return Stdin();
-}
-
-pub fn stdout() -> Stdout {
-    return Stdout();
-}
-
-pub fn stderr() -> Stderr {
-    return Stderr();
-}
-
-impl Reader for Stdin {
-    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
-        if self.at == self.pending.len() {
-            self.pending.clear();
-            self.at = 0;
-            if read_fd(0, write self.pending, 65536, "stdin")? == 0 {
-                return 0;
-            }
-        }
-        var end = self.at + max;
-        if end > self.pending.len() {
-            end = self.pending.len();
-        }
-        append(write buffer, self.pending.slice(self.at, end));
-        let got = end - self.at;
-        self.at = end;
-        return got;
-    }
-}
-
-impl Writer for Stdout {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        unsafe {
-            flush_output();
-        }
-        return write_fd(1, data, "stdout")?;
-    }
-
-    fn flush(write self) ! IOError {
-        unsafe {
-            flush_output();
-        }
-        return .Ok;
-    }
-}
-
-impl Writer for Stderr {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        unsafe {
-            flush_output();
-        }
-        return write_fd(2, data, "stderr")?;
     }
 }

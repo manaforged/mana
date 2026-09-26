@@ -1,11 +1,11 @@
-import diagnostics.{Code, FrontendError};
-import lexer.{hole_end, hole_text, lex_at};
-import model.{token_text, take, Compiler, Token, diagnostic, peek};
+import diagnostics.{FrontendError};
+import lexer.{lex_at};
+import model.{take, Compiler, Token, diagnostic};
 import parser.{parse_expression};
 import source.{Span};
 import symbols.{intern};
-import syntax.{Syntax, add, children};
-import rt.text.{text_byte, text_len, text_slice};
+import syntax.{Range, Syntax, add, children};
+import text.{text_byte, text_len, text_slice};
 
 fn part_span(span: Span, start: int, end: int) -> Span {
     return Span(source = span.source, start = span.start + start, end = span.start + end);
@@ -20,15 +20,50 @@ fn text_part(compiler: write Compiler, span: Span, start: int, end: int) -> int 
     let symbol = intern(write compiler.symbols, value);
     return add(
         write compiler.tree,
-        Syntax.FText(symbol = symbol),
+        own Syntax.FText(symbol = symbol),
         part_span(span, start, end),
         -1,
     );
 }
 
+fn closing(raw: str, from: int, limit: int) -> int {
+    var index = from;
+    var depth = 0;
+    var quote = 0;
+    while index < limit {
+        let byte = text_byte(raw, index);
+        if quote != 0 {
+            index = index + 1;
+            if byte == 92 {
+                index = index + 1;
+            } else if byte == quote {
+                quote = 0;
+            }
+        } else if byte == 34 || byte == 39 {
+            quote = byte;
+            index = index + 1;
+        } else if byte == 40 || byte == 91 || byte == 123 {
+            depth = depth + 1;
+            index = index + 1;
+        } else if byte == 41 || byte == 93 {
+            depth = depth - 1;
+            index = index + 1;
+        } else if byte == 125 {
+            if depth == 0 {
+                return index;
+            }
+            depth = depth - 1;
+            index = index + 1;
+        } else {
+            index = index + 1;
+        }
+    }
+    return -1;
+}
+
 fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! FrontendError {
     let source = copy(list_get(compiler.sources, span.source).text);
-    let piece = hole_text(source, span.start + start, span.start + end);
+    let piece = text_slice(source, span.start + start, span.start + end);
     var trivia = List[Token]();
     var tokens = lex_at(
         piece,
@@ -38,48 +73,31 @@ fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! Fro
         write trivia,
     )?;
     let stop = Span(source = span.source, start = span.start + end, end = span.start + end);
-    list_push(tokens, Token(symbol = -1, span = stop));
+    list_push(tokens, own Token(symbol = -1, span = stop));
     let saved_position = compiler.position;
     compiler.position = list_len(compiler.tokens);
     var i = 0;
     while i < list_len(tokens) {
-        list_push(compiler.tokens, list_get(tokens, i));
+        list_push(compiler.tokens, own list_get(tokens, i));
         i = i + 1;
     }
     var value = -1;
     match own parse_expression(write compiler, 0) {
-        .Ok(parsed) => {
+        .Ok(value = parsed) => {
             value = parsed;
         },
-        .Err(error) => {
+        .Err(error = error) => {
             compiler.position = saved_position;
             return .Err(error);
         },
     }
-    let next = peek(compiler);
     compiler.position = saved_position;
-    if next.symbol >= 0 {
-        hole_rest(compiler, piece, next)?;
-    }
     return add(
         write compiler.tree,
-        Syntax.FHole(value = value),
+        own Syntax.FHole(value = value),
         part_span(span, start, end),
         -1,
     );
-}
-
-fn hole_rest(compiler: Compiler, piece: str, next: Token) ! FrontendError {
-    let text = token_text(compiler.symbols, next);
-    if text == ":" {
-        diagnostic(
-            Code.Format,
-            next,
-            "format specs are not supported in {" + piece + "}; remove the ':' part and "
-                + "format the value before the string",
-        )?;
-    }
-    diagnostic(Code.Parse, next, "unexpected '" + text + "' in the hole {" + piece + "}")?;
 }
 
 pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
@@ -98,18 +116,18 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
             } else {
                 let piece = text_part(write compiler, span, start, index);
                 if piece >= 0 {
-                    list_push(parts, piece);
+                    list_push(parts, own piece);
                 }
-                let stop = hole_end(raw, index + 1, limit);
+                let stop = closing(raw, index + 1, limit);
                 if stop < 0 {
                     diagnostic(
-                        Code.Lex,
+                        "E_LEX",
                         Token(symbol = -1, span = span),
                         "unclosed hole in formatted string",
                     )?;
                 }
                 let value = hole(write compiler, span, index + 1, stop)?;
-                list_push(parts, value);
+                list_push(parts, own value);
                 index = stop + 1;
                 start = index;
             }
@@ -118,7 +136,7 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
                 index = index + 2;
             } else {
                 diagnostic(
-                    Code.Lex,
+                    "E_LEX",
                     Token(symbol = -1, span = span),
                     "unmatched '}' in formatted string",
                 )?;
@@ -129,8 +147,8 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
     }
     let tail = text_part(write compiler, span, start, limit);
     if tail >= 0 {
-        list_push(parts, tail);
+        list_push(parts, own tail);
     }
     let range = children(write compiler.tree, parts);
-    return add(write compiler.tree, Syntax.FString(parts = range), span, token);
+    return add(write compiler.tree, own Syntax.FString(parts = range), span, token);
 }

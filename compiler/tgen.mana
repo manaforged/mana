@@ -1,135 +1,89 @@
-import target.{Isa, Target};
-import tgen_pool.{Pool, pool_number, pool_text};
+import tgen_pool.{pool_number, pool_text};
 import diagnostics.{line_at, path_of};
-import layouts.{Layouts, align_of, size_of};
+import ir.{edge};
+import layouts.{Layouts, align_of, field_offset, size_of, type_layouts};
 import model.{Compiler, contains};
+import process.{process_platform};
 import runtime.{std_file};
 import source.{Span};
-import syntax.{rank};
-import tgen_isa as isa;
+import symbols.{spelling};
+import syntax.{Range, rank};
+import text.{text_append, text_len, text_number};
+import tgen_a64 as a64;
+import tgen_x64 as x64;
 import type_model.{pointer_element};
-import types.{view_inner, view_type, view_writable};
-import scalars.{is_bool, is_char, is_float, is_numeric, is_signed};
-import tgen_reg.{Reg};
-import tgen_routines.{Routine};
-import tgen_ins.{Ins, InsRole};
-import tgen_emit.{directive, label, make, make_alias, make_cond, make_role};
-import tgen_op.{Op};
-import tgen_cond.{Cond};
-
-@derive(Eq)
-pub enum SlotMode {
-    Value;
-    Reference;
-}
-
-pub struct Slot {
-    pub name: int;
-    pub mode: SlotMode;
-    pub ty: int;
-    pub off: int;
-}
-
-pub struct WhereRow {
-    pub path: str;
-    pub pos: int;
-}
+import types.{unsigned_type, view_inner, view_type, view_writable};
 
 pub struct Tgen {
-    pub out: List[Ins];
-    pub target: Target;
-    pub labels: int;
-    pub lay: Layouts;
-    pub reach: List[int];
-    pub queue: List[int];
-    pub texts: Pool;
-    pub doubles: Pool;
-    pub floats: Pool;
-    pub fnname: str;
-    pub defers: List[int];
-    pub loops: List[int];
-    pub breaks: List[str];
-    pub continues: List[str];
-    pub slots: List[Slot];
-    pub pstart: int;
-    pub pcount: int;
-    pub pool: List[int];
-    pub palign: List[int];
-    pub poff: List[int];
-    pub wheresrc: int;
-    pub wlline: int;
-    pub sret: bool;
-    pub out_ty: int;
-    pub frame: int;
-    pub drops: List[int];
-    pub shares: List[int];
-    pub ret_off: int;
-    pub ok_ty: int;
-    pub shows: List[int];
-    pub byref: List[int];
-    pub helped: List[int];
-    pub kept: bool;
-    pub wheres: List[WhereRow];
-    pub closures: List[int];
-    pub lut: List[int];
-    pub routines: List[Routine];
-    pub inline_depth: int;
-    pub unsupported: List[str];
+    out: str;
+    arch: int;
+    labels: int;
+    lay: Layouts;
+    reach: List[int];
+    queue: List[int];
+    texts: List[str];
+    labs: List[str];
+    doubles: List[str];
+    dlabs: List[str];
+    floats: List[str];
+    flabs: List[str];
+    fnname: str;
+    defers: List[int];
+    loops: List[int];
+    breaks: List[str];
+    continues: List[str];
+    slots: List[int];
+    smode: List[int];
+    sty: List[int];
+    loff: List[int];
+    pstart: int;
+    pcount: int;
+    pool: List[int];
+    palign: List[int];
+    poff: List[int];
+    wheresrc: int;
+    wlline: int;
+    sret: bool;
+    out_ty: int;
+    frame: int;
+    drops: List[int];
+    shares: List[int];
+    ret_off: int;
+    ok_ty: int;
+    shows: List[int];
+    byref: List[int];
+    helped: List[int];
 }
 
 pub fn reach(g: write Tgen, fid: int) {
     while list_len(g.reach) <= fid {
-        list_push(g.reach, 0);
+        list_push(g.reach, own 0);
     }
     if list_get(g.reach, fid) == 0 {
-        list_set(g.reach, fid, 1);
-        list_push(g.queue, fid);
+        list_set(g.reach, fid, own 1);
+        list_push(g.queue, own fid);
     }
 }
 
-pub fn temit(g: write Tgen, op: Op, args: List[str]) {
-    g.out.push(make(op, args, g.target.isa));
-}
-
-pub fn tframe(g: write Tgen, role: InsRole, op: Op, args: List[str]) {
-    g.out.push(make_role(role, op, args, g.target.isa));
-}
-
-pub fn temit_alias(g: write Tgen, op: Op, alias: str, args: List[str]) {
-    g.out.push(make_alias(op, alias, args, g.target.isa));
-}
-
-pub fn tdirective(g: write Tgen, text: str) {
-    g.out.push(directive(text));
-}
-
-pub fn temit_cond(g: write Tgen, op: Op, cond: Cond, args: List[str]) {
-    g.out.push(make_cond(op, cond, args, g.target.isa));
-}
-
-pub fn closure_number(g: write Tgen, id: int) -> int {
-    var index = 0;
-    while index < g.closures.len() {
-        if g.closures[index] == id {
-            return index;
-        }
-        index += 1;
-    }
-    g.closures.push(id);
-    return index;
+pub fn tputs(g: write Tgen, s: str) {
+    text_append(write g.out, s);
 }
 
 pub fn tfresh(g: write Tgen) -> str {
     g.labels = g.labels + 1;
-    return "Lt" + g.labels.to_str();
+    return "Lt" + text_number(g.labels);
 }
 
 pub fn tlabel(g: write Tgen, name: str) {
-    g.out.push(label(name));
+    tputs(write g, name + ":\n");
 }
 
 pub fn tjump(g: write Tgen, name: str) {
-    temit(write g, if g.target.isa == Isa.Arm64 { Op.B } else { Op.Jmp }, [copy(name)]);
+    if g.arch == 0 {
+        tputs(write g, "b " + name + "\n");
+    } else {
+        tputs(write g, "jmp " + name + "\n");
+    }
 }
 
 pub fn teplabel(g: Tgen) -> str {
@@ -137,15 +91,16 @@ pub fn teplabel(g: Tgen) -> str {
 }
 
 pub fn float_ty(type_id: int) -> bool {
-    return is_float(type_id);
+    return type_id == 11 || type_id == 12;
 }
 
 pub fn signed_ty(type_id: int) -> bool {
-    return is_signed(type_id);
+    return type_id >= 3 && type_id <= 6;
 }
 
 pub fn scalar_ty(compiler: Compiler, type_id: int) -> bool {
-    if is_bool(type_id) || is_numeric(type_id) || is_char(type_id) {
+    if type_id == 1 || type_id >= 3 && type_id <= 12 || type_id == 14
+        || type_id == 15 {
         return true;
     }
     if pointer_element(compiler.types, type_id) >= 0 {
@@ -178,27 +133,25 @@ pub fn value_ty(compiler: Compiler, type_id: int) -> int {
     return type_id;
 }
 
-pub fn value_slot(compiler: Compiler, g: write Tgen, name: int) {
-    let slot = bslot(compiler, write g, name);
-    g.slots[slot].mode = .Value;
-}
-
 pub fn bslot(compiler: Compiler, g: write Tgen, name: int) -> int {
     var i = 0;
     while i < list_len(g.slots) {
-        if g.slots[i].name == name {
+        if list_get(g.slots, i) == name {
             return i;
         }
         i = i + 1;
     }
     let binding = list_get(compiler.bindings, name);
-    var mode = SlotMode.Value;
+    var mode = 0;
     let is_param = name >= g.pstart && name < g.pstart + g.pcount;
     if rank(binding.mode) == 1 || contains(g.byref, name)
         || is_param && rank(binding.mode) == 0 && !scalar_ty(compiler, binding.type_id) {
-        mode = .Reference;
+        mode = 1;
     }
-    g.slots.push(Slot(name = name, mode = mode, ty = binding.type_id, off = -1));
+    list_push(g.slots, own name);
+    list_push(g.smode, own mode);
+    list_push(g.sty, own binding.type_id);
+    list_push(g.loff, own -1);
     return i;
 }
 
@@ -208,14 +161,14 @@ pub fn toff(g: Tgen, index: int) -> int {
 
 pub fn markn(g: write Tgen, index: int, size: int, align: int) {
     while list_len(g.pool) <= index {
-        list_push(g.pool, 0);
-        list_push(g.palign, 0);
+        list_push(g.pool, own 0);
+        list_push(g.palign, own 0);
     }
     if size > list_get(g.pool, index) {
-        list_set(g.pool, index, size);
+        list_set(g.pool, index, own size);
     }
     if align > list_get(g.palign, index) {
-        list_set(g.palign, index, align);
+        list_set(g.palign, index, own align);
     }
 }
 
@@ -237,9 +190,9 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
     while i < list_len(g.slots) {
         var size = 8;
         var align = 8;
-        if g.slots[i].mode == SlotMode.Value {
-            size = size_of(g.lay, g.slots[i].ty);
-            align = align_of(g.lay, g.slots[i].ty);
+        if list_get(g.smode, i) == 0 {
+            size = size_of(g.lay, list_get(g.sty, i));
+            align = align_of(g.lay, list_get(g.sty, i));
             if size < 1 {
                 size = 1;
             }
@@ -248,7 +201,7 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
             }
         }
         offset = (offset + align - 1) / align * align;
-        g.slots[i].off = offset;
+        list_set(g.loff, i, own offset);
         offset = offset + size;
         i = i + 1;
     }
@@ -259,7 +212,7 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
             align = 1;
         }
         offset = (offset + align - 1) / align * align;
-        list_set(g.poff, i, offset);
+        list_set(g.poff, i, own offset);
         offset = offset + list_get(g.pool, i);
         i = i + 1;
     }
@@ -267,125 +220,154 @@ pub fn lay_frame(compiler: Compiler, g: write Tgen) -> int {
 }
 
 pub fn taddr_of(g: write Tgen, off: int) {
-    isa.addr(write g, Reg.X9, off);
+    if g.arch == 0 {
+        a64.addr(write g.out, "x9", off);
+        return;
+    }
+    x64.addr(write g.out, "rax", off);
 }
 
 pub fn tfval(g: write Tgen, off: int, ty: int) {
-    isa.load(write g, Reg.X9, off, ty);
+    if g.arch == 0 {
+        a64.fload(write g.out, "x9", off, ty);
+        return;
+    }
+    x64.fload(write g.out, x64_reg(ty), off, ty);
+}
+
+fn x64_reg(ty: int) -> str {
+    if float_ty(ty) {
+        return "xmm8";
+    }
+    return "rax";
 }
 
 pub fn tfst(g: write Tgen, off: int, ty: int) {
-    isa.store(write g, off, Reg.X9, ty);
+    if g.arch == 0 {
+        a64.fstore(write g.out, off, "x9", ty);
+        return;
+    }
+    x64.fstore(write g.out, off, x64_reg(ty), ty);
 }
 
 pub fn taval(g: write Tgen, ty: int) {
-    isa.pload(write g, Reg.X9, Reg.X10, 0, ty);
+    if g.arch == 0 {
+        a64.pload(write g.out, "x9", "x10", 0, ty);
+        return;
+    }
+    x64.pload(write g.out, x64_reg(ty), "r10", 0, ty);
 }
 
 pub fn tast(g: write Tgen, ty: int) {
-    isa.pstore(write g, Reg.X10, 0, Reg.X9, ty);
+    if g.arch == 0 {
+        a64.pstore(write g.out, "x10", 0, "x9", ty);
+        return;
+    }
+    x64.pstore(write g.out, "r10", 0, x64_reg(ty), ty);
 }
 
 pub fn tli(g: write Tgen, v: int) {
-    isa.li(write g, Reg.X9, v);
+    if g.arch == 0 {
+        a64.li(write g.out, "x9", v);
+        return;
+    }
+    x64.li(write g.out, "rax", v);
 }
 
 pub fn tlit(g: write Tgen, text: str) {
-    isa.lit(write g, Reg.X9, text);
+    if g.arch == 0 {
+        a64.lit(write g.out, "x9", text);
+        return;
+    }
+    x64.lit(write g.out, "rax", text);
 }
-
-pub const DIE: str = "tgen_die";
-pub const WHERE_LABEL: str = "Ltw";
 
 pub fn tcall(g: write Tgen, sym: str) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Bl, ["_" + sym]);
+    if g.arch == 0 {
+        tputs(write g, "bl _" + sym + "\n");
         return;
     }
-    temit(write g, Op.Call, [copy(sym)]);
-}
-
-pub fn ttrap(g: write Tgen, sym: str) {
-    if g.target.isa == Isa.Arm64 {
-        g.out.push(make_role(InsRole.Trap, Op.Bl, ["_" + sym], Isa.Arm64));
-        return;
-    }
-    g.out.push(make_role(InsRole.Trap, Op.Call, [copy(sym)], Isa.X64));
+    tputs(write g, "call " + sym + "\n");
 }
 
 pub fn tdiestr(g: write Tgen, sym: str) {
-    let lab = pool_text(write g.texts, sym);
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Adrp, ["x0", lab + "@PAGE"]);
-        temit(write g, Op.Add, ["x0", "x0", lab + "@PAGEOFF"]);
-    } else {
-        temit(write g, Op.Lea, ["rdi", "[rip+" + lab + "]"]);
+    let lab = pool_text(write g.texts, write g.labs, sym);
+    if g.arch == 0 {
+        tputs(write g, "adrp x0, " + lab + "@PAGE\nadd x0, x0, " + lab
+            + "@PAGEOFF\nbl _tgen_die\n");
+        return;
     }
-    ttrap(write g, DIE);
+    tputs(write g, "lea rdi, [rip+" + lab + "]\ncall tgen_die\n");
 }
 
 pub fn tunimpl(g: write Tgen, what: str) {
-    let lab = pool_text(write g.texts, "unimplemented: " + what);
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Adrp, ["x0", lab + "@PAGE"]);
-        temit(write g, Op.Add, ["x0", "x0", lab + "@PAGEOFF"]);
-        temit(write g, Op.Bl, ["_tgen_unimpl"]);
+    let lab = pool_text(write g.texts, write g.labs, "unimplemented: " + what);
+    if g.arch == 0 {
+        tputs(write g, "adrp x0, " + lab + "@PAGE\nadd x0, x0, " + lab
+            + "@PAGEOFF\nbl _tgen_unimpl\n");
         return;
     }
-    temit(write g, Op.Lea, ["rdi", "[rip+" + lab + "]"]);
-    temit(write g, Op.Call, ["tgen_unimpl"]);
+    tputs(write g, "lea rdi, [rip+" + lab + "]\ncall tgen_unimpl\n");
 }
 
 pub fn emit_where(compiler: Compiler, g: write Tgen, span: Span) {
     if span.source < 0 || std_file(compiler, span.source) {
         return;
     }
-    let plab = pool_text(write g.texts, path_of(compiler.sources, compiler.sysroot, span.source));
+    var plab = "";
     if g.wheresrc != span.source {
+        plab = pool_text(
+            write g.texts,
+            write g.labs,
+            path_of(compiler.sources, compiler.sysroot, span.source),
+        );
         g.wheresrc = span.source;
         g.wlline = -1;
     }
     let n = list_len(list_get(compiler.sources, span.source).lines);
     var line = g.wlline;
     if line <= 0 || line > n
-        || list_get(list_get(compiler.sources, span.source).lines, line - 1) > span.start {
+        || list_get(list_get(compiler.sources, span.source).lines, line - 1)
+            > span.start {
         line = line_at(compiler.sources, span);
     }
-    while line < n && list_get(list_get(compiler.sources, span.source).lines, line) <= span.start {
+    while line < n
+        && list_get(list_get(compiler.sources, span.source).lines, line)
+            <= span.start {
         line = line + 1;
     }
     g.wlline = line;
-    let col = span.start - list_get(list_get(compiler.sources, span.source).lines, line - 1) + 1;
+    let col = span.start
+        - list_get(list_get(compiler.sources, span.source).lines, line - 1)
+        + 1;
     var c = col;
     if c > 65535 {
         c = 65535;
     }
-    where_row(write g, plab, line * 65536 + c);
-}
-
-pub fn where_row(g: write Tgen, path: str, pos: int) {
-    tlabel(write g, WHERE_LABEL + g.wheres.len().to_str());
-    g.wheres.push(WhereRow(path = copy(path), pos = pos));
+    if g.arch == 0 {
+        a64.store_where(write g.out, plab, line * 65536 + c);
+        return;
+    }
+    x64.store_where(write g.out, plab, line * 65536 + c);
 }
 
 pub fn intern_text(g: write Tgen, s: str) -> str {
-    return pool_text(write g.texts, s);
+    return pool_text(write g.texts, write g.labs, s);
 }
 
 pub fn intern_f64(g: write Tgen, s: str) -> str {
-    return pool_number(write g.doubles, s);
+    return pool_number(write g.doubles, write g.dlabs, s, "Ld");
 }
 
 pub fn intern_f32(g: write Tgen, s: str) -> str {
-    return pool_number(write g.floats, s);
+    return pool_number(write g.floats, write g.flabs, s, "Lf");
 }
 
 pub fn tbrz(g: write Tgen, off: int, lab: str) {
     tfval(write g, off, 1);
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Cbz, ["w9", copy(lab)]);
+    if g.arch == 0 {
+        tputs(write g, "cbz w9, " + lab + "\n");
         return;
     }
-    temit(write g, Op.Test, ["al", "al"]);
-    temit_alias(write g, Op.Jcc, "z", [copy(lab)]);
+    tputs(write g, "test al, al\njz " + lab + "\n");
 }

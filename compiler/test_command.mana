@@ -1,18 +1,12 @@
-import cli.{Cli, CliOption};
-import command_line.{command_args};
-import fs;
-import fs.{is_file, list as fs_list, mkdir as fs_mkdir};
-import path.{absolute as path_absolute};
+import fs.{fs_exists, fs_list, fs_mkdir, fs_read, fs_write, path_absolute};
 import io.{IOError};
-import project.{find_project};
-import process.{exit as process_exit, output as process_output, sysroot as process_sysroot};
-import test_case.{Case, digest_bytes};
+import process.{process_capture, process_exit, process_sysroot};
+import test_case.{Case, digest};
 import test_run.{Outcome, run_all, runner};
 import test_mutate.{prove};
 import test_gate.{compare_digests, digest_lines, mark_flaky, mode_checks, reversed, self_check};
 import test_spec.{spec_anchors, spec_problem, spec_report};
-import rt.text.{text_len, text_slice};
-import time.{Duration};
+import text.{text_ends, text_find, text_int, text_len, text_number, text_quote, text_slice};
 
 struct Options {
     compiler: str;
@@ -27,69 +21,66 @@ struct Options {
     filters: List[str];
 }
 
-fn flag(name: str, help: str) -> CliOption {
-    return CliOption(name = name, help = help);
-}
-
-fn valued(name: str, help: str, default: str) -> CliOption {
-    return CliOption(name = name, takes_value = true, default = default, help = help);
-}
-
-fn test_spec() -> Cli {
-    return Cli(
-        program = "mana test",
-        options = [
-            flag("bless", "rewrite failing .expect files"),
-            flag("spec", "print the spec sections each case proves"),
-            flag("repeat", "run twice in different orders"),
-            flag("self", "run the engine cases"),
-            flag("expect-fail", "every selected case must fail"),
-            flag("compare", "compare two digest files"),
-            valued("prove", "mutate lines file:from-to; repeatable", ""),
-            valued("with", "compiler under test", ""),
-            valued("jobs", "parallel cases", "8"),
-        ],
-        positional = "FILTER...",
-    );
-}
-
 fn options(arguments: List[str]) -> Options ! IOError {
-    let parsed = command_args(test_spec(), arguments, 2)?;
-    var compiler = copy(arguments[0]);
-    if let .Some(path) = parsed.value("with") {
-        compiler = path_absolute(path)?;
-    }
-    var jobs = 8;
-    match (parsed.value("jobs") ?? "8").to_int() {
-        .Some(count) => {
-            jobs = count;
-        },
-        .None => return .Err(IOError.InvalidInput(message = "--jobs needs an integer")),
-    }
-    if jobs < 1 {
-        jobs = 1;
-    }
-    var filters = parsed.positionals();
-    var files: List[str] = [];
-    if parsed.flag("compare") {
-        if filters.len() != 2 {
-            return .Err(IOError.InvalidInput(message = "--compare needs two digest files"));
-        }
-        files = filters;
-        filters = [];
-    }
-    return Options(
-        compiler = compiler,
-        bless = parsed.flag("bless"),
-        spec = parsed.flag("spec"),
-        repeat = parsed.flag("repeat"),
-        self_check = parsed.flag("self"),
-        expect_fail = parsed.flag("expect-fail"),
-        compare = files,
-        prove = parsed.all("prove"),
-        jobs = jobs,
-        filters = filters,
+    var result = Options(
+        compiler = copy(arguments[0]),
+        bless = false,
+        spec = false,
+        repeat = false,
+        self_check = false,
+        expect_fail = false,
+        compare = List[str](),
+        prove = List[str](),
+        jobs = 8,
+        filters = List[str](),
     );
+    var index = 2;
+    while index < arguments.len() {
+        let argument = copy(arguments[index]);
+        if argument == "--bless" {
+            result.bless = true;
+        } else if argument == "--spec" {
+            result.spec = true;
+        } else if argument == "--repeat" {
+            result.repeat = true;
+        } else if argument == "--self" {
+            result.self_check = true;
+        } else if argument == "--expect-fail" {
+            result.expect_fail = true;
+        } else if argument == "--prove" {
+            index += 1;
+            if index >= arguments.len() {
+                return .Err(IOError.InvalidInput(message = "--prove needs file:from-to"));
+            }
+            result.prove.push(own copy(arguments[index]));
+        } else if argument == "--compare" {
+            if index + 2 >= arguments.len() {
+                return .Err(IOError.InvalidInput(message = "--compare needs two digest files"));
+            }
+            result.compare.push(own copy(arguments[index + 1]));
+            result.compare.push(own copy(arguments[index + 2]));
+            index += 2;
+        } else if argument == "--with" || argument == "--jobs" {
+            index += 1;
+            if index >= arguments.len() {
+                return .Err(IOError.InvalidInput(message = "missing value for " + argument));
+            }
+            if argument == "--with" {
+                result.compiler = path_absolute(arguments[index])?;
+            } else {
+                result.jobs = text_int(arguments[index]);
+            }
+        } else if text_find(argument, "-", 0) == 0 {
+            return .Err(IOError.InvalidInput(message = "unknown option: " + argument));
+        } else {
+            result.filters.push(own argument);
+        }
+        index += 1;
+    }
+    if result.jobs < 1 {
+        result.jobs = 1;
+    }
+    return result;
 }
 
 fn wanted(filters: List[str], name: str) -> bool {
@@ -97,7 +88,7 @@ fn wanted(filters: List[str], name: str) -> bool {
         return true;
     }
     for filter in filters {
-        if name.contains(filter) {
+        if text_find(name, filter, 0) >= 0 {
             return true;
         }
     }
@@ -106,18 +97,22 @@ fn wanted(filters: List[str], name: str) -> bool {
 
 fn entries(dir: str) -> List[str] {
     match own fs_list(dir) {
-        .Ok(names) => return names,
-        .Err(_) => return List[str](),
+        .Ok(value = names) => {
+            return names;
+        },
+        .Err(error = _) => {
+            return List[str]();
+        },
     }
 }
 
 fn discover(dir: str, prefix: str, filters: List[str], cases: write List[Case]) {
     for entry in entries(dir) {
-        if entry.ends_with(".expect") {
+        if text_ends(entry, ".expect") {
             let stem = text_slice(entry, 0, text_len(entry) - 7);
             let name = prefix + stem;
             if wanted(filters, name) {
-                cases.push(Case(
+                cases.push(own Case(
                     name = name,
                     source = dir + "/" + stem + ".mana",
                     expect = dir + "/" + entry,
@@ -130,51 +125,58 @@ fn discover(dir: str, prefix: str, filters: List[str], cases: write List[Case]) 
 fn orphans(dir: str) -> List[str] ! IOError {
     var found: List[str] = [];
     for entry in entries(dir) {
-        if entry.ends_with(".mana") && !entry.ends_with("_support.mana") {
+        if text_ends(entry, ".mana") && !text_ends(entry, "_support.mana") {
             let stem = text_slice(entry, 0, text_len(entry) - 5);
-            if !is_file(dir + "/" + stem + ".expect") {
-                found.push(dir + "/" + entry);
+            if !fs_exists(dir + "/" + stem + ".expect")? {
+                found.push(own dir + "/" + entry);
             }
         }
     }
     return found;
 }
 
-fn git_line(words: List[str]) -> str {
-    match own process_output(words, .Some(Duration.seconds(30))) {
-        .Ok(result) => {
-            if result.status == 0 {
-                return result.stdout;
+fn git_line(words: List[str], root: str) -> str {
+    let stem = root + "/.mana/test/git";
+    match own process_capture(words, stem + ".out", stem + ".err", 30) {
+        .Ok(value = status) => {
+            if status == 0 {
+                match own fs_read(stem + ".out") {
+                    .Ok(value = text) => {
+                        return text;
+                    },
+                    .Err(error = _) => {},
+                }
             }
         },
-        .Err(_) => {},
+        .Err(error = _) => {},
     }
     return "";
 }
 
-fn receipt(outcomes: List[Outcome], compiler: str, passed: int) -> str ! IOError {
-    var head = git_line(["git", "rev-parse", "HEAD"]);
-    if head.ends_with("\n") {
+fn receipt(outcomes: List[Outcome], compiler: str, root: str, passed: int) -> str ! IOError {
+    var head = git_line(["git", "rev-parse", "HEAD"], root);
+    if text_ends(head, "\n") {
         head = text_slice(head, 0, text_len(head) - 1);
     }
-    let dirty = git_line(["git", "status", "--porcelain", "--untracked-files=no"]) != "";
-    var text = "{\"schema\":1,\"head\":" + head.quote() + ",\"dirty\":" + bool_text(dirty)
-        + ",\"compiler\":" + digest_bytes(fs.read(compiler)?).quote() + ",\"cases\":"
-        + outcomes.len().to_str() + ",\"passed\":" + passed.to_str() + ",\"results\":{";
+    let dirty = git_line(["git", "status", "--porcelain", "--untracked-files=no"], root) != "";
+    var text = "{\"schema\":1,\"head\":" + text_quote(head)
+        + ",\"dirty\":" + bool_text(dirty) + ",\"compiler\":"
+        + text_quote(digest(fs_read(compiler)?)) + ",\"cases\":" + text_number(outcomes.len())
+        + ",\"passed\":" + text_number(passed) + ",\"results\":{";
     var index = 0;
     for outcome in outcomes {
         if index > 0 {
             text += ",";
         }
-        text += outcome.name.quote() + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
-            + outcome.digest.quote() + "}";
+        text += text_quote(outcome.name) + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
+            + text_quote(outcome.digest) + "}";
         index += 1;
     }
     var verdict = "clean";
     if passed != outcomes.len() {
         verdict = "reject";
     }
-    return text + "},\"verdict\":" + verdict.quote() + "}\n";
+    return text + "},\"verdict\":" + text_quote(verdict) + "}\n";
 }
 
 fn bool_text(value: bool) -> str {
@@ -188,7 +190,7 @@ fn check_specs(outcomes: write List[Outcome], anchors: List[str]) -> List[str] {
     var specs: List[str] = [];
     var i = 0;
     while i < outcomes.len() {
-        specs.push(copy(outcomes[i].spec));
+        specs.push(own copy(outcomes[i].spec));
         let problem = spec_problem(anchors, outcomes[i].name, outcomes[i].spec);
         if outcomes[i].ok && problem != "" {
             outcomes[i].ok = false;
@@ -199,7 +201,7 @@ fn check_specs(outcomes: write List[Outcome], anchors: List[str]) -> List[str] {
     return specs;
 }
 
-fn gather(root: str, chosen: Options, project: bool) -> List[Case] {
+fn gather(root: str, chosen: Options) -> List[Case] {
     var cases: List[Case] = [];
     if chosen.self_check {
         discover(root + "/tests/engine", "engine/", chosen.filters, write cases);
@@ -208,9 +210,7 @@ fn gather(root: str, chosen: Options, project: bool) -> List[Case] {
     for kind in kinds() {
         discover(root + "/tests/" + kind, kind + "/", chosen.filters, write cases);
     }
-    if !project {
-        discover(root + "/compiler", "compiler/", chosen.filters, write cases);
-    }
+    discover(root + "/compiler", "compiler/", chosen.filters, write cases);
     return cases;
 }
 
@@ -228,21 +228,9 @@ pub fn test_command(arguments: List[str]) ! IOError {
         print("targets agree");
         return .Ok;
     }
-    var root = path_absolute(process_sysroot())?;
-    var project = false;
-    match own find_project(".")? {
-        .Some(found) => {
-            root = copy(found.root);
-            project = true;
-        },
-        .None => {},
-    }
+    let root = path_absolute(process_sysroot())?;
     fs_mkdir(root + "/.mana/test")?;
-    let cases = gather(root, chosen, project);
-    if cases.len() == 0 && chosen.filters.len() == 0 {
-        print("0 test cases");
-        return .Ok;
-    }
+    let cases = gather(root, chosen);
     if cases.len() == 0 {
         return .Err(IOError.InvalidInput(message = "no test cases matched"));
     }
@@ -257,17 +245,14 @@ pub fn test_command(arguments: List[str]) ! IOError {
         mark_flaky(write outcomes, second);
     }
     let anchors = spec_anchors(root);
-    var specs: List[str] = [];
-    if !project {
-        specs = check_specs(write outcomes, anchors);
-    }
+    let specs = check_specs(write outcomes, anchors);
     if chosen.self_check {
         let missed = self_check(outcomes) + mode_checks(chosen.compiler, root)?;
         if missed != 0 {
-            print(missed.to_str() + " engine checks missed");
+            print(text_number(missed) + " engine checks missed");
             process_exit(1);
         }
-        print(outcomes.len().to_str() + " engine checks caught");
+        print(text_number(outcomes.len()) + " engine checks caught");
         return .Ok;
     }
     if chosen.prove.len() > 0 {
@@ -294,7 +279,7 @@ pub fn test_command(arguments: List[str]) ! IOError {
         if passing > 0 {
             process_exit(1);
         }
-        print(outcomes.len().to_str() + " cases fail at base");
+        print(text_number(outcomes.len()) + " cases fail at base");
         return .Ok;
     }
     var passed = 0;
@@ -304,7 +289,7 @@ pub fn test_command(arguments: List[str]) ! IOError {
         } else {
             print("fail: " + outcome.name + ": " + outcome.detail);
             if chosen.bless && outcome.actual != "" {
-                fs.write_str(outcome.path, outcome.actual)?;
+                fs_write(outcome.path, outcome.actual)?;
                 print("blessed: " + outcome.name);
             }
         }
@@ -321,14 +306,13 @@ pub fn test_command(arguments: List[str]) ! IOError {
     if chosen.spec {
         spec_report(anchors, specs);
     }
-    fs.write_str(root + "/.mana/test/digests.txt", digest_lines(outcomes))?;
-    let record = receipt(outcomes, chosen.compiler, passed)?;
-    fs.write_str(root + "/.mana/test/receipt.json", record)?;
+    fs_write(root + "/.mana/test/digests.txt", digest_lines(outcomes))?;
+    fs_write(root + "/.mana/test/receipt.json", receipt(outcomes, chosen.compiler, root, passed)?)?;
     let failed = outcomes.len() - passed + missing;
     if failed > 0 {
-        print(failed.to_str() + " of " + (outcomes.len() + missing).to_str()
+        print(text_number(failed) + " of " + text_number(outcomes.len() + missing)
             + " test cases failed");
         process_exit(1);
     }
-    print(passed.to_str() + " test cases passed");
+    print(text_number(passed) + " test cases passed");
 }

@@ -1,70 +1,98 @@
-import utf8.{decode_lossy};
-import net;
-import io.{IOError};
-import net.{Listener, NetError};
+import io.{IOError, io_message};
 import process;
-import thread;
+import sys.{close, exit_now, fork, free, malloc, socketpair, waitpid};
 import tls;
-import time.{Duration};
-import tls.{TlsConfig, TlsServerConfig};
 
-fn serve(listener: Listener, fixture: str) ! IOError {
-    let conn = listener.accept()?;
-    let config = TlsServerConfig(certificate = fixture + ".pem", key = fixture + ".key");
-    var connection = tls.accept(own conn, config)?;
-    var request: List[u8] = [];
-    connection.read(write request, 64)?;
-    connection.write_all(("pong to " + decode_lossy(request)).bytes())?;
-    var rest: List[u8] = [];
-    if connection.read(write rest, 64)? != 0 {
-        let error = NetError.Tls(operation = "serve", message = "expected close_notify");
-        return .Err(IOError.Net(error = error));
+fn socket_pair() -> List[int] {
+    var fds = List[int]();
+    unsafe {
+        let block = malloc(usize(8));
+        if block == usize(0) {
+            panic("malloc failed");
+        }
+        let raw: Ptr[u8] = ptr_cast(block);
+        if socketpair(1, 1, 0, raw) != 0 {
+            panic("socketpair failed");
+        }
+        let pair: Ptr[u32] = ptr_cast(raw);
+        list_push(fds, i64(ptr_read(pair)));
+        list_push(fds, i64(ptr_read(ptr_add(pair, 1))));
+        free(raw);
     }
-    own connection.close()?;
+    return fds;
+}
+
+fn serve(fd: int, fixture: str) ! IOError {
+    let connection = tls.server(fd, fixture + ".pem", fixture + ".key")?;
+    let request = tls.read(connection, 64)?;
+    tls.write_all(connection, "pong to " + request)?;
+    let rest = tls.read(connection, 64)?;
+    if rest != "" {
+        return .Err(.InvalidInput(message = "expected close_notify"));
+    }
+    tls.close(own connection)?;
     return .Ok;
 }
 
-fn start_server(listener: own Listener, fixture: str) -> thread.Thread {
-    let name = copy(fixture);
-    return thread.spawn(own fn() {
-        match own serve(listener, name) {
-            .Ok => {},
-            .Err(_) => {},
+fn start_server(fds: List[int], fixture: str) -> int {
+    unsafe {
+        let pid = fork();
+        if pid == 0 {
+            close(list_get(fds, 0));
+            var status = 0;
+            match own serve(list_get(fds, 1), fixture) {
+                .Ok => {},
+                .Err(error = _) => {
+                    status = 1;
+                },
+            }
+            exit_now(status);
         }
-    });
+        close(list_get(fds, 1));
+        return pid;
+    }
+}
+
+fn finish(fds: List[int], pid: int) {
+    unsafe {
+        let nothing: Ptr[u8] = ptr_cast(0);
+        waitpid(pid, nothing, 0);
+        close(list_get(fds, 0));
+    }
 }
 
 fn handshake(fixture: str) ! IOError {
-    let listener = net.listen("127.0.0.1", 0)?;
-    let port = listener.port();
-    let server = start_server(own listener, fixture);
-    let conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
-    var connection = tls.connect(own conn, "localhost", TlsConfig(roots = fixture + ".pem"))?;
-    connection.write_all("ping".bytes())?;
-    var reply: List[u8] = [];
-    connection.read(write reply, 64)?;
-    print("handshake: " + decode_lossy(reply));
-    own connection.close()?;
-    own server.join();
+    let fds = socket_pair();
+    let pid = start_server(fds, fixture);
+    let connection = tls.client_with_roots(list_get(fds, 0), "localhost", fixture + ".pem")?;
+    tls.write_all(connection, "ping")?;
+    print("handshake: " + tls.read(connection, 64)?);
+    tls.close(own connection)?;
+    finish(fds, pid);
     return .Ok;
 }
 
-fn mismatch(fixture: str) ! NetError {
-    let listener = net.listen("127.0.0.1", 0)?;
-    let port = listener.port();
-    let server = start_server(own listener, fixture);
-    let conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
-    match own tls.connect(own conn, "wrong.example", TlsConfig(roots = fixture + ".pem")) {
-        .Ok(_) => print("mismatch: accepted"),
-        .Err(error) => print(f"mismatch: {error}"),
+fn mismatch(fixture: str) {
+    let fds = socket_pair();
+    let pid = start_server(fds, fixture);
+    match own tls.client_with_roots(list_get(fds, 0), "wrong.example", fixture + ".pem") {
+        .Ok(value = connection) => {
+            print("mismatch: accepted");
+            match own tls.close(own connection) {
+                .Ok => {},
+                .Err(error = _) => {},
+            }
+        },
+        .Err(error = error) => {
+            print("mismatch: " + io_message(error));
+        },
     }
-    own server.join();
-    return .Ok;
+    finish(fds, pid);
 }
 
 fn main() ! IOError {
     let fixture = process.sysroot() + "/tests/accept/tls_localhost";
     handshake(fixture)?;
-    mismatch(fixture)?;
+    mismatch(fixture);
     return .Ok;
 }

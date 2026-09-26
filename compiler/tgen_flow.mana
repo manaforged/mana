@@ -1,26 +1,24 @@
-import ir.{edge, is_place};
+import ir.{edge};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{find};
 import syntax.{Range, rank};
-import scalars.{is_scalar, scalar_id};
+import text.{text_number};
 import tgen.{
-    Tgen, bslot, tdiestr, teplabel, tfresh, tjump, tlabel, toff, tunimpl, value_ty, view_ptr,
+    Tgen, bslot, tdiestr, teplabel, tfresh, tjump, tlabel, toff, tputs, tunimpl, value_ty, view_ptr,
 };
 import tgen_isa as isa;
 import tgen_call.{ty_of};
-import tgen_expr.{copy_in, place_addr, slot_address, slot_off, value};
+import tgen_expr.{copy_in, is_place, place_addr, slot_address, slot_off, value};
 import tgen_own.{drop_at, holds};
 import tgen_stmt.{run_defers, stmt};
 import types.{variant_index};
-import tgen_cond.{Cond};
-import tgen_reg.{Reg};
 
 fn subject_addr(compiler: Compiler, g: write Tgen, v: int, at: int, placed: bool) {
     if placed {
-        place_addr(compiler, write g, v, Reg.X10);
+        place_addr(compiler, write g, v, "x10");
     } else {
-        isa.addr(write g, Reg.X10, at);
+        isa.addr(write g, "x10", at);
     }
 }
 
@@ -38,13 +36,13 @@ fn release(compiler: Compiler, g: write Tgen, v: int, at: int, placed: bool) {
     }
 }
 
-fn branch_tag(g: write Tgen, tag: int, cond: Cond, target: str) {
-    isa.branch_tag(write g, Reg.X10, tag, cond, target);
+fn branch_tag(g: write Tgen, tag: int, cond: str, target: str) {
+    isa.branch_tag(write g, "x10", tag, cond, target);
 }
 
 fn add_x10(g: write Tgen, off: int) {
     if off > 0 {
-        isa.add_imm(write g, Reg.X10, off);
+        isa.add_imm(write g, "x10", off);
     }
 }
 
@@ -120,9 +118,9 @@ fn bind_one(compiler: Compiler, g: write Tgen, pid: int, v: int, at: int, placed
                 subject_addr(compiler, write g, v, at, placed);
                 add_x10(write g, fo);
                 if view_ptr(compiler, ty) {
-                    isa.deref(write g, Reg.X10);
+                    isa.deref(write g, "x10");
                 }
-                isa.store(write g, off, Reg.X10, scalar_id(.Int));
+                isa.store(write g, off, "x10", 3);
                 return;
             }
             if !holds(compiler, ty) {
@@ -164,7 +162,7 @@ pub fn emit_match(compiler: Compiler, g: write Tgen, v: int, arms: Range, dst: i
                 if variant < 0 {
                     wild = i;
                 } else {
-                    branch_tag(write g, variant, Cond.Eq, lab);
+                    branch_tag(write g, variant, "eq", lab);
                 }
             },
             _ => {},
@@ -213,7 +211,7 @@ pub fn emit_guard(
     let placed = subject(compiler, write g, v, at, base + 1);
     let bind = tfresh(write g);
     subject_addr(compiler, write g, v, at, placed);
-    branch_tag(write g, variant, Cond.Eq, bind);
+    branch_tag(write g, variant, "eq", bind);
     release(compiler, write g, v, at, placed);
     stmt(compiler, write g, fallback, base + 1);
     tlabel(write g, bind);
@@ -237,7 +235,7 @@ pub fn emit_coalesce(
     let other = tfresh(write g);
     let done = tfresh(write g);
     subject_addr(compiler, write g, v, at, placed);
-    branch_tag(write g, variant, Cond.Ne, other);
+    branch_tag(write g, variant, "ne", other);
     let fo = field_offset(g.lay, field);
     add_x10(write g, fo);
     copy_in(compiler, write g, dst, ty);
@@ -255,12 +253,12 @@ fn variant_field(compiler: Compiler, ty: int, variant: int) -> int {
 }
 
 fn store_tag(g: write Tgen, off: int, tag: int) {
-    isa.li(write g, Reg.X9, tag);
-    isa.pstore(write g, Reg.X21, off, Reg.X9, 9);
+    isa.li(write g, "x9", tag);
+    isa.pstore(write g, "x21", off, "x9", 9);
 }
 
 fn to_out(g: write Tgen, off: int, src: int, size: int) {
-    isa.lea(write g, Reg.X10, Reg.X21, off);
+    isa.lea(write g, "x10", "x21", off);
     isa.copy_out(write g, src, size);
 }
 
@@ -286,7 +284,7 @@ pub fn emit_ok(compiler: Compiler, g: write Tgen, v: int, src: int) {
         return;
     }
     store_tag(write g, 0, 0);
-    if v >= 0 && !is_scalar(g.ok_ty, .Void) {
+    if v >= 0 && g.ok_ty != 0 {
         let ooff = field_offset(g.lay, variant_field(compiler, g.out_ty, 0));
         let size = size_of(g.lay, g.ok_ty);
         to_out(write g, ooff, src, size);
@@ -329,8 +327,8 @@ pub fn emit_propagate(
         ok = variant_index(compiler, vty, find(compiler.symbols, "Some"));
     }
     let pass = tfresh(write g);
-    isa.addr(write g, Reg.X10, at);
-    branch_tag(write g, ok, Cond.Eq, pass);
+    isa.addr(write g, "x10", at);
+    branch_tag(write g, ok, "eq", pass);
     stmt(compiler, write g, drops, base + 3);
     run_defers(compiler, write g, 0, base + 3);
     if variant == -2 {
@@ -345,7 +343,7 @@ pub fn emit_propagate(
     let ep = teplabel(g);
     tjump(write g, ep);
     tlabel(write g, pass);
-    if !is_scalar(ty, .Void) {
+    if ty != 0 {
         let src = at + field_offset(g.lay, variant_field(compiler, vty, ok));
         let size = size_of(g.lay, ty);
         isa.frame_copy(write g, dst, src, size);

@@ -4,7 +4,8 @@ The region specification for `ref`. It fixes what a view is, where its region co
 from, what a call site may do while a view is live, and where a view may be
 stored. The rules are checkable from signatures plus the current body only.
 The corpus at the end is the acceptance test: every accepted program must
-check, and every rejected program must fail with the named code.
+check, every rejected program must fail with the named code, before the
+`List` and `str` method tables in [library-draft.md](library-draft.md) lock.
 
 Owners: pillars 1 and 3, surface sections 5, 6, and 8, roadmap M2.
 
@@ -28,27 +29,16 @@ Owners: pillars 1 and 3, surface sections 5, 6, and 8, roadmap M2.
 
 **R1. Sources.** A view's region names only READ, WRITE, or `ref` parameters
 of the enclosing function, or `static`. An OWN parameter, a local, or a
-temporary is never a source. One exception follows R8: an OWN parameter
-of a view-holding type carries the regions of the views it holds, so it
-is a source for a result that stores it. A view derived from a local is
-live only inside that function and cannot be returned.
+temporary is never a source. A view derived from a local is live only
+inside that function and cannot be returned.
 
 **R2. Elision.** A signature `-> ref T` or `-> write ref T` with exactly one
-candidate parameter (non-trivial READ, WRITE, or view-typed, or an OWN
-parameter of a view-holding type) derives from it. With none, the region is
-`static`. With more than one, the signature names the source:
-`-> ref(a) str`, `-> ref(a, b) str`. A local's region is inferred from its
-initializer and uses; only a signature spells one. A body that returns a
-view outside the declared region fails with `E_REGION_ESCAPE`. A region
-named on a generic enum result (`Option`, `Result`, a union), or only on OWN
-parameters, applies to the views the result holds; an instance that holds
-none returns an owned value. A region named on a non-generic enum result
-makes the result a view of that enum. A signature spells the region list
-once, on the outer result: `-> ref(a, b) Option[ref str]`,
-`-> ref(users) List[ref str]`. A region list inside a type argument
-(`Option[ref(a) str]`) is `E_PARSE`, and `mana fmt` moves it to the outer
-result. `ref(` with no space opens a region list; `ref (A, B)` with a space
-is a view of the tuple `(A, B)`.
+candidate parameter (non-trivial READ, WRITE, or view-typed) derives from
+it. With none, the region is `static`. With more than one, the signature
+names the source: `-> ref(a) str`, `-> ref(a, b) str`. A local's region is
+inferred from its initializer and uses; only a signature spells one. A body
+that returns a view outside the declared region fails with
+`E_REGION_ESCAPE`.
 
 **R3. `write ref`.** Derives only from a WRITE parameter or a `write ref`
 parameter. It holds a WRITE loan; at most one may be live on overlapping
@@ -59,10 +49,6 @@ loan on every argument path named by the signature's region, from the call
 until the result's last use. A temporary result holds its loan for the whole
 enclosing expression. A loan that overlaps a WRITE or OWN argument or
 receiver of any call in that expression fails with `E_LOAN_CONFLICT`.
-A call through a `fn` value derives its result region from its arguments
-and from the views the `fn` value captures. A WRITE receiver that is a
-view-holding temporary writes the temporary, not its source; the source
-keeps a READ loan.
 
 **R5. Storage.** A view may be bound to a local, passed as a READ argument,
 returned within its region, or stored into another view-typed value whose
@@ -90,8 +76,8 @@ boundary. A view in a struct passed by OWN transfers its loans with it.
 **R9. Diagnostics.** Every region error names the view's creation span, the
 source path, the conflicting operation, and the use that extended the loan.
 
-Every `ref` return in the standard library derives from `self` unless its
-signature names a source.
+Every `ref` return in [library-draft.md](library-draft.md) derives from
+`self` unless its signature names a source.
 
 ## Corpus
 
@@ -116,6 +102,9 @@ struct Inventory {
     items: List[Item];
 }
 ```
+
+Programs that use `Iterator` (`first_word`, `labels`) are gated at plan
+unit 8; the rest at unit 7.
 
 ## Corpus: accepted
 
@@ -147,8 +136,8 @@ fn render(tasks: List[Task]) -> str {
 storage under R5. `out` is a `var str` binding, owned.
 
 ```mana
-fn top(users: List[User]) -> ref(users) List[ref str] {
-    var names: List[ref str] = [];
+fn top(users: List[User]) -> List[ref(users) str] {
+    var names: List[ref(users) str] = [];
     for user in users {
         if user.score > 10 {
             names.push(user.name);
@@ -158,9 +147,8 @@ fn top(users: List[User]) -> ref(users) List[ref str] {
 }
 ```
 `push` on a `List[ref str]` takes a trivial element, so `user.name` passes
-bare (surface section 1). `names` is view-typed; its region is inferred
-from the views stored into it (R5, R6), and it is returned within the
-declared region `users`.
+bare (surface section 1). `names` is view-typed with region `users` (R5,
+R6) and is returned within the declared region.
 
 ```mana
 fn bump(users: write List[User], name: str) {
@@ -256,7 +244,7 @@ fn main() {
     var view = words[0];
     for i in 0..2 {
         print(view);
-        words.push("c");
+        words.push(own "c");
         view = words[1];
     }
 }
@@ -302,8 +290,8 @@ fn remove_by_name(inventory: write Inventory, name: str) {
     }
 }
 ```
-`E_MOVE_FIELD`: moving a field out of a WRITE place; the rule is surface
-section 1. Idiom: `position` then `remove(index)`.
+`E_MOVE_FIELD`: moving a field out of its owner; the rule is surface
+section 1, the code is plan unit 2. Idiom: `position` then `remove(index)`.
 
 ## Open questions, decided here
 
@@ -319,8 +307,9 @@ section 1. Idiom: `position` then `remove(index)`.
 
 ## Acceptance gate
 
-All accepted programs check and run as cases in `tests/accept/`. All
-rejected programs fail with the named code as cases in `tests/reject/`,
-with diagnostics carrying every span R9 requires. The compiler's own
-source, written with methods and `ref` returns, passes `./mana verify`.
-This is roadmap M2.
+All accepted programs check and run under the C++ backend as cases in
+`tests/accept/`. All rejected programs fail with the named code as cases in
+`tests/reject/`, with diagnostics carrying every span R9 requires. The
+compiler's own source, rewritten to methods and `ref` returns, still
+passes `./mana verify`. Then the `List` and `str` tables in the library
+draft lock. This is plan unit 7 and roadmap M2.

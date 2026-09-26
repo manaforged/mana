@@ -1,58 +1,81 @@
-import sendable.{check_send_args};
-import authority.{borrow, moves_binding, own_value, require_write, trivial_type};
-import call_checks.{
-    argument_spelling, argument_text, check_argument_type, check_arity, check_noalloc_callee,
-    check_overlap, check_spelling, check_unsafe_callee, spelled_own, unneeded_own,
+import authority.{
+    borrow, check_access, check_noalloc, end_loans, own_value, paths_overlap, place,
+    region_names, require_write, trivial_type,
 };
-import deferred_loans.{borrow_deferred};
-import noalloc.{note_alloc, note_call};
-import slices.{coerce_sequence, note_list_write, note_slice_source, slice_argument};
-import diagnostics.{Code, FrontendError};
+import closures.{fn_mode};
+import diagnostics.{FrontendError};
+import expressions.{expression};
 import generics.{result_type};
-import intrinsic_kind.{
-    Borrow, Intrinsic, allocation, intrinsic_mode, intrinsic_text, signature, slicing,
-};
-import intrinsics.{intrinsic_result};
-import option.{Option};
+import intrinsics.{intrinsic_mode, intrinsic_result};
 import ir.{Operation, append, checked, edges};
-import model.{Compiler, CopyFact, EXPECT_WRITE, Expr, Loan, Token, diagnostic};
-import syntax.{Authority, Range, argument_value, child};
-import drops.{check_noalloc_drop, holds_drop};
+import model.{
+    Compiler, CopyFact, Expr, Loan, Token, contains, diagnostic, diagnostic_related,
+};
+import symbols.{spelling};
+import syntax.{Authority, Range, child, rank};
+import drops.{drop_trait};
+import traits.{satisfies};
 import type_display.{type_name};
-import view_types.{holds_view, region_names, region_source};
-import view_stores.{check_call_stores};
-import type_model.{parameter_at};
-import places.{place};
-import receivers.{argument_expression};
-import loans.{end_loans, loan_mode, push_loan};
+import type_intern.{borrowed_fn};
+import type_model.{never_id};
+import types.{holds_view, types_match, variant_index, view_inner, view_type, view_writable};
 
 pub fn shorthand_value(compiler: Compiler, token: Token, arguments: Range) -> int ! FrontendError {
-    if arguments.count == 0 {
-        return -1;
-    }
+    if arguments.count == 0 { return -1; }
     if arguments.count > 1 {
-        diagnostic(Code.Type, token, "a result shorthand takes one value")?;
+        diagnostic("E_TYPE", token, "a result shorthand takes one value")?;
     }
-    let value = argument_value(compiler.tree, child(compiler.tree, arguments, 0));
-    if value < 0 {
-        diagnostic(Code.Type, token, "a result shorthand takes a value")?;
+    let argument = list_get(compiler.tree.nodes, child(compiler.tree, arguments, 0));
+    match argument.kind {
+        .Argument(name = _, value = value, mode = _) => {
+            return value;
+        },
+        _ => {
+            diagnostic("E_TYPE", token, "a result shorthand takes a value")?;
+        },
     }
-    return value;
+    return -1;
+}
+
+fn check_spelling(
+    compiler: Compiler,
+    spelled: int,
+    mode: Authority,
+    parameter: int,
+    trivial: bool,
+    token: Token,
+) ! FrontendError {
+    if rank(mode) == 0 {
+        if spelled != 0 {
+            diagnostic("E_AUTHORITY", token, "a READ argument stays bare")?;
+        }
+        return;
+    }
+    if rank(mode) == 1 {
+        if spelled != 1 {
+            let name = spelling(compiler.symbols, parameter);
+            diagnostic("E_AUTHORITY", token, "argument '" + name + "' needs 'write'")?;
+        }
+        return;
+    }
+    if trivial {
+        return;
+    }
+    if spelled != 2 {
+        let name = spelling(compiler.symbols, parameter);
+        diagnostic("E_AUTHORITY", token, "argument '" + name + "' needs 'own'")?;
+    }
 }
 
 pub fn call(
     compiler: write Compiler,
     function_id: int,
-    intrinsic: Option[Intrinsic],
+    intrinsic: int,
     token: Token,
     nodes: Range,
 ) -> Expr ! FrontendError {
-    let named = function_id < 0;
-    var kind = Intrinsic.Copy;
-    if let .Some(found) = intrinsic {
-        kind = found;
-    }
-    let want = compiler.expected;
+    let symbol = spelling(compiler.symbols, intrinsic);
+    var want = compiler.expected;
     var parameters = Range(start = 0, count = 0);
     var result_id = 0;
     var error_id = -1;
@@ -61,151 +84,171 @@ pub fn call(
         parameters = function.params;
         result_id = function.result;
         error_id = function.error;
-        check_unsafe_callee(compiler, function_id, token)?;
+        if function.foreign >= 0 && compiler.flow.unsafe <= 0 {
+            diagnostic("E_UNSAFE", token, "foreign call requires unsafe")?;
+        }
     }
     let base = list_len(compiler.flow.loans);
     var arguments = List[Expr]();
     var checked_arguments = List[int]();
-    var deferred = List[Expr]();
-    var owned = List[Expr]();
-    var first_mode = Authority.Read;
-    var modes = List[Authority]();
     while list_len(arguments) < nodes.count {
         let index = list_len(arguments);
-        var mode = Authority.Read;
-        if named {
-            mode = intrinsic_mode(kind, index);
-        }
+        var mode = intrinsic_mode(symbol, index);
         var declared = function_id >= 0;
         var parameter_type = 0;
         var parameter_name = -1;
         if declared {
             if index >= parameters.count {
-                check_arity(nodes.count, parameters.count, token)?;
+                diagnostic("E_CALL", token, "incorrect argument count")?;
             }
-            let parameter = parameter_at(compiler.types, parameters, index);
+            let parameter = list_get(compiler.types.parameters, parameters.start + index);
             mode = parameter.mode;
             parameter_type = parameter.type_id;
             parameter_name = parameter.name;
         }
-        let node = child(compiler.tree, nodes, index);
-        var spelled = argument_spelling(compiler, node, token)?;
+        let argument = list_get(compiler.tree.nodes, child(compiler.tree, nodes, index));
+        var spelled = 0;
+        var value_id = -1;
+        match argument.kind {
+            .Argument(name = name_id, value = value, mode = argument_mode) => {
+                if name_id >= 0 {
+                    diagnostic("E_CALL", token, "function arguments are positional")?;
+                }
+                spelled = rank(argument_mode);
+                value_id = value;
+            },
+            _ => {
+                diagnostic("E_CALL", token, "invalid function argument")?;
+            },
+        }
         compiler.expected = parameter_type;
         if !declared {
             compiler.expected = -1;
         }
-        if mode == Authority.Write {
-            compiler.expected = EXPECT_WRITE;
-        }
-        var value = argument_expression(write compiler, node, write spelled)?;
+        let value = expression(write compiler, value_id)?;
         compiler.expected = -1;
-        value = coerce_sequence(write compiler, value, parameter_type, mode, token)?;
-        if named {
-            value = slice_argument(write compiler, kind, index, value, mode, token)?;
-        }
         if declared {
-            check_spelling(
-                write compiler,
-                node,
-                spelled,
-                mode,
-                parameter_name,
-                parameter_type,
-                value,
-                token,
-            )?;
-        } else if spelled == Authority.Write && signature(kind).spelled_write == index {
+            let trivial = trivial_type(compiler, parameter_type);
+            check_spelling(compiler, spelled, mode, parameter_name, trivial, token)?;
+        } else if spelled == 1 && symbol == "list_get" && index == 0 {
             mode = Authority.Write;
-        } else if spelled != Authority.Read && spelled != mode {
-            diagnostic(Code.Call, token, "OWN arguments require 'own'; WRITE stays bare")?;
-        } else if mode == Authority.Own && spelled != Authority.Own
-            && moves_binding(compiler, value) {
-            diagnostic(Code.Authority, token, "a named value moves with 'own'")?;
-        } else if mode == Authority.Own && spelled == Authority.Own
-            && !moves_binding(compiler, value) && spelled_own(compiler, node) {
-            unneeded_own(write compiler, node, argument_text(compiler, node));
+        } else if spelled != 0 && spelled != rank(mode) {
+            diagnostic("E_CALL", token, "OWN arguments require 'own'; WRITE stays bare")?;
         }
-        if index == 0 {
-            first_mode = mode;
-        }
-        list_push(modes, mode);
         var stored = value.id;
-        if mode == Authority.Own {
+        if rank(mode) == 2 {
             stored = own_value(write compiler, value, token)?;
-            list_push(owned, value);
-        } else if mode == Authority.Write {
-            require_write(write compiler, value, token)?;
-            list_push(deferred, value);
         } else {
+            if rank(mode) == 1 {
+                require_write(write compiler, value, token)?;
+            }
             borrow(write compiler, value, mode, token)?;
-        }
-        if mode != Authority.Own && value.path < 0 {
-            check_noalloc_drop(write compiler, value.type_id, token)?;
         }
         let item = append(
             write compiler,
-            Operation.Argument(value = stored, mode = mode, field = index),
+            own Operation.Argument(value = stored, mode = mode, field = index),
             value.type_id,
             token,
         );
-        list_push(checked_arguments, item);
-        list_push(arguments, value);
+        list_push(checked_arguments, own item);
+        list_push(arguments, own value);
     }
-    if function_id >= 0 {
-        let declaration = list_get(compiler.types.functions, function_id).declaration;
-        check_send_args(compiler, declaration, arguments, token)?;
+    var loan = 0;
+    while loan < list_len(arguments) {
+        let argument = list_get(arguments, loan);
+        var mode = Authority.Read;
+        if function_id >= 0 && loan < parameters.count {
+            mode = list_get(compiler.types.parameters, parameters.start + loan).mode;
+        } else if function_id < 0 {
+            mode = intrinsic_mode(symbol, loan);
+        }
+        if rank(mode) != 0 && argument.path >= 0 {
+            var other = 0;
+            while other < list_len(arguments) {
+                let peer = list_get(arguments, other);
+                if other != loan && peer.path >= 0
+                    && paths_overlap(compiler, argument.path, peer.path) {
+                    diagnostic_related(
+                        "E_LOAN_CONFLICT",
+                        token,
+                        "overlapping loan with a WRITE or OWN argument",
+                        token.span,
+                        "other argument",
+                    )?;
+                }
+                other = other + 1;
+            }
+        }
+        loan = loan + 1;
     }
-    for held in deferred {
-        borrow_deferred(write compiler, held, token)?;
-    }
-    check_call_stores(write compiler, deferred, owned, token)?;
-    check_overlap(compiler, arguments, modes, token)?;
-    if function_id >= 0 {
-        check_noalloc_callee(compiler, function_id, token)?;
-        note_call(write compiler, function_id, token);
-    }
-    if named && allocation(kind) != "" {
-        note_alloc(write compiler, token, allocation(kind))?;
-    } else if named && slicing(kind) {
-        note_slice_source(write compiler, list_get(arguments, 0), first_mode, token)?;
-    } else if named && first_mode == Authority.Write && kind != Intrinsic.ListTake {
-        note_list_write(write compiler, list_get(arguments, 0).type_id, token)?;
+    if compiler.flow.function >= 0 {
+        let caller = list_get(compiler.types.functions, compiler.flow.function);
+        if caller.noalloc {
+            if function_id >= 0 {
+                let callee = list_get(compiler.types.functions, function_id);
+                if !callee.noalloc && !callee.external {
+                    diagnostic(
+                        "E_NOALLOC",
+                        token,
+                        "a @noalloc function may only call @noalloc callees",
+                    )?;
+                }
+            }
+            if symbol == "list_push" || symbol == "list_insert" || symbol == "copy" {
+                check_noalloc(compiler, token)?;
+            }
+        }
     }
     if function_id < 0 {
         compiler.expected = want;
-        result_id = intrinsic_result(write compiler, kind, arguments, token)?;
+        result_id = intrinsic_result(write compiler, symbol, arguments, token)?;
     } else {
-        check_arity(list_len(arguments), parameters.count, token)?;
+        if list_len(arguments) != parameters.count {
+            diagnostic("E_CALL", token, "incorrect argument count")?;
+        }
         var index = 0;
         while index < parameters.count {
-            let parameter = parameter_at(compiler.types, parameters, index);
-            check_argument_type(compiler, parameter, list_get(arguments, index).type_id, token)?;
+            let parameter = list_get(compiler.types.parameters, parameters.start + index);
+            let arg_type = list_get(arguments, index).type_id;
+            want = parameter.type_id;
+            var same = arg_type == never_id() || types_match(compiler, arg_type, want);
+            if rank(parameter.mode) < 2 && borrowed_fn(compiler.types, arg_type, want) {
+                same = true;
+            }
+            if !same {
+                let message = "argument '"
+                    + spelling(compiler.symbols, parameter.name) + "' expects "
+                    + type_name(compiler, want);
+                let wanted_mode = fn_mode(compiler, want);
+                if wanted_mode >= 0 && fn_mode(compiler, arg_type) > wanted_mode {
+                    let got = type_name(compiler, arg_type);
+                    diagnostic("E_AUTHORITY", token, message + ", got " + got)?;
+                }
+                diagnostic("E_CALL", token, message)?;
+            }
             index = index + 1;
         }
     }
-    end_loans(write compiler, base);
-    let source = view_source(compiler, function_id, arguments);
-    result_loans(write compiler, function_id, arguments, source, token);
-    let range = edges(write compiler, checked_arguments);
-    var operation = Operation.Call(function = function_id, arguments = range);
-    if function_id < 0 {
-        operation = Operation.Intrinsic(kind = kind, arguments = range);
+    if function_id >= 0 {
     }
-    if named && kind == Intrinsic.Copy {
-        if holds_drop(write compiler, result_id) {
-            diagnostic(
-                Code.Type,
-                token,
-                "copy cannot duplicate " + type_name(compiler, result_id)
-                    + "; it holds a Drop value",
-            )?;
+    end_loans(write compiler, base);
+    result_loans(write compiler, function_id, arguments, token);
+    let range = edges(write compiler, checked_arguments);
+    var kind = Operation.Call(function = function_id, arguments = range);
+    if function_id < 0 {
+        kind = Operation.Intrinsic(name = intrinsic, arguments = range);
+    }
+    if symbol == "copy" {
+        let trait_id = drop_trait(write compiler);
+        if trait_id >= 0 && satisfies(compiler, trait_id, result_id)? {
+            diagnostic("E_TYPE", token, "copy requires Copy; a Drop type cannot be copied")?;
         }
-        operation = Operation.Copy(value = list_get(arguments, 0).id);
+        kind = Operation.Copy(value = list_get(arguments, 0).id);
         let may_allocate = !trivial_type(compiler, result_id);
         let function = compiler.flow.function;
         list_push(
             compiler.copies,
-            CopyFact(
+            own CopyFact(
                 function = function,
                 type_id = result_id,
                 token = token,
@@ -213,74 +256,44 @@ pub fn call(
             ),
         );
         if may_allocate {
-            note_alloc(write compiler, token, "copy of " + type_name(compiler, result_id))?;
+            check_noalloc(compiler, token)?;
         }
     }
     let result_type_id = result_type(write compiler, result_id, error_id, token)?;
-    var result = checked(write compiler, operation, result_type_id, token);
-    let borrowed = signature(kind).borrow;
-    if named && borrowed == Borrow.Element && !trivial_type(compiler, result_id) {
+    var result = checked(write compiler, own kind, result_type_id, token);
+    if symbol == "list_get" && !trivial_type(compiler, result_id) {
         let path = list_get(arguments, 0).path;
         if path < 0 {
-            let message = " needs a named list for a non-trivial element";
-            diagnostic(Code.Call, token, intrinsic_text(kind) + message)?;
+            diagnostic("E_CALL", token, "list_get needs a named list for a non-trivial element")?;
         }
         let root = list_get(compiler.places, path).root;
         result.path = place(write compiler, root, path, -1);
         result.borrowed = true;
     }
-    if result.path < 0 && source >= 0 && holds_view(compiler, result_type_id) {
-        result.path = source;
-    }
-    if named && borrowed == Borrow.Whole {
-        result.path = list_get(arguments, 0).path;
-        result.borrowed = true;
-    }
     return result;
 }
 
-fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> int {
-    if function_id < 0 {
-        return -1;
-    }
-    let function = list_get(compiler.types.functions, function_id);
-    var index = 0;
-    while index < function.params.count && index < list_len(arguments) {
-        let parameter = parameter_at(compiler.types, function.params, index);
-        let path = list_get(arguments, index).path;
-        let named = region_names(compiler, function.region, parameter.name);
-        let candidate = region_source(compiler, parameter.mode, parameter.type_id);
-        if path >= 0 && (named || candidate) {
-            return path;
-        }
-        index = index + 1;
-    }
-    return -1;
-}
-
-fn result_loans(
-    compiler: write Compiler,
-    function_id: int,
-    arguments: List[Expr],
-    source: int,
-    token: Token,
-) {
+fn result_loans(compiler: write Compiler, function_id: int, arguments: List[Expr], token: Token) {
     if function_id < 0 {
         return;
     }
     let function = list_get(compiler.types.functions, function_id);
-    if function.region < 0 {
+    if !view_type(compiler, function.result) {
         return;
     }
-    let mode = loan_mode(compiler, function.region);
+    var mode = Authority.Read;
+    if view_writable(compiler, function.result) {
+        mode = Authority.Write;
+    }
     var index = 0;
     while index < function.params.count && index < list_len(arguments) {
-        let name = parameter_at(compiler.types, function.params, index).name;
+        let name = list_get(compiler.types.parameters, function.params.start + index).name;
         let path = list_get(arguments, index).path;
-        let carried = path == source && function.region != function.result;
-        if !carried && region_names(compiler, function.region, name) {
-            let loan = Loan(path = path, mode = mode, span = token.span, holder = -1);
-            push_loan(write compiler, loan);
+        if path >= 0 && region_names(compiler, function.result, name) {
+            list_push(
+                compiler.flow.loans,
+                own Loan(path = path, mode = mode, span = token.span, holder = -1),
+            );
         }
         index = index + 1;
     }

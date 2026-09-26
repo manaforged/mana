@@ -1,23 +1,21 @@
-import operator_kind.{BinOp};
-import ir.{edge, is_place};
+import ir.{edge};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
+import symbols.{spelling};
 import syntax.{rank};
-import scalars.{is_scalar, is_str, scalar_id};
 import tgen.{
     Tgen, bslot, emit_where, repr_ty, scalar_ty, tbrz, tcall, tdiestr, teplabel, tfresh, tjump,
-    tlabel, toff, tunimpl, view_ptr,
+    tlabel, toff, tputs, tunimpl, view_ptr,
 };
 import tgen_isa as isa;
 import tgen_expr.{
-    local_store, operand, operand_addr, operand_done, place_addr, rvalue, slot_address, slot_off,
-    value, view_of,
+    is_place, local_store, operand, operand_addr, operand_done, place_addr, rvalue, slot_address,
+    slot_off, value, view_of,
 };
 import types.{view_type};
 import tgen_flow.{emit_failure, emit_guard, emit_match, emit_ok};
 import tgen_intr.{get_addr, write_get};
 import tgen_own.{drop_at, drop_in_x0, holds};
-import tgen_reg.{Reg};
 
 pub fn run_defers(compiler: Compiler, g: write Tgen, from: int, base: int) {
     let saved = copy(g.defers);
@@ -47,8 +45,8 @@ fn bind(compiler: Compiler, g: write Tgen, name: int, v: int, base: int) {
         let at = slot_off(g, slot);
         if view_ptr(compiler, list_get(compiler.checked.nodes, v).type_id) {
             value(compiler, write g, v, at, base);
-        } else if place_addr(compiler, write g, v, Reg.X10) {
-            isa.store(write g, at, Reg.X10, scalar_id(.Int));
+        } else if place_addr(compiler, write g, v, "x10") {
+            isa.store(write g, at, "x10", 3);
         } else {
             tunimpl(write g, "binding of a view");
         }
@@ -67,14 +65,14 @@ fn bind(compiler: Compiler, g: write Tgen, name: int, v: int, base: int) {
 
 fn appends(compiler: Compiler, t: int, v: int) -> int {
     match list_get(compiler.checked.nodes, t).kind {
-        .Local(target) => {
+        .Local(name = target) => {
             match list_get(compiler.checked.nodes, v).kind {
                 .Binary(operator = op, left = l, right = r) => {
-                    if op != BinOp.Add {
+                    if spelling(compiler.symbols, op) != "+" {
                         return -1;
                     }
                     match list_get(compiler.checked.nodes, l).kind {
-                        .Local(source) => {
+                        .Local(name = source) => {
                             if source == target {
                                 return r;
                             }
@@ -92,15 +90,23 @@ fn appends(compiler: Compiler, t: int, v: int) -> int {
 
 fn root_depth(compiler: Compiler, t: int) -> int {
     match list_get(compiler.checked.nodes, t).kind {
-        .Field(value = v, name = _, owned = _) => return root_depth(compiler, v) + 1,
-        _ => return 0,
+        .Field(value = v, name = _, owned = _) => {
+            return root_depth(compiler, v) + 1;
+        },
+        _ => {
+            return 0;
+        },
     }
 }
 
 fn root_of(compiler: Compiler, t: int) -> int {
     match list_get(compiler.checked.nodes, t).kind {
-        .Field(value = v, name = _, owned = _) => return root_of(compiler, v),
-        _ => return t,
+        .Field(value = v, name = _, owned = _) => {
+            return root_of(compiler, v);
+        },
+        _ => {
+            return t;
+        },
     }
 }
 
@@ -110,43 +116,16 @@ fn chain_addr(compiler: Compiler, g: write Tgen, t: int, slot: int) {
             chain_addr(compiler, write g, v, slot);
             let off = field_offset(g.lay, field);
             if off > 0 {
-                isa.add_imm(write g, Reg.X10, off);
+                isa.add_imm(write g, "x10", off);
             }
             if view_ptr(compiler, list_get(compiler.types.fields, field).type_id) {
-                isa.deref(write g, Reg.X10);
+                isa.deref(write g, "x10");
             }
         },
-        _ => isa.load(write g, Reg.X10, slot, scalar_id(.Int)),
+        _ => {
+            isa.load(write g, "x10", slot, 3);
+        },
     }
-}
-
-fn unwrap_argument(compiler: Compiler, id: int) -> int {
-    match list_get(compiler.checked.nodes, id).kind {
-        .Argument(value = v, mode = _, field = _) => return unwrap_argument(compiler, v),
-        _ => return id,
-    }
-}
-
-pub fn computed_write(compiler: Compiler, arg: int) -> bool {
-    let root = root_of(compiler, unwrap_argument(compiler, arg));
-    return view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id)
-        || write_get(compiler, root);
-}
-
-pub fn write_address(compiler: Compiler, g: write Tgen, arg: int, at: int, base: int) -> bool {
-    if !computed_write(compiler, arg) {
-        return false;
-    }
-    let target = unwrap_argument(compiler, arg);
-    let root = root_of(compiler, target);
-    if view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id) {
-        value(compiler, write g, root, at, base);
-    } else {
-        get_addr(compiler, write g, root, at, base);
-    }
-    chain_addr(compiler, write g, target, at);
-    isa.store(write g, at, Reg.X10, scalar_id(.Int));
-    return true;
 }
 
 fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) -> bool {
@@ -166,7 +145,7 @@ fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int)
         get_addr(compiler, write g, root, ptr, base + 2 + depth);
     }
     chain_addr(compiler, write g, t, ptr);
-    isa.mov(write g, Reg.X0, Reg.X10);
+    isa.mov(write g, "x0", "x10");
     drop_in_x0(compiler, write g, ty);
     chain_addr(compiler, write g, t, ptr);
     let size = size_of(g.lay, ty);
@@ -183,23 +162,22 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
         return;
     }
     let tmp = toff(g, base);
-    if is_str(ty) {
+    if ty == 2 {
         let suffix = appends(compiler, t, v);
         if suffix >= 0 {
-            let right = toff(g, base + 3);
-            operand(compiler, write g, suffix, right, base + 4);
-            place_addr(compiler, write g, t, Reg.X0);
-            operand_addr(compiler, write g, suffix, right, Reg.X1);
+            operand(compiler, write g, suffix, tmp, base + 2);
+            place_addr(compiler, write g, t, "x0");
+            operand_addr(compiler, write g, suffix, tmp, "x1");
             tcall(write g, "tgen_str_append");
-            operand_done(compiler, write g, suffix, right);
+            operand_done(compiler, write g, suffix, tmp);
             return;
         }
     }
     rvalue(compiler, write g, v, tmp, base + 2);
     if scalar_ty(compiler, ty) {
         match list_get(compiler.checked.nodes, t).kind {
-            .Local(name) => {
-                isa.load(write g, Reg.X9, tmp, ty);
+            .Local(name = name) => {
+                isa.load(write g, "x9", tmp, ty);
                 local_store(compiler, write g, name, ty);
                 return;
             },
@@ -208,16 +186,16 @@ fn assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) {
     }
     var local = false;
     match list_get(compiler.checked.nodes, t).kind {
-        .Local(_) => {
+        .Local(name = _) => {
             local = true;
         },
         _ => {},
     }
     if !local || !holds(compiler, ty) {
-        place_addr(compiler, write g, t, Reg.X0);
+        place_addr(compiler, write g, t, "x0");
         drop_in_x0(compiler, write g, ty);
     }
-    place_addr(compiler, write g, t, Reg.X10);
+    place_addr(compiler, write g, t, "x10");
     let size = size_of(g.lay, ty);
     isa.copy_out(write g, tmp, size);
 }
@@ -234,9 +212,9 @@ fn emit_return(compiler: Compiler, g: write Tgen, v: int, drops: int, base: int)
     run_defers(compiler, write g, 0, base + 1);
     if g.out_ty != g.ok_ty {
         emit_ok(compiler, write g, v, tmp);
-    } else if v >= 0 && !is_scalar(g.out_ty, .Void) {
+    } else if v >= 0 && g.out_ty != 0 {
         if g.sret {
-            isa.mov(write g, Reg.X10, Reg.X21);
+            isa.mov(write g, "x10", "x21");
             let size = size_of(g.lay, g.out_ty);
             isa.copy_out(write g, tmp, size);
         } else {
@@ -251,7 +229,7 @@ fn emit_return(compiler: Compiler, g: write Tgen, v: int, drops: int, base: int)
 fn block(compiler: Compiler, g: write Tgen, id: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
-        .Block(range) => {
+        .Block(statements = range) => {
             let mark = list_len(g.defers);
             var i = 0;
             while i < range.count {
@@ -267,25 +245,17 @@ fn block(compiler: Compiler, g: write Tgen, id: int, base: int) {
     }
 }
 
-fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, step: int, base: int) {
+fn while_loop(compiler: Compiler, g: write Tgen, c: int, body: int, base: int) {
     let top = tfresh(write g);
     let out = tfresh(write g);
-    var next = copy(top);
-    if step >= 0 {
-        next = tfresh(write g);
-    }
     let flag = toff(g, base);
-    list_push(g.loops, list_len(g.defers));
-    list_push(g.breaks, copy(out));
-    list_push(g.continues, copy(next));
+    list_push(g.loops, own list_len(g.defers));
+    list_push(g.breaks, own copy(out));
+    list_push(g.continues, own copy(top));
     tlabel(write g, top);
     value(compiler, write g, c, flag, base + 1);
     tbrz(write g, flag, out);
     stmt(compiler, write g, body, base + 1);
-    if step >= 0 {
-        tlabel(write g, next);
-        stmt(compiler, write g, step, base + 1);
-    }
     tjump(write g, top);
     tlabel(write g, out);
     list_pop(g.loops);
@@ -299,16 +269,24 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
     }
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
-        .Block(_) => block(compiler, write g, id, base),
-        .Bind(name = name, value = v) => bind(compiler, write g, name, v, base),
-        .Assign(target = t, value = v) => assign(compiler, write g, t, v, base),
-        .Evaluate(v) => {
+        .Block(statements = _) => {
+            block(compiler, write g, id, base);
+        },
+        .Bind(name = name, value = v) => {
+            bind(compiler, write g, name, v, base);
+        },
+        .Assign(target = t, value = v) => {
+            assign(compiler, write g, t, v, base);
+        },
+        .Evaluate(value = v) => {
             let at = toff(g, base);
             value(compiler, write g, v, at, base + 1);
             let ty = list_get(compiler.checked.nodes, v).type_id;
             drop_at(compiler, write g, at, ty);
         },
-        .Return(value = v, drops = drops) => emit_return(compiler, write g, v, drops, base),
+        .Return(value = v, drops = drops) => {
+            emit_return(compiler, write g, v, drops, base);
+        },
         .Failure(value = v, variant = variant, drops = drops) => {
             emit_failure(compiler, write g, v, variant, drops, base);
         },
@@ -330,8 +308,8 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
             stmt(compiler, write g, n, base + 1);
             tlabel(write g, done);
         },
-        .While(condition = c, body = body, step = step) => {
-            while_loop(compiler, write g, c, body, step, base);
+        .While(condition = c, body = body) => {
+            while_loop(compiler, write g, c, body, base);
         },
         .Break => {
             let from = loop_from(g);
@@ -345,11 +323,15 @@ pub fn stmt(compiler: Compiler, g: write Tgen, id: int, base: int) {
             let target = list_get(g.continues, list_len(g.continues) - 1);
             tjump(write g, target);
         },
-        .Defer(body) => list_push(g.defers, body),
-        .Todo(_) => {
+        .Defer(body = body) => {
+            list_push(g.defers, own body);
+        },
+        .Todo(value = _) => {
             emit_where(compiler, write g, node.span);
             tdiestr(write g, "todo reached");
         },
-        _ => tunimpl(write g, "statement outside T3"),
+        _ => {
+            tunimpl(write g, "statement outside T3");
+        },
     }
 }

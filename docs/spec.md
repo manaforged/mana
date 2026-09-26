@@ -1,12 +1,12 @@
 # The Mana Language Reference
 
-This page is the language reference: it states each rule once.
-[surface.md](surface.md) records each spelling with its example and the
-rejected alternative, and wins on spelling. [regions.md](regions.md) wins
-on views and regions, and [pillars.md](pillars.md) on invariants. A
-disagreement with those pages is a defect here. Test cases cite the
-section headings of this page, the surface page, and the regions page as
-`spec:` anchors.
+Status: draft, 2026-09-20. This page is a readable restatement of the
+locked design for a new user. Where it disagrees with
+[surface.md](surface.md) or [regions.md](regions.md), those pages win.
+It reflects decisions D1 to D4 of 2026-09-20: `let` introduces bindings,
+view materialization is implicit only for `ref str` into `str`, user
+derives are pure Mana `@derive` declarations, and per-target code uses
+file suffixes.
 
 ## 1. Programs
 
@@ -30,24 +30,8 @@ Statements, struct fields, enum variants, and module declarations end
 with `;`. A statement that ends in a block (`if`, `for`, `while`,
 `match`, `guard`, `defer`) needs no `;`. Blocks use braces. A line
 comment starts with `//`. Comments are notes, not documentation;
-`example` declarations are the documentation. Source is UTF-8, and a
-`str` value is always valid UTF-8; binary data is `List[u8]`. Names
+`example` declarations are the documentation. Source is UTF-8. Names
 that start with `mana_` are reserved for the runtime.
-
-A string or f-string literal accepts these escapes and no others; any
-other escape is `E_LEX`:
-
-| Escape | Value |
-| --- | --- |
-| `\n` | line feed (10) |
-| `\r` | carriage return (13) |
-| `\t` | tab (9) |
-| `\0` | NUL (0) |
-| `\"` | double quote |
-| `\\` | backslash |
-
-`\u{...}` is reserved for Unicode scalar escapes and is `E_LEX` until it
-lands. An f-string writes a literal brace as `{{` or `}}`.
 
 ## 3. Bindings and assignment
 
@@ -66,19 +50,8 @@ trivial and copy on assignment.
   `f32`, `f64`. Literals take the expected type, else `int`; out of
   range is a compile error. Division truncates toward zero; division by
   zero and overflow fail at runtime in every build. Widening is
-  explicit: `i64(x)`. A conversion `u8(x)` is checked: a value out of
-  range fails at runtime. `truncate[u8](x)` converts one integer type to
-  another and keeps the low bits of the two's complement value, so
-  `truncate[u8](300)` is `44` and `truncate[i8](200)` is `-56`. Every
-  integer type has `wrapping_add`, `wrapping_sub`, and `wrapping_mul`,
-  which keep the low bits instead of failing. Converting a float to an
-  integer truncates toward zero and fails at runtime when the value is NaN
-  or out of range.
-- `<<` and `>>` take a count of any integer type; the result has the
-  type of the left operand. A count below zero or at or above the bit
-  width of that type fails at runtime; the count is never masked. `<<`
-  discards the bits shifted past the width. `>>` is arithmetic on signed
-  types and logical on unsigned types.
+  explicit: `i64(x)`. Converting a float to an integer truncates toward
+  zero and fails at runtime when the value is NaN or out of range.
 - Printing or displaying a float writes the shortest decimal that reads
   back as the same value of its own type, in `%g` form: `1234567`, `0.1`,
   `0.30000000000000004`, `1e+30`, `inf`, `nan`.
@@ -87,38 +60,13 @@ trivial and copy on assignment.
   unifies with every type).
 - `struct` with named fields and optional defaults; `enum` with payload
   variants; 2-tuples `(A, B)` with fields `.0` and `.1`.
-- Generics: `List[T]`, `Array[T, N]`, `Slice[T]`, `Map[K, V]`, `Set[T]`,
-  `Option[T]`, `Result[T, E]`. Type arguments are inferred from argument
+- Generics: `List[T]`, `Map[K, V]`, `Set[T]`, `Option[T]`,
+  `Result[T, E]`, `Buffer[T]`. Type arguments are inferred from argument
   types and the expected type only; explicit `[T]` always wins.
-- A generic parameter list may declare an integer constant:
-  `struct Ring[T, const N: int]`. The argument for `N` is an integer
-  literal or a `const` name, never an expression: `Ring[int, 16]`. Inside
-  the declaration `N` is a type argument of `Array[T, N]` and an `int`
-  value in expressions. A type where `N` is expected, or an integer where
-  a type is expected, is `E_TYPE`. Each distinct argument list is its own
-  instance, a monomorphization fact like any other. `N` is inferred only
-  from a generic type that carries it, such as `Ring[T, N]`; a parameter
-  of type `Array[T, N]` does not fix `N`, so the call names it:
-  `total[4](values)`.
 - `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
   existing key replaces its value and keeps its position; removing a key
   closes the gap.
 - `ref T` and `write ref T` are view types; see section 8.
-- `Array[T, N]` holds exactly `N` elements inline; `N` is an integer
-  literal, a `const`, or a const parameter. It allocates nothing, and it is trivial when `T`
-  is trivial. `[v; N]` repeats one value; a list literal of length `N`
-  converts under an expected `Array[T, N]`. Indexing out of range is a
-  runtime failure.
-- `Slice[T]` is a view type over contiguous elements of a `List[T]` or
-  an `Array[T, N]`: a start and a length, never owning. It follows the
-  region rules of section 8 like `ref str`. A `List[T]` or `Array[T, N]`
-  argument converts to `Slice[T]` without spelling; `xs.slice(a, b)`
-  returns a `Slice[T]`, and `to_list()` copies a slice into a `List[T]`.
-  A slice of a temporary keeps the temporary alive until the function
-  returns; a returned slice must derive from a parameter. A WRITE
-  slice (`write Slice[T]`) permits element writes, never a length change.
-  A slice-typed place grants WRITE only as a WRITE parameter:
-  `var b = s.bytes(); b.swap(0, 1);` is `E_AUTHORITY`.
 
 ## 5. Functions and authority
 
@@ -127,32 +75,18 @@ fn rename(user: write User, name: str) { ... }
 fn enqueue(user: own User) { ... }
 ```
 
-A parameter is READ unless spelled `write` or `own`. The call spells
-`write` on every WRITE argument and `own` on every named binding that
-moves into an OWN parameter. A temporary can only move, so it passes
-bare. A view passes bare too; the copy that materializes it is a
-recorded allocation. One `own` before `x.m()` moves the receiver of an
-`own self` method in any position, and `own` before a closure makes an
-`own fn`:
+A parameter is READ unless spelled `write` or `own`. The call spells the
+same word on every non-trivial argument, temporary or place:
 
 ```mana
 rename(write user, "new");
-queue.push(own user);
-queue.push(build_user());
-keep(own bag.take());
-thread.spawn(own fn() { ... });
+queue.push(own build_user());
 ```
 
-Trivial arguments pass bare. Each `own` in source moves a named binding;
-an `own` that moves none is `E_AUTHORITY`, and the message shows the
-bare spelling. A `write` or `own` parameter is a `var`
+Trivial arguments pass bare. A `write` or `own` parameter is a `var`
 binding inside the function. OWN reduces to WRITE reduces to READ, never
-the reverse. A direct field may move out of an OWN local or parameter:
-the value is then partially moved, the field and the whole value cannot
-be used again, and only the remaining fields drop. Moving a field out of
-a READ or WRITE place, or out of a type with its own `Drop`, is
-`E_MOVE_FIELD`; use `copy(x.f)` or edit in place. A `let` of a field or
-element instead binds a read view of it (`str` materializes).
+the reverse. `own` applies to a whole value: moving a field out of its
+owner is `E_MOVE_FIELD`; use `copy(x.f)` or edit in place.
 
 Methods are functions in an `impl` block; the first parameter is `self`
 with a spelled authority. Method call form is canonical.
@@ -166,17 +100,13 @@ Function types record capture authority and an effect row;
 `if`/`else if`/`else`, `while`, `for x in e`, `match`, `guard`, `defer`.
 No parentheses on `if`, `for`, `while`. `if` and `match` are expressions
 where a value is expected; every branch yields the one type or is
-`Never`. A value branch is one expression, a block that returns, or a
-block whose last item is an expression with no `;`, which is its value:
-`if ok { let n = parse(s); n + 1 } else { 0 }`. The block's locals drop
-and its `defer`s run after the value is computed; the value may not
-borrow a local of the block. `break` and `continue` exist.
+`Never`. `break` and `continue` exist.
 
 ```mana
 for word in words { ... }          // READ views
 for word in write words { ... }    // write ref views
 for word in own words { ... }      // moves each element
-for (i, word) in words.iter().enumerate() { ... }
+for (i, word) in words.enumerate() { ... }
 for i in 0..words.len() { ... }    // half-open Range
 ```
 
@@ -184,54 +114,17 @@ for i in 0..words.len() { ... }    // half-open Range
 at scope exit, in reverse order, on every exit path including `?`.
 
 `match` is exhaustive. `guard pattern = expr else { diverge }` binds for
-the rest of the block. `if let` matches one variant. `while let pattern =
-expr { ... }` evaluates `expr` before each pass and stops when the pattern
-does not match; its bindings follow the `if let` rules.
-
-A match on an integer, `char`, `u8`, or `str` value takes literal arms:
-`8 =>`, `-1 =>`, `'a' =>`, `"get" =>`. Arms are tested in order with `==`.
-These domains are open, so a literal match ends with a `_` arm; an arm
-after `_` or a repeated literal is `E_MATCH`. Literal and variant arms do
-not mix.
-
-A variant with one field matches positionally: `.Ok(v)`, `.Err(e)`,
-`.Some(item)`. The named form `.Ok(value = v)` stays legal, and `mana fmt`
-rewrites it to the positional form. A variant with several fields names each
-field. A bare name binds the field of that name: `.Rect(w, h)` is
-`.Rect(w = w, h = h)`, and a bare name that is not a field is `E_MATCH`.
-`..` as the last element skips the fields the pattern does not name:
-`.Os(code = code, ..)`.
-
-In statement position an arm body is a block, or one expression
-statement written `=> expr,`. The expression's value is discarded as in
-an expression statement, so a `Result` must still be consumed. `return`,
-`break`, and `continue` also stand alone as an arm. `mana fmt` writes a
-one-statement arm on one line in this form when the line fits:
-
-```mana
-match load(path) {
-    .Ok(config) => apply(config),
-    .Err(error) => return .Err(error),
-}
-```
+the rest of the block. `if let` matches one variant.
 
 ## 7. Errors
 
 `fn f() -> T ! E` returns `Result[T, E]`; `fn f() ! E` returns
-`Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum with
-one variant per member; a union lists each member once. `return .Err(e)`
-fails; `return .Ok(v)` or `.Ok` succeeds; `?` propagates, wrapping on
-subset. `?` on `Option[T]` in an `Option` function returns `.None`. `a ?? b`
-is `unwrap_or`. There is no `unwrap`, no `throw`, no exceptions. An enum in
-an error set must implement `Display`, usually with `@display` on each
-variant. A `Result` must be consumed or stored. A
-function with `->` ends every path in `return`; a function `! E` with no
-value may end without `return .Ok;`.
-
-When `?` meets an error outside the declared set, it uses the one
-`impl From[F] for E` whose argument is the callee's error `F` and whose
-target is the declared set or a member of it. Two applicable impls are
-`E_IMPL_OVERLAP`.
+`Result[(), E]`. `E` is an enum or a union `A | B`, a generated enum
+with one variant per member; a union lists each member once. `return .Err(e)` fails; `return .Ok(v)` or
+`.Ok` succeeds; `?` propagates, wrapping on subset. `?` on `Option[T]`
+in an `Option` function returns `.None`. `a ?? b` is `unwrap_or`. There
+is no `unwrap`, no `throw`, no exceptions. An enum in an error set must
+derive `Display`. A `Result` must be consumed or stored.
 
 ## 8. Views and regions
 
@@ -240,19 +133,10 @@ A view is a value whose type contains `ref`: `ref str`, `write ref Task`,
 set of source paths fixed by the signature, never by the body.
 
 - A view's source is a READ, WRITE, or view parameter of the enclosing
-  function, an OWN parameter of a view-holding type, or `static`. A view
-  derived from a local cannot be returned.
+  function, or `static`. A view derived from a local cannot be
+  returned.
 - `-> ref T` with one candidate parameter derives from it; with several,
-  the signature names them: `-> ref(a, b) str`. A region named on an
-  enum result, or only on OWN parameters, applies to the views the
-  result holds; an instance that holds none returns an owned value.
-- A signature spells the region list once, on the outer result:
-  `-> ref(a, b) Option[ref str]`. A region list inside a type argument
-  (`Option[ref(a) str]`) is `E_PARSE`. `ref(` with no space opens a
-  region list; `ref (A, B)` with a space is a view of the tuple
-  `(A, B)`. The parser and `mana fmt` apply the same rule.
-- A call through a `fn` value derives its result region from its
-  arguments and its captures.
+  the signature names them: `-> ref(a, b) str`.
 - A live view holds a loan on its sources: READ for `ref`, WRITE for
   `write ref`. Loans conflict exactly like argument authority: at most
   one WRITE on overlapping paths, no READ overlapping a WRITE.
@@ -275,26 +159,15 @@ index is data.
 generates impls from fields in order. A derived `Display` renders a
 struct as `Name(field = value, ...)` and a variant as its name, followed
 by `(field = value, ...)` when it has fields; `str` fields are quoted
-and other fields use their own display. `@display("missing key {key}")`
-on a struct, or on every variant of an enum, generates the `Display` impl
-instead: the text is written as is, each hole `{name}` writes that field
-of the struct or variant with its own `Display`, and `{{` and `}}` write
-braces. A hole that names no field, a variant without `@display` when
-another variant has one, and `@display` together with `@derive(Display)`
-are `E_DERIVE`. `@derive(Variants)` on an enum
-without fields generates `T.variants()`, a list of every variant in
-declaration order. A user derive is a pure Mana
+and other fields use their own display. A user derive is a pure Mana
 declaration that receives the field list as data and returns
 declarations; it runs inside the compiler with no IO. A type owning a
 resource implements `Drop`; locals and temporaries drop in reverse
 creation order on every exit. A value inside a list, an enum payload, or
 a field drops when its owner drops, and a list drops its elements in
 index order. Assignment drops the old value before it stores the new
-one. A closure owns its captures and drops them with itself. By default
-it cannot move out a captured value whose type owns a `Drop` value. An
-`own fn` may list such captures in `moves(a, b)` after its parameters;
-its body may then move them, and the closure drops only what the body
-did not move.
+one. A closure owns its captures and drops them with itself; it cannot
+move out a captured value whose type owns a `Drop` value.
 
 A `Thread` joins when it drops, so no thread outlives the scope that
 holds it. A `Channel` handle is not copied; `share()` returns another
@@ -310,20 +183,9 @@ drops the values still queued.
 private unless `pub`; a `pub` signature cannot expose a private type.
 Order is free.
 
-Per-target code lives in `std/os/<variant>/`, a tree that mirrors
-`std/`. When the build target has a variant (`win` for Windows), an import
-of a `std` module resolves to the variant file when one exists, else to
-the common file. A foreign declaration marked `@os("linux", "macos")` is
-available only on the listed targets; a build for another target that
-calls it fails with `E_TARGET`.
-
-`@link("name")` on a foreign declaration names the library that defines
-it. Extra positional labels restrict the library to those targets:
-`@link("ws2_32", "windows")`. The named argument `kind` selects the
-library kind: `dylib` (the default, linked as `-lname`) or `framework`
-(a macOS framework, linked as `-framework name`), as in
-`@link("Security", kind = framework)`. Any other named argument or kind
-is `E_TARGET`.
+Per-target code lives in suffixed files: `fs_darwin.mana`,
+`fs_linux.mana`. Every target build checks the one required common
+signature set, so all targets expose the same public surface.
 
 `todo` is an expression of any expected type: it compiles, fails at
 runtime if reached, and is a tracked hole. `example name for f { ... }`
@@ -332,23 +194,8 @@ library entry point must have one.
 
 ## 11. Attributes and small syntax
 
-A keyword changes what a caller may write: `unsafe`, `pub`, `own`,
-`write`. An attribute states a checked property or a linkage that
-callers do not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`,
-`@derive`, `@display`, `@send`. A new marker follows the same rule. `pub(std)`,
-`@export`, and `@lang` are for the standard library; outside the std
-sysroot each is `E_MODULE`.
-
-`unsafe { ... }` in statement position is a block. Where a value is
-expected, `unsafe { expr }` holds one expression, as a value branch does:
-`let value = unsafe { ptr_read(base) };`. Pointer arithmetic is safe:
-`ptr_add` and `ptr_cast` need no `unsafe`. A dereference such as
-`ptr_read` or `ptr_write` requires `unsafe`.
-
 `@derive`, `@noalloc` (a signature budget and a requirement on callees),
-`@renamed` (workspace-written alias; calls are `W_RENAMED`), `@send` (a
-function whose arguments move to another thread), `@not_send` (a type
-that stays on its thread). Operators:
+`@renamed` (workspace-written alias; calls are `W_RENAMED`). Operators:
 `+ - * / %`, unary `-`, `== != < <= > >=`, `&& || !` (short circuit),
 `+= -= *= /=` on WRITE places. Interpolation is `f"{expr}"`, each
 expression `Display`, `{{`/`}}` literal. `'a'` is `char`, or `u8` under
@@ -356,35 +203,20 @@ that expected type. `const NAME: int = 10;` at module scope.
 
 ## 12. Implicit scope
 
-Without an import: `List`, `Array`, `Slice`, `Map`, `Set`, `Option`, `Result`,
+Without an import: `List`, `Map`, `Set`, `Buffer`, `Option`, `Result`,
 `str`, `char`, `Never`, `print`, `eprint`, `copy`, `panic`. A
 declaration in a module with one of these names shadows the implicit
 name in that module.
 
 ## 13. Traits and impls
 
-A `trait` declares method signatures. `impl Trait for Type` defines every
-method of the trait with exactly the declared signature, and a type has at
-most one impl of a trait per list of trait arguments, so `Index[str, V]` and
-`Index[int, V]` may both exist; the key's type picks one. A trait is
-identified by the module that declares it: two traits with the same name in
-different modules are different traits, and implementing one does not
-satisfy a bound on the other. A bound `[T: Trait]` accepts only types that
-implement that trait. A bound may apply a generic trait, `[J: Iterator[U]]`;
-a call infers `U` from the impl of that trait for `J`. When several methods
-of a type share a name, a call takes the inherent method, else the one from
-a trait in the enclosing function's bounds, else the one from a trait
-visible at the call; a remaining tie is `E_CALL`. `Trait.method(value, ...)`
-calls the method of a named trait.
-
-`Send` is compiler-known and has no impls. A type is `Send` unless it is
-a view or a slice, is declared `@not_send`, or contains a part that is
-not `Send`; `Ptr[T]` is `Send`, and unsafe code that shares one is
-responsible for it. A function value is `Send` when it captures no
-views. `[T: Send]` bounds a thread boundary. A call to an `@send`
-function requires every argument to be `Send` and, for a closure
-written at the call, every capture (`E_SEND`). A closure held in a
-binding before the call is checked by its type only.
+A `trait` declares method signatures. `impl Trait for Type` defines
+every method of the trait with exactly the declared signature, and a
+type has at most one impl of a trait. A trait is identified by the
+module that declares it: two traits with the same name in different
+modules are different traits, and implementing one does not satisfy a
+bound on the other. A bound `[T: Trait]` accepts only types that
+implement that trait.
 
 ## v1 limits
 

@@ -15,12 +15,12 @@ The compiler uses three representations with different owners.
    byte span in that file. The symbol table interns spellings. Diagnostics
    derive line and column from the source table.
 2. The parsed tree stores declarations, type syntax, expressions, statements,
-   patterns, and argument order. Nodes refer to children by IDs. The tree
-   does not depend on type checking succeeding.
+   patterns, and argument order. Nodes refer to children by IDs. The tree has
+   no C++ fragments and does not depend on type checking succeeding.
 3. The checked IR stores resolved function, binding, field, and type IDs,
    operations, parameter authority, source spans, and explicit ownership
    transfers. The checker tracks access paths as binding IDs and field
-   projections. Target spelling belongs to the backend alone.
+   projections. C++ spelling belongs to the C++ emitter alone.
 
 Types are interned structural values. A generic parameter refers to its owning
 declaration and parameter position. A specialization is keyed by declaration
@@ -45,8 +45,8 @@ every field.
 ## Diagnostics and recovery
 
 A diagnostic has a code, severity, source span, and message. The record and
-the JSON shape, with the `fix` field and `related` spans, are in
-`repo-map.md` section Diagnostics. Reporting adds the diagnostic to a
+the JSON shape are in `repo-map.md` section Diagnostics; the `fix` field
+and `related` spans are plan unit 10. Reporting adds the diagnostic to a
 list. Only the driver decides the process exit status.
 
 The parser recovers at declaration boundaries. The checker can stop checking an
@@ -60,8 +60,8 @@ not part of the language interface.
 ## Verification
 
 The snapshot remains the bootstrap while compiler source changes. The compiler
-parses once, checks the tree, and emits native assembly from checked IR. Check
-and inspect commands do not invoke the backend.
+parses once, checks the tree, and emits C++ from checked IR. Check and inspect
+commands do not invoke the backend.
 
 `./mana verify` is defined in `repo-map.md` section Commands. A successful
 compiler build alone does not satisfy a migration; the fixpoint and the cases
@@ -75,8 +75,8 @@ including hash collisions. This evidence is a baseline, not a soundness proof.
 ### Compiler host: Mana, bootstrapped from a snapshot
 
 The compiler is written in Mana and rebuilds itself. The bootstrap is a
-checked-in generated assembly snapshot of the compiler per target,
-regenerated when the compiler changes. The Python frontend is deleted, because two frontends
+checked-in generated C++ snapshot of the compiler, regenerated when the
+compiler changes. The Python frontend is deleted, because two frontends
 are two models of the language.
 
 An earlier proposal recommended Rust with Cranelift and no self-hosting. The
@@ -84,13 +84,14 @@ compiler is the largest realistic program in the authority corpus. Every day
 it compiles itself is a day the model survived a real program. The cost is
 that the query engine waits for generics and containers.
 
-The compiler parses a syntax tree, checks it into IR, and emits typed
-native assembly from that IR (`compiler/tgen*.mana`). Generic instances
-share a parsed body and are cached by declaration and type IDs. Persistent
-queries remain unimplemented.
+The compiler parses a syntax tree, checks it into IR, and emits C++ from
+that IR. Generic instances share a parsed body and are cached by declaration
+and type IDs. Persistent queries and a native backend remain unimplemented.
+Speed targets apply after the native backend exists.
 
 ### Order of work
 
-The [roadmap](roadmap.md) owns milestones, gates, and the order of work.
-Design decisions are recorded on the pillars and surface pages by a
-separate documentation unit.
+The [roadmap](implementation-map.md) owns milestones, dependencies, and
+acceptance gates. The [plan](implementation-plan.md) owns the units that
+deliver M1 to M4 against the current compiler. Design decisions are recorded
+on the pillars and surface pages by a separate documentation unit.

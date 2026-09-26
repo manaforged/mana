@@ -1,262 +1,135 @@
-import os.mem.{alloc};
-import io.{IOError, Reader, Writer, code_failure, os_failure, read_fd, utf8_text, write_fd};
-import os.target.{Os, target_os};
-import os.errno.{ErrorKind, error_kind};
-import os.ffi.{c_text, cstr};
-import os.sys.{
-    closedir, close as sys_close, creat, dir_next, free, mkdir as sys_mkdir, open as sys_open,
-    opendir, rename as sys_rename, rmdir, stat as sys_stat, unlink,
+import io.{IOError};
+import sys.{
+    access,
+    closedir,
+    close,
+    creat,
+    cstr,
+    errno_text,
+    exit,
+    free,
+    getcwd,
+    malloc,
+    mkdir as sys_mkdir,
+    open,
+    opendir,
+    read as sys_read,
+    strlen,
+    sys_write,
 };
-import rt.text.{text_byte, text_len, text_slice};
+import text.{text_byte, text_len, text_slice, text_sort};
 
-pub struct File {
-    fd: int;
-    path: str;
-}
-
-fn open_file(path: str, flags: int, operation: str) -> File ! IOError {
+fn failure(operation: str, path: str) -> IOError {
     unsafe {
-        let c = cstr(path);
-        var fd = -1;
-        if flags == 0 {
-            fd = sys_open(c, 0, 0);
-        } else if flags < 0 {
-            fd = creat(c, 420);
-        } else {
-            fd = sys_open(c, flags, 420);
-        }
-        if fd < 0 {
-            let failure = os_failure(operation, path);
-            free(c);
-            return .Err(failure);
-        }
-        free(c);
-        return File(fd = fd, path = copy(path));
-    }
-}
-
-fn append_flags() -> int {
-    if target_os() == Os.Macos {
-        return 1 + 512 + 8;
-    }
-    return 1 + 64 + 1024;
-}
-
-pub fn open(path: str) -> File ! IOError {
-    return open_file(path, 0, "open")?;
-}
-
-pub fn create(path: str) -> File ! IOError {
-    return open_file(path, -1, "create")?;
-}
-
-impl File {
-    pub fn close(own self) ! IOError {
-        let fd = self.fd;
-        self.fd = -1;
-        unsafe {
-            if sys_close(fd) != 0 {
-                return .Err(os_failure("close", self.path));
-            }
-        }
-        return .Ok;
-    }
-}
-
-impl Reader for File {
-    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
-        return read_fd(self.fd, write buffer, max, self.path)?;
-    }
-}
-
-impl Writer for File {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        return write_fd(self.fd, data, self.path)?;
-    }
-}
-
-impl Drop for File {
-    fn drop(write self) {
-        if self.fd >= 0 {
-            unsafe {
-                sys_close(self.fd);
-            }
-            self.fd = -1;
-        }
-    }
-}
-
-pub fn read(path: str) -> List[u8] ! IOError {
-    var file = open(path)?;
-    return file.read_all()?;
-}
-
-pub fn read_str(path: str) -> str ! IOError {
-    let data = read(path)?;
-    return utf8_text(data, path)?;
-}
-
-fn write_file(path: str, data: Slice[u8], flags: int) ! IOError {
-    var file = open_file(path, flags, "write")?;
-    file.write_all(data)?;
-    let fd = file.fd;
-    file.fd = -1;
-    unsafe {
-        if sys_close(fd) != 0 {
-            return .Err(os_failure("write", path));
-        }
-    }
-    return .Ok;
-}
-
-pub fn write(path: str, data: Slice[u8]) ! IOError {
-    write_file(path, data, -1)?;
-    return .Ok;
-}
-
-pub fn write_str(path: str, text: str) ! IOError {
-    write_file(path, text.bytes(), -1)?;
-    return .Ok;
-}
-
-pub fn append(path: str, data: Slice[u8]) ! IOError {
-    write_file(path, data, append_flags())?;
-    return .Ok;
-}
-
-pub fn append_str(path: str, text: str) ! IOError {
-    write_file(path, text.bytes(), append_flags())?;
-    return .Ok;
-}
-
-pub fn is_file(path: str) -> bool {
-    match stat(path) {
-        .Ok(info) => return info.is_file,
-        .Err(_) => return false,
-    }
-}
-
-pub fn is_dir(path: str) -> bool {
-    match stat(path) {
-        .Ok(info) => return info.is_dir,
-        .Err(_) => return false,
-    }
-}
-
-pub fn remove(path: str) ! IOError {
-    unsafe {
-        let c = cstr(path);
-        var status = unlink(c);
-        if status != 0 && is_dir(path) {
-            status = rmdir(c);
-        }
-        if status != 0 {
-            let failure = os_failure("remove", path);
-            free(c);
-            return .Err(failure);
-        }
-        free(c);
-        return .Ok;
-    }
-}
-
-pub fn rename(from: str, to: str) ! IOError {
-    unsafe {
-        let a = cstr(from);
-        let b = cstr(to);
-        let status = sys_rename(a, b);
-        if status != 0 {
-            let failure = os_failure("rename", from);
-            free(a);
-            free(b);
-            return .Err(failure);
-        }
-        free(a);
-        free(b);
-        return .Ok;
-    }
-}
-
-pub fn exists(path: str) -> bool ! IOError {
-    match own stat(path) {
-        .Ok(_) => return true,
-        .Err(error) => {
-            match error {
-                .NotFound(_) => return false,
-                .Os(operation = _, path = _, code) => {
-                    if error_kind(code) == ErrorKind.NotDir {
-                        return false;
-                    }
-                },
-                _ => {},
-            }
-            return .Err(error);
-        },
-    }
-}
-
-pub struct Metadata {
-    size: int;
-    is_file: bool;
-    is_dir: bool;
-    modified: int;
-}
-
-pub fn stat(path: str) -> Metadata ! IOError {
-    unsafe {
-        let c = cstr(path);
-        let out: Ptr[i64] = ptr_cast(alloc(24));
-        let code = sys_stat(c, out);
-        free(c);
-        if code != 0 {
-            free(ptr_cast(out));
-            return .Err(code_failure("stat", path, code));
-        }
-        let kind = int(ptr_read(ptr_add(out, 1)));
-        let info = Metadata(
-            size = int(ptr_read(out)),
-            is_file = kind == 1,
-            is_dir = kind == 2,
-            modified = int(ptr_read(ptr_add(out, 2))),
+        let code = sys_errno();
+        return .Failure(
+            operation = operation,
+            path = path,
+            code = code,
+            message = errno_text(code),
         );
-        free(ptr_cast(out));
-        return info;
     }
 }
 
-pub fn walk(root: str) -> List[str] ! IOError {
-    var found: List[str] = [];
-    var pending = [copy(root)];
-    while pending.len() > 0 {
-        let dir = list_remove(write pending, pending.len() - 1);
-        for name in list(dir)? {
-            let full = dir + "/" + name;
-            if is_dir(full) {
-                pending.push(own full);
-            } else {
-                found.push(own full);
+pub fn fs_read(path: str) -> str ! IOError {
+    unsafe {
+        let c = cstr(path);
+        let fd = open(c, 0, 0);
+        if fd < 0 {
+            free(c);
+            return .Err(failure("read", path));
+        }
+        var text = "";
+        let buf = malloc(usize(4096));
+        if buf == usize(0) {
+            close(fd);
+            free(c);
+            exit(1);
+        }
+        let p: Ptr[u8] = ptr_cast(buf);
+        var got = sys_read(fd, p, 4096);
+        var bad = got < 0;
+        while !bad && got > 0 {
+            text = text + str_from_bytes(p, got);
+            got = sys_read(fd, p, 4096);
+            bad = got < 0;
+        }
+        close(fd);
+        free(c);
+        free(p);
+        if bad {
+            return .Err(failure("read", path));
+        }
+        return text;
+    }
+}
+
+pub fn fs_write(path: str, contents: str) ! IOError {
+    unsafe {
+        let c = cstr(path);
+        let fd = creat(c, 420);
+        if fd < 0 {
+            free(c);
+            return .Err(failure("write", path));
+        }
+        let n = text_len(contents);
+        let b = str_bytes(contents);
+        var done = 0;
+        var bad = false;
+        while !bad && done < n {
+            let wrote = sys_write(fd, ptr_add(b, done), n - done);
+            bad = wrote < 0;
+            if wrote > 0 {
+                done = done + wrote;
             }
         }
+        if close(fd) != 0 {
+            bad = true;
+        }
+        free(c);
+        if bad {
+            return .Err(failure("write", path));
+        }
+        return .Ok;
     }
-    found.sort();
-    return found;
 }
 
-pub fn list(path: str) -> List[str] ! IOError {
+pub fn fs_exists(path: str) -> bool ! IOError {
+    unsafe {
+        let c = cstr(path);
+        if access(c, 0) != 0 {
+            let code = sys_errno();
+            free(c);
+            if code == 2 || code == 20 {
+                return false;
+            }
+            return .Err(failure("stat", path));
+        }
+        let dir = opendir(c);
+        free(c);
+        if dir != usize(0) {
+            closedir(dir);
+            return false;
+        }
+        return true;
+    }
+}
+
+extern "tgen_dir_next" fn dir_next(dir: usize) -> usize;
+
+pub fn fs_list(path: str) -> List[str] ! IOError {
     var names: List[str] = [];
     unsafe {
         let c = cstr(path);
         let dir = opendir(c);
-        if dir == usize(0) {
-            let failure = os_failure("list", path);
-            free(c);
-            return .Err(failure);
-        }
         free(c);
+        if dir == usize(0) {
+            return .Err(failure("list", path));
+        }
         var entry = dir_next(dir);
         while entry != usize(0) {
             let p: Ptr[u8] = ptr_cast(entry);
-            let name = c_text(p);
+            let name = str_from_bytes(p, strlen(p));
             if name != "." && name != ".." {
                 names.push(own name);
             }
@@ -264,15 +137,20 @@ pub fn list(path: str) -> List[str] ! IOError {
         }
         closedir(dir);
     }
-    names.sort();
+    text_sort(write names);
     return names;
 }
 
-pub fn mkdir(path: str) ! IOError {
+pub fn fs_mkdir(path: str) ! IOError {
     unsafe {
         let n = text_len(path);
         if n >= 4096 {
-            return .Err(.InvalidInput(message = "mkdir " + path + ": name too long"));
+            return .Err(.Failure(
+                operation = "mkdir",
+                path = path,
+                code = 63,
+                message = "name too long",
+            ));
         }
         var i = 1;
         while i <= n {
@@ -281,13 +159,135 @@ pub fn mkdir(path: str) ! IOError {
                 let made = sys_mkdir(c, 511);
                 let code = sys_errno();
                 free(c);
-                let kind = error_kind(code);
-                if made != 0 && kind != ErrorKind.Exists && kind != ErrorKind.NotFound {
-                    return .Err(code_failure("mkdir", path, code));
+                if made != 0 && code != 17 && code != 2 {
+                    return .Err(failure("mkdir", path));
                 }
             }
             i = i + 1;
         }
         return .Ok;
     }
+}
+
+pub fn path_parent(path: str) -> str {
+    var n = text_len(path);
+    while n > 0 && text_byte(path, n - 1) == 47 {
+        n = n - 1;
+    }
+    while n > 0 && text_byte(path, n - 1) != 47 {
+        n = n - 1;
+    }
+    while n > 1 && text_byte(path, n - 1) == 47 {
+        n = n - 1;
+    }
+    return text_slice(path, 0, n);
+}
+
+pub fn path_join(left: str, right: str) -> str {
+    if text_len(right) == 0 {
+        return copy(left);
+    }
+    if text_byte(right, 0) == 47 || text_len(left) == 0 {
+        return copy(right);
+    }
+    if text_byte(left, text_len(left) - 1) == 47 {
+        return left + right;
+    }
+    return left + "/" + right;
+}
+
+pub fn path_stem(path: str) -> str {
+    let n = text_len(path);
+    var dot = n;
+    var slash = 0;
+    var i = 0;
+    while i < n {
+        if text_byte(path, i) == 46 {
+            dot = i;
+        }
+        if text_byte(path, i) == 47 {
+            slash = i + 1;
+        }
+        i = i + 1;
+    }
+    var end = n;
+    if dot > slash {
+        end = dot;
+    }
+    while end > slash && text_byte(path, end - 1) == 47 {
+        end = end - 1;
+    }
+    return text_slice(path, slash, end);
+}
+
+pub fn path_absolute(path: str) -> str ! IOError {
+    unsafe {
+        let buf = malloc(usize(4096));
+        if buf == usize(0) {
+            exit(1);
+        }
+        let base: Ptr[u8] = ptr_cast(buf);
+        var full = "";
+        if text_byte(path, 0) == 47 {
+            full = copy(path);
+        } else {
+            if getcwd(base, 4096) == usize(0) {
+                free(base);
+                return .Err(failure("resolve", path));
+            }
+            full = str_from_bytes(base, strlen(base)) + "/" + path;
+        }
+        free(base);
+        var out = "/";
+        var i = 0;
+        let n = text_len(full);
+        while i < n {
+            while i < n && text_byte(full, i) == 47 {
+                i = i + 1;
+            }
+            let start = i;
+            while i < n && text_byte(full, i) != 47 {
+                i = i + 1;
+            }
+            let len = i - start;
+            if len == 2 && text_byte(full, start) == 46 && text_byte(full, start + 1) == 46 {
+                var w = text_len(out);
+                while w > 1 && text_byte(out, w - 1) != 47 {
+                    w = w - 1;
+                }
+                out = text_slice(out, 0, w - 1);
+                if text_len(out) == 0 {
+                    out = "/";
+                }
+            } else if len > 0 && (len > 1 || text_byte(full, start) != 46) {
+                if text_len(out) > 1 {
+                    out = out + "/";
+                }
+                out = out + text_slice(full, start, start + len);
+            }
+        }
+        return out;
+    }
+}
+
+pub fn read(path: str) -> str ! IOError {
+    return fs_read(path)?;
+}
+
+pub fn write(path: str, contents: str) ! IOError {
+    fs_write(path, contents)?;
+    return .Ok;
+}
+
+pub fn exists(path: str) -> bool ! IOError {
+    return fs_exists(path)?;
+}
+
+pub fn list(path: str) -> List[str] ! IOError {
+    return fs_list(path)?;
+}
+
+pub fn mkdir(path: str) ! IOError {
+    fs_mkdir(path)?;
+    return .Ok;
 }

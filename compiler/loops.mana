@@ -1,14 +1,11 @@
-import operator_kind.{BinOp};
-import diagnostics.{Code, FrontendError};
+import diagnostics.{FrontendError};
 import expressions.{expression};
-import for_loop.{for_loop};
+import for_loop.{binding_name, for_loop, loop_moves};
 import ir.{Operation, append, edges};
-import scope_drops.{drops_from};
-import model.{Block, Compiler, Local, Token, bind, diagnostic};
+import model.{Block, Compiler, Token, bind, diagnostic};
 import statements.{block};
-import symbols.{intern, spelling};
-import syntax.{Authority, Range, child};
-import scalars.{is_scalar};
+import symbols.{intern};
+import syntax.{Authority, Range, Syntax};
 
 fn range_for(
     compiler: write Compiler,
@@ -20,9 +17,11 @@ fn range_for(
 ) -> Block ! FrontendError {
     let start = expression(write compiler, start_id)?;
     let finish = expression(write compiler, end_id)?;
-    if !is_scalar(start.type_id, .Int) || !is_scalar(finish.type_id, .Int) {
-        diagnostic(Code.Type, token, "range bounds must be int")?;
+    if start.type_id != 3 || finish.type_id != 3 {
+        diagnostic("E_TYPE", token, "range bounds must be int")?;
     }
+    let plus = intern(write compiler.symbols, "+");
+    let lt = intern(write compiler.symbols, "<");
     let one = intern(write compiler.checked.literals, "1");
     let mark = list_len(compiler.flow.locals);
     let before = copy(compiler.flow.locals);
@@ -31,64 +30,86 @@ fn range_for(
     let end_binding = bind(write compiler, end_name, 3, false, Authority.Own, token);
     let init = append(
         write compiler,
-        Operation.Bind(name = index_binding, value = start.id),
+        own Operation.Bind(name = index_binding, value = start.id),
         3,
         token,
     );
     let init_end = append(
         write compiler,
-        Operation.Bind(name = end_binding, value = finish.id),
+        own Operation.Bind(name = end_binding, value = finish.id),
         3,
         token,
     );
-    let index_local = append(write compiler, Operation.Local(name = index_binding), 3, token);
-    let end_local = append(write compiler, Operation.Local(name = end_binding), 3, token);
+    let index_local = append(
+        write compiler,
+        own Operation.Local(name = index_binding),
+        3,
+        token,
+    );
+    let end_local = append(
+        write compiler,
+        own Operation.Local(name = end_binding),
+        3,
+        token,
+    );
     let condition = append(
         write compiler,
-        Operation.Binary(operator = BinOp.Lt, left = index_local, right = end_local),
+        own Operation.Binary(operator = lt, left = index_local, right = end_local),
         1,
         token,
     );
-    let body = loop_body(write compiler, body_id, mark, token)?;
+    let body = block(write compiler, body_id)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
     }
     loop_moves(compiler, before, token)?;
-    let one_id = append(write compiler, Operation.Number(value = one), 3, token);
+    let one_id = append(write compiler, own Operation.Number(value = one), 3, token);
     let next = append(
         write compiler,
-        Operation.Binary(operator = BinOp.Add, left = index_local, right = one_id),
+        own Operation.Binary(operator = plus, left = index_local, right = one_id),
         3,
         token,
     );
     let step = append(
         write compiler,
-        Operation.Assign(target = index_local, value = next),
+        own Operation.Assign(target = index_local, value = next),
         0,
         token,
     );
+    let inner = edges(write compiler, [body.id, step]);
+    let inner_block = append(write compiler, own Operation.Block(statements = inner), 0, token);
     let loop_id = append(
         write compiler,
-        Operation.While(condition = condition, body = body.id, step = step),
+        own Operation.While(condition = condition, body = inner_block),
         0,
         token,
     );
     let outer = edges(write compiler, [init, init_end, loop_id]);
-    let id = append(write compiler, Operation.Block(statements = outer), 0, token);
+    let id = append(write compiler, own Operation.Block(statements = outer), 0, token);
     return Block(id = id, returns = false);
 }
 
-pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block ! FrontendError {
+pub fn extra_statement(
+    compiler: write Compiler,
+    id: int,
+    token: Token,
+) -> Block ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
-        .Defer(body) => return defer_statement(write compiler, body, token)?,
-        .Break => return break_statement(write compiler, token)?,
-        .Continue => return continue_statement(write compiler, token)?,
-        .For(bindings, mode, value, body) => {
+        .Defer(body = body) => {
+            return defer_statement(write compiler, body, token)?;
+        },
+        .Break => {
+            return break_statement(write compiler, token)?;
+        },
+        .Continue => {
+            return continue_statement(write compiler, token)?;
+        },
+        .For(bindings = bindings, mode = mode, value = value, body = body) => {
             match list_get(compiler.tree.nodes, value).kind {
-                .Bounds(start, end) => {
+                .Bounds(start = start, end = end) => {
                     if bindings.count != 1 {
-                        diagnostic(Code.Type, token, "a range iterates one value")?;
+                        diagnostic("E_TYPE", token, "a range iterates one value")?;
                     }
                     let name = binding_name(compiler, bindings, 0, token)?;
                     return range_for(write compiler, name, start, end, body, token)?;
@@ -97,95 +118,30 @@ pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block
             }
             return for_loop(write compiler, bindings, mode, value, body, token)?;
         },
-        _ => diagnostic(Code.Type, token, "invalid statement")?,
+        _ => {
+            diagnostic("E_TYPE", token, "invalid statement")?;
+        },
     }
     return Block(id = -1, returns = false);
 }
 
-fn defer_statement(compiler: write Compiler, body: int, token: Token) -> Block ! FrontendError {
-    let inner = block(write compiler, body)?;
-    let id = append(write compiler, Operation.Defer(body = inner.id), 0, token);
-    return Block(id = id, returns = false);
-}
-
-fn break_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
-    let id = append(write compiler, Operation.Break, 0, token);
-    return leave_loop(write compiler, id, token)?;
-}
-
-fn continue_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
-    let id = append(write compiler, Operation.Continue, 0, token);
-    return leave_loop(write compiler, id, token)?;
-}
-
-fn leave_loop(compiler: write Compiler, jump: int, token: Token) -> Block ! FrontendError {
-    if compiler.flow.loop_base < 0 {
-        return Block(id = jump, returns = true);
-    }
-    let base = compiler.flow.loop_base;
-    let drops = drops_from(write compiler, token, base, -1)?;
-    return Block(id = with_drops(write compiler, drops, jump, token), returns = true);
-}
-
-fn with_drops(compiler: write Compiler, drops: int, last: int, token: Token) -> int {
-    if drops < 0 {
-        return last;
-    }
-    let range = edges(write compiler, [drops, last]);
-    return append(write compiler, Operation.Block(statements = range), 0, token);
-}
-
-pub fn loop_body(
+pub fn defer_statement(
     compiler: write Compiler,
-    body_id: int,
-    base: int,
+    body: int,
     token: Token,
 ) -> Block ! FrontendError {
-    let saved = compiler.flow.loop_base;
-    compiler.flow.loop_base = base;
-    let body = block(write compiler, body_id)?;
-    compiler.flow.loop_base = saved;
-    if body.returns {
-        return body;
-    }
-    let drops = drops_from(write compiler, token, base, -1)?;
-    if drops < 0 {
-        return body;
-    }
-    let range = edges(write compiler, [body.id, drops]);
-    let id = append(write compiler, Operation.Block(statements = range), 0, token);
+    let inner = block(write compiler, body)?;
+    let id = append(write compiler, own Operation.Defer(body = inner.id), 0, token);
     return Block(id = id, returns = false);
 }
 
-pub fn binding_name(
-    compiler: Compiler,
-    bindings: Range,
-    index: int,
-    token: Token,
-) -> int ! FrontendError {
-    let name_node = list_get(compiler.tree.nodes, child(compiler.tree, bindings, index));
-    match name_node.kind {
-        .Name(symbol) => return symbol,
-        _ => diagnostic(Code.Type, token, "for binding needs a name")?,
-    }
-    return -1;
+pub fn break_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
+    let id = append(write compiler, own Operation.Break, 0, token);
+    return Block(id = id, returns = false);
 }
 
-pub fn loop_moves(compiler: Compiler, before: List[Local], token: Token) ! FrontendError {
-    var index = 0;
-    while index < list_len(before) {
-        let now = list_get(compiler.flow.locals, index);
-        let was = list_get(before, index);
-        if (now.moved && !was.moved) || now.moved_fields != was.moved_fields {
-            let slot = list_get(compiler.flow.locals, index).binding;
-            let binding = list_get(compiler.bindings, slot);
-            diagnostic(
-                Code.Type,
-                token,
-                "OWN transfer of outer binding " + spelling(compiler.symbols, binding.name)
-                    + " inside a loop is unsupported",
-            )?;
-        }
-        index = index + 1;
-    }
+pub fn continue_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
+    let id = append(write compiler, own Operation.Continue, 0, token);
+    return Block(id = id, returns = false);
 }
+

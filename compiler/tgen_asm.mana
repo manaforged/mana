@@ -1,386 +1,171 @@
-import tgen_op.{Op};
-import tgen_ins.{InsRole};
-import target.{Isa, ObjFormat, Os};
-import tgen.{Tgen, WHERE_LABEL, tdirective, temit, temit_alias, tframe, tlabel, where_row};
+import text.{text_number};
+import tgen.{Tgen, tputs};
 import tgen_a64 as a64;
-import tgen_reg.{Reg};
+import tgen_isa.{xr};
 import tgen_x64 as x64;
 
-pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
-    if g.target.isa == Isa.Arm64 {
-        a64.prologue(write g.out, name, exported, frame);
-    } else {
-        x64.prologue(write g.out, name, exported, frame);
+pub fn prologue(g: write Tgen, name: str, frame: int) {
+    if g.arch == 0 {
+        a64.prologue(write g.out, name, frame);
+        return;
     }
-    where_row(write g, "", 0);
-}
-
-pub fn where_table(g: write Tgen) {
-    let table = g.target.symbol("tgen_wtab");
-    if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, ".section __DATA,__const");
-    } else {
-        tdirective(write g, ".section .data.rel.ro,\"aw\"");
-    }
-    tdirective(write g, ".p2align 3");
-    tdirective(write g, ".globl " + table);
-    tlabel(write g, table);
-    var index = 0;
-    while index < g.wheres.len() {
-        var path = copy(g.wheres[index].path);
-        if path == "" {
-            path = "0";
-        }
-        let row = ".quad " + WHERE_LABEL + index.to_str() + ", " + path + ", "
-            + g.wheres[index].pos.to_str();
-        tdirective(write g, row);
-        index = index + 1;
-    }
-    let count = g.target.symbol("tgen_wtab_n");
-    tdirective(write g, ".globl " + count);
-    tlabel(write g, count);
-    tdirective(write g, ".quad " + g.wheres.len().to_str());
+    x64.prologue(write g.out, name, frame);
 }
 
 pub fn teardown(g: write Tgen, frame: int) {
-    if g.target.isa == Isa.Arm64 {
+    if g.arch == 0 {
         a64.teardown(write g.out, frame);
         return;
     }
-    tframe(write g, InsRole.FrameFree, Op.Lea, ["rsp", "[rbp-16]"]);
-    tframe(write g, InsRole.FrameRestore, Op.Pop, ["r14"]);
-    tframe(write g, InsRole.Frame, Op.Pop, ["r15"]);
-    tframe(write g, InsRole.Frame, Op.Pop, ["rbp"]);
-    tframe(write g, InsRole.Frame, Op.Ret, []);
+    tputs(write g, "lea rsp, [rbp-16]\npop r14\npop r15\npop rbp\nret\n");
 }
 
 pub fn fn_label(g: write Tgen, name: str) {
-    if g.target.isa == Isa.Arm64 {
-        tdirective(write g, ".p2align 2");
-        tlabel(write g, "_" + name);
+    if g.arch == 0 {
+        tputs(write g, ".p2align 2\n_" + name + ":\n");
         return;
     }
-    tdirective(write g, ".p2align 4");
-    tlabel(write g, name);
+    tputs(write g, ".p2align 4\n" + name + ":\n");
 }
 
 pub fn tail(g: write Tgen, sym: str) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.B, ["_" + sym]);
+    if g.arch == 0 {
+        tputs(write g, "b _" + sym + "\n");
         return;
     }
-    temit(write g, Op.Jmp, [copy(sym)]);
+    tputs(write g, "jmp " + sym + "\n");
 }
 
 pub fn helper_enter(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, ["x29", "x30", "[sp, #-32]!"]);
-        temit(write g, Op.Mov, ["x29", "sp"]);
-        temit(write g, Op.Str, ["x19", "[sp, #16]"]);
-        temit(write g, Op.Mov, ["x19", "x0"]);
+    if g.arch == 0 {
+        tputs(write g, "stp x29, x30, [sp, #-32]!\nmov x29, sp\nstr x19, [sp, #16]\nmov x19, x0\n");
         return;
     }
-    temit(write g, Op.Push, ["rbx"]);
-    temit(write g, Op.Mov, ["rbx", "rdi"]);
+    tputs(write g, "push rbx\nmov rbx, rdi\n");
 }
 
 pub fn helper_leave(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldr, ["x19", "[sp, #16]"]);
-        temit(write g, Op.Ldp, ["x29", "x30", "[sp]", "#32"]);
-        temit(write g, Op.Ret, []);
+    if g.arch == 0 {
+        tputs(write g, "ldr x19, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
         return;
     }
-    temit(write g, Op.Pop, ["rbx"]);
-    temit(write g, Op.Ret, []);
+    tputs(write g, "pop rbx\nret\n");
 }
 
 pub fn text_section(g: write Tgen) {
-    if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, ".section __TEXT,__text,regular,pure_instructions");
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__text,regular,pure_instructions\n");
         return;
     }
-    tdirective(write g, ".text");
-}
-
-pub fn statics(g: write Tgen, cells: int) {
-    if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, ".globl _tgen_statics");
-        tdirective(write g, ".zerofill __DATA,__bss,_tgen_statics," + (cells * 8).to_str() + ",3");
-        return;
-    }
-    tdirective(write g, ".bss");
-    tdirective(write g, ".p2align 3");
-    tdirective(write g, ".globl tgen_statics");
-    tlabel(write g, "tgen_statics");
-    tdirective(write g, ".zero " + (cells * 8).to_str());
+    tputs(write g, ".text\n");
 }
 
 pub fn const_section(g: write Tgen) {
-    if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, ".section __TEXT,__const");
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__const\n");
         return;
     }
-    tdirective(write g, ".section .rodata");
+    tputs(write g, ".section .rodata\n");
 }
 
-pub struct Wheres {
-    pub table: int;
-    pub count: int;
-}
-
-fn store_wheres(g: write Tgen, wheres: Wheres) {
-    if wheres.table < 0 || wheres.count < 0 {
-        return;
-    }
-    let table = g.target.symbol("tgen_wtab");
-    let count = g.target.symbol("tgen_wtab_n");
-    if g.target.isa == Isa.Arm64 {
-        let statics = g.target.symbol("tgen_statics");
-        temit(write g, Op.Adrp, ["x10", statics + "@PAGE"]);
-        temit(write g, Op.Add, ["x10", "x10", statics + "@PAGEOFF"]);
-        temit(write g, Op.Adrp, ["x9", table + "@PAGE"]);
-        temit(write g, Op.Add, ["x9", "x9", table + "@PAGEOFF"]);
-        temit(write g, Op.Str, ["x9", "[x10, #" + (wheres.table * 8).to_str() + "]"]);
-        temit(write g, Op.Adrp, ["x9", count + "@PAGE"]);
-        temit(write g, Op.Ldr, ["x9", "[x9, " + count + "@PAGEOFF]"]);
-        temit(write g, Op.Str, ["x9", "[x10, #" + (wheres.count * 8).to_str() + "]"]);
-        return;
-    }
-    temit(write g, Op.Lea, ["r10", "[rip+tgen_statics]"]);
-    temit(write g, Op.Lea, ["rax", "[rip+" + table + "]"]);
-    temit(write g, Op.Mov, ["qword ptr [r10+" + (wheres.table * 8).to_str() + "]", "rax"]);
-    temit(write g, Op.Mov, ["rax", "qword ptr [rip+" + count + "]"]);
-    temit(write g, Op.Mov, ["qword ptr [r10+" + (wheres.count * 8).to_str() + "]", "rax"]);
-}
-
-pub fn entry_stub(
-    g: write Tgen,
-    entry: int,
-    fallible: bool,
-    size: int,
-    eoff: int,
-    show: str,
-    start_cell: int,
-    start: str,
-    wheres: Wheres,
-) {
-    let target = "tgen_f" + entry.to_str();
-    let starts = start_cell >= 0 && start != "";
-    let buf = size.to_str();
-    let all = (size + 32).to_str();
-    if g.target.isa == Isa.Arm64 {
-        tdirective(write g, ".section __TEXT,__text,regular,pure_instructions");
-        tdirective(write g, ".globl _tgen_entry");
-        tdirective(write g, ".p2align 2");
-        tlabel(write g, "_tgen_entry");
-        if starts {
-            temit(write g, Op.Adrp, ["x9", "_" + start + "@PAGE"]);
-            temit(write g, Op.Add, ["x9", "x9", "_" + start + "@PAGEOFF"]);
-            temit(write g, Op.Adrp, ["x10", "_tgen_statics@PAGE"]);
-            temit(write g, Op.Add, ["x10", "x10", "_tgen_statics@PAGEOFF"]);
-            temit(write g, Op.Str, ["x9", "[x10, #" + (start_cell * 8).to_str() + "]"]);
-        }
-        store_wheres(write g, wheres);
+pub fn entry_stub(g: write Tgen, entry: int, fallible: bool, size: int, eoff: int, show: str) {
+    let target = "tgen_f" + text_number(entry);
+    let buf = text_number(size);
+    let all = text_number(size + 32);
+    if g.arch == 0 {
+        tputs(write g, ".section __TEXT,__text,regular,pure_instructions\n.globl _tgen_entry\n"
+            + ".p2align 2\n_tgen_entry:\n");
         if !fallible {
-            temit(write g, Op.B, ["_" + target]);
+            tputs(write g, "b _" + target + "\n");
             return;
         }
-        temit(write g, Op.Stp, ["x29", "x30", "[sp, #-16]!"]);
-        temit(write g, Op.Mov, ["x29", "sp"]);
-        temit(write g, Op.Sub, ["sp", "sp", "#" + all]);
-        temit(write g, Op.Mov, ["x8", "sp"]);
-        temit(write g, Op.Bl, ["_" + target]);
-        temit(write g, Op.Ldr, ["w9", "[sp]"]);
-        temit(write g, Op.Cbz, ["w9", "1f"]);
-        temit(write g, Op.Add, ["x0", "sp", "#" + buf]);
-        temit(write g, Op.Str, ["xzr", "[x0]"]);
-        temit(write g, Op.Str, ["xzr", "[x0, #8]"]);
-        temit(write g, Op.Str, ["xzr", "[x0, #16]"]);
+        tputs(write g, "stp x29, x30, [sp, #-16]!\nmov x29, sp\nsub sp, sp, #" + all
+            + "\nmov x8, sp\nbl _" + target + "\nldr w9, [sp]\ncbz w9, 1f\nadd x0, sp, #" + buf
+            + "\nstr xzr, [x0]\nstr xzr, [x0, #8]\nstr xzr, [x0, #16]\n");
         if show != "" {
-            temit(write g, Op.Add, ["x1", "sp", "#" + eoff.to_str()]);
-            temit(write g, Op.Bl, ["_" + show]);
+            tputs(write g, "add x1, sp, #" + text_number(eoff) + "\nbl _" + show + "\n");
         }
-        temit(write g, Op.Add, ["x0", "sp", "#" + buf]);
-        temit(write g, Op.Bl, ["_tgen_main_error"]);
-        tlabel(write g, "1");
-        temit(write g, Op.Add, ["sp", "sp", "#" + all]);
-        temit(write g, Op.Ldp, ["x29", "x30", "[sp]", "#16"]);
-        temit(write g, Op.Ret, []);
+        tputs(write g, "add x0, sp, #" + buf + "\nbl _tgen_main_error\n1:\nadd sp, sp, #" + all
+            + "\nldp x29, x30, [sp], #16\nret\n");
         return;
     }
-    if g.target.os == Os.Windows {
-        tdirective(write g, ".intel_syntax noprefix");
-        tdirective(write g, ".text");
-        tdirective(write g, ".globl mainCRTStartup");
-        tlabel(write g, "mainCRTStartup");
-        temit(write g, Op.And, ["rsp", "-16"]);
-        store_wheres(write g, wheres);
-        if starts {
-            temit(write g, Op.Lea, ["r10", "[rip+tgen_statics]"]);
-            temit(write g, Op.Lea, ["rax", "[rip+tgen_w64_thread]"]);
-            temit(write g, Op.Mov, ["qword ptr [r10+" + (start_cell * 8).to_str() + "]", "rax"]);
-        }
-        temit(write g, Op.Sub, ["rsp", "32"]);
-        temit(write g, Op.Call, ["tgen_start"]);
-        if starts {
-            tdirective(write g, ".globl tgen_w64_thread");
-            tlabel(write g, "tgen_w64_thread");
-            temit(write g, Op.Mov, ["rdi", "rcx"]);
-            temit(write g, Op.Jmp, [copy(start)]);
-        }
-        tdirective(write g, ".globl tgen_entry");
-        tlabel(write g, "tgen_entry");
-    } else {
-        tdirective(write g, ".intel_syntax noprefix");
-        tdirective(write g, ".section .note.GNU-stack,\"\",@progbits");
-        tdirective(write g, ".text");
-        tdirective(write g, ".globl _start");
-        tlabel(write g, "_start");
-        if starts {
-            temit(write g, Op.Lea, ["rax", "[rip+" + start + "]"]);
-            temit(write g, Op.Lea, ["r10", "[rip+tgen_statics]"]);
-            temit(write g, Op.Mov, ["qword ptr [r10+" + (start_cell * 8).to_str() + "]", "rax"]);
-        }
-        store_wheres(write g, wheres);
-        temit(write g, Op.Mov, ["rdi", "[rsp]"]);
-        temit(write g, Op.Lea, ["rsi", "[rsp+8]"]);
-        temit(write g, Op.And, ["rsp", "-16"]);
-        temit(write g, Op.Call, ["tgen_start"]);
-        tdirective(write g, ".globl tgen_entry");
-        tlabel(write g, "tgen_entry");
-    }
+    tputs(write g, ".intel_syntax noprefix\n.section .note.GNU-stack,\"\",@progbits\n.text\n"
+        + ".globl _start\n_start:\nmov rdi, [rsp]\n"
+        + "lea rsi, [rsp+8]\nand rsp, -16\ncall tgen_start\n.globl tgen_entry\ntgen_entry:\n");
     if !fallible {
-        temit(write g, Op.Jmp, [copy(target)]);
+        tputs(write g, "jmp " + target + "\n");
         return;
     }
-    temit(write g, Op.Push, ["rbp"]);
-    temit(write g, Op.Mov, ["rbp", "rsp"]);
-    temit(write g, Op.Sub, ["rsp", copy(all)]);
-    temit(write g, Op.Mov, ["rdi", "rsp"]);
-    temit(write g, Op.Call, [copy(target)]);
-    temit(write g, Op.Mov, ["eax", "dword ptr [rsp]"]);
-    temit(write g, Op.Test, ["eax", "eax"]);
-    temit_alias(write g, Op.Jcc, "z", ["1f"]);
-    temit(write g, Op.Lea, ["rdi", "[rsp+" + buf + "]"]);
-    temit(write g, Op.Mov, ["qword ptr [rdi]", "0"]);
-    temit(write g, Op.Mov, ["qword ptr [rdi+8]", "0"]);
-    temit(write g, Op.Mov, ["qword ptr [rdi+16]", "0"]);
+    tputs(write g, "push rbp\nmov rbp, rsp\nsub rsp, " + all + "\nmov rdi, rsp\ncall " + target
+        + "\nmov eax, dword ptr [rsp]\ntest eax, eax\njz 1f\nlea rdi, [rsp+" + buf
+        + "]\nmov qword ptr [rdi], 0\nmov qword ptr [rdi+8], 0\nmov qword ptr [rdi+16], 0\n");
     if show != "" {
-        temit(write g, Op.Lea, ["rsi", "[rsp+" + eoff.to_str() + "]"]);
-        temit(write g, Op.Call, [copy(show)]);
+        tputs(write g, "lea rsi, [rsp+" + text_number(eoff) + "]\ncall " + show + "\n");
     }
-    temit(write g, Op.Lea, ["rdi", "[rsp+" + buf + "]"]);
-    temit(write g, Op.Call, ["tgen_main_error"]);
-    tlabel(write g, "1");
-    temit(write g, Op.Leave, []);
-    temit(write g, Op.Ret, []);
+    tputs(write g, "lea rdi, [rsp+" + buf + "]\ncall tgen_main_error\n1:\nleave\nret\n");
 }
 
 pub fn stack_reserve(g: write Tgen, bytes: int) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Sub, ["sp", "sp", "#" + bytes.to_str()]);
+    if g.arch == 0 {
+        tputs(write g, "sub sp, sp, #" + text_number(bytes) + "\n");
         return;
     }
-    temit(write g, Op.Sub, ["rsp", bytes.to_str()]);
+    tputs(write g, "sub rsp, " + text_number(bytes) + "\n");
 }
 
 pub fn stack_release(g: write Tgen, bytes: int) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Add, ["sp", "sp", "#" + bytes.to_str()]);
+    if g.arch == 0 {
+        tputs(write g, "add sp, sp, #" + text_number(bytes) + "\n");
         return;
     }
-    temit(write g, Op.Add, ["rsp", bytes.to_str()]);
+    tputs(write g, "add rsp, " + text_number(bytes) + "\n");
 }
 
-pub fn stack_put(g: write Tgen, reg: Reg, k: int) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Str, [reg.a64(), "[sp, #" + (k * 8).to_str() + "]"]);
+pub fn stack_put(g: write Tgen, reg: str, k: int) {
+    if g.arch == 0 {
+        tputs(write g, "str " + reg + ", [sp, #" + text_number(k * 8) + "]\n");
         return;
     }
-    temit(write g, Op.Mov, ["[rsp+" + (k * 8).to_str() + "]", reg.x64()]);
+    tputs(write g, "mov [rsp+" + text_number(k * 8) + "], " + xr(reg) + "\n");
 }
 
-pub fn stack_arg(g: write Tgen, reg: Reg, k: int) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldr, [reg.a64(), "[x29, #" + (16 + k * 8).to_str() + "]"]);
+pub fn stack_arg(g: write Tgen, reg: str, k: int) {
+    if g.arch == 0 {
+        tputs(write g, "ldr " + reg + ", [x29, #" + text_number(16 + k * 8) + "]\n");
         return;
     }
-    temit(write g, Op.Mov, [reg.x64(), "[rbp+" + (16 + k * 8).to_str() + "]"]);
+    tputs(write g, "mov " + xr(reg) + ", [rbp+" + text_number(16 + k * 8) + "]\n");
 }
 
 pub fn show_enter(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, ["x29", "x30", "[sp, #-32]!"]);
-        temit(write g, Op.Mov, ["x29", "sp"]);
-        temit(write g, Op.Stp, ["x19", "x22", "[sp, #16]"]);
-        temit(write g, Op.Mov, ["x19", "x1"]);
-        temit(write g, Op.Mov, ["x22", "x0"]);
+    if g.arch == 0 {
+        tputs(write g, "stp x29, x30, [sp, #-32]!\nmov x29, sp\nstp x19, x22, [sp, #16]\n"
+            + "mov x19, x1\nmov x22, x0\n");
         return;
     }
-    temit(write g, Op.Push, ["rbx"]);
-    temit(write g, Op.Push, ["r12"]);
-    temit(write g, Op.Sub, ["rsp", "8"]);
-    temit(write g, Op.Mov, ["rbx", "rsi"]);
-    temit(write g, Op.Mov, ["r12", "rdi"]);
-}
-
-pub fn show_user(g: write Tgen, method: str, drop: str) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, ["x29", "x30", "[sp, #-64]!"]);
-        temit(write g, Op.Mov, ["x29", "sp"]);
-        temit(write g, Op.Stp, ["x19", "x22", "[sp, #16]"]);
-        temit(write g, Op.Mov, ["x19", "x1"]);
-        temit(write g, Op.Mov, ["x22", "x0"]);
-        temit(write g, Op.Add, ["x8", "sp", "#32"]);
-        temit(write g, Op.Mov, ["x0", "x19"]);
-        temit(write g, Op.Bl, ["_" + method]);
-        temit(write g, Op.Mov, ["x0", "x22"]);
-        temit(write g, Op.Add, ["x1", "sp", "#32"]);
-        temit(write g, Op.Bl, ["_tgen_str_append"]);
-        temit(write g, Op.Add, ["x0", "sp", "#32"]);
-        temit(write g, Op.Bl, ["_" + drop]);
-        temit(write g, Op.Ldp, ["x19", "x22", "[sp, #16]"]);
-        temit(write g, Op.Ldp, ["x29", "x30", "[sp]", "#64"]);
-        temit(write g, Op.Ret, []);
-        return;
-    }
-    temit(write g, Op.Push, ["rbx"]);
-    temit(write g, Op.Push, ["r12"]);
-    temit(write g, Op.Sub, ["rsp", "40"]);
-    temit(write g, Op.Mov, ["rbx", "rsi"]);
-    temit(write g, Op.Mov, ["r12", "rdi"]);
-    temit(write g, Op.Lea, ["rdi", "[rsp]"]);
-    temit(write g, Op.Mov, ["rsi", "rbx"]);
-    temit(write g, Op.Call, [copy(method)]);
-    temit(write g, Op.Mov, ["rdi", "r12"]);
-    temit(write g, Op.Lea, ["rsi", "[rsp]"]);
-    temit(write g, Op.Call, ["tgen_str_append"]);
-    temit(write g, Op.Lea, ["rdi", "[rsp]"]);
-    temit(write g, Op.Call, [copy(drop)]);
-    temit(write g, Op.Add, ["rsp", "40"]);
-    temit(write g, Op.Pop, ["r12"]);
-    temit(write g, Op.Pop, ["rbx"]);
-    temit(write g, Op.Ret, []);
+    tputs(write g, "push rbx\npush r12\nsub rsp, 8\nmov rbx, rsi\nmov r12, rdi\n");
 }
 
 pub fn show_leave(g: write Tgen) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldp, ["x19", "x22", "[sp, #16]"]);
-        temit(write g, Op.Ldp, ["x29", "x30", "[sp]", "#32"]);
-        temit(write g, Op.Ret, []);
+    if g.arch == 0 {
+        tputs(write g, "ldp x19, x22, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
         return;
     }
-    temit(write g, Op.Add, ["rsp", "8"]);
-    temit(write g, Op.Pop, ["r12"]);
-    temit(write g, Op.Pop, ["rbx"]);
-    temit(write g, Op.Ret, []);
+    tputs(write g, "add rsp, 8\npop r12\npop rbx\nret\n");
 }
 
-pub fn call_reg(g: write Tgen, reg: Reg) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Blr, [reg.a64()]);
+pub fn call_reg(g: write Tgen, reg: str) {
+    if g.arch == 0 {
+        tputs(write g, "blr " + reg + "\n");
         return;
     }
-    temit(write g, Op.Call, [reg.x64()]);
+    tputs(write g, "call " + xr(reg) + "\n");
+}
+
+pub fn branch_ge(g: write Tgen, left: str, right: str, target: str) {
+    if g.arch == 0 {
+        tputs(write g, "cmp " + left + ", " + right + "\nb.ge " + target + "\n");
+        return;
+    }
+    tputs(write g, "cmp " + xr(left) + ", " + xr(right) + "\njge " + target + "\n");
 }

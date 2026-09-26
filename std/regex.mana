@@ -1,14 +1,8 @@
-import utf8.{decode_lossy_raw};
 import option.{Option};
-import regex.parse.{Instruction, parse_program};
-
-pub enum RegexError {
-    @display("compile regex at offset {offset}: {message}")
-    BadPattern(offset: int, message: str);
-}
+import regex_parse.{Inst, RegexError, parse_program};
 
 pub struct Regex {
-    insts: List[Instruction];
+    insts: List[Inst];
     groups: int;
 }
 
@@ -25,7 +19,7 @@ pub fn compile(pattern: str) -> Regex ! RegexError {
 
 fn slice_bytes(value: str, start: int, end: int) -> str {
     unsafe {
-        return decode_lossy_raw(ptr_add(str_bytes(value), start), end - start);
+        return str_from_bytes(ptr_add(str_bytes(value), start), end - start);
     }
 }
 
@@ -45,17 +39,17 @@ fn in_class(ranges: List[int], negated: bool, byte: int) -> bool {
 }
 
 fn new_slots(groups: int) -> List[int] {
-    var slots: List[int] = [];
+    var slots = List[int]();
     var i = 0;
     while i < groups * 2 + 2 {
-        slots.push(-1);
+        slots.push(own -1);
         i += 1;
     }
     return slots;
 }
 
 fn add_thread(
-    insts: List[Instruction],
+    insts: List[Inst],
     text: str,
     pc: int,
     sp: int,
@@ -70,12 +64,14 @@ fn add_thread(
     }
     seen[pc] = gen;
     match insts[pc] {
-        .Jmp(to) => add_thread(insts, text, to, sp, slots, write pcs, write caps, write seen, gen),
-        .Split(a, b) => {
+        .Jmp(to = to) => {
+            add_thread(insts, text, to, sp, slots, write pcs, write caps, write seen, gen);
+        },
+        .Split(a = a, b = b) => {
             add_thread(insts, text, a, sp, slots, write pcs, write caps, write seen, gen);
             add_thread(insts, text, b, sp, slots, write pcs, write caps, write seen, gen);
         },
-        .Save(slot) => {
+        .Save(slot = slot) => {
             var saved = copy(slots);
             saved[slot] = sp;
             add_thread(insts, text, pc + 1, sp, saved, write pcs, write caps, write seen, gen);
@@ -91,28 +87,28 @@ fn add_thread(
             }
         },
         _ => {
-            pcs.push(pc);
-            caps.push(copy(slots));
+            pcs.push(own pc);
+            caps.push(own copy(slots));
         },
     }
 }
 
-fn run(insts: List[Instruction], groups: int, text: str, from: int) -> Option[List[int]] {
+fn run(insts: List[Inst], groups: int, text: str, from: int) -> Option[List[int]] {
     let n = text.len();
-    var seen: List[int] = [];
+    var seen = List[int]();
     var i = 0;
     while i < insts.len() {
-        seen.push(0);
+        seen.push(own 0);
         i += 1;
     }
-    var cpc: List[int] = [];
-    var ccap: List[List[int]] = [];
-    var npc: List[int] = [];
-    var ncap: List[List[int]] = [];
+    var cpc = List[int]();
+    var ccap = List[List[int]]();
+    var npc = List[int]();
+    var ncap = List[List[int]]();
     var gen = 0;
     var sp = from;
     var found = false;
-    var result: List[int] = [];
+    var result = List[int]();
     while sp <= n && !found {
         gen += 1;
         add_thread(insts, text, 0, sp, new_slots(groups), write cpc, write ccap, write seen, gen);
@@ -121,12 +117,12 @@ fn run(insts: List[Instruction], groups: int, text: str, from: int) -> Option[Li
             let pc = cpc[t];
             var advance = false;
             match insts[pc] {
-                .Byte(lo, hi) => {
+                .Byte(lo = lo, hi = hi) => {
                     if sp < n && text.byte(sp) >= lo && text.byte(sp) <= hi {
                         advance = true;
                     }
                 },
-                .Class(ranges, negated) => {
+                .Class(ranges = ranges, negated = negated) => {
                     if sp < n && in_class(ranges, negated, text.byte(sp)) {
                         advance = true;
                     }
@@ -157,8 +153,8 @@ fn run(insts: List[Instruction], groups: int, text: str, from: int) -> Option[Li
         }
         cpc = npc;
         ccap = ncap;
-        npc = [];
-        ncap = [];
+        npc = List[int]();
+        ncap = List[List[int]]();
         sp += 1;
     }
     if found {
@@ -167,24 +163,40 @@ fn run(insts: List[Instruction], groups: int, text: str, from: int) -> Option[Li
     return .None;
 }
 
-fn find_match(insts: List[Instruction], groups: int, text: str, from: int) -> Option[Match] {
+fn find_match(insts: List[Inst], groups: int, text: str, from: int) -> Option[Match] {
     match run(insts, groups, text, from) {
-        .Some(slots) => {
+        .Some(value = slots) => {
             return .Some(Match(
                 start = slots[0],
                 end = slots[1],
                 text = slice_bytes(text, slots[0], slots[1]),
             ));
         },
-        .None => return .None,
+        .None => {
+            return .None;
+        },
     }
+}
+
+fn need(pattern: str) -> Regex {
+    match own compile(pattern) {
+        .Ok(value = re) => {
+            return re;
+        },
+        .Err(error = _) => {},
+    }
+    return panic("invalid regex pattern");
 }
 
 impl Regex {
     pub fn is_match(self, text: str) -> bool {
         match run(self.insts, self.groups, text, 0) {
-            .Some(_) => return true,
-            .None => return false,
+            .Some(value = _) => {
+                return true;
+            },
+            .None => {
+                return false;
+            },
         }
     }
 
@@ -198,20 +210,22 @@ impl Regex {
 
     pub fn captures(self, text: str) -> Option[List[str]] {
         match run(self.insts, self.groups, text, 0) {
-            .Some(slots) => {
-                var out: List[str] = [];
+            .Some(value = slots) => {
+                var out = List[str]();
                 var i = 0;
                 while i + 1 < slots.len() {
                     if slots[i] < 0 {
-                        out.push("");
+                        out.push(own "");
                     } else {
-                        out.push(slice_bytes(text, slots[i], slots[i + 1]));
+                        out.push(own slice_bytes(text, slots[i], slots[i + 1]));
                     }
                     i += 2;
                 }
                 return .Some(out);
             },
-            .None => return .None,
+            .None => {
+                return .None;
+            },
         }
     }
 
@@ -223,7 +237,7 @@ impl Regex {
         var more = true;
         while pos <= n && more {
             match find_match(self.insts, self.groups, text, pos) {
-                .Some(m) => {
+                .Some(value = m) => {
                     out.append(slice_bytes(text, last, m.start));
                     out.append(with);
                     last = m.end;
@@ -245,4 +259,20 @@ impl Regex {
         out.append(slice_bytes(text, last, n));
         return out;
     }
+}
+
+pub fn is_match(pattern: str, text: str) -> bool {
+    return need(pattern).is_match(text);
+}
+
+pub fn find(pattern: str, text: str) -> Option[Match] {
+    return need(pattern).find(text);
+}
+
+pub fn captures(pattern: str, text: str) -> Option[List[str]] {
+    return need(pattern).captures(text);
+}
+
+pub fn replace_all(pattern: str, text: str, with: str) -> str {
+    return need(pattern).replace_all(text, with);
 }

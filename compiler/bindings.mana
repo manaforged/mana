@@ -1,29 +1,22 @@
-import drops.{check_noalloc_drop, holds_drop};
+import drops.{holds_drop};
 import ir.{Operation, append, edges};
-import scope_drops.{release_owned};
-import view_stores.{check_view_store};
-import diagnostics.{Code, FrontendError, record};
+import methods.{release_local};
+import diagnostics.{FrontendError, record};
 import symbols.{spelling};
 import type_model.{never_id};
-import syntax.{Authority, Range, child};
+import syntax.{Authority, Range, child, rank};
 import source.{Span};
-import span_index.{nodes_within};
-import scalars.{is_scalar, is_str};
-import authority.{borrow, check_access, mark_written, own_value, trivial_type};
-import generics.{intern_view};
+import authority.{
+    check_access, hold_path, list_view, mark_written, own_value, path_name, root_local, set_loan,
+};
 import expressions.{expression};
 import model.{
     Block, Compiler, Expr, NameUse, Token, bind, binding_local, contains, diagnostic, fail,
-    local_binding, Origin,
+    local_binding,
 };
-import origin.{moved_value, set_origin, write_hint};
-import poison.{poisoned};
 import resolve_types.{current_type};
-import types.{view_inner, view_type, view_writable};
-import view_types.{holds_view};
-import type_display.{conversion_hint, type_name};
-import places.{list_view, path_name, root_local};
-import loans.{assign_holder, end_loans, hold_path};
+import types.{holds_view, view_inner, view_type};
+import type_display.{type_name};
 
 pub fn declaration(
     compiler: write Compiler,
@@ -42,35 +35,27 @@ pub fn declaration(
     var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
     var failed = false;
     match own expression(write compiler, initializer) {
-        .Ok(checked_value) => {
+        .Ok(value = checked_value) => {
             value = checked_value;
         },
-        .Err(error) => {
+        .Err(error = error) => {
             record(write compiler.diagnostics, own error);
             failed = true;
         },
     }
     compiler.expected = -1;
-    let owned_text = view_type(compiler, value.type_id)
-        && is_str(view_inner(compiler, value.type_id));
-    if type_id < 0 && mutable && owned_text {
-        type_id = 2;
-    }
     if type_id < 0 {
         type_id = value.type_id;
     }
-    let materializes = is_str(type_id) && owned_text;
-    if is_scalar(type_id, .Void)
-        || (type_id != value.type_id && value.type_id != never_id() && !materializes) {
+    if type_id == 0 || (type_id != value.type_id && value.type_id != never_id()) {
         let named = copy(spelling(compiler.symbols, binding));
         let want = type_name(compiler, type_id);
         let got = type_name(compiler, value.type_id);
         fail(
             write compiler,
-            Code.Type,
+            "E_TYPE",
             token,
-            named + " is declared " + want + " but the value is " + got
-                + conversion_hint(compiler, type_id, value.type_id),
+            "invalid initializer for " + named + ": " + want + " from " + got,
         );
         failed = true;
     }
@@ -78,41 +63,16 @@ pub fn declaration(
         if type_id <= 0 {
             type_id = never_id();
         }
-        let failed_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
-        set_origin(write compiler, failed_id, Origin.Let);
+        bind(write compiler, binding, type_id, mutable, Authority.Own, token);
         return Block(id = -1, returns = false);
     }
-    if !mutable && hint < 0 && projection(compiler, value) {
-        let view = intern_view(write compiler, value.type_id, false, List[int](), token)?;
-        borrow(write compiler, value, Authority.Read, token)?;
-        let viewer = bind(write compiler, binding, view, false, Authority.Read, token);
-        set_origin(write compiler, viewer, Origin.Let);
-        hold_path(write compiler, viewer, value.path, token.span);
-        let binding_node = Operation.Bind(name = viewer, value = value.id);
-        let bound = append(write compiler, binding_node, view, token);
-        return Block(id = bound, returns = false);
-    }
-    var stored = value.id;
-    if !view_type(compiler, type_id) || !view_type(compiler, value.type_id) {
-        stored = own_value(write compiler, value, token)?;
-    }
-    if materializes {
-        end_loans(write compiler, base);
-    }
-    var binding_mode = Authority.Own;
-    if view_writable(compiler, type_id) {
-        binding_mode = Authority.Write;
-    }
-    let writable = mutable || view_writable(compiler, type_id);
-    let name_id = bind(write compiler, binding, type_id, writable, binding_mode, token);
-    set_origin(write compiler, name_id, Origin.Let);
-    hold_view_loans(write compiler, name_id, base);
-    if !materializes {
-        hold_path(write compiler, name_id, value.path, token.span);
-    }
+    let stored = own_value(write compiler, value, token)?;
+    let name_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
+    hold_loans(write compiler, name_id, base);
+    set_loan(write compiler, name_id, value.path);
     let id = append(
         write compiler,
-        Operation.Bind(name = name_id, value = stored),
+        own Operation.Bind(name = name_id, value = stored),
         value.type_id,
         token,
     );
@@ -127,59 +87,55 @@ pub fn assignment_value(
 ) -> Block ! FrontendError {
     let index = root_local(compiler, target.path);
     if index < 0 {
-        diagnostic(Code.Type, token, "assignment requires a writable binding or field")?;
+        diagnostic("E_TYPE", token, "assignment requires a writable binding or field")?;
     }
     let local = local_binding(compiler, index);
-    let locked = !local.mutable || local.mode == Authority.Read || list_view(compiler, target.path);
-    if locked && !poisoned(compiler, local.type_id) {
-        var message = "cannot grant WRITE to '" + path_name(compiler, target.path) + "'";
-        message = message + write_hint(compiler, index);
-        diagnostic(Code.Authority, token, message)?;
+    if !local.mutable || rank(local.mode) == 0 || list_view(compiler, target.path) {
+        var message = "cannot grant WRITE to '"
+            + path_name(compiler, target.path) + "'";
+        if !local.mutable { message = message + "; declare it with 'var'"; }
+        diagnostic("E_TYPE", token, message)?;
     }
     if list_get(compiler.flow.locals, index).moved
         && list_get(compiler.places, target.path).parent >= 0 {
-        moved_value(compiler, index, spelling(compiler.symbols, local.name), token)?;
+        diagnostic(
+            "E_TYPE",
+            token,
+            "use of moved value: " + spelling(compiler.symbols, local.name),
+        )?;
     }
     check_access(compiler, target, Authority.Write, token)?;
     mark_written(write compiler, target.path);
-    var slot = target.type_id;
-    if view_type(compiler, slot) {
-        slot = view_inner(compiler, slot);
-    }
-    let materializes = slot == 2 && view_type(compiler, value.type_id)
-        && is_str(view_inner(compiler, value.type_id));
-    if slot != value.type_id && slot != never_id() && value.type_id != never_id() && !materializes {
+    let materializes = target.type_id == 2 && view_type(compiler, value.type_id)
+        && view_inner(compiler, value.type_id) == 2;
+    if target.type_id != value.type_id && target.type_id != never_id()
+        && value.type_id != never_id() && !materializes {
         diagnostic(
-            Code.Type,
+            "E_TYPE",
             token,
-            "assignment expects " + type_name(compiler, slot) + ", got "
-                + type_name(compiler, value.type_id),
+            "assignment expects " + type_name(compiler, target.type_id)
+                + ", got " + type_name(compiler, value.type_id),
         )?;
     }
-    check_view_store(write compiler, target, value, token)?;
     let stored = own_value(write compiler, value, token)?;
     var after = list_get(compiler.flow.locals, index);
     var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
-        let owned = !after.moved && local.mode == Authority.Own;
-        if owned && holds_drop(write compiler, target.type_id) {
-            released = release_owned(write compiler, after, token)?;
+        if !after.moved && rank(local.mode) == 2 && holds_drop(write compiler, target.type_id) {
+            released = release_local(write compiler, after.binding, token);
         }
         after.moved = false;
-        after.moved_fields = 0;
-        list_set(compiler.flow.locals, index, after);
+        list_set(compiler.flow.locals, index, own after);
     } else if after.moved {
         diagnostic(
-            Code.Type,
+            "E_TYPE",
             token,
             "assignment target was moved during evaluation: " + path_name(compiler, target.path),
         )?;
-    } else {
-        check_noalloc_drop(write compiler, target.type_id, token)?;
     }
     let id = append(
         write compiler,
-        Operation.Assign(target = target.id, value = stored),
+        own Operation.Assign(target = target.id, value = stored),
         0,
         token,
     );
@@ -187,7 +143,7 @@ pub fn assignment_value(
         return Block(id = id, returns = false);
     }
     let parts = edges(write compiler, [released, id]);
-    let block = append(write compiler, Operation.Block(statements = parts), 0, token);
+    let block = append(write compiler, own Operation.Block(statements = parts), 0, token);
     return Block(id = block, returns = false);
 }
 
@@ -201,36 +157,41 @@ pub fn assignment(
     let base = list_len(compiler.flow.loans);
     let value = expression(write compiler, initializer)?;
     compiler.expected = -1;
-    if is_str(target.type_id) && view_type(compiler, value.type_id)
-        && is_str(view_inner(compiler, value.type_id)) {
-        end_loans(write compiler, base);
-    }
     let assigned = assignment_value(write compiler, target, token, value)?;
     if list_get(compiler.places, target.path).parent < 0 {
         let index = root_local(compiler, target.path);
         var local = list_get(compiler.flow.locals, index);
         local.loans_from = token.span.start;
-        list_set(compiler.flow.locals, index, local);
-        hold_view_loans(write compiler, local.binding, base);
+        list_set(compiler.flow.locals, index, own local);
+        hold_loans(write compiler, local.binding, base);
         hold_path(write compiler, local.binding, value.path, token.span);
     }
     return assigned;
 }
 
-fn hold_view_loans(compiler: write Compiler, binding: int, base: int) {
-    if holds_view(compiler, list_get(compiler.bindings, binding).type_id) {
-        assign_holder(write compiler, base, binding);
+fn hold_loans(compiler: write Compiler, binding: int, base: int) {
+    if !holds_view(compiler, list_get(compiler.bindings, binding).type_id) {
+        return;
+    }
+    var index = base;
+    while index < list_len(compiler.flow.loans) {
+        var loan = list_get(compiler.flow.loans, index);
+        if loan.holder < 0 {
+            loan.holder = binding;
+            list_set(compiler.flow.loans, index, own loan);
+        }
+        index = index + 1;
     }
 }
 
 fn within(outer: Span, inner: Span) -> bool {
-    return inner.source == outer.source && inner.start >= outer.start && inner.end <= outer.end;
+    return inner.start >= outer.start && inner.end <= outer.end;
 }
 
 fn gather_names(compiler: Compiler, range: Range, declared: write List[int]) {
     var index = 0;
     while index < range.count {
-        list_push(declared, child(compiler.tree, range, index));
+        list_push(declared, own child(compiler.tree, range, index));
         index = index + 1;
     }
 }
@@ -240,40 +201,58 @@ pub fn collect_uses(compiler: write Compiler, body: int) {
     compiler.flow.uses = List[NameUse]();
     var deferred = List[Span]();
     var declared = List[int]();
-    let candidates = nodes_within(write compiler.tree, body_span);
-    for index in candidates {
+    var index = 0;
+    while index < list_len(compiler.tree.nodes) {
         let node = list_get(compiler.tree.nodes, index);
         if within(body_span, node.span) {
             match node.kind {
                 .While(condition = _, body = _) => {
                     list_push(
                         compiler.flow.uses,
-                        NameUse(name = -1, at = node.span.start, end = node.span.end),
+                        own NameUse(name = -1, at = node.span.start, end = node.span.end),
                     );
                 },
                 .For(bindings = names, mode = _, value = _, body = inner) => {
                     let inner_span = list_get(compiler.tree.nodes, inner).span;
                     list_push(
                         compiler.flow.uses,
-                        NameUse(name = -1, at = inner_span.start, end = inner_span.end),
+                        own NameUse(name = -1, at = inner_span.start, end = inner_span.end),
                     );
                     gather_names(compiler, names, write declared);
                 },
-                .Closure(parameters = _, result = _, authority = _, body = inner, moves = _) => {
-                    list_push(deferred, list_get(compiler.tree.nodes, inner).span);
+                .Closure(parameters = _, result = _, authority = _, body = inner) => {
+                    list_push(
+                        deferred,
+                        own list_get(compiler.tree.nodes, inner).span,
+                    );
                 },
-                .Defer(inner) => list_push(deferred, list_get(compiler.tree.nodes, inner).span),
-                .TupleBinding(names, value = _) => {
+                .Defer(body = inner) => {
+                    list_push(
+                        deferred,
+                        own list_get(compiler.tree.nodes, inner).span,
+                    );
+                },
+                .Assign(target = target, value = _) => {
+                    match list_get(compiler.tree.nodes, target).kind {
+                        .Name(symbol = _) => {
+                            list_push(declared, own target);
+                        },
+                        _ => {},
+                    }
+                },
+                .TupleBinding(names = names, value = _) => {
                     gather_names(compiler, names, write declared);
                 },
                 _ => {},
             }
         }
+        index = index + 1;
     }
-    for index in candidates {
+    index = 0;
+    while index < list_len(compiler.tree.nodes) {
         let node = list_get(compiler.tree.nodes, index);
         match node.kind {
-            .Name(symbol) => {
+            .Name(symbol = symbol) => {
                 if within(body_span, node.span) && !contains[int](declared, index) {
                     var at = node.span.start;
                     var mark = 0;
@@ -283,11 +262,15 @@ pub fn collect_uses(compiler: write Compiler, body: int) {
                         }
                         mark = mark + 1;
                     }
-                    list_push(compiler.flow.uses, NameUse(name = symbol, at = at, end = -1));
+                    list_push(
+                        compiler.flow.uses,
+                        own NameUse(name = symbol, at = at, end = -1),
+                    );
                 }
             },
             _ => {},
         }
+        index = index + 1;
     }
 }
 
@@ -295,8 +278,8 @@ fn shared_loop(compiler: Compiler, used: int, bound: int, at: int) -> bool {
     var index = 0;
     while index < list_len(compiler.flow.uses) {
         let loop = list_get(compiler.flow.uses, index);
-        if loop.name < 0 && loop.at <= used && used < loop.end && loop.at <= at && at < loop.end
-            && bound < loop.at {
+        if loop.name < 0 && loop.at <= used && used < loop.end
+            && loop.at <= at && at < loop.end && bound < loop.at {
             return true;
         }
         index = index + 1;
@@ -308,7 +291,8 @@ fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
     var index = 0;
     while index < list_len(compiler.flow.uses) {
         let use = list_get(compiler.flow.uses, index);
-        if use.name == name && (use.at > at || shared_loop(compiler, use.at, bound, at)) {
+        if use.name == name
+            && (use.at > at || shared_loop(compiler, use.at, bound, at)) {
             return true;
         }
         index = index + 1;
@@ -316,16 +300,13 @@ fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
     return false;
 }
 
-pub fn scope_holder(compiler: Compiler, holder: int, since: int) -> bool {
-    let index = binding_local(compiler, holder);
-    if index < 0 {
-        return false;
-    }
-    let local = list_get(compiler.flow.locals, index);
-    return since >= local.loans_from && !local.moved;
-}
-
-pub fn live_holder(compiler: Compiler, holder: int, since: int, at: int, left: int) -> bool {
+pub fn live_holder(
+    compiler: Compiler,
+    holder: int,
+    since: int,
+    at: int,
+    left: int,
+) -> bool {
     let index = binding_local(compiler, holder);
     if index < 0 {
         return false;
@@ -343,17 +324,12 @@ pub fn live_holder(compiler: Compiler, holder: int, since: int, at: int, left: i
     var scan = 0;
     while scan < list_len(compiler.flow.loans) {
         let loan = list_get(compiler.flow.loans, scan);
-        if loan.holder >= 0 && loan.path >= 0 && list_get(compiler.places, loan.path).root == holder
+        if loan.holder >= 0 && loan.path >= 0
+            && list_get(compiler.places, loan.path).root == holder
             && live_holder(compiler, loan.holder, loan.span.start, at, left - 1) {
             return true;
         }
         scan = scan + 1;
     }
     return false;
-}
-
-fn projection(compiler: Compiler, value: Expr) -> bool {
-    return value.path >= 0 && (list_get(compiler.places, value.path).parent >= 0 || value.borrowed)
-        && !is_str(value.type_id) && !trivial_type(compiler, value.type_id)
-        && !view_type(compiler, value.type_id);
 }
