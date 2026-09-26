@@ -23,6 +23,14 @@ done
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
 cmp "$mana_output/stage2.o" "$mana_output/stage3.o"
 echo "native stage fixpoint match"
+if test "$mana_os-$mana_arch" = linux-x86_64 && command -v as > /dev/null \
+    && command -v objcopy > /dev/null; then
+    as --64 -o "$mana_output/gas.o" "$mana_output/stage4.s"
+    objcopy -O binary -j .text "$mana_output/gas.o" "$mana_output/gas.text"
+    objcopy -O binary -j .text "$mana_output/stage2.o" "$mana_output/own.text"
+    cmp "$mana_output/gas.text" "$mana_output/own.text"
+    echo "pass: owned assembler matches as"
+fi
 for mana_example in examples/*.mana; do
     mana_name=$(basename "$mana_example" .mana)
     "$mana_output/stage2" build "$mana_example" -o "$mana_output/$mana_name"

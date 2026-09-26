@@ -214,6 +214,8 @@ anchors); `internal` is allowed only for `compiler/` and `tests/engine/`
 cases. Renaming one of those headings breaks every case that cites it.
 `limit:` sets the run time limit in seconds (default 10). `tests/engine/`
 cases also carry `engine:`, the failure reason the runner must report.
+`env: NAME=value` sets one environment variable for the program run of a
+`run` or `fail` case; repeat the line for more variables.
 
 A commit that changes an `.expect` file together with `compiler/` or `std/`
 carries a `Bless: <reason>` line. A mutant that no case can kill because it

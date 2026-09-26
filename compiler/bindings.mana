@@ -34,21 +34,31 @@ pub fn declaration(
     token: Token,
 ) -> Block ! FrontendError {
     var type_id = -1;
+    var failed = false;
     if hint >= 0 {
-        type_id = current_type(write compiler, hint)?;
+        match current_type(write compiler, hint) {
+            .Ok(declared) => {
+                type_id = declared;
+            },
+            .Err(error) => {
+                record(write compiler.diagnostics, own error);
+                failed = true;
+            },
+        }
     }
     compiler.expected = type_id;
     let base = list_len(compiler.flow.loans);
     var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
-    var failed = false;
-    match expression(write compiler, initializer) {
-        .Ok(checked_value) => {
-            value = checked_value;
-        },
-        .Err(error) => {
-            record(write compiler.diagnostics, own error);
-            failed = true;
-        },
+    if !failed {
+        match expression(write compiler, initializer) {
+            .Ok(checked_value) => {
+                value = checked_value;
+            },
+            .Err(error) => {
+                record(write compiler.diagnostics, own error);
+                failed = true;
+            },
+        }
     }
     compiler.expected = -1;
     let owned_text = view_type(compiler, value.type_id)
@@ -56,12 +66,13 @@ pub fn declaration(
     if type_id < 0 && mutable && owned_text {
         type_id = 2;
     }
-    if type_id < 0 {
+    if type_id < 0 && !failed {
         type_id = value.type_id;
     }
     let materializes = is_str(type_id) && owned_text;
-    if is_scalar(type_id, .Void)
-        || (type_id != value.type_id && value.type_id != never_id() && !materializes) {
+    let mismatch = is_scalar(type_id, .Void)
+        || (type_id != value.type_id && value.type_id != never_id() && !materializes);
+    if !failed && mismatch {
         let named = copy(spelling(compiler.symbols, binding));
         let want = type_name(compiler, type_id);
         let got = type_name(compiler, value.type_id);

@@ -1,0 +1,72 @@
+import os.sys.{env_value, sys_write};
+import rt.cells.{Cell, cell};
+import rt.io.{release_output};
+import rt.pool.{pool_free};
+import rt.text.{text_len};
+
+@derive(Eq, Variants)
+enum StatsMode {
+    Off;
+    Full;
+    Live;
+}
+
+fn requested() -> StatsMode {
+    if let .Some(value) = env_value("MANA_STATS") {
+        match value {
+            "1" => return .Full,
+            "live" => return .Live,
+            _ => return .Off,
+        }
+    }
+    return .Off;
+}
+
+pub(std) fn stats_start() {
+    let mode = requested();
+    if mode != StatsMode.Off {
+        unsafe {
+            word_write(cell(.StatsOn), mode.ordinal());
+        }
+    }
+}
+
+pub(std) fn count_alloc() {
+    unsafe {
+        if word_read(cell(.StatsOn)) != 0 {
+            atomic_add(cell(.Allocs), 1);
+        }
+    }
+}
+
+pub(std) fn count_free() {
+    unsafe {
+        if word_read(cell(.StatsOn)) != 0 {
+            atomic_add(cell(.Frees), 1);
+        }
+    }
+}
+
+pub(std) fn stats_report() {
+    var allocs = 0;
+    var frees = 0;
+    var mode = StatsMode.Off;
+    unsafe {
+        mode = StatsMode.from_ordinal(word_read(cell(.StatsOn))) ?? .Off;
+        if mode == StatsMode.Off {
+            return;
+        }
+        release_output();
+        pool_free();
+        word_write(cell(.StatsOn), 0);
+        allocs = atomic_load(cell(.Allocs));
+        frees = atomic_load(cell(.Frees));
+    }
+    var line = f"mana stats: allocs={allocs} frees={frees} live={allocs - frees}\n";
+    if mode == StatsMode.Live {
+        line = f"mana stats: live={allocs - frees}\n";
+    }
+    unsafe {
+        sys_write(2, str_bytes(line), text_len(line));
+    }
+}

@@ -51,6 +51,10 @@ campaign has landed its first pass.
 - **Functions.** Closures, named functions as values
   (`map_err(store_error)`), `own fn() moves(x)` consuming captures. Limit:
   Unlisted `Drop` captures cannot be moved out.
+- **Runtime stats.** `MANA_STATS=1` prints `mana stats: allocs=N frees=N
+  live=N` to stderr at exit; `MANA_STATS=live` prints only `mana stats:
+  live=N`, which is the same on every OS. Limit: No copy counters; no
+  `--profile`.
 - **Modules.** One file per module, selected imports, aliases, privacy,
   implicit scope from `std/prelude.mana`.
 - **Diagnostics.** Codes and spans; related spans print as `note:`; `fix`

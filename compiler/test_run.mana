@@ -1,8 +1,9 @@
 import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import path.{parent as path_parent};
+import diagnostics.{first_error};
 import io.{IOError};
 import process.{Output, output as process_output};
-import test_case.{Case, Expect, digest, format_expect, parse_expect};
+import test_case.{Case, Expect, Variable, digest, format_expect, parse_expect};
 import rt.text.{text_len, text_slice};
 import thread;
 import time.{Duration};
@@ -42,12 +43,15 @@ pub fn runner(compiler: str, home: str, out: str) -> Runner {
     return Runner(compiler = copy(compiler), home = copy(home), out = copy(out));
 }
 
-fn command(home: str, program: str) -> List[str] {
+fn command(home: str, variables: List[Variable], program: str) -> List[str] {
     var words = List[str]();
     words.push("env");
     words.push("MALLOC_PERTURB_=165");
     if home != "" {
         words.push("MANA_HOME=" + home);
+    }
+    for variable in variables {
+        words.push(variable.name + "=" + variable.value);
     }
     words.push(copy(program));
     return words;
@@ -107,7 +111,7 @@ fn compare(expected: Expect, actual: Expect) -> str {
 }
 
 fn invocation(tool: Runner, kind: str, source: str, binary: str) -> List[str] {
-    var words = command(tool.home, tool.compiler);
+    var words = command(tool.home, [], tool.compiler);
     if kind == "run" || kind == "fail" {
         words.push("build");
         words.push(copy(source));
@@ -137,12 +141,16 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
     if kind != "run" && kind != "fail" && kind != "reject" && kind != "diag" && kind != "holes" {
         return .Err(IOError.InvalidInput(message = "unknown case kind: " + kind));
     }
+    if expected.env.len() > 0 && kind != "run" && kind != "fail" {
+        return .Err(IOError.InvalidInput(message = "env: applies only to run and fail cases"));
+    }
     var result = capture(invocation(tool, kind, case.source, binary), 30)?;
     if kind == "run" || kind == "fail" {
         if result.status != 0 {
-            return .Err(IOError.InvalidInput(message = "build failed: " + result.stderr));
+            let message = "build failed: " + first_error(result.stderr) + "\n" + result.stderr;
+            return .Err(IOError.InvalidInput(message = message));
         }
-        result = capture(command(tool.home, binary), expected.limit)?;
+        result = capture(command(tool.home, expected.env, binary), expected.limit)?;
     }
     let prefix = root + "/";
     return Expect(
@@ -150,6 +158,7 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
         spec = copy(expected.spec),
         engine = copy(expected.engine),
         limit = expected.limit,
+        env = copy(expected.env),
         status = result.status,
         stdout = result.stdout.replace(prefix, ""),
         stderr = result.stderr.replace(prefix, ""),
@@ -162,6 +171,7 @@ pub fn run_case(tool: Runner, root: str, case: Case) -> Outcome {
         spec = "",
         engine = "",
         limit = 10,
+        env = [],
         status = 0,
         stdout = "",
         stderr = "",

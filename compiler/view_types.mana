@@ -4,16 +4,26 @@ import type_model.{argument};
 import types.{view_type};
 import authority.{trivial_type};
 
-pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
-    var seen = List[int]();
-    return view_inside(compiler, type_id, write seen);
+enum Inside {
+    View;
+    OwnFn;
 }
 
-fn fields_view(compiler: Compiler, fields: Range, seen: write List[int]) -> bool {
+pub fn holds_view(compiler: Compiler, type_id: int) -> bool {
+    var seen = List[int]();
+    return type_holds(compiler, type_id, Inside.View, write seen);
+}
+
+pub fn holds_own_fn(compiler: Compiler, type_id: int) -> bool {
+    var seen = List[int]();
+    return type_holds(compiler, type_id, Inside.OwnFn, write seen);
+}
+
+fn fields_hold(compiler: Compiler, fields: Range, wanted: Inside, seen: write List[int]) -> bool {
     var index = 0;
     while index < fields.count {
         let field = list_get(compiler.types.fields, fields.start + index);
-        if view_inside(compiler, field.type_id, write seen) {
+        if type_holds(compiler, field.type_id, wanted, write seen) {
             return true;
         }
         index = index + 1;
@@ -21,18 +31,37 @@ fn fields_view(compiler: Compiler, fields: Range, seen: write List[int]) -> bool
     return false;
 }
 
-fn view_inside(compiler: Compiler, type_id: int, seen: write List[int]) -> bool {
-    if view_type(compiler, type_id) {
+fn leaf(compiler: Compiler, type_id: int, wanted: Inside) -> bool {
+    let kind = list_get(compiler.types.values, type_id).kind;
+    match wanted {
+        .View => {
+            match kind {
+                .Fn(params = _, result = _, mode = _, views, send = _) => return views,
+                .Slice(_) => return true,
+                _ => return view_type(compiler, type_id),
+            }
+        },
+        .OwnFn => {
+            match kind {
+                .Fn(params = _, result = _, mode, views = _, send = _) => {
+                    return mode == Authority.Own;
+                },
+                _ => return false,
+            }
+        },
+    }
+}
+
+fn type_holds(compiler: Compiler, type_id: int, wanted: Inside, seen: write List[int]) -> bool {
+    if leaf(compiler, type_id, wanted) {
         return true;
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode = _, views, send = _) => return views,
-        .List(element) => return view_inside(compiler, element, write seen),
-        .Array(element, count = _) => return view_inside(compiler, element, write seen),
-        .Slice(_) => return true,
+        .List(element) => return type_holds(compiler, element, wanted, write seen),
+        .Array(element, count = _) => return type_holds(compiler, element, wanted, write seen),
         .Result(value, error) => {
-            return view_inside(compiler, value, write seen)
-                || view_inside(compiler, error, write seen);
+            return type_holds(compiler, value, wanted, write seen)
+                || type_holds(compiler, error, wanted, write seen);
         },
         .Named(declaration = _, arguments = _) => {
             for known in seen {
@@ -42,13 +71,13 @@ fn view_inside(compiler: Compiler, type_id: int, seen: write List[int]) -> bool 
             }
             seen.push(type_id);
             let info = list_get(compiler.types.values, type_id);
-            if fields_view(compiler, info.fields, write seen) {
+            if fields_hold(compiler, info.fields, wanted, write seen) {
                 return true;
             }
             var index = 0;
             while index < info.variants.count {
                 let variant = list_get(compiler.types.variants, info.variants.start + index);
-                if fields_view(compiler, variant.fields, write seen) {
+                if fields_hold(compiler, variant.fields, wanted, write seen) {
                     return true;
                 }
                 index = index + 1;
@@ -58,7 +87,8 @@ fn view_inside(compiler: Compiler, type_id: int, seen: write List[int]) -> bool 
         .Tuple(members) => {
             var index = 0;
             while index < members.count {
-                if view_inside(compiler, argument(compiler.types, members, index), write seen) {
+                let member = argument(compiler.types, members, index);
+                if type_holds(compiler, member, wanted, write seen) {
                     return true;
                 }
                 index = index + 1;

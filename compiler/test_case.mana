@@ -2,11 +2,17 @@ import crypto.sha256.{Sha256};
 import io.{IOError};
 import rt.text.{text_byte, text_len, text_slice};
 
+pub struct Variable {
+    pub name: str;
+    pub value: str;
+}
+
 pub struct Expect {
     pub kind: str;
     pub spec: str;
     pub engine: str;
     pub limit: int;
+    pub env: List[Variable];
     pub status: int;
     pub stdout: str;
     pub stderr: str;
@@ -44,12 +50,34 @@ fn at(text: str, index: int, prefix: str) -> bool {
     return true;
 }
 
+fn name_byte(byte: int, first: bool) -> bool {
+    let letter = byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95;
+    return letter || !first && byte >= 48 && byte <= 57;
+}
+
+fn parse_variable(text: str) -> Variable ! IOError {
+    let split = text.find_from("=", 0) ?? -1;
+    if split < 1 {
+        return .Err(invalid("env: expects NAME=value: " + text));
+    }
+    var i = 0;
+    while i < split {
+        if !name_byte(text_byte(text, i), i == 0) {
+            return .Err(invalid("env: invalid variable name: " + text_slice(text, 0, split)));
+        }
+        i += 1;
+    }
+    let value = text_slice(text, split + 1, text_len(text));
+    return Variable(name = text_slice(text, 0, split), value = value);
+}
+
 pub fn parse_expect(text: str) -> Expect ! IOError {
     var result = Expect(
         kind = "",
         spec = "",
         engine = "",
         limit = 10,
+        env = [],
         status = 0,
         stdout = "",
         stderr = "",
@@ -67,6 +95,8 @@ pub fn parse_expect(text: str) -> Expect ! IOError {
             result.engine = text_slice(line, 8, text_len(line));
         } else if line.starts_with("limit: ") {
             result.limit = text_slice(line, 7, text_len(line)).to_int().expect("invalid integer");
+        } else if line.starts_with("env: ") {
+            result.env.push(parse_variable(text_slice(line, 5, text_len(line)))?);
         } else if line.starts_with("status: ") {
             result.status = text_slice(line, 8, text_len(line)).to_int().expect("invalid integer");
         } else if line != "" {
@@ -127,6 +157,9 @@ pub fn format_expect(value: Expect) -> str {
     }
     if value.limit != 10 {
         text += "limit: " + value.limit.to_str() + "\n";
+    }
+    for variable in value.env {
+        text += "env: " + variable.name + "=" + variable.value + "\n";
     }
     text += "status: " + value.status.to_str() + "\n";
     text += section("stdout", value.stdout);
