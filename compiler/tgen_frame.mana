@@ -1,0 +1,143 @@
+import rt.text.{text_byte, text_len, text_slice};
+import target.{Isa};
+import tgen_emit.{make, respell};
+import tgen_gpr.{Gpr};
+import tgen_ins.{ArgKind, Ins, InsRole};
+import tgen_loc.{Loc, bit, reg_named};
+import tgen_op.{Op};
+import tgen_reg.{Reg, kept};
+
+struct Shape {
+    base: str;
+    stack: str;
+    forbidden: int;
+}
+
+fn shape(cpu: Isa) -> Shape {
+    var forbidden = 0;
+    for name in kept(cpu) {
+        forbidden = forbidden | bit(reg_named(name, cpu));
+    }
+    if cpu == Isa.Arm64 {
+        return Shape(base = Reg.X20.a64(), stack = "sp", forbidden = forbidden);
+    }
+    return Shape(base = Gpr.R15.q(), stack = Gpr.Rsp.q(), forbidden = forbidden);
+}
+
+pub fn leaf(lines: List[Ins]) -> bool {
+    for ins in lines {
+        if ins.op.call() && ins.role != InsRole.Trap {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn mask(ins: Ins) -> int {
+    var all = 0;
+    for arg in ins.args {
+        all = all | arg.mask;
+    }
+    return all;
+}
+
+fn frame_size(lines: List[Ins], stack: Loc) -> int {
+    for ins in lines {
+        let sized = ins.role.frame() && ins.op == Op.Sub && ins.args.len() >= 2;
+        if sized && ins.args[0].reg.kind == stack.kind && ins.args[0].reg.num == stack.num {
+            let last = ins.args[ins.args.len() - 1];
+            if last.kind != ArgKind.Imm {
+                return -1;
+            }
+            return last.disp;
+        }
+    }
+    return 0;
+}
+
+fn shrinkable(lines: List[Ins], found: Shape, size: int) -> bool {
+    if size < 0 || size % 16 != 0 || size >= 4096 || !leaf(lines) {
+        return false;
+    }
+    var opened = false;
+    var closed = false;
+    for ins in lines {
+        if ins.role.frame() {
+            opened = true;
+            closed = closed || ins.op == Op.Ret;
+        } else if mask(ins) & found.forbidden != 0 || ins.op == Op.Push || ins.op == Op.Pop {
+            return false;
+        }
+    }
+    return opened && closed;
+}
+
+fn word(byte: int) -> bool {
+    return byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122
+        || byte == 95;
+}
+
+fn swap_name(text: str, from: str, to: str) -> str {
+    var out = "";
+    var at = 0;
+    let size = text_len(text);
+    let width = text_len(from);
+    while at < size {
+        let fits = at + width <= size && text_slice(text, at, at + width) == from;
+        let before = at == 0 || !word(text_byte(text, at - 1));
+        let after = at + width >= size || !word(text_byte(text, at + width));
+        if fits && before && after {
+            out = out + to;
+            at += width;
+        } else {
+            out = out + text_slice(text, at, at + 1);
+            at += 1;
+        }
+    }
+    return out;
+}
+
+fn rebase(ins: Ins, found: Shape, cpu: Isa) -> Ins {
+    if mask(ins) & bit(reg_named(found.base, cpu)) == 0 {
+        return copy(ins);
+    }
+    return respell(ins, swap_name(ins.text, found.base, found.stack), cpu);
+}
+
+fn step(cpu: Isa, op: Op, found: Shape, size: int) -> Ins {
+    if cpu == Isa.Arm64 {
+        return make(op, [copy(found.stack), copy(found.stack), "#" + size.to_str()], cpu);
+    }
+    return make(op, [copy(found.stack), size.to_str()], cpu);
+}
+
+pub fn shrink(lines: own List[Ins], cpu: Isa) -> List[Ins] {
+    let found = shape(cpu);
+    let size = frame_size(lines, reg_named(found.stack, cpu));
+    if !shrinkable(lines, found, size) {
+        return lines;
+    }
+    let room = if cpu == Isa.X64 { size + 8 } else { size };
+    var out = List[Ins].with_capacity(lines.len());
+    var opened = false;
+    var body = false;
+    var closed = false;
+    for ins in lines {
+        if !ins.role.frame() {
+            body = body || opened;
+            out.push(own rebase(ins, found, cpu));
+        } else if !opened {
+            opened = true;
+            if room > 0 {
+                out.push(own step(cpu, Op.Sub, found, room));
+            }
+        } else if body && !closed {
+            closed = true;
+            if room > 0 {
+                out.push(own step(cpu, Op.Add, found, room));
+            }
+            out.push(own make(Op.Ret, [], cpu));
+        }
+    }
+    return out;
+}

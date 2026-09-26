@@ -21,7 +21,7 @@ for mana_pair in darwin-arm64:arm64-apple-macos linux-x86_64:x86_64-linux-gnu; d
 done
 ./mana build mana.mana -o "$mana_output/stage2"
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
-cmp "$mana_output/stage2.s" "$mana_output/stage3.s"
+cmp "$mana_output/stage2.o" "$mana_output/stage3.o"
 echo "native stage fixpoint match"
 for mana_example in examples/*.mana; do
     mana_name=$(basename "$mana_example" .mana)

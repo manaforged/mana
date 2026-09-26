@@ -1,10 +1,11 @@
 import asm.{Asm, AsmReloc, RelocKind, asm_error, label_offset, sym_index};
 import asm_misc.{enc_alu, enc_mov, enc_test};
 import asm_more.{enc_more};
-import asm_ops.{Op, OpKind, parse_op, split_ops, trim};
+import asm_ops.{AsmOperand, OperandKind};
 import asm_sse.{enc_sse};
-import rt.text.{text_byte, text_len, text_slice};
-import tgen_cond.{x64_cond};
+import option.{Option};
+import tgen_ins.{Ins};
+import tgen_op.{Op};
 import asm_bytes.{put, put32};
 
 pub fn fits8(v: int) -> bool {
@@ -52,8 +53,8 @@ pub fn sym_target(g: Asm, i: int, name: str, need_local: bool) -> int {
     }
 }
 
-fn rm_rex(rm: Op) -> int {
-    if rm.kind == OpKind.Reg {
+fn rm_rex(rm: AsmOperand) -> int {
+    if rm.kind == OperandKind.Reg {
         return rm.reg >> 3;
     }
     if rm.rip || rm.base < 0 {
@@ -62,15 +63,15 @@ fn rm_rex(rm: Op) -> int {
     return rm.base >> 3;
 }
 
-fn rm_rexx(rm: Op) -> int {
-    if rm.kind == OpKind.Mem && rm.index >= 0 {
+fn rm_rexx(rm: AsmOperand) -> int {
+    if rm.kind == OperandKind.Mem && rm.index >= 0 {
         return rm.index >> 3;
     }
     return 0;
 }
 
-pub fn rex_rm(out: write List[u8], w: bool, regf: int, rm: Op) {
-    let force = rm.kind == OpKind.Reg && rm.rex8;
+pub fn rex_rm(out: write List[u8], w: bool, regf: int, rm: AsmOperand) {
+    let force = rm.kind == OperandKind.Reg && rm.rex8;
     if w || force || regf >> 3 != 0 || rm_rex(rm) != 0 || rm_rexx(rm) != 0 {
         var v = 64;
         if w {
@@ -80,8 +81,8 @@ pub fn rex_rm(out: write List[u8], w: bool, regf: int, rm: Op) {
     }
 }
 
-pub fn emit_rm(g: write Asm, out: write List[u8], i: int, rm: Op, regf: int) {
-    if rm.kind == OpKind.Reg {
+pub fn emit_rm(g: write Asm, out: write List[u8], i: int, rm: AsmOperand, regf: int) {
+    if rm.kind == OperandKind.Reg {
         put(write out, 192 + (regf & 7) * 8 + (rm.reg & 7));
         return;
     }
@@ -130,169 +131,153 @@ pub fn emit_rm(g: write Asm, out: write List[u8], i: int, rm: Op, regf: int) {
     }
 }
 
-pub fn cc_code(mne: str) -> int {
-    var want = mne;
-    if mne.starts_with("set") {
-        want = text_slice(mne, 3, text_len(mne));
-    } else if mne.starts_with("j") {
-        want = text_slice(mne, 1, text_len(mne));
-    }
-    match x64_cond(want) {
-        .Some(cond) => return cond.code(),
-        .None => return -1,
-    }
+pub fn is_branch(op: Op) -> bool {
+    return op == Op.Jmp || op == Op.Jcc;
 }
 
-pub fn is_branch(mne: str) -> bool {
-    return mne == "jmp" || mne.starts_with("j") && cc_code(mne) >= 0;
-}
-
-pub fn near_size(mne: str) -> int {
-    if mne == "jmp" {
+pub fn near_size(op: Op) -> int {
+    if op == Op.Jmp {
         return 5;
     }
     return 6;
 }
 
-fn enc_branch(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) {
+fn cond_code(ins: Ins) -> int {
+    match ins.cond {
+        .Some(cond) => return cond.code(),
+        .None => return -1,
+    }
+}
+
+fn enc_call(g: write Asm, out: write List[u8], i: int, off: int, arg: AsmOperand) {
+    if arg.kind == OperandKind.Sym {
+        put(write out, 232);
+        let target = sym_target(g, i, arg.sym, true);
+        if target >= 0 {
+            put32(write out, target - (off + list_len(out) + 4));
+        } else {
+            rel(write g, i, list_len(out), RelocKind.Plt32, arg.sym, -4);
+            put32(write out, 0);
+        }
+        return;
+    }
+    rex_rm(write out, false, 2, arg);
+    put(write out, 255);
+    emit_rm(write g, write out, i, arg, 2);
+}
+
+fn enc_jmp(g: write Asm, out: write List[u8], i: int, wide: bool, off: int, arg: AsmOperand) {
+    if arg.kind != OperandKind.Sym {
+        rex_rm(write out, false, 4, arg);
+        put(write out, 255);
+        emit_rm(write g, write out, i, arg, 4);
+        return;
+    }
+    let sym = copy(arg.sym);
+    if wide {
+        put(write out, 233);
+        let end = off + list_len(out) + 4;
+        let target = sym_target(g, i, sym, false);
+        if target >= 0 {
+            put32(write out, target - end);
+        } else {
+            rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
+            put32(write out, 0);
+        }
+        return;
+    }
+    let target = label_offset(g, sym, i);
+    put(write out, 235);
+    if target < 0 {
+        asm_error(write g, "undefined: " + sym);
+    } else {
+        put(write out, target - (off + list_len(out)) - 1);
+    }
+}
+
+fn enc_jcc(g: write Asm, out: write List[u8], i: int, wide: bool, off: int, cc: int, sym: str) {
+    let target = sym_target(g, i, sym, false);
+    if wide {
+        put(write out, 15);
+        put(write out, 128 + cc);
+        let end = off + list_len(out) + 4;
+        if target >= 0 {
+            put32(write out, target - end);
+        } else {
+            rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
+            put32(write out, 0);
+        }
+    } else if target >= 0 {
+        put(write out, 112 + cc);
+        put(write out, target - (off + list_len(out)) - 1);
+    } else {
+        asm_error(write g, "undefined: " + sym);
+        put(write out, 112 + cc);
+        put(write out, 0);
+    }
+}
+
+fn enc_branch(g: write Asm, out: write List[u8], i: int, ins: Ins, ops: List[AsmOperand]) {
     var wide = false;
     var off = 0;
     if i >= 0 {
         wide = list_get(g.lines, i).wide;
         off = list_get(g.lines, i).off;
     }
-    if mne == "call" {
-        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
-            let sym = copy(list_get(ops, 0)).sym;
-            put(write out, 232);
-            let target = sym_target(g, i, sym, true);
-            if target >= 0 {
-                put32(write out, target - (off + list_len(out) + 4));
-            } else {
-                rel(write g, i, list_len(out), RelocKind.Plt32, sym, -4);
-                put32(write out, 0);
-            }
-            return;
-        }
-        if list_len(ops) == 1 {
-            rex_rm(write out, false, 2, copy(list_get(ops, 0)));
-            put(write out, 255);
-            emit_rm(write g, write out, i, copy(list_get(ops, 0)), 2);
-            return;
-        }
-    }
-    if mne == "jmp" {
-        if list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
-            let sym = copy(list_get(ops, 0)).sym;
-            if wide {
-                put(write out, 233);
-                let end = off + list_len(out) + 4;
-                let target = sym_target(g, i, sym, false);
-                if target >= 0 {
-                    put32(write out, target - end);
-                } else {
-                    rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
-                    put32(write out, 0);
-                }
-            } else {
-                let target = label_offset(g, sym, i);
-                if target < 0 {
-                    asm_error(write g, "undefined: " + sym);
-                    put(write out, 235);
-                } else {
-                    put(write out, 235);
-                    put(write out, target - (off + list_len(out)) - 1);
-                }
-            }
-            return;
-        }
-        if list_len(ops) == 1 {
-            rex_rm(write out, false, 4, copy(list_get(ops, 0)));
-            put(write out, 255);
-            emit_rm(write g, write out, i, copy(list_get(ops, 0)), 4);
-            return;
-        }
-    }
-    let cc = cc_code(mne);
-    if cc >= 0 && list_len(ops) == 1 && copy(list_get(ops, 0)).kind == OpKind.Sym {
-        let sym = copy(list_get(ops, 0)).sym;
-        let target = sym_target(g, i, sym, false);
-        if wide {
-            put(write out, 15);
-            put(write out, 128 + cc);
-            let end = off + list_len(out) + 4;
-            if target >= 0 {
-                put32(write out, target - end);
-            } else {
-                rel(write g, i, list_len(out), RelocKind.Rel32, sym, -4);
-                put32(write out, 0);
-            }
-        } else if target >= 0 {
-            put(write out, 112 + cc);
-            put(write out, target - (off + list_len(out)) - 1);
-        } else {
-            asm_error(write g, "undefined: " + sym);
-            put(write out, 112 + cc);
-            put(write out, 0);
-        }
+    if list_len(ops) != 1 {
+        asm_error(write g, "bad branch: " + ins.text);
         return;
     }
-    asm_error(write g, "bad branch: " + mne);
+    let arg = copy(list_get(ops, 0));
+    if ins.op == Op.Call {
+        enc_call(write g, write out, i, off, arg);
+    } else if ins.op == Op.Jmp {
+        enc_jmp(write g, write out, i, wide, off, arg);
+    } else if arg.kind == OperandKind.Sym && cond_code(ins) >= 0 {
+        enc_jcc(write g, write out, i, wide, off, cond_code(ins), arg.sym);
+    } else {
+        asm_error(write g, "bad branch: " + ins.text);
+    }
 }
 
-fn enc(g: write Asm, out: write List[u8], i: int, mne: str, tail: str) {
-    if mne == "lock" || mne == "rep" || mne == "repe" || mne == "repne" {
-        var pre = 243;
-        if mne == "lock" {
-            pre = 240;
-        } else if mne == "repne" {
-            pre = 242;
-        }
-        put(write out, pre);
-        var split = 0;
-        let rest = trim(tail);
-        while split < text_len(rest) && text_byte(rest, split) > 32 {
-            split = split + 1;
-        }
-        enc(
-            write g,
-            write out,
-            i,
-            text_slice(rest, 0, split),
-            text_slice(rest, split, text_len(rest)),
-        );
+fn locked(op: Op) -> Option[Op] {
+    match op {
+        .LockXadd => return .Some(Op.Xadd),
+        .LockCmpxchg => return .Some(Op.Cmpxchg),
+        _ => return .None,
+    }
+}
+
+fn enc(g: write Asm, out: write List[u8], i: int, ins: Ins, ops: List[AsmOperand]) {
+    var op = copy(ins.op);
+    match locked(op) {
+        .Some(plain) => {
+            put(write out, 240);
+            op = plain;
+        },
+        .None => {},
+    }
+    if is_branch(op) || op == Op.Call {
+        enc_branch(write g, write out, i, ins, ops);
         return;
     }
-    var ops = List[Op]();
-    let parts = split_ops(tail);
-    var p = 0;
-    while p < list_len(parts) {
-        if text_len(trim(list_get(parts, p))) > 0 {
-            list_push(ops, own parse_op(write g, list_get(parts, p)));
-        }
-        p = p + 1;
-    }
-    if is_branch(mne) || mne == "call" {
-        enc_branch(write g, write out, i, mne, ops);
+    if enc_alu(write g, write out, i, op, ops) || enc_test(write g, write out, i, op, ops)
+        || enc_mov(write g, write out, i, op, ops)
+        || enc_more(write g, write out, i, op, cond_code(ins), ops)
+        || enc_sse(write g, write out, i, op, ops) {
         return;
     }
-    if enc_alu(write g, write out, i, mne, ops) || enc_test(write g, write out, i, mne, ops)
-        || enc_mov(write g, write out, i, mne, ops) || enc_more(write g, write out, i, mne, ops)
-        || enc_sse(write g, write out, i, mne, ops) {
-        return;
-    }
-    asm_error(write g, "unknown: " + mne);
+    asm_error(write g, "unknown: " + ins.text);
 }
 
 pub fn ins_size(g: write Asm, i: int) -> int {
-    let mne = copy(list_get(g.lines, i).mne);
-    let tail = copy(list_get(g.lines, i).tail);
-    if is_branch(mne) {
-        return near_size(mne);
+    let line = copy(list_get(g.lines, i));
+    if is_branch(line.ins.op) {
+        return near_size(line.ins.op);
     }
     var scratch = List[u8]();
     let kept = list_len(g.relocs);
-    enc(write g, write scratch, -1, mne, tail);
+    enc(write g, write scratch, -1, line.ins, line.args);
     while list_len(g.relocs) > kept {
         list_pop(g.relocs);
     }
@@ -301,13 +286,11 @@ pub fn ins_size(g: write Asm, i: int) -> int {
 
 pub fn encode(g: write Asm, i: int) {
     var scratch = List[u8]();
-    let mne = copy(list_get(g.lines, i).mne);
-    let tail = copy(list_get(g.lines, i).tail);
-    let sec = list_get(g.lines, i).sec;
-    enc(write g, write scratch, i, mne, tail);
+    let line = copy(list_get(g.lines, i));
+    enc(write g, write scratch, i, line.ins, line.args);
     var b = 0;
     while b < list_len(scratch) {
-        g.secs[sec].bytes.push(list_get(scratch, b));
+        g.secs[line.sec].bytes.push(list_get(scratch, b));
         b = b + 1;
     }
 }

@@ -130,7 +130,7 @@ compiler to that exact path before running it, or the snapshot is stale.
 
 `verify` runs `check-style`, then `bootstrap`, then emits the compiler and
 compares it with `bootstrap/mana-<os>-<arch>.s`, builds stage 2 with the
-bootstrap and stage 3 with stage 2 and compares their emitted assembly,
+bootstrap and stage 3 with stage 2 and compares their object files,
 runs the examples, checks the apps, and runs `stage2 test`. A pass prints
 `verification passed`.
 

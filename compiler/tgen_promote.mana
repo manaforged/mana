@@ -2,20 +2,23 @@ import target.{Isa};
 import tgen_a64 as a64;
 import tgen.{Tgen};
 import tgen_gpr.{Gpr};
-import tgen_ins.{Ins, make, mentions, parse_body};
+import tgen_ins.{Ins, InsRole, mentions};
+import tgen_emit.{make};
 import tgen_loc.{reg_named};
 import tgen_op.{Op};
 import tgen_lines.{AccessKind, Parsed, analyze};
 import tgen_peep.{Edit, fusions, tidy};
 import tgen_slots.{classify, frame_objects};
 import tgen_webs.{Owner, Webs, assign, scan};
-import tgen_reg.{Reg, promotable};
+import tgen_frame.{leaf, shrink};
+import tgen_reg.{Reg, leaf_pool, promotable};
 
 struct Plan {
     chosen: List[int];
     regs: List[str];
     frame: int;
     bigger: int;
+    saved: bool;
 }
 
 fn used(lines: List[Ins], name: str, cpu: Isa) -> bool {
@@ -28,9 +31,9 @@ fn used(lines: List[Ins], name: str, cpu: Isa) -> bool {
     return false;
 }
 
-fn free_regs(lines: List[Ins], cpu: Isa) -> List[str] {
+fn free_regs(lines: List[Ins], pool: List[str], cpu: Isa) -> List[str] {
     var free: List[str] = [];
-    for reg in promotable(cpu) {
+    for reg in pool {
         if !used(lines, reg, cpu) {
             free.push(own copy(reg));
         }
@@ -105,23 +108,6 @@ fn stack_step(cpu: Isa, op: Op, size: int) -> Ins {
     return make(op, [Gpr.Rsp.q(), size.to_str()], cpu);
 }
 
-fn anchors(cpu: Isa, frame: int) -> List[Ins] {
-    if cpu == Isa.Arm64 {
-        return [
-            stack_step(cpu, Op.Sub, frame),
-            make(Op.Mov, [Reg.X20.a64(), "sp"], cpu),
-            stack_step(cpu, Op.Add, frame),
-            make(Op.Ldp, [Reg.X20.a64(), Reg.X21.a64(), "[sp]", "#16"], cpu),
-        ];
-    }
-    return [
-        stack_step(cpu, Op.Sub, frame),
-        make(Op.Mov, [Gpr.R15.q(), Gpr.Rsp.q()], cpu),
-        make(Op.Lea, [Gpr.Rsp.q(), "[" + Gpr.Rbp.q() + "-16]"], cpu),
-        make(Op.Pop, [Gpr.R14.q()], cpu),
-    ];
-}
-
 fn slot_owner(plan: Plan, off: int) -> Owner {
     var index = 0;
     while index < plan.chosen.len() {
@@ -133,8 +119,8 @@ fn slot_owner(plan: Plan, off: int) -> Owner {
     return Owner.Memory;
 }
 
-fn is_line(lines: List[Ins], at: int, mark: Ins) -> bool {
-    return at < lines.len() && lines[at].text == mark.text;
+fn is_role(lines: List[Ins], at: int, role: InsRole) -> bool {
+    return at < lines.len() && lines[at].role == role;
 }
 
 fn emit(
@@ -145,8 +131,8 @@ fn emit(
     owner: List[Owner],
     edits: List[Edit],
 ) -> List[int] {
-    let marks = anchors(cpu, plan.frame);
     let promoting = plan.chosen.len() > 0;
+    let saving = promoting && plan.saved;
     let count = parsed.refs.len();
     var out: List[int] = [];
     var opened = 0;
@@ -201,15 +187,15 @@ fn emit(
             },
             _ => {},
         }
-        let opening = is_line(lines, at, marks[0]) && at + 1 < count
-            && is_line(lines, at + 1, marks[1]);
-        let closing = is_line(lines, at, marks[2]) && at + 1 < count
-            && is_line(lines, at + 1, marks[3]);
-        let anchored = is_line(lines, at, marks[1]);
-        if promoting && opening {
+        let opening = is_role(lines, at, .FrameAlloc) && at + 1 < count
+            && is_role(lines, at + 1, .FrameBase);
+        let closing = is_role(lines, at, .FrameFree) && at + 1 < count
+            && is_role(lines, at + 1, .FrameRestore);
+        let anchored = is_role(lines, at, .FrameBase);
+        if saving && opening {
             opened += 1;
             add(write lines, write out, own stack_step(cpu, Op.Sub, plan.bigger));
-        } else if promoting && closing {
+        } else if saving && closing {
             closed += 1;
             saves(write lines, write out, plan, cpu, true);
             if cpu == Isa.Arm64 {
@@ -219,13 +205,13 @@ fn emit(
             }
         } else {
             out.push(at);
-            if promoting && anchored {
+            if saving && anchored {
                 saves(write lines, write out, plan, cpu, false);
             }
         }
         at += 1;
     }
-    if promoting && (opened != 1 || closed < 1) {
+    if saving && (opened != 1 || closed < 1) {
         return [];
     }
     return out;
@@ -248,14 +234,15 @@ fn plain(lines: write List[Ins], edits: List[Edit]) -> List[int] {
 
 pub fn promote(g: write Tgen, frame: int) {
     optimize(write g, frame);
+    g.out = shrink(own g.out.take(), g.target.isa);
     if frame >= 4096 && g.target.isa == Isa.Arm64 {
-        g.out = a64.legalize(g.out);
+        g.out = a64.legalize(own g.out.take());
     }
 }
 
 fn optimize(g: write Tgen, frame: int) {
     let cpu = g.target.isa;
-    var lines = parse_body(g.out, cpu, g.ops);
+    var lines = g.out.take();
     let parsed = analyze(lines, cpu);
     let limit = frame + 8;
     let edits = fusions(lines, parsed, cpu, limit);
@@ -276,7 +263,9 @@ fn optimize(g: write Tgen, frame: int) {
         }
     }
     let found = scan(parsed, state, objects);
-    let regs = free_regs(lines, cpu);
+    let small = leaf(lines);
+    let pool = if small { leaf_pool(cpu) } else { promotable(cpu) };
+    let regs = free_regs(lines, pool, cpu);
     var chosen: List[int] = [];
     if cpu == Isa.X64 || frame + 8 * regs.len() + 16 < 4096 {
         chosen = choose(state, uses, found, regs.len());
@@ -289,8 +278,11 @@ fn optimize(g: write Tgen, frame: int) {
         skip[off] = true;
     }
     let owner = assign(lines, parsed, cpu, found, skip);
-    let bigger = frame + (8 * chosen.len() + 15) / 16 * 16;
-    var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger);
+    var bigger = frame + (8 * chosen.len() + 15) / 16 * 16;
+    if small {
+        bigger = frame;
+    }
+    var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger, saved = !small);
     var order = emit(write lines, parsed, cpu, plan, owner, edits);
     if order.len() == 0 {
         plan.chosen = [];

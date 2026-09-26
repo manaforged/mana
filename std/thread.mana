@@ -1,5 +1,9 @@
 import option.{Option};
 import os.mem.{alloc, fill_bytes};
+import rt.thread.{
+    atomic_op, channel_bounded, channel_close, channel_free, channel_new, channel_recv,
+    channel_release, channel_send, channel_share, thread_join, thread_spawn,
+};
 
 pub struct Thread {
     handle: int;
@@ -13,36 +17,6 @@ pub struct AtomicInt {
     cell: int;
 }
 
-extern fn thread_spawn(task: own own fn()) -> int;
-@lang(channel_send)
-extern fn channel_send(channel: int, packet: own own fn());
-extern fn channel_recv(channel: int, fill: write write fn()) -> int;
-@noalloc
-extern fn thread_join(thread: int) -> int;
-extern fn channel_new() -> int;
-extern fn channel_bounded(capacity: int) -> int;
-@noalloc
-extern fn channel_share(channel: int) -> int;
-@noalloc
-extern fn channel_release(channel: int) -> int;
-@noalloc
-extern fn channel_close(channel: int) -> int;
-@noalloc
-extern fn channel_free(channel: int) -> int;
-@noalloc
-extern fn atomic_op(op: int, cell: int, a: int, b: int) -> int;
-
-fn hold[T](value: T) {}
-fn receive[T](channel: int, slot: own List[T]) -> List[T] {
-    let received = channel_recv(channel, write write fn() {
-        hold(slot);
-    });
-    if received == 0 {
-        return [];
-    }
-    return slot;
-}
-
 @send
 pub fn spawn(task: own own fn()) -> Thread {
     return Thread(handle = thread_spawn(own task));
@@ -50,9 +24,7 @@ pub fn spawn(task: own own fn()) -> Thread {
 
 impl Thread {
     pub fn join(own self) {
-        unsafe {
-            thread_join(self.handle);
-        }
+        thread_join(self.handle);
         self.handle = 0;
     }
 }
@@ -60,9 +32,7 @@ impl Thread {
 impl Drop for Thread {
     fn drop(write self) {
         if self.handle != 0 {
-            unsafe {
-                thread_join(self.handle);
-            }
+            thread_join(self.handle);
             self.handle = 0;
         }
     }
@@ -70,46 +40,33 @@ impl Drop for Thread {
 
 impl[T: Send] Channel[T] {
     pub fn new() -> Channel[T] {
-        unsafe {
-            return Channel[T](handle = channel_new());
-        }
+        return Channel[T](handle = channel_new());
     }
 
     pub fn bounded(capacity: int) -> Channel[T] {
         if capacity <= 0 {
             panic("channel capacity must be positive");
         }
-        unsafe {
-            return Channel[T](handle = channel_bounded(capacity));
-        }
+        return Channel[T](handle = channel_bounded(capacity));
     }
 }
 
 impl[T] Channel[T] {
     pub fn send(self, value: own T) {
-        channel_send(self.handle, own own fn() {
-            hold(value);
-        });
+        channel_send(self.handle, own value);
     }
 
     pub fn recv(self) -> Option[T] {
-        var slot: List[T] = receive(self.handle, own []);
-        if slot.len() == 0 {
-            return .None;
-        }
-        return .Some(value = list_remove(write slot, 0));
+        let received: Option[T] = channel_recv(self.handle);
+        return received;
     }
 
     pub fn share(self) -> Channel[T] {
-        unsafe {
-            return Channel[T](handle = channel_share(self.handle));
-        }
+        return Channel[T](handle = channel_share(self.handle));
     }
 
     pub fn close(self) {
-        unsafe {
-            channel_close(self.handle);
-        }
+        channel_close(self.handle);
     }
 }
 
@@ -118,15 +75,13 @@ impl[T] Drop for Channel[T] {
         if self.handle == 0 {
             return;
         }
-        unsafe {
-            if channel_release(self.handle) == 0 {
-                channel_close(self.handle);
-                var rest: List[T] = receive(self.handle, own []);
-                while rest.len() > 0 {
-                    rest = receive(self.handle, own []);
-                }
-                channel_free(self.handle);
+        if channel_release(self.handle) == 0 {
+            channel_close(self.handle);
+            var rest: Option[T] = channel_recv(self.handle);
+            while rest.is_some() {
+                rest = channel_recv(self.handle);
             }
+            channel_free(self.handle);
         }
         self.handle = 0;
     }

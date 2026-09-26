@@ -1,30 +1,42 @@
 import asm.{Asm, RelocKind, asm_error};
 import asm_enc.{emit_rm, fits32, fits8, rel, rex_rm};
-import asm_ops.{Op, OpKind, name_code};
+import asm_ops.{AsmOperand, OperandKind};
+import tgen_op.{Op};
 import asm_bytes.{put, put16, put32, put64};
+import tgen_mnemonic.{mnemonic};
 
-fn grp_of(mne: str) -> int {
-    return name_code(["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"], mne);
+fn grp_of(op: Op) -> int {
+    match op {
+        .Add => return 0,
+        .Or => return 1,
+        .Adc => return 2,
+        .Sbb => return 3,
+        .And => return 4,
+        .Sub => return 5,
+        .Xor => return 6,
+        .Cmp => return 7,
+        _ => return -1,
+    }
 }
 
-pub fn enc_alu(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    let grp = grp_of(mne);
+pub fn enc_alu(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[AsmOperand]) -> bool {
+    let grp = grp_of(op);
     if grp < 0 {
         return false;
     }
     if list_len(ops) != 2 {
-        asm_error(write g, "arity: " + mne);
+        asm_error(write g, "arity: " + mnemonic(op));
         return true;
     }
     let a = copy(list_get(ops, 0));
     let b = copy(list_get(ops, 1));
-    if b.kind == OpKind.Imm {
+    if b.kind == OperandKind.Imm {
         if a.size == 0 {
-            asm_error(write g, "size: " + mne);
+            asm_error(write g, "size: " + mnemonic(op));
             return true;
         }
         if a.size == 1 {
-            if a.kind == OpKind.Reg && a.reg == 0 {
+            if a.kind == OperandKind.Reg && a.reg == 0 {
                 put(write out, grp * 8 + 4);
                 put(write out, b.num);
                 return true;
@@ -45,7 +57,7 @@ pub fn enc_alu(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
             put(write out, b.num);
             return true;
         }
-        if a.kind == OpKind.Reg && a.reg == 0 {
+        if a.kind == OperandKind.Reg && a.reg == 0 {
             if a.size == 8 {
                 rex_rm(write out, true, 0, a);
             } else if a.size == 2 {
@@ -72,11 +84,11 @@ pub fn enc_alu(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         }
         return true;
     }
-    if b.kind == OpKind.Reg || b.kind == OpKind.Mem {
+    if b.kind == OperandKind.Reg || b.kind == OperandKind.Mem {
         var rm = copy(a);
         var reg = copy(b);
         var code = grp * 8 + 1;
-        if a.kind == OpKind.Reg && b.kind == OpKind.Mem {
+        if a.kind == OperandKind.Reg && b.kind == OperandKind.Mem {
             rm = copy(b);
             reg = copy(a);
             code = grp * 8 + 3;
@@ -92,12 +104,12 @@ pub fn enc_alu(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         emit_rm(write g, write out, i, rm, reg.reg);
         return true;
     }
-    asm_error(write g, "operands: " + mne);
+    asm_error(write g, "operands: " + mnemonic(op));
     return true;
 }
 
-pub fn enc_test(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    if mne != "test" {
+pub fn enc_test(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[AsmOperand]) -> bool {
+    if op != Op.Test {
         return false;
     }
     if list_len(ops) != 2 {
@@ -106,7 +118,7 @@ pub fn enc_test(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
     }
     let a = copy(list_get(ops, 0));
     let b = copy(list_get(ops, 1));
-    if b.kind == OpKind.Imm {
+    if b.kind == OperandKind.Imm {
         if a.size == 2 {
             put(write out, 102);
         }
@@ -131,24 +143,24 @@ pub fn enc_test(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[O
     return true;
 }
 
-pub fn enc_mov(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op]) -> bool {
-    if mne != "mov" && mne != "movabs" && mne != "lea" {
+pub fn enc_mov(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[AsmOperand]) -> bool {
+    if op != Op.Mov && op != Op.Movabs && op != Op.Lea {
         return false;
     }
     if list_len(ops) != 2 {
-        asm_error(write g, "arity: " + mne);
+        asm_error(write g, "arity: " + mnemonic(op));
         return true;
     }
     let a = copy(list_get(ops, 0));
     let b = copy(list_get(ops, 1));
-    if mne == "lea" {
+    if op == Op.Lea {
         rex_rm(write out, a.size == 8, a.reg, b);
         put(write out, 141);
         emit_rm(write g, write out, i, b, a.reg);
         return true;
     }
-    if mne == "movabs" {
-        if b.kind == OpKind.Sym {
+    if op == Op.Movabs {
+        if b.kind == OperandKind.Sym {
             rex_rm(write out, true, 0, a);
             if a.reg == 0 {
                 put(write out, 161);
@@ -164,8 +176,8 @@ pub fn enc_mov(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         put64(write out, b.num);
         return true;
     }
-    if b.kind == OpKind.Imm {
-        if a.kind == OpKind.Reg {
+    if b.kind == OperandKind.Imm {
+        if a.kind == OperandKind.Reg {
             if a.size == 8 {
                 if fits32(b.num) {
                     rex_rm(write out, true, 0, a);
@@ -215,11 +227,11 @@ pub fn enc_mov(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         }
         return true;
     }
-    if b.kind == OpKind.Reg {
+    if b.kind == OperandKind.Reg {
         var rm = copy(a);
         var reg = copy(b);
         var code = 137;
-        if a.kind == OpKind.Reg && b.kind == OpKind.Mem {
+        if a.kind == OperandKind.Reg && b.kind == OperandKind.Mem {
             rm = copy(b);
             reg = copy(a);
             code = 139;
@@ -235,7 +247,7 @@ pub fn enc_mov(g: write Asm, out: write List[u8], i: int, mne: str, ops: List[Op
         emit_rm(write g, write out, i, rm, reg.reg);
         return true;
     }
-    if b.kind == OpKind.Mem && a.kind == OpKind.Reg {
+    if b.kind == OperandKind.Mem && a.kind == OperandKind.Reg {
         if a.size == 2 {
             put(write out, 102);
         }

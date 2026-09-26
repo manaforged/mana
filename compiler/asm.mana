@@ -1,5 +1,11 @@
-import asm_ops.{skip_space};
+import asm_ops.{AsmOperand, parse_op, skip_space, split_ops, trim};
+import target.{Isa};
+import tgen_ins.{Ins, parse_ins};
+import tgen_emit.{blank};
+import tgen_mnemonic.{OpIndex, op_index};
 import map.{Map};
+import option.{Option};
+import tgen_op.{Op};
 import rt.text.{text_byte, text_len, text_slice};
 
 @derive(Eq)
@@ -76,6 +82,8 @@ pub struct AsmLine {
     pub kind: LineKind;
     pub mne: str;
     pub tail: str;
+    pub ins: Ins;
+    pub args: List[AsmOperand];
     pub wide: bool;
     pub size: int;
     pub off: int;
@@ -95,6 +103,7 @@ pub struct Asm {
     pub numsec: List[int];
     pub errors: List[str];
     pub links: Map[str, str];
+    pub index: OpIndex;
 }
 
 pub fn new_asm() -> Asm {
@@ -112,6 +121,7 @@ pub fn new_asm() -> Asm {
         numsec = List[int](),
         errors = List[str](),
         links = Map(),
+        index = op_index(),
     );
 }
 
@@ -195,7 +205,7 @@ fn define_label(g: write Asm, name: str, line: int) {
     }
 }
 
-fn parse_line(g: write Asm, raw: str) {
+fn parse_line(g: write Asm, raw: str, given: Option[Ins]) {
     var at = skip_space(raw, 0);
     let end = text_len(raw);
     var labels = List[str]();
@@ -271,6 +281,19 @@ fn parse_line(g: write Asm, raw: str) {
         link_import(write g, tail);
         kind = .Label;
     }
+    var ins = blank();
+    var args: List[AsmOperand] = [];
+    if kind == LineKind.Code {
+        ins = given ?? parse_ins(content, Isa.X64, g.index);
+        if ins.args.len() > 0 {
+            let operands = text_slice(ins.text, ins.args[0].start, text_len(ins.text));
+            for part in split_ops(operands) {
+                if text_len(trim(part)) > 0 {
+                    args.push(own parse_op(write g, part));
+                }
+            }
+        }
+    }
     let index = list_len(g.lines);
     list_push(
         g.lines,
@@ -279,6 +302,8 @@ fn parse_line(g: write Asm, raw: str) {
             kind = kind,
             mne = mne,
             tail = tail,
+            ins = ins,
+            args = args,
             wide = false,
             size = 0,
             off = 0,
@@ -294,7 +319,22 @@ fn parse_line(g: write Asm, raw: str) {
 pub fn parse_lines(g: write Asm, source: str) {
     g.cur = section_named(write g, ".text");
     for line in source.lines() {
-        parse_line(write g, line);
+        parse_line(write g, line, .None);
+    }
+}
+
+pub fn parse_ins_lines(g: write Asm, lines: List[Ins]) {
+    g.cur = section_named(write g, ".text");
+    for ins in lines {
+        if ins.op == Op.Blank {
+            parse_line(write g, "", .None);
+        } else if ins.op == Op.Label || ins.op == Op.Directive {
+            for line in ins.text.lines() {
+                parse_line(write g, line, .None);
+            }
+        } else {
+            parse_line(write g, ins.text, .Some(copy(ins)));
+        }
     }
 }
 

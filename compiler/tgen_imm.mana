@@ -3,12 +3,13 @@ import model.{Compiler};
 import option.{Option};
 import symbols.{spelling};
 import source.{Span};
-import tgen.{Tgen, bslot, emit_where, repr_ty, scalar_ty, tfst, toff, tputs, tunimpl};
+import tgen.{Tgen, bslot, emit_where, repr_ty, scalar_ty, temit, temit_cond, tfst, toff, tunimpl};
 import tgen_expr.{rvalue, slot_off, through};
 import tgen_isa as isa;
 import tgen_ops.{arith, compare, fits, trap_unless};
 import operator_kind.{BinOp};
-import tgen_binop.{a64_logic, condition, x64_logic};
+import tgen_binop.{condition, logic_op, shift_op};
+import tgen_op.{Op};
 import scalars.{int_bits, is_float, unsigned_int};
 import tgen_ops_x64 as ox;
 import tgen_cond.{Cond};
@@ -16,26 +17,13 @@ import tgen_reg.{Reg};
 
 const LOW_MASK: int = 4294967295;
 
-fn shift_ins(op: BinOp, ty: int) -> str {
-    if op == BinOp.Shl {
-        return "lsl";
-    }
-    if unsigned_int(ty) {
-        return "lsr";
-    }
-    return "asr";
-}
-
 pub fn narrow(g: write Tgen, ty: int) {
     let bits = int_bits(ty);
     if bits == 64 {
         return;
     }
-    var extract = "sbfx";
-    if unsigned_int(ty) {
-        extract = "ubfx";
-    }
-    tputs(write g, extract + " x9, x9, #0, #" + bits.to_str() + "\n");
+    let extract = if unsigned_int(ty) { Op.Ubfx } else { Op.Sbfx };
+    temit(write g, extract, ["x9", "x9", "#0", "#" + bits.to_str()]);
 }
 
 fn x64_overflow(g: write Tgen, ty: int) {
@@ -51,14 +39,14 @@ fn x64_overflow(g: write Tgen, ty: int) {
 fn x64_arith(g: write Tgen, op: BinOp, ty: int, imm: int, trusted: bool) {
     let n = imm.to_str();
     if op.shift() {
-        tputs(write g, ox.shift_ins(op, ty) + " rax, " + n + "\n");
+        temit(write g, shift_op(op, ty, Isa.X64), ["rax", copy(n)]);
         ox.truncate(write g, ty);
     } else if op == BinOp.And && imm == LOW_MASK {
-        tputs(write g, "mov eax, eax\n");
+        temit(write g, Op.Mov, ["eax", "eax"]);
     } else if op.bitwise() {
-        tputs(write g, x64_logic(op) + " rax, " + n + "\n");
+        temit(write g, logic_op(op, Isa.X64), ["rax", copy(n)]);
     } else if op == BinOp.Mul {
-        tputs(write g, "imul rax, rax, " + n + "\n");
+        temit(write g, Op.Imul, ["rax", "rax", copy(n)]);
         if trusted {
             ox.truncate(write g, ty);
         } else if int_bits(ty) == 64 {
@@ -67,17 +55,17 @@ fn x64_arith(g: write Tgen, op: BinOp, ty: int, imm: int, trusted: bool) {
             ox.fits(write g, ty, "integer overflow");
         }
     } else {
-        var ins = "add";
-        if op == BinOp.Sub {
-            ins = "sub";
-        }
-        tputs(write g, ins + " rax, " + n + "\n");
+        temit(write g, additive(op), ["rax", copy(n)]);
         if trusted {
             ox.truncate(write g, ty);
         } else {
             x64_overflow(write g, ty);
         }
     }
+}
+
+fn additive(op: BinOp) -> Op {
+    return if op == BinOp.Sub { Op.Sub } else { Op.Add };
 }
 
 fn contiguous(value: int) -> bool {
@@ -94,29 +82,26 @@ fn contiguous(value: int) -> bool {
 fn a64_arith(g: write Tgen, op: BinOp, ty: int, imm: int, trusted: bool) {
     let n = "#" + imm.to_str();
     if op.bitwise() {
-        tputs(write g, a64_logic(op) + " x9, x9, " + n + "\n");
+        temit(write g, logic_op(op, Isa.Arm64), ["x9", "x9", copy(n)]);
         return;
     }
     if op.shift() {
-        tputs(write g, shift_ins(op, ty) + " x9, x9, " + n + "\n");
+        temit(write g, shift_op(op, ty, Isa.Arm64), ["x9", "x9", copy(n)]);
         narrow(write g, ty);
         return;
     }
-    var ins = "add";
-    if op == BinOp.Sub {
-        ins = "sub";
-    }
     if trusted {
-        tputs(write g, ins + " x9, x9, " + n + "\n");
+        temit(write g, additive(op), ["x9", "x9", copy(n)]);
         narrow(write g, ty);
         return;
     }
     if int_bits(ty) < 64 {
-        tputs(write g, ins + " x9, x9, " + n + "\n");
+        temit(write g, additive(op), ["x9", "x9", copy(n)]);
         fits(write g, ty, "integer overflow");
         return;
     }
-    tputs(write g, ins + "s x9, x9, " + n + "\n");
+    let flags = if op == BinOp.Sub { Op.Subs } else { Op.Adds };
+    temit(write g, flags, ["x9", "x9", copy(n)]);
     if !unsigned_int(ty) {
         trap_unless(write g, Cond.NoOverflow, "integer overflow");
     } else if op == BinOp.Add {
@@ -175,14 +160,16 @@ pub fn compare_imm(g: write Tgen, op: BinOp, ty: int, left: int, imm: int, dst: 
         }
         isa.load(write g, Reg.X9, left, ty);
         let cond = condition(op, ty);
-        tputs(write g, "cmp rax, " + imm.to_str() + "\nset" + cond.x64() + " al\n");
+        temit(write g, Op.Cmp, ["rax", imm.to_str()]);
+        temit_cond(write g, Op.Set, cond, ["al"]);
     } else {
         if imm < 0 || imm > 4095 {
             return false;
         }
         isa.load(write g, Reg.X9, left, ty);
         let cond = condition(op, ty);
-        tputs(write g, "cmp x9, #" + imm.to_str() + "\ncset w9, " + cond.a64() + "\n");
+        temit(write g, Op.Cmp, ["x9", "#" + imm.to_str()]);
+        temit(write g, Op.Cset, ["w9", cond.a64()]);
     }
     tfst(write g, dst, 1);
     return true;
@@ -277,9 +264,9 @@ pub fn scaled_add(g: write Tgen, size: int) {
         isa.li(write g, Reg.X11, size);
         isa.madd(write g);
     } else if g.target.isa == Isa.Arm64 {
-        tputs(write g, "add x9, x9, x10, lsl #" + shift.to_str() + "\n");
+        temit(write g, Op.Add, ["x9", "x9", "x10", "lsl #" + shift.to_str()]);
     } else {
-        tputs(write g, "lea rax, [rax+r10*" + size.to_str() + "]\n");
+        temit(write g, Op.Lea, ["rax", "[rax+r10*" + size.to_str() + "]"]);
     }
 }
 
@@ -288,17 +275,17 @@ pub fn offset_add(g: write Tgen, amount: int) {
         return;
     }
     if g.target.isa == Isa.X64 && amount >= -2147483648 && amount <= 2147483647 {
-        tputs(write g, "add rax, " + amount.to_str() + "\n");
+        temit(write g, Op.Add, ["rax", amount.to_str()]);
         return;
     }
     if g.target.isa == Isa.Arm64 && amount > 0 && amount <= 4095 {
-        tputs(write g, "add x9, x9, #" + amount.to_str() + "\n");
+        temit(write g, Op.Add, ["x9", "x9", "#" + amount.to_str()]);
         return;
     }
     isa.li(write g, Reg.X10, amount);
     if g.target.isa == Isa.Arm64 {
-        tputs(write g, "add x9, x9, x10\n");
+        temit(write g, Op.Add, ["x9", "x9", "x10"]);
     } else {
-        tputs(write g, "add rax, r10\n");
+        temit(write g, Op.Add, ["rax", "r10"]);
     }
 }

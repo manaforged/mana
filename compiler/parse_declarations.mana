@@ -2,6 +2,7 @@ import diagnostics.{Code, FrontendError, record};
 import model.{token_text, Compiler, contains, diagnostic, eat, look, need, peek, take};
 import parse_blocks.{body_block, parse_block};
 import parse_generics.{parameters};
+import parse_items.{ItemKind, item_kind};
 import parse_types.{parameter_mode, parse_type};
 import parser.{authority_prefix, call_arguments, node, parse_expression, symbol};
 import symbols.{intern};
@@ -234,6 +235,43 @@ fn implementation(compiler: write Compiler, token: int) -> int ! FrontendError {
     );
 }
 
+fn item_value(
+    compiler: write Compiler,
+    kind: ItemKind,
+    token: int,
+    external: bool,
+) -> int ! FrontendError {
+    match kind {
+        .Function => return function(write compiler, token, external)?,
+        .Struct => {
+            need(write compiler, "{")?;
+            let fields = members(write compiler, "}", ";", false)?;
+            return node(write compiler, own Syntax.Record(fields = fields), token);
+        },
+        .Enum => return enumeration(write compiler, token)?,
+        .Impl => return implementation(write compiler, token)?,
+        .Trait => {
+            let methods_range = methods(write compiler)?;
+            return node(write compiler, own Syntax.TraitBody(methods = methods_range), token);
+        },
+        .Const => {
+            need(write compiler, ":")?;
+            let type_name = parse_type(write compiler)?;
+            need(write compiler, "=")?;
+            let expression = parse_expression(write compiler, 0)?;
+            need(write compiler, ";")?;
+            let constant = Syntax.Constant(type_name = type_name, value = expression);
+            return node(write compiler, own constant, token);
+        },
+        .Example => {
+            need(write compiler, "for")?;
+            let target = parse_type(write compiler)?;
+            let body = parse_block(write compiler)?;
+            return node(write compiler, own Syntax.Example(target = target, body = body), token);
+        },
+    }
+}
+
 fn parse_declaration(compiler: write Compiler) ! FrontendError {
     let token = compiler.position;
     let scope = peek(compiler).span.source;
@@ -255,71 +293,26 @@ fn parse_declaration(compiler: write Compiler) ! FrontendError {
         }
     }
     let unsafe_fn = eat(write compiler, "unsafe");
-    var category = 0;
-    if eat(write compiler, "struct") {
-        category = 1;
-    } else if eat(write compiler, "enum") {
-        category = 2;
-    } else if eat(write compiler, "impl") {
-        category = 3;
-    } else if eat(write compiler, "trait") {
-        category = 4;
-    } else if eat(write compiler, "const") {
-        category = 5;
-    } else if eat(write compiler, "example") {
-        category = 6;
-    } else {
-        need(write compiler, "fn")?;
-    }
+    let kind = item_kind(write compiler)?;
     let name_token = compiler.position;
     var name_id = -1;
-    if category != 3 {
+    if kind != ItemKind.Impl {
         name_id = symbol(write compiler)?;
     }
     var type_params = Range(start = 0, count = 0);
     var bound_values = List[int]();
-    if category <= 4 {
+    if kind.generic() {
         type_params = parameters(write compiler, write bound_values)?;
     }
-    var value = -1;
-    if category == 0 {
-        value = function(write compiler, token, external)?;
-    } else if category == 1 {
-        need(write compiler, "{")?;
-        let fields = members(write compiler, "}", ";", false)?;
-        value = node(write compiler, own Syntax.Record(fields = fields), token);
-    } else if category == 2 {
-        value = enumeration(write compiler, token)?;
-    } else if category == 3 {
-        value = implementation(write compiler, token)?;
-    } else if category == 4 {
-        let methods_range = methods(write compiler)?;
-        value = node(write compiler, own Syntax.TraitBody(methods = methods_range), token);
-    } else if category == 5 {
-        need(write compiler, ":")?;
-        let type_name = parse_type(write compiler)?;
-        need(write compiler, "=")?;
-        let expression = parse_expression(write compiler, 0)?;
-        need(write compiler, ";")?;
-        value = node(
-            write compiler,
-            own Syntax.Constant(type_name = type_name, value = expression),
-            token,
-        );
-    } else {
-        need(write compiler, "for")?;
-        let target = parse_type(write compiler)?;
-        let body = parse_block(write compiler)?;
-        value = node(write compiler, own Syntax.Example(target = target, body = body), token);
-    }
-    if external && (category != 0 || type_params.count != 0) {
+    let value = item_value(write compiler, kind, token, external)?;
+    if external && (kind != ItemKind.Function || type_params.count != 0) {
         diagnostic(
             Code.Parse,
             list_get(compiler.tokens, token),
             "extern requires a non-generic fn",
         )?;
     }
-    if unsafe_fn && (category != 0 || external) {
+    if unsafe_fn && (kind != ItemKind.Function || external) {
         diagnostic(
             Code.Parse,
             list_get(compiler.tokens, token),

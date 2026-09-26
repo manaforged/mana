@@ -1,8 +1,9 @@
 import option.{Option};
-import rt.text.{text_append, text_byte, text_len, text_slice};
+import rt.text.{text_byte, text_len, text_slice};
 import target.{Isa};
 import tgen_cond.{Cond, cond_named};
-import tgen_op.{Op, OpIndex, classify, spelling};
+import tgen_mnemonic.{OpIndex, classify};
+import tgen_op.{Op};
 import tgen_gpr.{Role, gpr_code};
 import tgen_loc.{Loc, RegKind, absent, bit, digit, digits_at, eq_at, number_at, reg_at};
 
@@ -34,11 +35,29 @@ pub struct Operand {
     pub mask: int;
 }
 
+@derive(Eq)
+pub enum InsRole {
+    Plain;
+    Trap;
+    Frame;
+    FrameAlloc;
+    FrameBase;
+    FrameFree;
+    FrameRestore;
+}
+
+impl InsRole {
+    pub fn frame(self) -> bool {
+        return self != InsRole.Plain && self != InsRole.Trap;
+    }
+}
+
 pub struct Ins {
     pub op: Op;
     pub cond: Option[Cond];
     pub args: List[Operand];
     pub text: str;
+    pub role: InsRole;
 }
 
 fn word_byte(byte: int) -> bool {
@@ -77,7 +96,7 @@ fn mask_of(text: str, start: int, end: int, cpu: Isa) -> int {
     return mask;
 }
 
-fn find_in(text: str, start: int, end: int, byte: int) -> int {
+pub fn find_in(text: str, start: int, end: int, byte: int) -> int {
     var index = start;
     while index < end {
         if text_byte(text, index) == byte {
@@ -164,7 +183,7 @@ fn operand(text: str, start: int, end: int, cpu: Isa) -> Operand {
     return result;
 }
 
-fn split_operands(line: str, space: int, cpu: Isa) -> List[Operand] {
+pub fn split_operands(line: str, space: int, cpu: Isa) -> List[Operand] {
     var out: List[Operand] = [];
     if space < 0 {
         return out;
@@ -189,18 +208,33 @@ fn split_operands(line: str, space: int, cpu: Isa) -> List[Operand] {
     return out;
 }
 
+fn mnemonic_end(line: str, space: int, cpu: Isa, index: OpIndex) -> int {
+    if space < 0 || classify(index, text_slice(line, 0, space), cpu).0 != Op.Other {
+        return space;
+    }
+    let second = find_in(line, space + 1, text_len(line), 32);
+    let end = if second < 0 { text_len(line) } else { second };
+    if classify(index, text_slice(line, 0, end), cpu).0 == Op.Other {
+        return space;
+    }
+    return second;
+}
+
 pub fn parse_ins(line: str, cpu: Isa, index: OpIndex) -> Ins {
     let size = text_len(line);
     if size == 0 {
-        return Ins(op = .Blank, cond = .None, args = [], text = "");
+        return Ins(op = .Blank, cond = .None, args = [], text = "", role = .Plain);
     }
     if find_in(line, 0, size, 58) == size - 1 {
-        return Ins(op = .Label, cond = .None, args = [], text = copy(line));
+        return Ins(op = .Label, cond = .None, args = [], text = copy(line), role = .Plain);
     }
     if text_byte(line, 0) == 46 {
-        return Ins(op = .Directive, cond = .None, args = [], text = copy(line));
+        return Ins(op = .Directive, cond = .None, args = [], text = copy(line), role = .Plain);
     }
-    let space = find_in(line, 0, size, 32);
+    let space = mnemonic_end(line, find_in(line, 0, size, 32), cpu, index);
+    if space > 0 && text_byte(line, space - 1) == 58 {
+        return Ins(op = .Directive, cond = .None, args = [], text = copy(line), role = .Plain);
+    }
     var mne = copy(line);
     if space >= 0 {
         mne = text_slice(line, 0, space);
@@ -211,51 +245,7 @@ pub fn parse_ins(line: str, cpu: Isa, index: OpIndex) -> Ins {
     if kind.0 == Op.Cset && args.len() == 2 {
         cond = cond_named(text_slice(line, args[1].start, args[1].end), cpu);
     }
-    return Ins(op = kind.0, cond = cond, args = args, text = copy(line));
-}
-
-pub fn parse_body(body: str, cpu: Isa, index: OpIndex) -> List[Ins] {
-    var out: List[Ins] = [];
-    for line in body.lines() {
-        out.push(own parse_ins(line, cpu, index));
-    }
-    return out;
-}
-
-pub fn render(lines: List[Ins], order: List[int]) -> str {
-    var out = "";
-    for index in order {
-        text_append(write out, lines[index].text + "\n");
-    }
-    return out;
-}
-
-pub fn make(op: Op, args: List[str], cpu: Isa) -> Ins {
-    return spelled(op, .None, spelling(op), args, cpu);
-}
-
-pub fn make_cond(op: Op, cond: Cond, args: List[str], cpu: Isa) -> Ins {
-    var prefix = "j";
-    if op == Op.BCond {
-        prefix = "b.";
-    } else if op == Op.Set {
-        prefix = "set";
-    }
-    return spelled(op, .Some(copy(cond)), prefix + cond.name(cpu), args, cpu);
-}
-
-fn spelled(op: Op, cond: Option[Cond], mne: str, args: List[str], cpu: Isa) -> Ins {
-    var text = copy(mne);
-    var index = 0;
-    while index < args.len() {
-        text = text + if index == 0 { " " } else { ", " } + args[index];
-        index += 1;
-    }
-    var space = -1;
-    if args.len() > 0 {
-        space = text_len(mne);
-    }
-    return Ins(op = op, cond = cond, args = split_operands(text, space, cpu), text = text);
+    return Ins(op = kind.0, cond = cond, args = args, text = copy(line), role = .Plain);
 }
 
 pub fn cond_is(ins: Ins, wanted: Cond) -> bool {

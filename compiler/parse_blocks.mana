@@ -2,7 +2,6 @@ import diagnostics.{Code, FrontendError};
 import identifiers.{valid_name};
 import model.{token_text, Compiler, Token, diagnostic, eat, look, need, peek, take};
 import parse_branches.{match_body};
-import parse_literals.{nested_message};
 import parse_patterns.{pattern_value};
 import parse_types.{parse_type};
 import parser.{authority_prefix, node, parse_expression, symbol};
@@ -12,35 +11,18 @@ import rt.text.{text_slice};
 pub fn parse_block(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
     need(write compiler, "{")?;
+    let valued = compiler.value_block;
+    compiler.value_block = false;
+    let outer = compiler.tail_allowed;
     var statements = List[int]();
     while !eat(write compiler, "}") {
+        compiler.tail_allowed = valued;
         let statement = parse_statement(write compiler)?;
-        if compiler.prelude >= 0 {
-            hoist(write compiler, write statements, statement)?;
-        }
         list_push(statements, own statement);
     }
+    compiler.tail_allowed = outer;
     let range = children(write compiler.tree, statements);
     return node(write compiler, own Syntax.Block(statements = range), token);
-}
-
-fn direct_value(compiler: Compiler, statement: int) -> int {
-    match list_get(compiler.tree.nodes, statement).kind {
-        .Binding(name = _, mutable = _, hint = _, value, kw = _) => return value,
-        .Return(value) => return value,
-        .Assign(target = _, value) => return value,
-        _ => return -1,
-    }
-}
-
-fn hoist(compiler: write Compiler, statements: write List[int], statement: int) ! FrontendError {
-    let prelude = compiler.prelude;
-    compiler.prelude = -1;
-    if direct_value(compiler, statement) != compiler.prelude_owner {
-        let at = list_get(compiler.tokens, list_get(compiler.tree.nodes, prelude).token);
-        diagnostic(Code.Unsupported, at, nested_message())?;
-    }
-    list_push(statements, own prelude);
 }
 
 pub fn body_block(compiler: write Compiler, returns: bool) -> int ! FrontendError {
@@ -352,6 +334,9 @@ fn parse_statement(compiler: write Compiler) -> int ! FrontendError {
             own Syntax.CompoundAssign(target = target, operator = operator, value = value),
             token,
         );
+    }
+    if compiler.tail_allowed && token_text(compiler.symbols, peek(compiler)) == "}" {
+        return node(write compiler, own Syntax.Branch(value = target), token);
     }
     unended(compiler, target)?;
     need(write compiler, ";")?;

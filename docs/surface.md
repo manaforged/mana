@@ -1,17 +1,14 @@
 # Mana surface lock
 
-This page locks the spelling of everyday Mana: declarations, statements,
-calls, indexing, iteration, and printing. [pillars.md](pillars.md) owns the
-invariants. [spec.md](spec.md) is the language reference and states each
-rule once; this page records each spelling with its example and the
-rejected alternative. On spelling this page wins, and a disagreement is a
-defect in the reference. Every "Rejected" note is the written reason
-Pillar 10 requires for a departure; the cold-read test on that pillar is
-how this page is judged.
+This page locks the spelling of everyday Mana: declarations, statements, calls, indexing,
+iteration, and printing. [pillars.md](pillars.md) owns the invariants. [spec.md](spec.md) is the
+language reference and states each rule once; this page records each spelling with its example
+and the rejected alternative. On spelling this page wins, and a disagreement is a defect in the
+reference. Every "Rejected" note is the written reason Pillar 10 requires for a departure; the
+cold-read test on that pillar is how this page is judged.
 
-**v1 limit** marks a deliberate exclusion. Change a rule here before
-changing the grammar or a library name. Nothing here derives a signature
-from a body.
+**v1 limit** marks a deliberate exclusion. Change a rule here before changing the grammar or a
+library name. Nothing here derives a signature from a body.
 
 ## 0. One complete program
 
@@ -88,13 +85,11 @@ of bindings in the compiler are mutable.
 
 ## 1. Authority is spelled at every call
 
-`write` appears on every argument passed to a WRITE parameter. `own`
-appears on every named, non-trivial place passed to an OWN parameter,
-because it ends that binding's life. A temporary (a literal, an `f`
-string, a call result, a constructor) can only move, so it passes bare. A
-trivial value (`numbers.push(42)`, `names.push(user.name)` for a view)
-passes bare; `own` on a trivial argument is accepted and `mana fmt`
-removes it.
+`write` appears on every argument passed to a WRITE parameter. `own` appears on every named,
+non-trivial place passed to an OWN parameter, because it ends that binding's life. A temporary
+(a literal, an `f` string, a call result, a constructor) can only move, so it passes bare. A
+trivial value (`numbers.push(42)`, `names.push(user.name)` for a view) passes bare; `own` on a
+trivial argument is accepted and `mana fmt` removes it.
 
 The spelling follows the parameter's instantiated type: `push` on a
 `List[str]` takes `own` for a named `str`, even for a view argument that
@@ -237,15 +232,13 @@ T`, `swap`, and `Option.take(write self)` update a field in place.
 
 ## 7. Strings and characters
 
-`str` is always valid UTF-8: every way to build one from outside bytes
-checks it, strictly (`utf8.decode`, `fs.read_str`) or by replacing invalid
-sequences with U+FFFD (`utf8.decode_lossy`, system text). Binary data is
-`List[u8]`; `text.bytes()` views a string's bytes as `Slice[u8]`.
-Indexing and lengths are in bytes. `slice` on a non-boundary offset is a
-runtime failure. `chars()` is a lazy `Iterator[char]`. `split_whitespace`
-and `trim` use Unicode `White_Space`; `lower` and `upper` are full simple
-case mapping, locale independent. `lines` splits on `\n` or `\r\n` with no
-empty tail.
+`str` is always valid UTF-8: every way to build one from outside bytes checks it, strictly
+(`utf8.decode`, `fs.read_str`) or by replacing invalid sequences with U+FFFD
+(`utf8.decode_lossy`, system text). Binary data is `List[u8]`; `text.bytes()` views a string's
+bytes as `Slice[u8]`. Indexing and lengths are in bytes. `slice` on a non-boundary offset is a
+runtime failure. `chars()` is a lazy `Iterator[char]`. `split_whitespace` and `trim` use Unicode
+`White_Space`; `lower` and `upper` are full simple case mapping, locale independent. `lines`
+splits on `\n` or `\r\n` with no empty tail.
 
 A `var` binding of `str` is owned storage; `var out = ""; out.append(x);` is
 legal and the literal is materialized once. `+` concatenates and allocates.
@@ -334,6 +327,7 @@ for line in lines {
 
 A match on an integer, `char`, or `str` takes literal arms and ends with
 `_`: `let text = match status { 200 => "ok", 404 => "missing", _ => "other" };`.
+A value branch block ends with its value and no `;`: `if ok { let n = f(); n + 1 } else { 0 }`.
 
 An error set names enums only; `! str` is `E_ERROR_SET`. To fail `main`
 with a message, `eprint` it and `process.exit(1)`.

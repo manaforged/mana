@@ -139,7 +139,11 @@ Function types record capture authority and an effect row;
 `if`/`else if`/`else`, `while`, `for x in e`, `match`, `guard`, `defer`.
 No parentheses on `if`, `for`, `while`. `if` and `match` are expressions
 where a value is expected; every branch yields the one type or is
-`Never`. `break` and `continue` exist.
+`Never`. A value branch is one expression, a block that returns, or a
+block whose last item is an expression with no `;`, which is its value:
+`if ok { let n = parse(s); n + 1 } else { 0 }`. The block's locals drop
+and its `defer`s run after the value is computed; the value may not
+borrow a local of the block. `break` and `continue` exist.
 
 ```mana
 for word in words { ... }          // READ views
@@ -161,9 +165,7 @@ A match on an integer, `char`, `u8`, or `str` value takes literal arms:
 `8 =>`, `-1 =>`, `'a' =>`, `"get" =>`. Arms are tested in order with `==`.
 These domains are open, so a literal match ends with a `_` arm; an arm
 after `_` or a repeated literal is `E_MATCH`. Literal and variant arms do
-not mix. A value match on literals whose scrutinee is not a name or field
-path is the whole initializer of a `let`, a `return`, or an assignment;
-elsewhere, bind the scrutinee first (`E_UNSUPPORTED`).
+not mix.
 
 A variant with one field matches positionally: `.Ok(v)`, `.Err(e)`,
 `.Some(item)`. The named form `.Ok(value = v)` stays legal, and `mana fmt`
@@ -303,7 +305,9 @@ sysroot each is `E_MODULE`.
 
 `unsafe { ... }` in statement position is a block. Where a value is
 expected, `unsafe { expr }` holds one expression, as a value branch does:
-`let base: Ptr[u8] = unsafe { ptr_cast(raw) };`.
+`let value = unsafe { ptr_read(base) };`. Pointer arithmetic is safe:
+`ptr_add` and `ptr_cast` need no `unsafe`. A dereference such as
+`ptr_read` or `ptr_write` requires `unsafe`.
 
 `@derive`, `@noalloc` (a signature budget and a requirement on callees),
 `@renamed` (workspace-written alias; calls are `W_RENAMED`), `@send` (a

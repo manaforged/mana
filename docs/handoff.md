@@ -18,8 +18,9 @@ hosts. Current state is [status.md](status.md); the order of work is
   natively. Scalar impls live in `std/cmp.mana` and `std/hash.mana`.
   `compiler/synth.mana` builds all generated syntax.
 - **Typed intrinsics.** `compiler/intrinsic_kind.mana` holds the
-  `Intrinsic` enum carried in the IR. `text_len`, `text_byte`, and
-  `channel_send` are lang items.
+  `Intrinsic` enum carried in the IR. `text_len` and `text_byte` are
+  lang items. `thread_main` names the runtime thread entry; the start
+  stub stores its address in the thread-start cell.
 - **`From` on `?`.** `std/prelude.mana` declares `trait From[E]`. The
   rewrite to a checked `match` lives in `compiler/error_from.mana`, with
   the internal syntax `Lowered` and `Direct`.

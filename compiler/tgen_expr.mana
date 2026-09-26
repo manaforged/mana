@@ -1,13 +1,13 @@
-import ir.{is_place};
+import ir.{edge, is_place};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{spelling};
 import scalars.{int_bits, is_scalar, is_str, scalar_id};
 import tgen.{
-    Tgen, bslot, emit_where, intern_f32, intern_f64, repr_ty, scalar_ty, taval, tbrz, tdiestr,
-    tfresh, tfst, tfval, tjump, tlabel, tli, tlit, toff, tunimpl, value_ty, view_ptr,
+    SlotMode, Tgen, bslot, emit_where, intern_f32, intern_f64, repr_ty, scalar_ty, taval, tbrz,
+    tdiestr, tfresh, tfst, tfval, tjump, tlabel, tli, tlit, toff, tunimpl, value_ty, view_ptr,
 };
-import tgen_stmt.{stmt, write_address};
+import tgen_stmt.{run_defers, stmt, write_address};
 import tgen_isa as isa;
 import tgen_call.{call, construct, field_value};
 import tgen_clos.{closure_value, invoke};
@@ -23,11 +23,11 @@ import tgen_reg.{Reg};
 import operator_kind.{BinOp, UnaryOp};
 
 pub fn slot_off(g: Tgen, slot: int) -> int {
-    return list_get(g.loff, slot);
+    return g.slots[slot].off;
 }
 
 pub fn slot_address(g: Tgen, slot: int) -> bool {
-    return list_get(g.smode, slot) == 1;
+    return g.slots[slot].mode == SlotMode.Reference;
 }
 
 pub fn through(compiler: Compiler, g: Tgen, name: int, slot: int) -> bool {
@@ -290,6 +290,22 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
             rvalue(compiler, write g, v, src, base + 1);
             emit_where(compiler, write g, node.span);
             cast(write g, from, ty, src, dst);
+        },
+        .Sequence(statements = s, value = v, drops = d) => {
+            let mark_at = list_len(g.defers);
+            var i = 0;
+            while i < s.count {
+                stmt(compiler, write g, edge(compiler, s, i), base);
+                i += 1;
+            }
+            value(compiler, write g, v, dst, base);
+            if d >= 0 {
+                stmt(compiler, write g, d, base);
+            }
+            run_defers(compiler, write g, mark_at, base);
+            while list_len(g.defers) > mark_at {
+                list_pop(g.defers);
+            }
         },
         .Conditional(condition = c, yes = y, no = n) => {
             let flag = toff(g, base);

@@ -1,12 +1,11 @@
-import os.mem.{alloc, copy_bytes, fill_bytes, free, invoke, retain};
+import option.{Option};
+import os.mem.{alloc, fill_bytes, free, retain};
 import os.platform.{lock_wait, lock_wake};
 import os.thread.{
-    cond_broadcast, cond_free, cond_new, cond_signal, cond_wait, mutex_free, mutex_lock, mutex_new,
-    mutex_unlock, rw_free, rw_new, rw_read, rw_unlock, rw_write, thread_create, thread_join,
+    cond_broadcast, cond_free, cond_new, cond_signal, cond_wait, mutex_free, mutex_lock as os_lock,
+    mutex_new, mutex_unlock as os_unlock, rw_free, rw_new, rw_read as os_rw_read,
+    rw_unlock as os_rw_unlock, rw_write as os_rw_write, thread_create, thread_join as os_join,
 };
-import rt.list.{rt_list_push};
-
-extern fn fn_drop(function: int);
 
 const REFS: int = 0;
 const LOCK: int = 8;
@@ -22,19 +21,6 @@ const SYNC_REFS: int = 8;
 const RW: int = 16;
 const SYNC: int = 24;
 
-fn thread_entry() -> int {
-    let task = 0;
-    let run = fn() -> int {
-        return rt_thread_main(task);
-    };
-    unsafe {
-        let boxed = ptr_new(own run);
-        let code = word_read(int(usize(boxed)));
-        let back = ptr_take(boxed);
-        return code;
-    }
-}
-
 @export("tgen_box_new")
 fn rt_box_new(size: int) -> int {
     var bytes = size;
@@ -44,37 +30,30 @@ fn rt_box_new(size: int) -> int {
     return alloc(bytes);
 }
 
-@export("tgen_thread_main")
-fn rt_thread_main(task: int) -> int {
+@lang(thread_main)
+fn thread_main(holder: int) -> int {
     unsafe {
-        invoke(word_read(task + 8), word_read(task + 16));
-        fn_drop(task + 8);
-        free(task);
-        return 0;
+        let boxed: Ptr[own fn()] = ptr_cast(holder);
+        let task = ptr_take(boxed);
+        free(holder);
+        task();
     }
-}
-
-@export("tgen_thread_spawn")
-fn rt_thread_spawn(task: int) -> int {
-    unsafe {
-        let holder = alloc(24);
-        word_write(holder, holder);
-        word_write(holder + 8, word_read(task));
-        word_write(holder + 16, word_read(task + 8));
-        word_write(task, 0);
-        word_write(task + 8, 0);
-        return thread_create(thread_entry(), holder);
-    }
-}
-
-@export("tgen_thread_join")
-fn rt_thread_join(thread: int) -> int {
-    thread_join(thread);
     return 0;
 }
 
-@export("tgen_channel_bounded")
-fn rt_channel_bounded(capacity: int) -> int {
+pub(std) fn thread_spawn(task: own own fn()) -> int {
+    unsafe {
+        let boxed = ptr_new(own task);
+        return thread_create(int(usize(boxed)));
+    }
+}
+
+pub(std) fn thread_join(thread: int) -> int {
+    os_join(thread);
+    return 0;
+}
+
+pub(std) fn channel_bounded(capacity: int) -> int {
     unsafe {
         let channel = alloc(CHANNEL);
         fill_bytes(channel, 0, CHANNEL);
@@ -87,40 +66,36 @@ fn rt_channel_bounded(capacity: int) -> int {
     }
 }
 
-@export("tgen_channel_new")
-fn rt_channel_new() -> int {
-    return rt_channel_bounded(0);
+pub(std) fn channel_new() -> int {
+    return channel_bounded(0);
 }
 
-@export("tgen_channel_share")
-fn rt_channel_share(handle: int) -> int {
+pub(std) fn channel_share(handle: int) -> int {
     unsafe {
         retain(handle + REFS);
         return handle;
     }
 }
 
-@export("tgen_channel_release")
-fn rt_channel_release(handle: int) -> int {
+@noalloc
+pub(std) fn channel_release(handle: int) -> int {
     unsafe {
         return atomic_add(handle + REFS, 0 - 1);
     }
 }
 
-@export("tgen_channel_close")
-fn rt_channel_close(handle: int) -> int {
+pub(std) fn channel_close(handle: int) -> int {
     unsafe {
-        mutex_lock(word_read(handle + LOCK));
+        os_lock(word_read(handle + LOCK));
         word_write(handle + CLOSED, 1);
         cond_broadcast(word_read(handle + READY));
         cond_broadcast(word_read(handle + SPACE));
-        mutex_unlock(word_read(handle + LOCK));
+        os_unlock(word_read(handle + LOCK));
         return 0;
     }
 }
 
-@export("tgen_channel_free")
-fn rt_channel_free(handle: int) -> int {
+pub(std) fn channel_free(handle: int) -> int {
     unsafe {
         mutex_free(word_read(handle + LOCK));
         cond_free(word_read(handle + READY));
@@ -138,21 +113,15 @@ fn full(handle: int) -> bool {
     }
 }
 
-@export("tgen_channel_send")
-fn rt_channel_send(handle: int, packet: int, size: int) {
+fn enqueue(handle: int, item: int) {
     unsafe {
-        let item = alloc(16 + size);
-        word_write(item, 0);
-        word_write(item + 8, size);
-        copy_bytes(item + 16, word_read(packet + 8), size);
-        word_write(word_read(packet + 8) - 8, 0);
         let lock = word_read(handle + LOCK);
-        mutex_lock(lock);
+        os_lock(lock);
         while full(handle) {
             cond_wait(word_read(handle + SPACE), lock);
         }
         if word_read(handle + CLOSED) != 0 {
-            mutex_unlock(lock);
+            os_unlock(lock);
             panic("send on a closed channel");
         }
         let tail = word_read(handle + TAIL);
@@ -164,38 +133,56 @@ fn rt_channel_send(handle: int, packet: int, size: int) {
         word_write(handle + TAIL, item);
         word_write(handle + COUNT, word_read(handle + COUNT) + 1);
         cond_signal(word_read(handle + READY));
-        mutex_unlock(lock);
+        os_unlock(lock);
     }
 }
 
-@export("tgen_channel_recv")
-fn rt_channel_recv(handle: int, fill: int) -> int {
+fn dequeue(handle: int) -> int {
     unsafe {
         let lock = word_read(handle + LOCK);
-        mutex_lock(lock);
+        os_lock(lock);
         while word_read(handle + HEAD) == 0 && word_read(handle + CLOSED) == 0 {
             cond_wait(word_read(handle + READY), lock);
         }
         let item = word_read(handle + HEAD);
-        if item == 0 {
-            mutex_unlock(lock);
-            return 0;
+        if item != 0 {
+            word_write(handle + HEAD, word_read(item));
+            if word_read(handle + HEAD) == 0 {
+                word_write(handle + TAIL, 0);
+            }
+            word_write(handle + COUNT, word_read(handle + COUNT) - 1);
+            cond_signal(word_read(handle + SPACE));
         }
-        word_write(handle + HEAD, word_read(item));
-        if word_read(handle + HEAD) == 0 {
-            word_write(handle + TAIL, 0);
-        }
-        word_write(handle + COUNT, word_read(handle + COUNT) - 1);
-        cond_signal(word_read(handle + SPACE));
-        mutex_unlock(lock);
-        rt_list_push(word_read(word_read(fill + 8)), item + 16, word_read(item + 8), 0);
-        free(item);
-        return 1;
+        os_unlock(lock);
+        return item;
     }
 }
 
-@export("tgen_atomic_op")
-fn rt_atomic(op: int, target: int, a: int, b: int) -> int {
+pub(std) fn channel_send[T](handle: int, value: own T) {
+    unsafe {
+        let item = alloc(16);
+        word_write(item, 0);
+        word_write(item + 8, int(usize(ptr_new(own value))));
+        enqueue(handle, item);
+    }
+}
+
+pub(std) fn channel_recv[T](handle: int) -> Option[T] {
+    let item = dequeue(handle);
+    if item == 0 {
+        return .None;
+    }
+    unsafe {
+        let boxed: Ptr[T] = ptr_cast(word_read(item + 8));
+        free(item);
+        let value = ptr_take(boxed);
+        free(int(usize(boxed)));
+        return .Some(value = value);
+    }
+}
+
+@noalloc
+pub(std) fn atomic_op(op: int, target: int, a: int, b: int) -> int {
     unsafe {
         if op == 0 {
             return atomic_load(target);
@@ -214,8 +201,7 @@ fn rt_atomic(op: int, target: int, a: int, b: int) -> int {
     }
 }
 
-@export("tgen_sync_new")
-fn rt_sync_new(kind: int) -> int {
+pub(std) fn sync_new(kind: int) -> int {
     unsafe {
         let sync = alloc(SYNC);
         fill_bytes(sync, 0, SYNC);
@@ -227,23 +213,20 @@ fn rt_sync_new(kind: int) -> int {
     }
 }
 
-@export("tgen_sync_share")
-fn rt_sync_share(handle: int) -> int {
+pub(std) fn sync_share(handle: int) -> int {
     unsafe {
         retain(handle + SYNC_REFS);
         return handle;
     }
 }
 
-@export("tgen_sync_release")
-fn rt_sync_release(handle: int) -> int {
+pub(std) fn sync_release(handle: int) -> int {
     unsafe {
         return atomic_add(handle + SYNC_REFS, 0 - 1);
     }
 }
 
-@export("tgen_sync_free")
-fn rt_sync_free(handle: int) -> int {
+pub(std) fn sync_free(handle: int) -> int {
     unsafe {
         let rw = word_read(handle + RW);
         if rw != 0 {
@@ -262,8 +245,7 @@ fn lock_contended(lock: int) {
     }
 }
 
-@export("tgen_mutex_lock")
-fn rt_mutex_lock(handle: int) -> int {
+pub(std) fn mutex_lock(handle: int) -> int {
     unsafe {
         if atomic_cas(handle, 0, 1) != 0 {
             lock_contended(handle);
@@ -272,8 +254,7 @@ fn rt_mutex_lock(handle: int) -> int {
     return 0;
 }
 
-@export("tgen_mutex_unlock")
-fn rt_mutex_unlock(handle: int) -> int {
+pub(std) fn mutex_unlock(handle: int) -> int {
     unsafe {
         if atomic_swap(handle, 0) == 2 {
             lock_wake(handle);
@@ -282,26 +263,23 @@ fn rt_mutex_unlock(handle: int) -> int {
     return 0;
 }
 
-@export("tgen_rw_read")
-fn rt_rw_read(handle: int) -> int {
+pub(std) fn rw_read(handle: int) -> int {
     unsafe {
-        rw_read(word_read(handle + RW));
+        os_rw_read(word_read(handle + RW));
     }
     return 0;
 }
 
-@export("tgen_rw_write")
-fn rt_rw_write(handle: int) -> int {
+pub(std) fn rw_write(handle: int) -> int {
     unsafe {
-        rw_write(word_read(handle + RW));
+        os_rw_write(word_read(handle + RW));
     }
     return 0;
 }
 
-@export("tgen_rw_unlock")
-fn rt_rw_unlock(handle: int) -> int {
+pub(std) fn rw_unlock(handle: int) -> int {
     unsafe {
-        rw_unlock(word_read(handle + RW));
+        os_rw_unlock(word_read(handle + RW));
     }
     return 0;
 }
