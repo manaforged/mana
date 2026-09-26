@@ -2,7 +2,7 @@ import layouts.{size_of, tag_type};
 import model.{Compiler};
 import source.{Span};
 import syntax.{Authority, Range};
-import tgen.{Tgen, emit_where, repr_ty, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
+import tgen.{Tgen, emit_where, repr_ty, rt_call, scalar_ty, tcall, tfst, toff, tunimpl, value_ty};
 import tgen.{view_ptr};
 import tgen_routines.{request, routine_of};
 import tgen_isa as isa;
@@ -23,6 +23,7 @@ import type_model.{pointer_element};
 import types.{element_type, list_type};
 import tgen_reg.{Reg};
 import operator_kind.{BinOp};
+import tgen_rt.{RtSym};
 
 pub fn text_intrinsic(
     compiler: Compiler,
@@ -48,24 +49,24 @@ pub fn text_intrinsic(
         emit_where(compiler, write g, span);
         operand_addr(compiler, write g, text, at, Reg.X0);
         isa.load(write g, Reg.X1, it, scalar_id(.Int));
-        tcall(write g, "tgen_text_byte");
+        rt_call(write g, .TextByte);
         isa.result_to(write g, dst, scalar_id(.Int));
     }
     operand_done(compiler, write g, text, at);
 }
 
 fn put_scalar(g: write Tgen, off: int, ty: int, err: int) {
-    var sym = "tgen_put_i64";
+    var sym = RtSym.PutI64;
     if is_char(ty) {
-        sym = "tgen_put_char";
+        sym = .PutChar;
     } else if is_bool(ty) {
-        sym = "tgen_put_bool";
+        sym = .PutBool;
     } else if is_scalar(ty, .F32) {
-        sym = "tgen_put_f32";
+        sym = .PutF32;
     } else if is_float(ty) {
-        sym = "tgen_put_f64";
+        sym = .PutF64;
     } else if unsigned_int(ty) {
-        sym = "tgen_put_u64";
+        sym = .PutU64;
     }
     if is_float(ty) {
         isa.farg_in(write g, 0, off, ty);
@@ -77,7 +78,7 @@ fn put_scalar(g: write Tgen, off: int, ty: int, err: int) {
         isa.arg_in(write g, 0, off, ty);
         isa.li(write g, Reg.X1, err);
     }
-    tcall(write g, sym);
+    rt_call(write g, sym);
 }
 
 fn display(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) {
@@ -90,17 +91,17 @@ fn display(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) 
         return;
     }
     rvalue(compiler, write g, arg, at, base + args.count + 1);
-    var sym = "tgen_display_i64";
+    var sym = RtSym.DisplayI64;
     if is_char(ty) {
-        sym = "tgen_display_char";
+        sym = .DisplayChar;
     } else if is_bool(ty) {
-        sym = "tgen_display_bool";
+        sym = .DisplayBool;
     } else if is_scalar(ty, .F32) {
-        sym = "tgen_display_f32";
+        sym = .DisplayF32;
     } else if is_float(ty) {
-        sym = "tgen_display_f64";
+        sym = .DisplayF64;
     } else if unsigned_int(ty) {
-        sym = "tgen_display_u64";
+        sym = .DisplayU64;
     } else if !scalar_ty(compiler, ty) {
         tunimpl(write g, "display of a user type");
         return;
@@ -114,7 +115,7 @@ fn display(compiler: Compiler, g: write Tgen, args: Range, dst: int, base: int) 
     } else {
         isa.arg_in(write g, 1, at, ty);
     }
-    tcall(write g, sym);
+    rt_call(write g, sym);
 }
 
 fn show_into(compiler: Compiler, g: write Tgen, arg: int, ty: int, buf: int, at: int, inner: int) {
@@ -134,7 +135,7 @@ fn print_one(compiler: Compiler, g: write Tgen, args: Range, i: int, e: int, bas
         operand(compiler, write g, arg, at, base + args.count + 1);
         operand_addr(compiler, write g, arg, at, Reg.X0);
         isa.li(write g, Reg.X1, e);
-        tcall(write g, "tgen_put_str");
+        rt_call(write g, .PutStr);
         operand_done(compiler, write g, arg, at);
     } else if scalar_ty(compiler, ty) {
         rvalue(compiler, write g, arg, at, base + args.count + 1);
@@ -145,7 +146,7 @@ fn print_one(compiler: Compiler, g: write Tgen, args: Range, i: int, e: int, bas
         show_into(compiler, write g, arg, ty, buf, at, base + args.count + 1);
         isa.addr(write g, Reg.X0, buf);
         isa.li(write g, Reg.X1, e);
-        tcall(write g, "tgen_put_str");
+        rt_call(write g, .PutStr);
         drop_at(compiler, write g, buf, 2);
     } else {
         tunimpl(write g, "print of a user type");
@@ -161,13 +162,13 @@ fn print_value(compiler: Compiler, g: write Tgen, args: Range, err: bool, base: 
     while i < args.count {
         if i > 0 {
             isa.li(write g, Reg.X0, e);
-            tcall(write g, "tgen_put_space");
+            rt_call(write g, .PutSpace);
         }
         print_one(compiler, write g, args, i, e, base);
         i = i + 1;
     }
     isa.li(write g, Reg.X0, e);
-    tcall(write g, "tgen_put_nl");
+    rt_call(write g, .PutNl);
 }
 
 pub fn ptr_args(compiler: Compiler, g: write Tgen, args: Range, base: int) {
@@ -214,7 +215,7 @@ fn ptr_op(
         let at = toff(g, base);
         operand(compiler, write g, arg, at, base + args.count + 1);
         operand_addr(compiler, write g, arg, at, Reg.X0);
-        tcall(write g, "tgen_str_bytes");
+        rt_call(write g, .StrBytes);
         isa.result_to(write g, dst, scalar_id(.Int));
         operand_done(compiler, write g, arg, at);
         return true;
@@ -225,7 +226,7 @@ fn ptr_op(
         let at = toff(g, base);
         rvalue(compiler, write g, arg, at, base + args.count + 1);
         isa.li(write g, Reg.X0, size);
-        tcall(write g, "tgen_box_new");
+        rt_call(write g, .BoxNew);
         isa.result_to(write g, dst, scalar_id(.Int));
         isa.load(write g, Reg.X10, dst, scalar_id(.Int));
         isa.copy_out(write g, at, size);
@@ -242,12 +243,12 @@ fn ptr_op(
         arg_load(compiler, write g, Reg.X1, args, 1, base);
         arg_load(compiler, write g, Reg.X2, args, 2, base);
         request(write g.routines, copy(found));
-        tcall(write g, found.symbol());
+        rt_call(write g, found.symbol());
         isa.result_to(write g, dst, 1);
         return true;
     }
     if kind == Intrinsic.SysErrno {
-        tcall(write g, "tgen_errno");
+        rt_call(write g, .Errno);
         isa.result_to(write g, dst, ty);
         return true;
     }
@@ -287,7 +288,7 @@ fn ptr_op(
         isa.addr(write g, Reg.X0, dst);
         arg_load(compiler, write g, Reg.X1, args, 0, base);
         arg_load(compiler, write g, Reg.X2, args, 1, base);
-        tcall(write g, "tgen_str_new");
+        rt_call(write g, .StrNew);
     }
     return true;
 }
@@ -340,7 +341,7 @@ pub fn intrinsic(
         operand(compiler, write g, arg, at, base + args.count + 1);
         emit_where(compiler, write g, span);
         operand_addr(compiler, write g, arg, at, Reg.X0);
-        tcall(write g, "tgen_panic");
+        rt_call(write g, .Panic);
     } else if ptr_op(
         compiler,
         write g,
@@ -387,7 +388,7 @@ pub fn get_addr(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int)
             place_addr(compiler, write g, list, Reg.X0);
             isa.li(write g, Reg.X1, size);
             fn_pointer(compiler, write g, Reg.X2, element, false);
-            tcall(write g, "tgen_list_unique");
+            rt_call(write g, .ListUnique);
             place_addr(compiler, write g, list, Reg.X0);
             isa.load(write g, Reg.X1, it, scalar_id(.Int));
             inline_list_at(write g, size);

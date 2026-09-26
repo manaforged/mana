@@ -1,11 +1,10 @@
-import attributes.{Attribute, attribute_values};
+import attributes.{Attribute, attribute_values, values_in};
 import diagnostics.{Code, FrontendError};
 import model.{Compiler, diagnostic, node_token};
 import names.{resolve_name};
-import numbers.{constant_integer};
 import option.{Option};
 import symbols.{spelling};
-import syntax.{child};
+import syntax.{Range, child};
 
 @derive(Eq, Hash)
 pub enum LangItem {
@@ -92,17 +91,16 @@ pub fn lang_decl(compiler: Compiler, item: LangItem) -> int {
     return compiler.lang.at(item) ?? -1;
 }
 
-pub fn lang_item(compiler: Compiler, declaration: int) -> bool {
-    for known in compiler.lang.values() {
-        if known == declaration {
-            return true;
-        }
-    }
-    return false;
-}
-
 pub fn lang_is(compiler: Compiler, declaration: int, item: LangItem) -> bool {
     return declaration >= 0 && lang_decl(compiler, item) == declaration;
+}
+
+pub fn lang_type(compiler: Compiler, type_id: int, item: LangItem) -> bool {
+    let wanted = lang_decl(compiler, item);
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration, arguments = _) => return wanted >= 0 && declaration == wanted,
+        _ => return false,
+    }
 }
 
 pub fn lang_function(compiler: Compiler, item: LangItem) -> int {
@@ -116,16 +114,6 @@ pub fn lang_function(compiler: Compiler, item: LangItem) -> int {
         index = index + 1;
     }
     return -1;
-}
-
-pub fn lang_constant(compiler: Compiler, item: LangItem) -> Option[int] {
-    let declaration = lang_decl(compiler, item);
-    for constant in compiler.constants {
-        if declaration >= 0 && constant.declaration == declaration && constant.value >= 0 {
-            return constant_integer(compiler, constant.value);
-        }
-    }
-    return .None;
 }
 
 fn name_symbol(compiler: Compiler, node: int) -> int {
@@ -144,23 +132,91 @@ pub fn collect_lang_from(compiler: write Compiler, first: int) ! FrontendError {
     var declaration = first;
     while declaration < list_len(compiler.declarations) {
         for value in attribute_values(compiler, declaration, Attribute.Lang) {
-            let token = node_token(compiler, value);
-            let symbol = name_symbol(compiler, value);
-            let text = if symbol >= 0 { spelling(compiler.symbols, symbol) } else { "" };
-            let item = match compiler.lang_names.at(text) {
-                .Some(found) => copy(found),
-                .None => {
-                    diagnostic(Code.Lang, token, "unknown lang item")?;
-                    return;
-                },
-            };
-            if compiler.lang.contains(item) {
-                diagnostic(Code.Lang, token, "duplicate lang item")?;
+            register(write compiler, value, declaration)?;
+        }
+        for marks in variant_marks(compiler, declaration) {
+            for value in values_in(compiler, marks, Attribute.Lang) {
+                register(write compiler, value, declaration)?;
             }
-            compiler.lang.insert(item, declaration);
         }
         declaration = declaration + 1;
     }
+}
+
+fn named_item(compiler: Compiler, value: int) -> Option[LangItem] {
+    let symbol = name_symbol(compiler, value);
+    let text = if symbol >= 0 {
+        spelling(compiler.symbols, symbol)
+    } else { "" };
+    match compiler.lang_names.at(text) {
+        .Some(found) => return .Some(copy(found)),
+        .None => return .None,
+    }
+}
+
+fn register(compiler: write Compiler, value: int, declaration: int) ! FrontendError {
+    let token = node_token(compiler, value);
+    let item = match named_item(compiler, value) {
+        .Some(found) => found,
+        .None => {
+            diagnostic(Code.Lang, token, "unknown lang item")?;
+            return;
+        },
+    };
+    if compiler.lang.contains(item) {
+        diagnostic(Code.Lang, token, "duplicate lang item")?;
+    }
+    compiler.lang.insert(item, declaration);
+}
+
+fn variant_marks(compiler: Compiler, declaration: int) -> List[Range] {
+    var marks = List[Range]();
+    let value = list_get(compiler.declarations, declaration).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .Enumeration(variants) => {
+            var index = 0;
+            while index < variants.count {
+                match list_get(compiler.tree.nodes, child(compiler.tree, variants, index)).kind {
+                    .Variant(attributes, ..) => marks.push(attributes),
+                    _ => {},
+                }
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return marks;
+}
+
+pub fn lang_ordinal(compiler: Compiler, item: LangItem) -> Option[int] {
+    let declaration = lang_decl(compiler, item);
+    if declaration < 0 {
+        return .None;
+    }
+    var index = 0;
+    for marks in variant_marks(compiler, declaration) {
+        for value in values_in(compiler, marks, Attribute.Lang) {
+            if let .Some(found) = named_item(compiler, value) {
+                if found == item {
+                    return .Some(index);
+                }
+            }
+        }
+        index = index + 1;
+    }
+    return .None;
+}
+
+pub fn lang_variant_count(compiler: Compiler, item: LangItem) -> Option[int] {
+    let declaration = lang_decl(compiler, item);
+    if declaration < 0 {
+        return .None;
+    }
+    let marks = variant_marks(compiler, declaration);
+    if marks.is_empty() {
+        return .None;
+    }
+    return .Some(marks.len());
 }
 
 fn derived_target(compiler: Compiler, declaration: int, value: int) -> int ! FrontendError {

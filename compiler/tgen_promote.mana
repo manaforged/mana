@@ -5,7 +5,7 @@ import tgen.{Tgen};
 import tgen_gpr.{Gpr};
 import tgen_ins.{Ins, InsRole, mentions};
 import tgen_emit.{make};
-import tgen_loc.{Loc, stack_pointer};
+import tgen_loc.{Loc, bit, stack_pointer};
 import tgen_operand.{Operand, imm, imm_hash, imm_mem, mem, reg_arg, sized};
 import tgen_op.{Op};
 import tgen_lines.{AccessKind, Parsed, analyze};
@@ -23,19 +23,24 @@ struct Plan {
     saved: bool;
 }
 
-fn used(lines: List[Ins], wanted: Loc) -> bool {
+fn used(lines: List[Ins], wanted: Loc, cpu: Isa) -> bool {
     for ins in lines {
         if mentions(ins.args, 0, wanted) {
             return true;
+        }
+        for gpr in ins.op.implicit(cpu) {
+            if bit(gpr.loc(8)) & bit(wanted) != 0 {
+                return true;
+            }
         }
     }
     return false;
 }
 
-fn free_regs(lines: List[Ins], pool: List[Loc]) -> List[Loc] {
+fn free_regs(lines: List[Ins], pool: List[Loc], cpu: Isa) -> List[Loc] {
     var free: List[Loc] = [];
     for reg in pool {
-        if !used(lines, reg) {
+        if !used(lines, reg, cpu) {
             free.push(copy(reg));
         }
     }
@@ -270,7 +275,7 @@ fn optimize(g: write Tgen, frame: int) {
     let found = scan(parsed, state, objects);
     let small = leaf(lines);
     let pool = if small { leaf_pool(cpu) } else { promotable(cpu) };
-    let regs = free_regs(lines, pool);
+    let regs = free_regs(lines, pool, cpu);
     var chosen: List[int] = [];
     if cpu == Isa.X64 || frame + 8 * regs.len() + 16 < 4096 {
         chosen = choose(state, uses, found, regs.len());

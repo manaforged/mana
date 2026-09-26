@@ -44,37 +44,65 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 
 | Responsibility | Owner under `compiler/` unless stated |
 | --- | --- |
-| Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, root `mana` |
-| Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana` |
+| Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, `runtime.mana` (std file lookup), root `mana` |
+| Target ISA, OS, and object format | `target.mana` |
+| Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana`, `identifiers.mana`, `symbols.mana` |
 | Keywords (lexer, parser, names, formatter) | `keywords.mana` |
-| Syntax and parsing | `syntax.mana`, `parser.mana`, `parse_*.mana` |
-| Names and declaration headers | `name_index.mana`, `names.mana`, `declarations.mana` |
+| Syntax tree and parsing | `model.mana`, `syntax.mana`, `parser.mana`, `parse_*.mana`, `synth.mana` (generated nodes) |
+| Names, exports, declaration headers | `name_index.mana`, `names.mana`, `declarations.mana`, `exports.mana`, `builtin_types.mana` |
 | Attributes (`@lang`, `@noalloc`, `@os`, and others) | `attributes.mana` |
-| Types and generic instances | `types.mana`, `type_model.mana`, `type_walk.mana`, `generics.mana`, `functions.mana`, `infer.mana` |
-| Traits, impls, derives, lang items | `traits.mana`, `derive_traits.mana`, `lang_items.mana` |
-| Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana` |
-| Methods and loops | `methods.mana`, `method_calls.mana`, `loops.mana`, `for_loop.mana` |
-| Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana` |
+| Types and type interning | `types.mana`, `type_model.mana`, `type_intern.mana`, `type_walk.mana`, `type_display.mana`, `resolve_types.mana`, `sequence_types.mana`, `scalars.mana`, `owners.mana`, `poison.mana` |
+| Generics, substitution, inference | `generics.mana`, `substitution.mana`, `const_generics.mana`, `method_generics.mana`, `infer.mana`, `infer_error.mana`, `bound_slots.mana` |
+| Functions and function values | `functions.mana`, `fn_values.mana`, `closures.mana`, `captures.mana` |
+| Traits, impls, lang items | `traits.mana`, `impl_checks.mana`, `trait_calls.mana`, `builtin_traits.mana`, `compare_traits.mana`, `protocols.mana`, `lang_items.mana` |
+| Derives and generated impls | `derive_traits.mana`, `derive_variants.mana`, `display_attribute.mana`, `displays.mana`, `cli_derive.mana` |
+| Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana`, `bindings.mana`, `value_blocks.mana`, `construct.mana`, `tuples.mana`, `index_access.mana`, `materialize.mana` |
+| Patterns and `match` | `matching.mana`, `patterns.mana`, `nested_patterns.mana` |
+| Methods and loops | `methods.mana`, `method_calls.mana`, `method_lookup.mana`, `receivers.mana`, `loops.mana`, `for_loop.mana`, `for_pairs.mana` |
+| Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana`, `pointer_intrinsics.mana` |
 | Place paths and overlap | `places.mana` |
 | Loans | `loans.mana`, `deferred_loans.mana` |
 | Authority and moves | `authority.mana`, `field_moves.mana`, `origin.mana` |
-| Regions and views | `return_region.mana`, `view_types.mana`, `view_stores.mana` |
+| Drops and scope release | `drops.mana`, `scope_drops.mana` |
+| Regions, views, slices | `return_region.mana`, `return_values.mana`, `view_types.mana`, `view_stores.mana`, `slices.mana`, `slice_returns.mana` |
 | Thread boundaries | `sendable.mana` |
+| Unsafe operations | `unsafe_context.mana` |
+| Allocation checks and report | `noalloc.mana`, `alloc_report.mana` |
+| Record layout order | `layouts.mana` |
 | Canonical formatting (`mana fmt`) | `format.mana`, `format_*.mana` |
 | Errors and error sets | `errors.mana`, `error_from.mana` |
 | Numbers, literals, operators | `numbers.mana`, `literals.mana`, `operators.mana`, `operator_kind.mana` |
 | Checked representation | `ir.mana` |
-| Native code generation | `tgen*.mana` |
+| Code generation state and lowering | `tgen.mana`, `tgen_fn.mana`, `tgen_stmt.mana`, `tgen_expr.mana`, `tgen_flow.mana`, `tgen_call.mana`, `tgen_clos.mana`, `tgen_keep.mana`, `tgen_inline.mana`, `tgen_own.mana`, `tgen_list.mana`, `tgen_text.mana`, `tgen_show.mana`, `tgen_lit.mana`, `tgen_imm.mana`, `tgen_ops.mana`, `tgen_ops_x64.mana`, `tgen_isa.mana` |
+| Intrinsic lowering and CPU features | `tgen_intr.mana`, `tgen_seq.mana`, `tgen_scan.mana`, `tgen_pointer.mana`, `tgen_aes.mana`, `tgen_routines.mana`, `tgen_probe.mana` |
+| Stack frames and slots | `tgen_frame.mana`, `tgen_slots.mana`, `tgen_loc.mana`, `tgen_webs.mana` (value ownership webs) |
 | Registers, condition codes, call convention, binary operators | `tgen_reg.mana`, `tgen_gpr.mana`, `tgen_cond.mana`, `tgen_conv.mana`, `tgen_binop.mana` |
-| Typed instructions and operands for backend passes | `tgen_ins.mana`, `tgen_operand.mana`, `tgen_op.mana` |
+| Typed instructions and operands for backend passes | `tgen_ins.mana`, `tgen_operand.mana`, `tgen_op.mana`, `tgen_mnemonic.mana`, `tgen_directive.mana` |
+| Per-ISA load and store selection | `tgen_x64.mana`, `tgen_a64.mana` |
+| Peephole, folding, register promotion | `tgen_peep.mana`, `tgen_fold.mana`, `tgen_promote.mana`, `tgen_lines.mana` (access analysis) |
+| Assembly output, entry, data pool | `tgen_asm.mana`, `tgen_emit.mana`, `tgen_entry.mana`, `tgen_pool.mana`, `tgen_w64.mana` (Windows imports) |
+| Runtime symbol table | `tgen_rt.mana` |
 | Operand text parser | `tgen_parse.mana` |
-| Assembler and byte encoding | `asm*.mana`, `asm_bytes.mana` |
+| Assembler and byte encoding | `asm*.mana` |
 | Object files and linking | `obj.mana` (ELF), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
-| Diagnostics and inspection | `diagnostics.mana`, `inspection.mana`, `inspect_*.mana` |
-| Runtime cells and text | `std/rt/cells.mana`, `std/rt/text.mana`, `std/rt/` |
-| OS bridge | `std/os/`: `ffi.mana` (C strings), `errno.mana` (error kinds), `bytes.mana` (byte buffers), `heap.mana` (C allocator), `socket_abi.mana` (socket constants) |
+| Diagnostics and warnings | `diagnostics.mana`, `warnings.mana` |
+| Inspection output | `inspection.mana`, `inspect_*.mana` |
+| Repeatable proof | `test_*.mana`, `type_intern_test.mana`, `tests/verify.sh` |
+| Prelude and core types | `std/prelude.mana`, `std/option.mana`, `std/result.mana`, `std/cmp.mana`, `std/hash.mana`, `std/iter.mana`, `std/int.mana`, `std/char.mana` |
+| Collections, slices, text | `std/list.mana`, `std/map.mana`, `std/slice.mana`, `std/str.mana`, `std/utf8.mana`, `std/encoding.mana` |
+| Files, paths, processes, time, logging | `std/fs.mana`, `std/path.mana`, `std/io.mana`, `std/process.mana`, `std/time.mana`, `std/log.mana` |
+| Threads and synchronization | `std/thread.mana`, `std/sync.mana` |
+| Command-line parsing | `std/cli.mana`, `std/cli/*` |
+| Networking, HTTP, URLs | `std/net.mana`, `std/http.mana`, `std/http/*`, `std/url.mana` |
 | Shared parser state for `json` and `toml` | `std/cursor.mana`, `std/document.mana` |
-| Repeatable proof | `test_*.mana`, `tests/verify.sh` |
+| JSON, TOML, regular expressions | `std/json.mana`, `std/json/*`, `std/toml.mana`, `std/toml/*`, `std/regex.mana`, `std/regex/*` |
+| SQLite bindings | `std/sqlite.mana`, `std/os/sqlite.mana` |
+| Deflate compression | `std/compress.mana`, `std/compress/*` |
+| Cryptography | `std/crypto/*` |
+| TLS and X.509 | `std/tls.mana`, `std/tls/*` |
+| OS layer (C ABI, heap, sockets, threads, file open flags in `open_mode.mana`, trust store) | `std/os/*` except `std/os/sqlite.mana`; platform files in `std/os/mac/os/*` and `std/os/win/os/*` |
+| Runtime (start, panic, cells, text, floats, pools, sort) | `std/rt/*` except `std/rt/stats.mana` |
+| Runtime allocation statistics | `std/rt/stats.mana` |
 
 New behavior extends the owner. Do not add a second parser, checker, type
 table, or emitter for a tool; the CLI, editor, and agents consume the same
@@ -174,35 +202,45 @@ warnings and do not fail `check`.
 
 | Code | Meaning | Owner |
 | --- | --- | --- |
-| `E_LEX`, `E_PARSE` | Lexical or grammar error | `lexer.mana`, `parser.mana` |
-| `E_NAME`, `E_MODULE` | Unknown name; import or privacy error | `names.mana`, `modules.mana` |
+| `E_LEX` | Lexical error | `lexer.mana` |
+| `E_PARSE` | Grammar error | `parser.mana` |
+| `E_NAME` | Unknown or duplicate name | `names.mana` |
+| `E_MODULE` | Import or privacy error | `modules.mana` |
 | `E_TYPE` | Type mismatch, unknown binding, invalid assignment | `expressions.mana` |
 | `E_CALL` | Arity, argument type, intrinsic misuse | `calls.mana` |
-| `E_AUTHORITY` | Authority violation | `authority.mana`, `calls.mana` |
+| `E_CALL_ONCE` | Second call of an `own fn` | `closures.mana` |
+| `E_AUTHORITY` | Authority violation | `authority.mana` |
 | `E_MATCH` | Non-exhaustive or malformed match | `matching.mana` |
 | `E_NUMBER` | Literal range, conversion, constant overflow | `numbers.mana` |
-| `E_LITERAL` | Character literal that does not fit `u8` | `literals.mana` |
 | `E_FORMAT` | Format spec in an f-string hole | `parse_strings.mana` |
-| `E_ERROR`, `E_ERROR_SET` | Error set rules | `errors.mana` |
-| `E_RETURN`, `E_ENTRY` | Return path; missing `main` | `functions.mana` |
-| `E_LAYOUT`, `E_IO` | Recursive inline layout; file read failure | `layouts.mana`, `driver.mana` |
+| `E_ERROR` | Error type rules | `errors.mana` |
+| `E_ERROR_SET` | Error set rules | `errors.mana` |
+| `E_RETURN` | Missing or invalid return path | `functions.mana` |
+| `E_ENTRY` | Missing or invalid `main` | `declarations.mana` |
+| `E_LAYOUT` | Recursive inline layout | `layouts.mana` |
+| `E_IO` | File read failure | `driver.mana` |
 | `E_UNSUPPORTED` | Parsed form the checker does not implement | `checker.mana` |
-| `E_MOVE`, `E_MOVE_FIELD` | Use after move; field move | `diagnostics.mana`, `field_moves.mana` |
-| `E_LOAN`, `E_LOAN_CONFLICT` | Loan rules | `diagnostics.mana`, `deferred_loans.mana` |
-| `E_REGION*`, `E_VIEW*` | Region rules R1 to R9 | `return_region.mana`, `construct.mana` |
+| `E_MOVE` | Use after move | `authority.mana` |
+| `E_MOVE_FIELD` | Invalid field move | `field_moves.mana` |
+| `E_DERIVE` | Invalid derive target | `derive_traits.mana` |
+| `E_LITERAL` | Character literal that does not fit `u8` | `literals.mana` |
+| `E_REGION_SOURCE` | Returned view has no valid source region | `return_region.mana` |
+| `E_REGION_ESCAPE` | View escapes its source region | `return_region.mana` |
+| `E_LOAN_CONFLICT` | Conflicting loans on one place | `deferred_loans.mana` |
+| `E_VIEW_STORE` | View stored into a longer-lived place | `view_stores.mana` |
 | `E_NOALLOC` | Allocation under `@noalloc` | `noalloc.mana` |
-| `E_BOUND`, `E_IMPL` | Bound not met; impl signature | `traits.mana` |
+| `E_IMPL` | Impl signature or missing method | `impl_checks.mana` |
 | `E_IMPL_OVERLAP` | Two applicable impls | `traits.mana` |
 | `E_INFER` | Ambiguous inference | `infer.mana` |
-| `E_DERIVE`, `E_LANG` | Derive target; lang item misuse | `lang_items.mana` |
-| `E_CALL_ONCE` | Second call of an `own fn` | `closures.mana` |
+| `E_TARGET` | `@link` or `@os` misuse; call excluded by `@os` | `functions.mana` |
 | `E_UNSAFE` | Unsafe operation outside `unsafe` | `unsafe_context.mana` |
 | `E_SEND` | Non-`Send` value at a thread boundary | `sendable.mana` |
-| `E_TARGET` | `@link` or `@os` misuse; call excluded by `@os` | `functions.mana` |
+| `E_LANG` | Lang item misuse | `lang_items.mana` |
+| `E_BOUND` | Trait bound not met | `traits.mana` |
 | `W_VAR` | `var` binding never assigned or written | `checker.mana` |
-| `W_UNUSED`, `W_IMPORT` | Unused binding or import in a user file | `warnings.mana` |
+| `W_UNUSED` | Unused binding in a user file | `warnings.mana` |
 | `W_SHADOW` | Local or parameter shadows a type, trait, or import | `warnings.mana` |
-| `W_RENAMED` | Call through a `@renamed` alias; planned for M12 | none yet |
+| `W_IMPORT` | Unused import in a user file | `warnings.mana` |
 
 ## Adding a case
 

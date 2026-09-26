@@ -1,4 +1,5 @@
 import exports.{export_symbol, exported_functions};
+import tgen_rt.{function_symbol};
 import target.{Isa, Os, Target, host_target};
 import io.{IOError};
 import tgen_w64.{link_imports};
@@ -6,7 +7,7 @@ import option.{Option};
 import ir.{CheckedFunction};
 import layouts.{field_offset, size_of, typed_layouts};
 import model.{Compiler};
-import lang_items.{LangItem, lang_constant, lang_function};
+import lang_items.{LangItem, lang_function, lang_ordinal, lang_variant_count};
 import tgen_pool.{Pool, new_pool, pool_label};
 import tgen_directive.{Directive};
 import tgen_emit.{render};
@@ -15,18 +16,8 @@ import tgen_operand.{imm, name_arg, string_arg};
 import tgen_promote.{promote};
 import tgen_routines.{emit_routine};
 import tgen.{
-    SlotMode,
-    Tgen,
-    bslot,
-    lay_frame,
-    reach,
-    repr_ty,
-    scalar_ty,
-    tcall,
-    tdirective,
-    tlabel,
-    tunimpl,
-    where_row,
+    SlotMode, Tgen, bslot, lay_frame, reach, repr_ty, rt_call, scalar_ty, tdirective, tlabel,
+    tunimpl, where_row
 };
 import tgen_asm as asm;
 import tgen_entry.{Wheres};
@@ -109,7 +100,7 @@ fn stack_param(compiler: Compiler, g: write Tgen, slot: int, off: int, ty: int, 
 fn function(compiler: Compiler, g: write Tgen, fid: int, cf: CheckedFunction) {
     let f = list_get(compiler.types.functions, fid);
     reset(write g);
-    g.fnname = "tgen_f" + fid.to_str();
+    g.fnname = function_symbol(fid);
     g.pstart = cf.parameters.start;
     g.pcount = cf.parameters.count;
     var j = 0;
@@ -183,7 +174,7 @@ fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
         }
     }
     var start_cell = -1;
-    match lang_constant(compiler, LangItem.ThreadStartCell) {
+    match lang_ordinal(compiler, LangItem.ThreadStartCell) {
         .Some(cell) => {
             start_cell = cell;
         },
@@ -197,11 +188,11 @@ fn entry_stub(compiler: Compiler, g: write Tgen, entry: int) {
     let thread_main = lang_function(compiler, LangItem.ThreadMain);
     if thread_main >= 0 {
         reach(write g, thread_main);
-        start = "tgen_f" + thread_main.to_str();
+        start = function_symbol(thread_main);
     }
     let wheres = Wheres(
-        table = lang_constant(compiler, LangItem.WhereTableCell) ?? -1,
-        count = lang_constant(compiler, LangItem.WhereCountCell) ?? -1,
+        table = lang_ordinal(compiler, LangItem.WhereTableCell) ?? -1,
+        count = lang_ordinal(compiler, LangItem.WhereCountCell) ?? -1,
     );
     stub.entry_stub(write g, entry, f.error >= 0, size, eoff, show, start_cell, start, wheres);
 }
@@ -212,7 +203,7 @@ fn owned_local(compiler: Compiler, g: Tgen, slot: int) -> bool {
 
 pub fn pool_mark(g: write Tgen, at: int) {
     if g.kept {
-        tcall(write g, "tgen_pool_mark");
+        rt_call(write g, .PoolMark);
         isa.result_to(write g, at, scalar_id(.Int));
     }
 }
@@ -220,7 +211,7 @@ pub fn pool_mark(g: write Tgen, at: int) {
 pub fn pool_release(g: write Tgen, at: int) {
     if g.kept {
         isa.load(write g, Reg.X0, at, scalar_id(.Int));
-        tcall(write g, "tgen_pool_release");
+        rt_call(write g, .PoolRelease);
     }
 }
 
@@ -375,7 +366,7 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
     }
     where_row(write g, "", 0);
     pools(write g);
-    match lang_constant(compiler, LangItem.StaticCells) {
+    match lang_variant_count(compiler, LangItem.StaticCells) {
         .Some(cells) => asm.statics(write g, cells),
         .None => tunimpl(write g, "static cells lang item"),
     }

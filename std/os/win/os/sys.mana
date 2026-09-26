@@ -2,15 +2,27 @@ import os.ffi.{c_text, cstr, free};
 import os.heap.{raw_alloc, raw_free};
 import os.mem.{alloc, free as release};
 import option.{Option};
-import os.platform.{last_error};
+import os.platform.{
+    APPEND_DATA, ATTRIBUTE_DATA_SIZE, ATTRIBUTE_SIZE_HIGH, ATTRIBUTE_SIZE_LOW, ATTRIBUTE_WRITE_TIME,
+    CONTEXT_RBP, CONTEXT_SIZE, CREATE_ALWAYS, FILETIME_TICKS_PER_SECOND, FILE_ATTRIBUTE_DIRECTORY,
+    FIND_DATA_AT, FIND_NAME_AT, FIND_STATE_SIZE, GENERIC_READ, GENERIC_WRITE,
+    INVALID_FILE_ATTRIBUTES, NORMAL, OPEN_ALWAYS, OPEN_EXISTING, SHARE_ALL, STD_INPUT_HANDLE,
+    filetime_seconds, last_error,
+};
+import os.open_mode.{OpenMode};
 import rt.cells.{Cell, cell};
 import rt.io.{flush_output};
 import utf8.{decode_lossy_raw};
 
+@link("kernel32")
 extern "GetStdHandle" fn win_std_handle(which: int) -> int;
+@link("kernel32")
 extern "ReadFile" fn win_read(handle: int, data: Ptr[u8], size: int, done: int, over: int) -> int;
+@link("kernel32")
 extern "WriteFile" fn win_write(handle: int, data: Ptr[u8], size: int, done: int, over: int) -> int;
+@link("kernel32")
 extern "ExitProcess" fn win_exit(code: int);
+@link("kernel32")
 extern "CreateFileA" fn win_open(
     path: Ptr[u8],
     access: int,
@@ -20,38 +32,60 @@ extern "CreateFileA" fn win_open(
     attr: int,
     tmpl: int,
 ) -> int;
+@link("kernel32")
 extern "CloseHandle" fn win_close(handle: int) -> int;
+@link("kernel32")
 extern "SetFilePointerEx" fn win_seek(handle: int, dist: int, fresh: int, whence: int) -> int;
+@link("kernel32")
 extern "GetFileAttributesA" fn win_attrs(path: Ptr[u8]) -> int;
+@link("kernel32")
 extern "GetCurrentDirectoryA" fn win_getcwd(size: int, out: Ptr[u8]) -> int;
+@link("kernel32")
 extern "GetEnvironmentVariableA" fn win_getenv(name: Ptr[u8], out: Ptr[u8], size: int) -> int;
+@link("kernel32")
 extern "GetCurrentProcessId" fn win_pid() -> int;
+@link("kernel32")
 extern "GetConsoleMode" fn win_console_mode(handle: int, mode: int) -> int;
+@link("kernel32")
 extern "GetSystemTimeAsFileTime" fn win_filetime(out: int) -> int;
+@link("kernel32")
 extern "Sleep" fn win_sleep(ms: int);
+@link("kernel32")
 extern "SetEnvironmentVariableA" fn win_setenv(name: Ptr[u8], value: Ptr[u8]) -> int;
+@link("kernel32")
 extern "SetStdHandle" fn win_set_std(which: int, handle: int) -> int;
+@link("kernel32")
 extern "QueryPerformanceCounter" fn win_qpc(out: int) -> int;
+@link("kernel32")
 extern "QueryPerformanceFrequency" fn win_qpf(out: int) -> int;
+@link("kernel32")
 extern "DeleteFileA" fn win_delete(path: Ptr[u8]) -> int;
+@link("kernel32")
 extern "RemoveDirectoryA" fn win_rmdir(path: Ptr[u8]) -> int;
+@link("kernel32")
 extern "MoveFileA" fn win_move(from: Ptr[u8], to: Ptr[u8]) -> int;
+@link("kernel32")
 extern "CreateDirectoryA" fn win_mkdir(path: Ptr[u8], sa: int) -> int;
+@link("kernel32")
 extern "FindFirstFileA" fn win_find_first(path: Ptr[u8], data: int) -> int;
+@link("kernel32")
 extern "FindNextFileA" fn win_find_next(handle: int, data: int) -> int;
+@link("kernel32")
 extern "FindClose" fn win_find_close(handle: int) -> int;
+@link("kernel32")
 extern "GetFileAttributesExA" fn win_file_info(path: Ptr[u8], level: int, out: int) -> int;
 
+@link("kernel32")
 extern "RtlCaptureContext" fn win_capture_context(context: int);
 
 pub(std) fn frame_start() -> int {
     unsafe {
-        let context = raw_alloc(1232);
+        let context = raw_alloc(CONTEXT_SIZE);
         if context == 0 {
             return 0;
         }
         win_capture_context(context);
-        let frame = word_read(context + 160);
+        let frame = word_read(context + CONTEXT_RBP);
         raw_free(context);
         return frame;
     }
@@ -60,7 +94,7 @@ pub(std) fn frame_start() -> int {
 pub(std) fn handle(fd: int) -> int {
     unsafe {
         if fd >= 0 && fd <= 2 {
-            return win_std_handle(0 - 10 - fd);
+            return win_std_handle(STD_INPUT_HANDLE - fd);
         }
         return fd;
     }
@@ -81,22 +115,22 @@ pub fn exit_now(code: int) -> int {
 
 pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
     unsafe {
-        let info = alloc(48);
+        let info = alloc(ATTRIBUTE_DATA_SIZE);
         if win_file_info(path, 0, info) == 0 {
             release(info);
             return last_error();
         }
-        let high = word_read(info + 28) & 4294967295;
-        let low = word_read(info + 32) & 4294967295;
-        let ticks = word_read(info + 20);
+        let high = word_read(info + ATTRIBUTE_SIZE_HIGH) & 4294967295;
+        let low = word_read(info + ATTRIBUTE_SIZE_LOW) & 4294967295;
+        let ticks = word_read(info + ATTRIBUTE_WRITE_TIME);
         var kind = 1;
-        if word_read(info) & 16 != 0 {
+        if word_read(info) & FILE_ATTRIBUTE_DIRECTORY != 0 {
             kind = 2;
         }
         release(info);
         ptr_write(out, i64((high << 32) | low));
         ptr_write(ptr_add(out, 1), i64(kind));
-        ptr_write(ptr_add(out, 2), i64(ticks / 10000000 - 11644473600));
+        ptr_write(ptr_add(out, 2), i64(filetime_seconds(ticks)));
         return 0;
     }
 }
@@ -127,33 +161,19 @@ pub(std) fn sys_write(fd: int, buf: Ptr[u8], n: int) -> int {
     }
 }
 
-pub(std) fn open(path: Ptr[u8], flags: int, mode: int) -> int {
+pub(std) fn open(path: Ptr[u8], mode: OpenMode) -> int {
     unsafe {
-        var access = 2147483648;
-        if flags & 3 == 1 {
-            access = 1073741824;
+        match mode {
+            .Read => return create_file(path, GENERIC_READ, OPEN_EXISTING),
+            .Truncate => return create_file(path, GENERIC_WRITE, CREATE_ALWAYS),
+            .Append => return create_file(path, APPEND_DATA, OPEN_ALWAYS),
         }
-        if flags & 3 == 2 {
-            access = 3221225472;
-        }
-        if flags & 1024 != 0 {
-            access = 4;
-        }
-        var disp = 3;
-        if flags & 64 != 0 {
-            disp = 4;
-        }
-        if flags & 512 != 0 {
-            disp = 2;
-        }
-        let h = win_open(path, access, 7, 0, disp, 128, 0);
-        return h;
     }
 }
 
-pub(std) fn creat(path: Ptr[u8], mode: int) -> int {
+fn create_file(path: Ptr[u8], access: int, disposition: int) -> int {
     unsafe {
-        return win_open(path, 1073741824, 7, 0, 2, 128, 0);
+        return win_open(path, access, SHARE_ALL, 0, disposition, NORMAL, 0);
     }
 }
 
@@ -177,7 +197,7 @@ pub(std) fn lseek(fd: int, off: int, whence: int) -> int {
 
 pub(std) fn access(path: Ptr[u8], mode: int) -> int {
     unsafe {
-        if int(win_attrs(path) & 4294967295) == int(4294967295) {
+        if win_attrs(path) & 4294967295 == INVALID_FILE_ATTRIBUTES {
             return 0 - 1;
         }
         return 0;
@@ -197,15 +217,21 @@ pub(std) fn getcwd(buf: Ptr[u8], size: int) -> usize {
 pub(std) fn env_value(name: str) -> Option[str] {
     unsafe {
         let c = cstr(name);
-        let buf = alloc(65536);
-        let p: Ptr[u8] = ptr_cast(buf);
-        let n = win_getenv(c, p, 65536);
+        var size = 256;
+        var buf = alloc(size);
+        var n = win_getenv(c, ptr_cast(buf), size);
+        while n >= size {
+            release(buf);
+            size = n;
+            buf = alloc(size);
+            n = win_getenv(c, ptr_cast(buf), size);
+        }
         release(int(usize(c)));
-        if n == 0 || n >= 65536 {
+        if n == 0 {
             release(buf);
             return .None;
         }
-        let value = decode_lossy_raw(p, n);
+        let value = decode_lossy_raw(ptr_cast(buf), n);
         release(buf);
         return .Some(value);
     }
@@ -232,8 +258,8 @@ pub(std) fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
         win_filetime(ticks);
         let t = word_read(ticks);
         let slot: Ptr[i64] = ptr_cast(tv);
-        ptr_write(slot, t / 10000000 - 11644473600);
-        ptr_write(ptr_add(slot, 1), t % 10000000 * 10);
+        ptr_write(slot, filetime_seconds(t));
+        ptr_write(ptr_add(slot, 1), t % FILETIME_TICKS_PER_SECOND * 10);
         release(ticks);
         return 0;
     }
@@ -241,7 +267,7 @@ pub(std) fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
 
 pub(std) fn usleep(usecs: int) -> int {
     unsafe {
-        win_sleep(usecs / 1000);
+        win_sleep((usecs + 999) / 1000);
         return 0;
     }
 }
@@ -279,9 +305,9 @@ pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
 
 pub(std) fn opendir(path: Ptr[u8]) -> usize {
     unsafe {
-        let state = alloc(336);
+        let state = alloc(FIND_STATE_SIZE);
         let pattern = cstr(c_text(path) + "/*");
-        let found = win_find_first(pattern, state + 16);
+        let found = win_find_first(pattern, state + FIND_DATA_AT);
         free(pattern);
         if found == 0 - 1 {
             release(state);
@@ -298,10 +324,10 @@ pub(std) fn dir_next(dir: usize) -> usize {
         let state = int(dir);
         if word_read(state + 8) != 0 {
             word_write(state + 8, 0);
-        } else if win_find_next(word_read(state), state + 16) == 0 {
+        } else if win_find_next(word_read(state), state + FIND_DATA_AT) == 0 {
             return usize(0);
         }
-        return usize(state + 60);
+        return usize(state + FIND_NAME_AT);
     }
 }
 
@@ -341,7 +367,7 @@ pub fn setenv(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int {
 
 pub fn dup2(old: int, new: int) -> int {
     unsafe {
-        if new < 0 || new > 2 || win_set_std(0 - 10 - new, handle(old)) == 0 {
+        if new < 0 || new > 2 || win_set_std(STD_INPUT_HANDLE - new, handle(old)) == 0 {
             return 0 - 1;
         }
         return new;

@@ -7,6 +7,7 @@ import tgen_parse.{directive_args};
 import tgen_emit.{blank};
 import tgen_mnemonic.{OpIndex, op_index};
 import map.{Map};
+import option.{Option};
 import tgen_op.{Op};
 import rt.text.{text_byte, text_len, text_slice};
 
@@ -42,7 +43,7 @@ pub struct AsmReloc {
     pub addend: int;
 }
 
-@derive(Eq)
+@derive(Eq, Variants)
 pub enum SecKind {
     Text;
     Rodata;
@@ -52,15 +53,26 @@ pub enum SecKind {
     Discard;
 }
 
-fn sec_kind(name: str) -> SecKind {
-    match name {
-        ".text" => return .Text,
-        ".data" => return .Data,
-        ".data.rel.ro" => return .RelRo,
-        ".bss" => return .Bss,
-        ".note.GNU-stack" => return .Discard,
-        _ => return .Rodata,
+impl SecKind {
+    pub fn name(self) -> str {
+        match self {
+            .Text => return ".text",
+            .Rodata => return ".rodata",
+            .RelRo => return ".data.rel.ro",
+            .Data => return ".data",
+            .Bss => return ".bss",
+            .Discard => return ".note.GNU-stack",
+        }
     }
+}
+
+fn sec_kind(name: str) -> Option[SecKind] {
+    for kind in SecKind.variants() {
+        if kind.name() == name {
+            return .Some(kind);
+        }
+    }
+    return .None;
 }
 
 pub struct AsmSection {
@@ -128,15 +140,16 @@ pub fn section_named(g: write Asm, name: str) -> int {
         }
         i = i + 1;
     }
+    var kind = SecKind.Rodata;
+    match sec_kind(name) {
+        .Some(found) => {
+            kind = found;
+        },
+        .None => asm_error(write g, "unknown section: " + name),
+    }
     list_push(
         g.secs,
-        AsmSection(
-            name = copy(name),
-            bytes = List[u8](),
-            size = 0,
-            align = 0,
-            kind = sec_kind(name),
-        ),
+        AsmSection(name = copy(name), bytes = List[u8](), size = 0, align = 0, kind = kind),
     );
     return i;
 }
@@ -201,13 +214,13 @@ fn directive_line(g: write Asm, ins: Ins) -> LineKind {
             g.cur = section_named(write g, arg_name(ins, 0));
         },
         .Text => {
-            g.cur = section_named(write g, ".text");
+            g.cur = section_named(write g, SecKind.Text.name());
         },
         .Data => {
-            g.cur = section_named(write g, ".data");
+            g.cur = section_named(write g, SecKind.Data.name());
         },
         .Bss => {
-            g.cur = section_named(write g, ".bss");
+            g.cur = section_named(write g, SecKind.Bss.name());
         },
         .Globl => {
             let name = arg_name(ins, 0);
@@ -294,14 +307,14 @@ fn parse_line(g: write Asm, raw: str) {
 }
 
 pub fn parse_lines(g: write Asm, source: str) {
-    g.cur = section_named(write g, ".text");
+    g.cur = section_named(write g, SecKind.Text.name());
     for line in source.lines() {
         parse_line(write g, line);
     }
 }
 
 pub fn parse_ins_lines(g: write Asm, lines: List[Ins]) {
-    g.cur = section_named(write g, ".text");
+    g.cur = section_named(write g, SecKind.Text.name());
     for ins in lines {
         if ins.op == Op.Blank {
             push_line(write g, .Label, blank());

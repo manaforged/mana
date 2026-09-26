@@ -2,6 +2,7 @@ import os.ffi.{c_int, c_text, cstr, free};
 import os.heap.{raw_alloc, raw_free};
 import os.platform.{last_error};
 import option.{Option};
+import os.open_mode.{OpenMode};
 import os.target.{Os, target_os};
 import rt.io.{flush_output};
 
@@ -79,7 +80,17 @@ pub(std) extern "isatty" fn isatty(fd: usize) -> usize;
 @noalloc
 extern "open" fn c_open(path: Ptr[u8], flags: int, mode: int) -> int;
 @noalloc
-extern "creat" fn c_creat(path: Ptr[u8], mode: int) -> int;
+extern "open" fn c_open_stacked(
+    path: Ptr[u8],
+    flags: int,
+    x2: int,
+    x3: int,
+    x4: int,
+    x5: int,
+    x6: int,
+    x7: int,
+    mode: int,
+) -> int;
 @noalloc
 pub(std) extern "read" fn read(fd: int, buf: Ptr[u8], n: int) -> int;
 @noalloc
@@ -133,15 +144,38 @@ extern "usleep" fn c_usleep(usecs: int) -> int;
 @noalloc
 extern "clock_gettime" fn c_clock_gettime(clock: int, spec: Ptr[u8]) -> int;
 
-pub(std) fn open(path: Ptr[u8], flags: int, mode: int) -> int {
-    unsafe {
-        return c_int(c_open(path, flags, mode));
+const CREATE_MODE: int = 420;
+
+struct OpenFlags {
+    write_only: int;
+    create: int;
+    truncate: int;
+    append: int;
+}
+
+fn open_flags() -> OpenFlags {
+    match target_os() {
+        .Macos => return OpenFlags(write_only = 1, create = 512, truncate = 1024, append = 8),
+        _ => return OpenFlags(write_only = 1, create = 64, truncate = 512, append = 1024),
     }
 }
 
-pub(std) fn creat(path: Ptr[u8], mode: int) -> int {
+fn open_bits(mode: OpenMode) -> int {
+    let flags = open_flags();
+    match mode {
+        .Read => return 0,
+        .Truncate => return flags.write_only | flags.create | flags.truncate,
+        .Append => return flags.write_only | flags.create | flags.append,
+    }
+}
+
+pub(std) fn open(path: Ptr[u8], mode: OpenMode) -> int {
     unsafe {
-        return c_int(c_creat(path, mode));
+        let bits = open_bits(mode);
+        if target_os() == Os.Macos {
+            return c_int(c_open_stacked(path, bits, 0, 0, 0, 0, 0, 0, CREATE_MODE));
+        }
+        return c_int(c_open(path, bits, CREATE_MODE));
     }
 }
 

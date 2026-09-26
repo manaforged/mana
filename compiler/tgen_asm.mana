@@ -1,7 +1,9 @@
 import tgen_op.{Op};
 import tgen_ins.{InsRole};
 import target.{Isa, ObjFormat};
-import tgen.{Tgen, WHERE_LABEL, tdirective, temit, tframe, tlabel, where_row};
+import tgen.{Tgen, WHERE_LABEL, tdirective, temit, tframe, tlabel, tsym, where_row};
+import tgen_rt.{RtSym};
+import asm.{SecKind};
 import tgen_a64 as a64;
 import tgen_isa as isa;
 import tgen_reg.{Reg};
@@ -25,7 +27,8 @@ import tgen_gpr.{Gpr};
 
 pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
     if g.target.isa == Isa.Arm64 {
-        a64.prologue(write g.out, name, exported, frame);
+        let public = if exported == "" { "" } else { g.target.symbol(exported) };
+        a64.prologue(write g.out, g.target.symbol(name), public, frame);
     } else {
         x64.prologue(write g.out, name, exported, frame);
     }
@@ -33,11 +36,11 @@ pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
 }
 
 pub fn where_table(g: write Tgen) {
-    let table = g.target.symbol("tgen_wtab");
+    let table = g.target.symbol(RtSym.WhereTable.name());
     if g.target.format() == ObjFormat.MachO {
         tdirective(write g, .Section, [name_arg("__DATA"), name_arg("__const")]);
     } else {
-        tdirective(write g, .Section, [name_arg(".data.rel.ro"), string_arg("aw")]);
+        tdirective(write g, .Section, [name_arg(SecKind.RelRo.name()), string_arg("aw")]);
     }
     tdirective(write g, .P2align, [imm(3)]);
     tdirective(write g, .Globl, [name_arg(table)]);
@@ -50,7 +53,7 @@ pub fn where_table(g: write Tgen) {
         tdirective(write g, .Quad, own row);
         index = index + 1;
     }
-    let count = g.target.symbol("tgen_wtab_n");
+    let count = g.target.symbol(RtSym.WhereCount.name());
     tdirective(write g, .Globl, [name_arg(count)]);
     tlabel(write g, count);
     tdirective(write g, .Quad, [imm(g.wheres.len())]);
@@ -70,21 +73,13 @@ pub fn teardown(g: write Tgen, frame: int) {
 }
 
 pub fn fn_label(g: write Tgen, name: str) {
-    if g.target.isa == Isa.Arm64 {
-        tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
-        tlabel(write g, "_" + name);
-        return;
-    }
     tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
-    tlabel(write g, name);
+    tlabel(write g, g.target.symbol(name));
 }
 
-pub fn tail(g: write Tgen, sym: str) {
-    if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.B, [sym_arg("_" + sym, Isa.Arm64)]);
-        return;
-    }
-    temit(write g, Op.Jmp, [sym_arg(sym, Isa.X64)]);
+pub fn tail(g: write Tgen, sym: RtSym) {
+    let op = if g.target.isa == Isa.Arm64 { Op.B } else { Op.Jmp };
+    temit(write g, op, [tsym(g, sym.name())]);
 }
 
 pub fn helper_enter(g: write Tgen) {
@@ -129,8 +124,9 @@ pub fn text_section(g: write Tgen) {
 
 pub fn statics(g: write Tgen, cells: int) {
     if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, .Globl, [name_arg("_tgen_statics")]);
-        var fill = [name_arg("__DATA"), name_arg("__bss"), name_arg("_tgen_statics")];
+        let statics = g.target.symbol(RtSym.Statics.name());
+        tdirective(write g, .Globl, [name_arg(statics)]);
+        var fill = [name_arg("__DATA"), name_arg("__bss"), name_arg(statics)];
         fill.push(imm(cells * 8));
         fill.push(imm(3));
         tdirective(write g, .Zerofill, own fill);
@@ -138,8 +134,8 @@ pub fn statics(g: write Tgen, cells: int) {
     }
     tdirective(write g, .Bss, []);
     tdirective(write g, .P2align, [imm(3)]);
-    tdirective(write g, .Globl, [name_arg("tgen_statics")]);
-    tlabel(write g, "tgen_statics");
+    tdirective(write g, .Globl, [name_arg(RtSym.Statics.name())]);
+    tlabel(write g, RtSym.Statics.name());
     tdirective(write g, .Zero, [imm(cells * 8)]);
 }
 
@@ -157,7 +153,7 @@ pub fn const_section(g: write Tgen) {
         tdirective(write g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
         return;
     }
-    tdirective(write g, .Section, [name_arg(".rodata")]);
+    tdirective(write g, .Section, [name_arg(SecKind.Rodata.name())]);
 }
 
 fn stack_adjust(g: write Tgen, op: Op, bytes: int) {
@@ -236,12 +232,12 @@ pub fn show_user(g: write Tgen, method: str, drop: str) {
         temit(write g, Op.Mov, [reg_arg(x22), reg_arg(x0)]);
         temit(write g, Op.Add, [reg_arg(Reg.X8.x()), reg_arg(sp), imm_hash(32)]);
         temit(write g, Op.Mov, [reg_arg(x0), reg_arg(x19)]);
-        temit(write g, Op.Bl, [sym_arg("_" + method, Isa.Arm64)]);
+        temit(write g, Op.Bl, [tsym(g, method)]);
         temit(write g, Op.Mov, [reg_arg(x0), reg_arg(x22)]);
         temit(write g, Op.Add, [reg_arg(x1), reg_arg(sp), imm_hash(32)]);
-        temit(write g, Op.Bl, [sym_arg("_tgen_str_append", Isa.Arm64)]);
+        temit(write g, Op.Bl, [tsym(g, RtSym.StrAppend.name())]);
         temit(write g, Op.Add, [reg_arg(x0), reg_arg(sp), imm_hash(32)]);
-        temit(write g, Op.Bl, [sym_arg("_" + drop, Isa.Arm64)]);
+        temit(write g, Op.Bl, [tsym(g, drop)]);
         temit(write g, Op.Ldp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
         temit(write g, Op.Ldp, [reg_arg(fp), reg_arg(lr), indirect(sp), imm_hash(64)]);
         temit(write g, Op.Ret, []);
@@ -257,7 +253,7 @@ pub fn show_user(g: write Tgen, method: str, drop: str) {
     temit(write g, Op.Call, [sym_arg(method, Isa.X64)]);
     temit(write g, Op.Mov, [reg_arg(rdi), reg_arg(r12)]);
     temit(write g, Op.Lea, [reg_arg(rsi), indirect(rsp)]);
-    temit(write g, Op.Call, [sym_arg("tgen_str_append", Isa.X64)]);
+    temit(write g, Op.Call, [tsym(g, RtSym.StrAppend.name())]);
     temit(write g, Op.Lea, [reg_arg(rdi), indirect(rsp)]);
     temit(write g, Op.Call, [sym_arg(drop, Isa.X64)]);
     temit(write g, Op.Add, [reg_arg(rsp), imm(40)]);
