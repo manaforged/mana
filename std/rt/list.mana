@@ -1,6 +1,6 @@
 import os.mem.{
-    alloc_counted, byte_at, copy_bytes, fill_bytes, free, header, invoke, is_unique, load_word,
-    move_bytes, release_last, retain,
+    alloc_counted, byte_at, byte_size, copy_bytes, fill_bytes, free, header, invoke, is_unique,
+    load_word, move_bytes, release_last, retain,
 };
 
 fn data(list: int) -> int {
@@ -107,7 +107,7 @@ fn rt_list_unique(list: int, size: int, share: int) {
         if p == 0 || sole(p) {
             return;
         }
-        let fresh = alloc_counted(capacity(list) * size);
+        let fresh = alloc_counted(byte_size(capacity(list), size));
         copy_bytes(fresh, p, length(list) * size);
         if share != 0 {
             var i = 0;
@@ -121,9 +121,25 @@ fn rt_list_unique(list: int, size: int, share: int) {
     }
 }
 
+const LARGEST_COUNT: int = 9223372036854775807;
+
+fn grown(current: int, needed: int) -> int {
+    var cap = current;
+    if cap == 0 {
+        cap = 8;
+    }
+    while cap < needed {
+        if cap > LARGEST_COUNT - cap {
+            return needed;
+        }
+        cap = cap * 2;
+    }
+    return cap;
+}
+
 fn regrow(list: int, cap: int, size: int) {
     unsafe {
-        let p = alloc_counted(cap * size);
+        let p = alloc_counted(byte_size(cap, size));
         let old = data(list);
         if old != 0 {
             copy_bytes(p, old, length(list) * size);
@@ -144,11 +160,7 @@ pub(std) fn rt_list_push(list: int, item: int, size: int, share: int) {
     }
     rt_list_unique(list, size, share);
     if length(list) >= capacity(list) {
-        var cap = 8;
-        if capacity(list) > 0 {
-            cap = capacity(list) * 2;
-        }
-        regrow(list, cap, size);
+        regrow(list, grown(capacity(list), length(list) + 1), size);
     }
     copy_item(data(list) + length(list) * size, item, size);
     put(list, 1, length(list) + 1);
@@ -163,14 +175,10 @@ fn rt_list_reserve(list: int, count: int, size: int, share: int) {
     if length(list) + count <= capacity(list) {
         return;
     }
-    var cap = capacity(list);
-    if cap == 0 {
-        cap = 8;
+    if count > LARGEST_COUNT - length(list) {
+        panic("list capacity overflow");
     }
-    while cap < length(list) + count {
-        cap = cap * 2;
-    }
-    regrow(list, cap, size);
+    regrow(list, grown(capacity(list), length(list) + count), size);
 }
 
 @export("tgen_list_extend_raw")
