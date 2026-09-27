@@ -8,7 +8,25 @@ directory: `src/store.mana` is `store`, and `src/api/routes.mana` is
 `store.name`. `import store.{Note, open};` also brings the listed names
 into scope.
 
-Items without `pub` stay private to their module.
+Items without `pub` stay private to their module. A `pub const` is used
+the same way as a function: `settings.LIMIT`.
+
+## Libraries
+
+A package without an entry file is a library. Create one with:
+
+```sh
+mana init shapes --lib
+```
+
+Its `mana.toml` has no `entry` line, and its code lives in
+`src/shapes.mana` and other modules under `src/`. In a library,
+`mana check` checks every module under `src/`, and `mana test` runs its
+cases. `mana build` and `mana run` need an entry, so they stop with an
+error. A program that depends on the library imports its modules by
+name: `import shapes;`.
+
+`mana check file.mana` also checks a single module that has no `main`.
 
 ## Git dependencies
 
@@ -84,11 +102,37 @@ hello, test
 
 The runner builds each program, runs it, and compares the exit status,
 standard output, and standard error with the `.expect` file. It runs the
-cases in parallel.
+cases in parallel, each with the project root as its working directory,
+so a case can open `tests/data/input.txt` from any directory you run
+`mana test` in.
+
+A case imports the project's modules from `src/` by name. Code that
+several cases share goes in a file whose name ends in `_support.mana`
+next to the cases, such as `tests/accept/server_support.mana`. The runner
+does not treat it as a case, and cases import it with
+`import server_support;`.
+
+To test code that reads input, pass it a `Reader`. `io.BytesReader`
+reads from bytes or a string in memory:
+
+```mana
+import io.{BytesReader, IOError, Reader};
+
+fn count_bytes[R: Reader](input: write R) -> int ! IOError {
+    return input.read_all()?.len();
+}
+
+fn main() ! IOError {
+    var input = BytesReader.from_str("three words here");
+    print(count_bytes(write input)?);
+    return .Ok;
+}
+```
 
 - `mana test name` runs the cases whose names contain `name`.
-- `mana test --bless` rewrites the `.expect` files from the current
-  output. Read the diff before you commit it.
+- `mana test --bless` writes the `.expect` files from the current
+  output, and creates one for each new case. Read the diff before you
+  commit it. Without `--bless`, a case with no `.expect` file fails.
 - `mana test --repeat` runs every case twice in different orders and
   fails any case whose output changes.
 
