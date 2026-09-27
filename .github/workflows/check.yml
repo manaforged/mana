@@ -1,0 +1,63 @@
+name: check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Style
+        run: ./mana check-style
+      - name: Select the work this diff needs
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          if [ -z "$BASE" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE" HEAD)
+          build=false
+          for file in $changed; do
+            case "$file" in
+              docs/guide/*) build=true ;;
+              *.md | LICENSE | .github/*) ;;
+              *) build=true ;;
+            esac
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Build the compiler from the snapshot
+        if: steps.scope.outputs.build == 'true'
+        run: |
+          ./mana bootstrap
+          ./mana build mana.mana -o .mana/build/mana2
+          mv .mana/build/mana2 .mana/build/mana
+      - name: Format
+        if: steps.scope.outputs.build == 'true'
+        run: |
+          git ls-files '*.mana' | grep -v -e '^tests/' -e '^bootstrap/' \
+            | xargs ./mana fmt --check
+      - name: Test cases
+        if: steps.scope.outputs.build == 'true'
+        run: ./mana test
+      - name: Reference examples
+        if: steps.scope.outputs.build == 'true'
+        run: ./mana doc --check
+      - name: Guide programs
+        if: steps.scope.outputs.build == 'true'
+        run: sh tests/guide.sh .mana/build/mana .mana/guide

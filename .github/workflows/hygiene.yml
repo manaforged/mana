@@ -1,0 +1,62 @@
+name: hygiene
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan added lines, commit messages, and authors
+        env:
+          HYGIENE_PATTERNS: ${{ secrets.HYGIENE_PATTERNS }}
+          ALLOWED_EMAIL: thomas@manaforge.tech
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          if [ -z "$HYGIENE_PATTERNS" ]; then
+            echo "HYGIENE_PATTERNS secret is not set"
+            exit 1
+          fi
+          patterns=$(mktemp)
+          printf '%s\n' "$HYGIENE_PATTERNS" | grep -v '^$' > "$patterns"
+          if [ "$EVENT" = pull_request ]; then
+            base=$PR_BASE
+          else
+            base=$PUSH_BEFORE
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git hash-object -t tree /dev/null)
+            range=HEAD
+          else
+            range="$base..HEAD"
+          fi
+          failed=0
+          if git diff --no-color -U0 --diff-filter=AM "$base" HEAD \
+              | grep '^+' | grep -v '^+++' | grep -n -i -E -f "$patterns"; then
+            echo "added lines match a hygiene pattern"
+            failed=1
+          fi
+          if git log --format='%B' "$range" | grep -n -i -E -f "$patterns"; then
+            echo "a commit message matches a hygiene pattern"
+            failed=1
+          fi
+          if git log --format='%ae%n%ce' "$range" | grep -v -x -F "$ALLOWED_EMAIL"; then
+            echo "a commit has an author or committer email other than $ALLOWED_EMAIL"
+            failed=1
+          fi
+          exit $failed
