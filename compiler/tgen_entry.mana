@@ -1,3 +1,5 @@
+import exports.{export_symbol, exported_functions};
+import model.{Compiler};
 import os.target.{Os};
 import target.{Isa};
 import tgen.{Tgen, tdirective, temit, temit_alias, tlabel, tsym};
@@ -23,6 +25,8 @@ import tgen_operand.{
 };
 import tgen_loc.{frame_pointer, link_register, stack_pointer, zero};
 import tgen_gpr.{Gpr};
+
+const WINDOWS_CALL_SPACE: int = 40;
 
 pub struct Wheres {
     pub table: int;
@@ -53,6 +57,47 @@ fn store_wheres(g: write Tgen, wheres: Wheres) {
     temit(write g, Op.Mov, [sized(mem(r10, wheres.count * 8), 8), reg_arg(rax)]);
 }
 
+fn fault_entry(g: write Tgen) {
+    let address = g.target.symbol(RtSym.FaultEntryAddress.name());
+    let entry = g.target.symbol(RtSym.FaultEntry.name());
+    tdirective(write g, .Globl, [name_arg(address)]);
+    tlabel(write g, address);
+    if g.target.isa == Isa.Arm64 {
+        isa.fn_addr(write g, Reg.X0, RtSym.FaultEntry.name());
+    } else {
+        temit(write g, Op.Lea, [reg_arg(Gpr.Rax.loc(8)), rip(entry)]);
+    }
+    temit(write g, Op.Ret, []);
+    tlabel(write g, entry);
+    if g.target.os != Os.Windows {
+        let jump = if g.target.isa == Isa.Arm64 { Op.B } else { Op.Jmp };
+        temit(write g, jump, [tsym(g, RtSym.Fault.name())]);
+        return;
+    }
+    let rsp = Gpr.Rsp.loc(8);
+    let rdi = Gpr.Rdi.loc(8);
+    let rsi = Gpr.Rsi.loc(8);
+    temit(write g, Op.Push, [reg_arg(rdi)]);
+    temit(write g, Op.Push, [reg_arg(rsi)]);
+    temit(write g, Op.Sub, [reg_arg(rsp), imm(WINDOWS_CALL_SPACE)]);
+    temit(write g, Op.Mov, [reg_arg(rdi), reg_arg(Gpr.Rcx.loc(8))]);
+    temit(write g, Op.Call, [tsym(g, RtSym.Fault.name())]);
+    temit(write g, Op.Add, [reg_arg(rsp), imm(WINDOWS_CALL_SPACE)]);
+    temit(write g, Op.Pop, [reg_arg(rsi)]);
+    temit(write g, Op.Pop, [reg_arg(rdi)]);
+    temit(write g, Op.Ret, []);
+}
+
+pub fn exports_fault(compiler: Compiler) -> bool {
+    for exported in exported_functions(compiler) {
+        let declaration = list_get(compiler.types.functions, exported).declaration;
+        if export_symbol(compiler, declaration) == RtSym.Fault.name() {
+            return true;
+        }
+    }
+    return false;
+}
+
 pub fn entry_stub(
     g: write Tgen,
     target: str,
@@ -63,6 +108,7 @@ pub fn entry_stub(
     start_cell: int,
     start: str,
     wheres: Wheres,
+    fault: bool,
 ) {
     let x9 = Reg.X9.x();
     let x10 = Reg.X10.x();
@@ -83,6 +129,9 @@ pub fn entry_stub(
     let all = size + 32;
     if g.target.isa == Isa.Arm64 {
         asm.text_section_macho(write g);
+        if fault {
+            fault_entry(write g);
+        }
         tdirective(write g, .Globl, [name_arg(entry_symbol)]);
         tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
         tlabel(write g, entry_symbol);
@@ -133,6 +182,9 @@ pub fn entry_stub(
         }
         temit(write g, Op.Sub, [reg_arg(rsp), imm(32)]);
         temit(write g, Op.Call, [tsym(g, RtSym.Start.name())]);
+        if fault {
+            fault_entry(write g);
+        }
         if starts {
             tdirective(write g, .Globl, [name_arg(RtSym.WindowsThread.name())]);
             tlabel(write g, RtSym.WindowsThread.name());
@@ -158,6 +210,9 @@ pub fn entry_stub(
         temit(write g, Op.Lea, [reg_arg(rsi), mem(rsp, 8)]);
         temit(write g, Op.And, [reg_arg(rsp), imm(-16)]);
         temit(write g, Op.Call, [tsym(g, RtSym.Start.name())]);
+        if fault {
+            fault_entry(write g);
+        }
         tdirective(write g, .Globl, [name_arg(entry_symbol)]);
         tlabel(write g, entry_symbol);
     }
