@@ -1,0 +1,82 @@
+import a64_bits.{a64_fixup};
+import a64_enc.{RN_SHIFT, fail, is_reg, reg_num, sf};
+import asm.{Asm, RelocKind};
+import asm_enc.{rel, sym_target};
+import tgen_ins.{Ins};
+import tgen_op.{Op};
+import tgen_operand.{ArgKind, Operand};
+
+fn cond_code(ins: Ins) -> int {
+    match ins.cond {
+        .Some(cond) => return cond.a64_code(),
+        .None => return -1,
+    }
+}
+
+pub fn condition_set(g: write Asm, ins: Ins) -> int {
+    let code = cond_code(ins);
+    if code < 0 || !is_reg(ins, 0) {
+        return fail(write g, ins);
+    }
+    let d = copy(ins.args[0]);
+    return sf(d) | 0x1a9f07e0 | ((code ^ 1) << 12) | reg_num(d);
+}
+
+fn branch_target(g: write Asm, i: int, word: int, kind: RelocKind, arg: Operand, at: int) -> int {
+    let target = sym_target(g, i, arg.name, false);
+    if target >= 0 {
+        let fixed = a64_fixup(word, kind, target, at);
+        if fixed >= 0 {
+            return fixed;
+        }
+    }
+    rel(write g, i, 0, kind, arg.name, 0);
+    return word;
+}
+
+pub fn branch(g: write Asm, ins: Ins, i: int, at: int) -> int {
+    let last = ins.args.len() - 1;
+    if last < 0 || ins.args[last].kind != ArgKind.Sym {
+        return fail(write g, ins);
+    }
+    let arg = copy(ins.args[last]);
+    match ins.op {
+        .B => return branch_target(write g, i, 0x14000000, .Branch26, arg, at),
+        .Bl => return branch_target(write g, i, 0x94000000, .Branch26, arg, at),
+        .BCond => {
+            let code = cond_code(ins);
+            if code < 0 {
+                return fail(write g, ins);
+            }
+            return branch_target(write g, i, 0x54000000 | code, .Branch19, arg, at);
+        },
+        .Cbz | .Cbnz => {
+            let base = if ins.op == Op.Cbz { 0x34000000 } else { 0x35000000 };
+            let word = sf(ins.args[0]) | base | reg_num(ins.args[0]);
+            return branch_target(write g, i, word, .Branch19, arg, at);
+        },
+        .Tbz | .Tbnz => {
+            let bit = ins.args[1].disp;
+            let base = if ins.op == Op.Tbz { 0x36000000 } else { 0x37000000 };
+            let word = ((bit >> 5) << 31) | base | ((bit & 31) << 19) | reg_num(ins.args[0]);
+            return branch_target(write g, i, word, .Branch14, arg, at);
+        },
+        .Adr => {
+            let word = 0x10000000 | reg_num(ins.args[0]);
+            return branch_target(write g, i, word, .Adr21, arg, at);
+        },
+        _ => {
+            rel(write g, i, 0, RelocKind.Page21, arg.name, 0);
+            return 0x90000000 | reg_num(ins.args[0]);
+        },
+    }
+}
+
+pub fn register_branch(g: write Asm, ins: Ins) -> int {
+    let n = if ins.args.is_empty() { 30 } else { reg_num(ins.args[0]) };
+    match ins.op {
+        .Ret => return 0xd65f0000 | (n << RN_SHIFT),
+        .Br => return 0xd61f0000 | (n << RN_SHIFT),
+        _ => return 0xd63f0000 | (n << RN_SHIFT),
+    }
+}

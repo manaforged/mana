@@ -1,0 +1,223 @@
+import a64_bits.{a64_patch};
+import asm.{Asm, AsmReloc, RelocKind};
+import asm_bytes.{pad_to, put, put32, put64, put_bytes, put_sleb, put_text, put_uleb, set32, set64};
+import macho.{MachSection, MachSegment};
+import macho_layout.{DATA_SEGMENT, GOT_SLOT, STUB_SIZE, find_part, find_source};
+import map.{Map};
+
+const STUB_ADRP: int = 0x90000010;
+const STUB_LDR: int = 0xf9400210;
+const STUB_BR: int = 0xd61f0200;
+const REBASE_TYPE_POINTER: int = 0x11;
+const REBASE_SEGMENT: int = 0x20;
+const REBASE_DO_ONCE: int = 0x51;
+const BIND_FLAT_LOOKUP: int = 0x3e;
+const BIND_SYMBOL: int = 0x40;
+const BIND_TYPE_POINTER: int = 0x51;
+const BIND_ADDEND: int = 0x60;
+const BIND_SEGMENT: int = 0x70;
+const BIND_DO: int = 0x90;
+const OPCODE_DONE: int = 0;
+const TABLE_ALIGN: int = 8;
+const INT32_LIMIT: int = 0x80000000;
+
+pub struct Bind {
+    pub offset: int;
+    pub name: str;
+    pub addend: int;
+}
+
+pub struct Fixups {
+    pub rebases: List[int];
+    pub binds: List[Bind];
+    pub errors: List[str];
+}
+
+pub fn collect_imports(g: Asm) -> (List[str], Map[str, int]) {
+    var names = List[str]();
+    var slots = Map[str, int]();
+    for reloc in g.relocs {
+        let sym = g.syms[reloc.symbol];
+        if sym.section < 0 && !slots.contains(sym.name) {
+            slots.insert(copy(sym.name), names.len());
+            names.push(copy(sym.name));
+        }
+    }
+    return (names, slots);
+}
+
+pub fn placements(g: Asm, sections: List[MachSection]) -> List[int] {
+    var placed = List[int]();
+    var index = 0;
+    while index < g.secs.len() {
+        placed.push(find_source(sections, index));
+        index = index + 1;
+    }
+    return placed;
+}
+
+pub fn symbol_addr(g: Asm, sections: List[MachSection], placed: List[int], symbol: int) -> int {
+    let section = g.syms[symbol].section;
+    if section < 0 || placed[section] < 0 {
+        return -1;
+    }
+    return sections[placed[section]].addr + g.syms[symbol].offset;
+}
+
+fn data_offset(segments: List[MachSegment], addr: int) -> int {
+    return addr - segments[DATA_SEGMENT].vmaddr;
+}
+
+fn import_target(g: Asm, sections: List[MachSection], slots: Map[str, int], symbol: int) -> int {
+    var slot = 0;
+    if let .Some(found) = slots.at(g.syms[symbol].name) {
+        slot = copy(found);
+    }
+    return sections[find_part(sections, .Stubs)].addr + slot * STUB_SIZE;
+}
+
+pub fn apply_one(
+    g: Asm,
+    segments: List[MachSegment],
+    sections: write List[MachSection],
+    placed: List[int],
+    slots: Map[str, int],
+    fixups: write Fixups,
+    index: int,
+) {
+    let reloc = copy(g.relocs[index]);
+    let at = placed[reloc.section];
+    if at < 0 {
+        return;
+    }
+    let site = sections[at].addr + reloc.offset;
+    let sym = g.syms[reloc.symbol];
+    let writable = sections[at].segment == DATA_SEGMENT;
+    var target = symbol_addr(g, sections, placed, reloc.symbol);
+    if sym.section < 0 {
+        if reloc.kind == RelocKind.Abs64 && writable {
+            let offset = data_offset(segments, site);
+            fixups.binds.push(Bind(offset = offset, name = copy(sym.name), addend = reloc.addend));
+            return;
+        }
+        if reloc.kind != RelocKind.Branch26 {
+            fixups.errors.push("unsupported reference to " + sym.name);
+            return;
+        }
+        target = import_target(g, sections, slots, reloc.symbol);
+    } else if target < 0 {
+        fixups.errors.push("reference into a discarded section: " + sym.name);
+        return;
+    }
+    let value = target + reloc.addend;
+    if !patch(g, write sections[at].bytes, reloc, value, site, writable) {
+        fixups.errors.push("cannot relocate reference to " + sym.name);
+        return;
+    }
+    if reloc.kind == RelocKind.Abs64 && writable {
+        fixups.rebases.push(data_offset(segments, site));
+    }
+}
+
+fn patch(
+    g: Asm,
+    bytes: write List[u8],
+    reloc: AsmReloc,
+    value: int,
+    site: int,
+    writable: bool,
+) -> bool {
+    let at = reloc.offset;
+    match reloc.kind {
+        .Abs64 => {
+            if !g.secs[reloc.section].kind.debug() && !writable {
+                return false;
+            }
+            set64(write bytes, at, value);
+        },
+        .Abs32 => {
+            let sym = g.syms[reloc.symbol];
+            if !g.secs[sym.section].kind.debug() {
+                return false;
+            }
+            set32(write bytes, at, sym.offset + reloc.addend);
+        },
+        .Rel32 | .Plt32 | .Iat32 => {
+            let relative = value - site;
+            if relative < -INT32_LIMIT || relative >= INT32_LIMIT {
+                return false;
+            }
+            set32(write bytes, at, relative);
+        },
+        _ => return a64_patch(write bytes, at, reloc.kind, value, site),
+    }
+    return true;
+}
+
+pub fn fill_stubs(
+    segments: List[MachSegment],
+    sections: write List[MachSection],
+    imports: List[str],
+    fixups: write Fixups,
+) {
+    let stubs = find_part(sections, .Stubs);
+    let got = find_part(sections, .Got);
+    let got_addr = sections[got].addr;
+    let stub_addr = sections[stubs].addr;
+    var index = 0;
+    while index < imports.len() {
+        let slot = got_addr + index * GOT_SLOT;
+        let stub = stub_addr + index * STUB_SIZE;
+        var code = List[u8]();
+        put32(write code, STUB_ADRP);
+        put32(write code, STUB_LDR);
+        put32(write code, STUB_BR);
+        a64_patch(write code, 0, .Page21, slot, stub);
+        a64_patch(write code, 4, .PageOff12, slot, stub + 4);
+        put_bytes(write sections[stubs].bytes, code);
+        put64(write sections[got].bytes, 0);
+        let offset = data_offset(segments, slot);
+        fixups.binds.push(Bind(offset = offset, name = copy(imports[index]), addend = 0));
+        index = index + 1;
+    }
+}
+
+pub fn rebase_opcodes(rebases: List[int]) -> List[u8] {
+    var out = List[u8]();
+    if rebases.is_empty() {
+        return out;
+    }
+    put(write out, REBASE_TYPE_POINTER);
+    for offset in rebases {
+        put(write out, REBASE_SEGMENT | DATA_SEGMENT);
+        put_uleb(write out, offset);
+        put(write out, REBASE_DO_ONCE);
+    }
+    put(write out, OPCODE_DONE);
+    pad_to(write out, TABLE_ALIGN);
+    return out;
+}
+
+pub fn bind_opcodes(binds: List[Bind]) -> List[u8] {
+    var out = List[u8]();
+    if binds.is_empty() {
+        return out;
+    }
+    put(write out, BIND_FLAT_LOOKUP);
+    put(write out, BIND_TYPE_POINTER);
+    for bind in binds {
+        put(write out, BIND_SYMBOL);
+        put_text(write out, bind.name);
+        put(write out, 0);
+        if bind.addend != 0 {
+            put(write out, BIND_ADDEND);
+            put_sleb(write out, bind.addend);
+        }
+        put(write out, BIND_SEGMENT | DATA_SEGMENT);
+        put_uleb(write out, bind.offset);
+        put(write out, BIND_DO);
+    }
+    put(write out, OPCODE_DONE);
+    pad_to(write out, TABLE_ALIGN);
+    return out;
+}

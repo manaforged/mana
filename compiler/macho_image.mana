@@ -1,0 +1,158 @@
+import asm.{Asm, TEMPORARY_PREFIX, asm_error};
+import asm_bytes.{align_up, pad_to, put, put16, put32, put64, put_bytes, put_text};
+import crypto.digest.{digest};
+import crypto.sha256.{Sha256};
+import encoding.{hex_encode};
+import macho.{LinkeditInfo, MACHO_BASE, MACHO_PAGE, MachSection, MachSegment, put_commands};
+import macho_layout.{LINKEDIT_SEGMENT, TEXT_SEGMENT, layout_segments, plan_sections, plan_segments};
+import macho_link.{
+    Bind, Fixups, apply_one, bind_opcodes, collect_imports, fill_stubs, placements, rebase_opcodes,
+    symbol_addr
+};
+import macho_sign.{signature_size, write_signature};
+
+const N_SECT: int = 0xe;
+const N_EXT: int = 1;
+const SIGNATURE_ALIGN: int = 16;
+const TABLE_ALIGN: int = 8;
+const UUID_SIZE: int = 16;
+const UUID_VERSION_BYTE: int = 6;
+const UUID_VARIANT_BYTE: int = 8;
+
+struct SymbolTable {
+    entries: List[u8];
+    strings: List[u8];
+    locals: int;
+    globals: int;
+}
+
+fn listed(g: Asm, placed: List[int], index: int) -> bool {
+    let sym = g.syms[index];
+    return sym.section >= 0 && placed[sym.section] >= 0 && !sym.name.starts_with(TEMPORARY_PREFIX);
+}
+
+fn symbol_table(g: Asm, sections: List[MachSection], placed: List[int]) -> SymbolTable {
+    var table = SymbolTable(entries = List[u8](), strings = List[u8](), locals = 0, globals = 0);
+    put(write table.strings, 32);
+    put(write table.strings, 0);
+    for global in [false, true] {
+        var index = 0;
+        while index < g.syms.len() {
+            if listed(g, placed, index) && g.syms[index].global == global {
+                put32(write table.entries, table.strings.len());
+                put_text(write table.strings, g.syms[index].name);
+                put(write table.strings, 0);
+                put(write table.entries, if global { N_SECT | N_EXT } else { N_SECT });
+                put(write table.entries, placed[g.syms[index].section] + 1);
+                put16(write table.entries, 0);
+                put64(write table.entries, symbol_addr(g, sections, placed, index));
+                if global {
+                    table.globals = table.globals + 1;
+                } else {
+                    table.locals = table.locals + 1;
+                }
+            }
+            index = index + 1;
+        }
+    }
+    pad_to(write table.strings, TABLE_ALIGN);
+    return table;
+}
+
+fn image_uuid(sections: List[MachSection]) -> List[u8] {
+    var content = List[u8]();
+    for section in sections {
+        if section.segment == TEXT_SEGMENT {
+            put_bytes(write content, section.bytes);
+        }
+    }
+    var uuid = digest[Sha256](content);
+    while uuid.len() > UUID_SIZE {
+        uuid.pop();
+    }
+    uuid[UUID_VERSION_BYTE] = u8((int(uuid[UUID_VERSION_BYTE]) & 0x0f) | 0x40);
+    uuid[UUID_VARIANT_BYTE] = u8((int(uuid[UUID_VARIANT_BYTE]) & 0x3f) | 0x80);
+    return uuid;
+}
+
+fn write_sections(out: write List[u8], segments: List[MachSegment], sections: List[MachSection]) {
+    var number = 0;
+    while number < LINKEDIT_SEGMENT {
+        for section in sections {
+            if section.segment == number && !section.zerofill && section.size > 0 {
+                while out.len() < section.offset {
+                    out.push(u8(0));
+                }
+                put_bytes(write out, section.bytes);
+            }
+        }
+        let segment = segments[number];
+        while out.len() < segment.fileoff + segment.filesize {
+            out.push(u8(0));
+        }
+        number = number + 1;
+    }
+}
+
+pub fn write_macho_image(g: write Asm, entry: str, dylibs: List[str]) -> List[u8] {
+    let found = collect_imports(g);
+    let imports = found.0;
+    var segments = plan_segments();
+    var sections = plan_sections(g, imports.len());
+    layout_segments(write segments, write sections, dylibs);
+    let placed = placements(g, sections);
+    var fixups = Fixups(rebases = List[int](), binds = List[Bind](), errors = List[str]());
+    var index = 0;
+    while index < g.relocs.len() {
+        apply_one(g, segments, write sections, placed, found.1, write fixups, index);
+        index = index + 1;
+    }
+    fill_stubs(segments, write sections, imports, write fixups);
+    for message in fixups.errors {
+        asm_error(write g, message);
+    }
+    var start = -1;
+    if let .Some(symbol) = g.symat.at(entry) {
+        start = symbol_addr(g, sections, placed, copy(symbol));
+    }
+    if start < 0 {
+        asm_error(write g, "no entry: " + entry);
+    }
+    if !g.errors.is_empty() {
+        return List[u8]();
+    }
+    let uuid = image_uuid(sections);
+    let identifier = hex_encode(uuid);
+    var linkedit = List[u8]();
+    let base = segments[LINKEDIT_SEGMENT].fileoff;
+    let rebase = rebase_opcodes(fixups.rebases);
+    let rebase_at = base;
+    put_bytes(write linkedit, rebase);
+    let bind = bind_opcodes(fixups.binds);
+    let bind_at = base + linkedit.len();
+    put_bytes(write linkedit, bind);
+    let table = symbol_table(g, sections, placed);
+    let symbols_at = base + linkedit.len();
+    put_bytes(write linkedit, table.entries);
+    let strings_at = base + linkedit.len();
+    put_bytes(write linkedit, table.strings);
+    pad_to(write linkedit, SIGNATURE_ALIGN);
+    let signature_at = base + linkedit.len();
+    let signature = signature_size(identifier, signature_at);
+    segments[LINKEDIT_SEGMENT].filesize = linkedit.len() + signature;
+    segments[LINKEDIT_SEGMENT].vmsize = align_up(linkedit.len() + signature, MACHO_PAGE);
+    let info = LinkeditInfo(
+        rebase = (if rebase.is_empty() { 0 } else { rebase_at }, rebase.len()),
+        bind = (if bind.is_empty() { 0 } else { bind_at }, bind.len()),
+        symbols = (symbols_at, table.locals + table.globals),
+        strings = (strings_at, table.strings.len()),
+        counts = (table.locals, table.globals),
+        signature = (signature_at, signature),
+    );
+    var out = List[u8]();
+    put_commands(write out, segments, sections, dylibs, info, start - MACHO_BASE, uuid);
+    write_sections(write out, segments, sections);
+    put_bytes(write out, linkedit);
+    write_signature(write out, identifier, segments[TEXT_SEGMENT].filesize);
+    return out;
+}

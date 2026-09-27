@@ -1,0 +1,170 @@
+import asm.{Asm, SecKind};
+import asm_bytes.{align_up};
+import macho.{
+    HEADER_SIZE, MACHO_BASE, MACHO_PAGE, MachPart, MachSection, MachSegment, commands_size
+};
+
+pub const STUB_SIZE: int = 12;
+pub const GOT_SLOT: int = 8;
+const PROT_READ: int = 1;
+const PROT_WRITE: int = 2;
+const PROT_EXEC: int = 4;
+const S_ZEROFILL: int = 1;
+const S_CODE: int = 0x80000400;
+const S_DEBUG: int = 0x02000000;
+const CODE_ALIGN: int = 4;
+pub const TEXT_SEGMENT: int = 1;
+pub const DATA_SEGMENT: int = 2;
+pub const DWARF_SEGMENT: int = 3;
+pub const LINKEDIT_SEGMENT: int = 4;
+
+fn section(part: MachPart, segment: int, name: str, size: int, align: int) -> MachSection {
+    return MachSection(
+        part = part,
+        segment = segment,
+        name = name,
+        source = -1,
+        bytes = List[u8](),
+        size = size,
+        align = align,
+        flags = 0,
+        zerofill = false,
+        addr = 0,
+        offset = 0,
+    );
+}
+
+fn segment(name: str, prot: int) -> MachSegment {
+    return MachSegment(name = name, vmaddr = 0, vmsize = 0, fileoff = 0, filesize = 0, prot = prot);
+}
+
+fn flags_of(kind: SecKind) -> int {
+    if kind == SecKind.Text {
+        return S_CODE;
+    }
+    if kind == SecKind.Bss {
+        return S_ZEROFILL;
+    }
+    if kind.debug() {
+        return S_DEBUG;
+    }
+    return 0;
+}
+
+fn add_assembled(sections: write List[MachSection], g: Asm, segment: int, kinds: List[SecKind]) {
+    var index = 0;
+    while index < g.secs.len() {
+        let sec = g.secs[index];
+        if kinds.contains(sec.kind) {
+            let name = sec.kind.macho().1;
+            var placed = section(.Assembled, segment, name, sec.size, 1 << sec.align);
+            placed.flags = flags_of(sec.kind);
+            placed.source = index;
+            placed.bytes = copy(sec.bytes);
+            placed.zerofill = sec.kind == SecKind.Bss;
+            sections.push(own placed);
+        }
+        index = index + 1;
+    }
+}
+
+pub fn plan_segments() -> List[MachSegment] {
+    var zero = segment("__PAGEZERO", 0);
+    zero.vmsize = MACHO_BASE;
+    return [
+        zero,
+        segment("__TEXT", PROT_READ | PROT_EXEC),
+        segment("__DATA", PROT_READ | PROT_WRITE),
+        segment("__DWARF", 0),
+        segment("__LINKEDIT", PROT_READ),
+    ];
+}
+
+pub fn plan_sections(g: Asm, imports: int) -> List[MachSection] {
+    var sections = List[MachSection]();
+    add_assembled(write sections, g, TEXT_SEGMENT, [.Text]);
+    var stubs = section(.Stubs, TEXT_SEGMENT, "__stubs", imports * STUB_SIZE, CODE_ALIGN);
+    stubs.flags = S_CODE;
+    sections.push(own stubs);
+    add_assembled(write sections, g, TEXT_SEGMENT, [.Rodata]);
+    sections.push(section(.Got, DATA_SEGMENT, "__got", imports * GOT_SLOT, GOT_SLOT));
+    add_assembled(write sections, g, DATA_SEGMENT, [.RelRo, .Data, .Bss]);
+    let debug = [SecKind.DebugAbbrev, .DebugInfo, .DebugLine, .DebugFrame];
+    add_assembled(write sections, g, DWARF_SEGMENT, debug);
+    return sections;
+}
+
+fn place(
+    segments: write List[MachSegment],
+    sections: write List[MachSection],
+    number: int,
+    start: int,
+    header: int,
+) {
+    let vmaddr = segments[number].vmaddr;
+    var file_end = start + header;
+    var memory_end = file_end;
+    var index = 0;
+    while index < sections.len() {
+        if sections[index].segment == number {
+            let align = sections[index].align;
+            if sections[index].zerofill {
+                memory_end = align_up(memory_end, align);
+                sections[index].offset = memory_end;
+                memory_end = memory_end + sections[index].size;
+            } else {
+                file_end = align_up(file_end, align);
+                sections[index].offset = file_end;
+                file_end = file_end + sections[index].size;
+                memory_end = file_end;
+            }
+            sections[index].addr = vmaddr + sections[index].offset - start;
+        }
+        index = index + 1;
+    }
+    segments[number].fileoff = start;
+    segments[number].filesize = align_up(file_end - start, MACHO_PAGE);
+    segments[number].vmsize = align_up(memory_end - start, MACHO_PAGE);
+}
+
+pub fn layout_segments(
+    segments: write List[MachSegment],
+    sections: write List[MachSection],
+    dylibs: List[str],
+) {
+    let header = HEADER_SIZE + commands_size(segments, sections, dylibs);
+    segments[TEXT_SEGMENT].vmaddr = MACHO_BASE;
+    place(write segments, write sections, TEXT_SEGMENT, 0, header);
+    let data_start = segments[TEXT_SEGMENT].filesize;
+    segments[DATA_SEGMENT].vmaddr = MACHO_BASE + data_start;
+    place(write segments, write sections, DATA_SEGMENT, data_start, 0);
+    let dwarf_start = data_start + segments[DATA_SEGMENT].filesize;
+    let dwarf_vm = segments[DATA_SEGMENT].vmaddr + segments[DATA_SEGMENT].vmsize;
+    segments[DWARF_SEGMENT].vmaddr = dwarf_vm;
+    place(write segments, write sections, DWARF_SEGMENT, dwarf_start, 0);
+    segments[DWARF_SEGMENT].vmsize = 0;
+    segments[LINKEDIT_SEGMENT].fileoff = dwarf_start + segments[DWARF_SEGMENT].filesize;
+    segments[LINKEDIT_SEGMENT].vmaddr = dwarf_vm;
+}
+
+pub fn find_source(sections: List[MachSection], source: int) -> int {
+    var index = 0;
+    while index < sections.len() {
+        if sections[index].part == MachPart.Assembled && sections[index].source == source {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+pub fn find_part(sections: List[MachSection], part: MachPart) -> int {
+    var index = 0;
+    while index < sections.len() {
+        if sections[index].part == part {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}

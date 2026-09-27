@@ -1,0 +1,221 @@
+import a64_bits.{fits_signed};
+import a64_enc.{RN_SHIFT, fail, is_imm, is_reg, reg_num, wide};
+import asm.{Asm, RelocKind};
+import asm_enc.{rel};
+import tgen_ins.{Ins};
+import tgen_loc.{Loc, RegKind};
+import tgen_op.{Op};
+import tgen_operand.{ArgKind, Offset, Reloc};
+
+const LOAD_STORE: int = 0x38000000;
+const VECTOR: int = 1 << 26;
+const UNSIGNED_OFFSET: int = 0x01000000;
+const REGISTER_OFFSET: int = 0x00206800;
+const POST_INDEX: int = 0x400;
+const PRE_INDEX: int = 0xc00;
+const PAIR: int = 0x28000000;
+const PAIR_POST: int = 1 << 23;
+const PAIR_OFFSET: int = 2 << 23;
+const PAIR_PRE: int = 3 << 23;
+const LOAD_BIT: int = 1 << 22;
+const IMM12_LIMIT: int = 4096;
+
+struct Access {
+    size: int;
+    vector: bool;
+    opc: int;
+    scale: int;
+}
+
+pub fn memory_op(op: Op) -> bool {
+    match op {
+        .Ldr | .Str | .Ldrb | .Strb | .Ldrh | .Strh | .Ldrsw | .Ldrsh | .Ldrsb => return true,
+        .Ldp | .Stp | .Ldar | .Stlr | .Ldaddal | .Swpal | .Casal | .Ld1 => return true,
+        _ => return false,
+    }
+}
+
+fn vector_size(reg: Loc) -> (int, bool) {
+    match reg.bytes {
+        16 => return (0, true),
+        8 => return (3, false),
+        4 => return (2, false),
+        2 => return (1, false),
+        _ => return (0, false),
+    }
+}
+
+fn access(op: Op, reg: Loc) -> Access {
+    let load = op != Op.Str && op != Op.Strb && op != Op.Strh;
+    if reg.kind == RegKind.Vector {
+        let found = vector_size(reg);
+        let quad = found.1;
+        let opc = (if quad { 2 } else { 0 }) + (if load { 1 } else { 0 });
+        let scale = if quad { 4 } else { found.0 };
+        return Access(size = found.0, vector = true, opc = opc, scale = scale);
+    }
+    let x = reg.bytes == 8;
+    let loads = if load { 1 } else { 0 };
+    match op {
+        .Ldrb | .Strb => return Access(size = 0, vector = false, opc = loads, scale = 0),
+        .Ldrh | .Strh => return Access(size = 1, vector = false, opc = loads, scale = 1),
+        .Ldrsw => return Access(size = 2, vector = false, opc = 2, scale = 2),
+        .Ldrsh => return Access(size = 1, vector = false, opc = if x { 2 } else { 3 }, scale = 1),
+        .Ldrsb => return Access(size = 0, vector = false, opc = if x { 2 } else { 3 }, scale = 0),
+        _ => {
+            let size = if x { 3 } else { 2 };
+            return Access(size = size, vector = false, opc = loads, scale = size);
+        },
+    }
+}
+
+fn access_base(found: Access) -> int {
+    let vector = if found.vector { VECTOR } else { 0 };
+    return (found.size << 30) | LOAD_STORE | vector | (found.opc << 22);
+}
+
+fn post_amount(ins: Ins, index: int) -> int {
+    if is_imm(ins, index) {
+        return ins.args[index].disp;
+    }
+    return 0;
+}
+
+fn single(g: write Asm, ins: Ins, i: int) -> int {
+    if ins.args.len() < 2 || !is_reg(ins, 0) || ins.args[1].kind != ArgKind.Mem {
+        return fail(write g, ins);
+    }
+    let found = access(ins.op, ins.args[0].reg);
+    let base = access_base(found) | (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
+    let address = copy(ins.args[1]);
+    if is_imm(ins, 2) {
+        let amount = post_amount(ins, 2);
+        if !fits_signed(amount, 9) {
+            return fail(write g, ins);
+        }
+        return base | ((amount & 0x1ff) << 12) | POST_INDEX;
+    }
+    if address.offset == Offset.Index {
+        return base | REGISTER_OFFSET | (reg_num_of(address.index) << 16);
+    }
+    if address.offset == Offset.Sym && address.reloc == Reloc.PageOff {
+        rel(write g, i, 0, RelocKind.PageOff12, address.name, 0);
+        return base | UNSIGNED_OFFSET;
+    }
+    let offset = if address.offset == Offset.Disp { address.disp } else { 0 };
+    if address.writeback {
+        if !fits_signed(offset, 9) {
+            return fail(write g, ins);
+        }
+        return base | ((offset & 0x1ff) << 12) | PRE_INDEX;
+    }
+    let unit = 1 << found.scale;
+    if offset >= 0 && offset % unit == 0 && offset / unit < IMM12_LIMIT {
+        return base | UNSIGNED_OFFSET | ((offset / unit) << 10);
+    }
+    if fits_signed(offset, 9) {
+        return base | ((offset & 0x1ff) << 12);
+    }
+    return fail(write g, ins);
+}
+
+fn reg_num_of(loc: Loc) -> int {
+    if loc.kind == RegKind.Stack || loc.kind == RegKind.Zero {
+        return 31;
+    }
+    return loc.num;
+}
+
+fn pair_access(reg: Loc) -> Access {
+    if reg.kind == RegKind.Vector {
+        match reg.bytes {
+            16 => return Access(size = 2, vector = true, opc = 0, scale = 4),
+            8 => return Access(size = 1, vector = true, opc = 0, scale = 3),
+            _ => return Access(size = 0, vector = true, opc = 0, scale = 2),
+        }
+    }
+    if reg.bytes == 8 {
+        return Access(size = 2, vector = false, opc = 0, scale = 3);
+    }
+    return Access(size = 0, vector = false, opc = 0, scale = 2);
+}
+
+fn pair(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() < 3 || !is_reg(ins, 0) || !is_reg(ins, 1) || ins.args[2].kind != ArgKind.Mem {
+        return fail(write g, ins);
+    }
+    let found = pair_access(ins.args[0].reg);
+    let vector = if found.vector { VECTOR } else { 0 };
+    let load = if ins.op == Op.Ldp { LOAD_BIT } else { 0 };
+    let address = copy(ins.args[2]);
+    var mode = PAIR_OFFSET;
+    var offset = if address.offset == Offset.Disp { address.disp } else { 0 };
+    if is_imm(ins, 3) {
+        mode = PAIR_POST;
+        offset = post_amount(ins, 3);
+    } else if address.writeback {
+        mode = PAIR_PRE;
+    }
+    let unit = 1 << found.scale;
+    if offset % unit != 0 || !fits_signed(offset / unit, 7) {
+        return fail(write g, ins);
+    }
+    let fields = (((offset / unit) & 0x7f) << 15) | (reg_num(ins.args[1]) << 10);
+    let registers = (reg_num(address) << RN_SHIFT) | reg_num(ins.args[0]);
+    return (found.size << 30) | PAIR | vector | mode | load | fields | registers;
+}
+
+fn atomic(g: write Asm, ins: Ins) -> int {
+    let last = ins.args.len() - 1;
+    if last < 1 || ins.args[last].kind != ArgKind.Mem || !is_reg(ins, 0) {
+        return fail(write g, ins);
+    }
+    let n = reg_num(ins.args[last]) << RN_SHIFT;
+    let size = if wide(ins.args[0]) { 0x40000000 } else { 0 };
+    match ins.op {
+        .Ldar => return 0x88dffc00 | size | n | reg_num(ins.args[0]),
+        .Stlr => return 0x889ffc00 | size | n | reg_num(ins.args[0]),
+        _ => {},
+    }
+    let s = reg_num(ins.args[0]) << 16;
+    let t = reg_num(ins.args[1]);
+    match ins.op {
+        .Ldaddal => return 0xb8e00000 | size | s | n | t,
+        .Swpal => return 0xb8e08000 | size | s | n | t,
+        _ => return 0x88e0fc00 | size | s | n | t,
+    }
+}
+
+fn lane_size(loc: Loc) -> int {
+    match loc.lane {
+        1 => return 0,
+        2 => return 1,
+        4 => return 2,
+        _ => return 3,
+    }
+}
+
+fn load_structure(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() != 3 || ins.args[0].kind != ArgKind.Regs || !is_imm(ins, 2) {
+        return fail(write g, ins);
+    }
+    let list = copy(ins.args[0]);
+    let opcode = match list.disp {
+        1 => 7,
+        2 => 10,
+        3 => 6,
+        _ => 2,
+    };
+    let quad = if list.reg.bytes == 16 { 1 << 30 } else { 0 };
+    let n = reg_num(ins.args[1]) << RN_SHIFT;
+    return 0x0cdf0000 | quad | (opcode << 12) | (lane_size(list.reg) << 10) | n | list.reg.num;
+}
+
+pub fn encode_memory(g: write Asm, ins: Ins, i: int) -> int {
+    match ins.op {
+        .Ldp | .Stp => return pair(write g, ins),
+        .Ldar | .Stlr | .Ldaddal | .Swpal | .Casal => return atomic(write g, ins),
+        .Ld1 => return load_structure(write g, ins),
+        _ => return single(write g, ins, i),
+    }
+}

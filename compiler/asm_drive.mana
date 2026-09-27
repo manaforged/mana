@@ -2,7 +2,12 @@ import asm.{Asm, AsmLine, LineKind, SecKind, asm_error};
 import asm_dir.{dir_bytes, dir_size};
 import asm_enc.{encode, ins_size, is_branch, near_size, sym_target};
 import tgen_operand.{ArgKind};
-import asm_bytes.{align_up};
+import asm_bytes.{align_up, put32};
+import a64_enc.{a64_encode};
+import target.{Isa};
+
+const A64_NOP: int = 0xd503201f;
+const A64_WORD: int = 4;
 
 fn pad_size(off: int, align: int) -> int {
     return align_up(off, 1 << align) - off;
@@ -121,6 +126,14 @@ fn emit_pad(g: write Asm, i: int) {
     let line = list_get(g.lines, i);
     let pad = pad_size(line.off, line.size);
     let sec = line.sec;
+    if g.secs[sec].kind == SecKind.Text && g.isa == Isa.Arm64 {
+        var words = 0;
+        while words < pad / A64_WORD {
+            put32(write g.secs[sec].bytes, A64_NOP);
+            words = words + 1;
+        }
+        return;
+    }
     if g.secs[sec].kind == SecKind.Text {
         emit_nop(write g.secs[sec].bytes, pad);
         return;
@@ -144,6 +157,8 @@ fn emit(g: write Asm) {
         if kind == LineKind.Code {
             if dead {
                 asm_error(write g, "code in " + copy(list_get(g.secs, sec).name));
+            } else if g.isa == Isa.Arm64 {
+                a64_encode(write g, i);
             } else {
                 encode(write g, i);
             }
@@ -171,7 +186,9 @@ fn measure(g: write Asm) {
     var i = 0;
     while i < list_len(g.lines) {
         let kind = list_get(g.lines, i).kind;
-        if kind == LineKind.Code {
+        if kind == LineKind.Code && g.isa == Isa.Arm64 {
+            g.lines[i].size = A64_WORD;
+        } else if kind == LineKind.Code {
             g.lines[i].size = ins_size(write g, i);
         } else if kind == LineKind.Directive {
             let dir = copy(list_get(g.lines, i).ins.dir);
