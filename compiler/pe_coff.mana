@@ -1,0 +1,92 @@
+import asm.{Asm, SecKind, TEMPORARY_PREFIX};
+import rt.text.{text_len};
+import asm_bytes.{put, put16, put32, put_text, set32};
+
+const IMAGE_SIZEOF_SHORT_NAME: int = 8;
+const COFF_HEADER_OFFSET: int = 132;
+const POINTER_TO_SYMBOL_TABLE: int = COFF_HEADER_OFFSET + 8;
+const NUMBER_OF_SYMBOLS: int = COFF_HEADER_OFFSET + 12;
+const IMAGE_SYM_TYPE_NULL: int = 0;
+const IMAGE_SYM_DTYPE_FUNCTION: int = 0x20;
+const IMAGE_SYM_CLASS_EXTERNAL: int = 2;
+const IMAGE_SYM_CLASS_STATIC: int = 3;
+
+pub struct CoffTable {
+    pub symbols: List[u8];
+    pub count: int;
+    pub strings: List[u8];
+}
+
+pub fn new_coff_table() -> CoffTable {
+    var strings = List[u8]();
+    put32(write strings, 0);
+    return CoffTable(symbols = List[u8](), count = 0, strings = strings);
+}
+
+fn long_name(table: write CoffTable, name: str) -> int {
+    let at = table.strings.len();
+    put_text(write table.strings, name);
+    put(write table.strings, 0);
+    return at;
+}
+
+pub fn section_field(table: write CoffTable, name: str) -> str {
+    if text_len(name) <= IMAGE_SIZEOF_SHORT_NAME {
+        return copy(name);
+    }
+    return "/" + long_name(write table, name).to_str();
+}
+
+fn symbol_name(table: write CoffTable, name: str) {
+    if text_len(name) <= IMAGE_SIZEOF_SHORT_NAME {
+        put_text(write table.symbols, name);
+        var pad = text_len(name);
+        while pad < IMAGE_SIZEOF_SHORT_NAME {
+            put(write table.symbols, 0);
+            pad += 1;
+        }
+        return;
+    }
+    let at = long_name(write table, name);
+    put32(write table.symbols, 0);
+    put32(write table.symbols, at);
+}
+
+pub fn coff_symbols(table: write CoffTable, g: Asm, pe_of: List[int], pe_base: List[int]) {
+    for sym in g.syms {
+        if sym.section < 0 || sym.name.starts_with(TEMPORARY_PREFIX) {
+            continue;
+        }
+        let pk = pe_of[sym.section];
+        if pk < 0 {
+            continue;
+        }
+        symbol_name(write table, sym.name);
+        put32(write table.symbols, pe_base[sym.section] + sym.offset);
+        put16(write table.symbols, pk + 1);
+        if g.secs[sym.section].kind == SecKind.Text {
+            put16(write table.symbols, IMAGE_SYM_DTYPE_FUNCTION);
+        } else {
+            put16(write table.symbols, IMAGE_SYM_TYPE_NULL);
+        }
+        if sym.global {
+            put(write table.symbols, IMAGE_SYM_CLASS_EXTERNAL);
+        } else {
+            put(write table.symbols, IMAGE_SYM_CLASS_STATIC);
+        }
+        put(write table.symbols, 0);
+        table.count += 1;
+    }
+}
+
+pub fn put_symbol_table(out: write List[u8], table: write CoffTable) {
+    set32(write table.strings, 0, table.strings.len());
+    set32(write out, POINTER_TO_SYMBOL_TABLE, out.len());
+    set32(write out, NUMBER_OF_SYMBOLS, table.count);
+    for byte in table.symbols {
+        out.push(byte);
+    }
+    for byte in table.strings {
+        out.push(byte);
+    }
+}
