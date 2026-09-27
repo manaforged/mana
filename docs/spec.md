@@ -31,17 +31,12 @@ comment starts with `//`. Source is UTF-8, and a `str` value is always
 valid UTF-8; binary data is `List[u8]`. Names that start with `mana_` are
 reserved for the runtime.
 
-A string or f-string literal accepts these escapes and no others; any
-other escape is `E_LEX`:
+A string or f-string literal accepts the escapes `\n`, `\r`, `\t`, `\0`,
+`\"`, and `\\`; any other escape is `E_LEX`.
 
-| Escape | Value |
-| --- | --- |
-| `\n` | line feed (10) |
-| `\r` | carriage return (13) |
-| `\t` | tab (9) |
-| `\0` | NUL (0) |
-| `\"` | double quote |
-| `\\` | backslash |
+A comma-separated list (arguments, parameters, fields, patterns, type
+arguments, tuples, lists, imports, and match arms) accepts one optional
+comma before its closing delimiter: `f(a, b,)`, `match n { 1 => a, _ => b }`.
 
 `\u{...}` is reserved for Unicode scalar escapes and is `E_LEX` until it
 lands. An f-string writes a literal brace as `{{` or `}}`.
@@ -192,10 +187,12 @@ the rest of the block. `if let` matches one variant. `while let pattern =
 expr { ... }` evaluates `expr` before each pass and stops when the pattern
 does not match; its bindings follow the `if let` rules.
 
-A match on an integer, `char`, `u8`, or `str` value takes literal arms:
-`8 =>`, `-1 =>`, `'a' =>`, `"get" =>`. Arms are tested in order with `==`.
-These domains are open, so a literal match ends with a `_` arm; an arm after
-`_` or a repeated literal is `E_MATCH`. Literal and variant arms do not mix.
+A match on an integer, `char`, `u8`, `str`, or `bool` value takes literal
+arms: `8 =>`, `-1 =>`, `'a' =>`, `"get" =>`, `true =>`. Arms are tested in
+order with `==`. `bool` is closed: `true` and `false` arms are exhaustive.
+The other domains are open, so their match ends with a `_` arm. An arm after
+full coverage or a repeated literal is `E_MATCH`. Literal and variant arms do
+not mix.
 An arm lists alternatives with `|`: `34 | 92 =>`, `.Red | .Blue =>`. An
 alternative binds no names: each is a literal, or a variant whose fields are
 `_` or `..`; a binding, `_` as an alternative, or a repeated alternative is

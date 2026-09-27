@@ -1,10 +1,13 @@
 import diagnostics.{Code, FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, look, peek, take};
+import keywords.{at_keyword, keyword_text};
 import parser.{char_literal, node, number_literal, string_literal};
 import symbols.{intern, spelling};
 import syntax.{Syntax, add, children};
 import operator_kind.{BinOp, UnaryOp};
 import synth;
+
+const BOOLEAN_VALUES: int = 2;
 
 pub struct LiteralArm {
     pub patterns: List[int];
@@ -21,7 +24,11 @@ pub fn literal_head(compiler: Compiler) -> bool {
     if text == "-" {
         return number_literal(token_text(compiler.symbols, look(compiler, 1)));
     }
-    return literal_token(text);
+    return literal_token(text) || boolean_head(compiler);
+}
+
+fn boolean_head(compiler: Compiler) -> bool {
+    return at_keyword(compiler, 0, .True) || at_keyword(compiler, 0, .False);
 }
 
 pub fn literal_patterns(compiler: write Compiler) -> List[int] ! FrontendError {
@@ -34,6 +41,11 @@ pub fn literal_patterns(compiler: write Compiler) -> List[int] ! FrontendError {
 
 fn literal_pattern(compiler: write Compiler) -> int ! FrontendError {
     let token = compiler.position;
+    if boolean_head(compiler) {
+        let truth = at_keyword(compiler, 0, .True);
+        take(write compiler)?;
+        return node(write compiler, Syntax.Boolean(value = truth), token);
+    }
     let negative = eat(write compiler, "-");
     let text = token_text(compiler.symbols, peek(compiler));
     take(write compiler)?;
@@ -85,20 +97,23 @@ fn literal_spelling(compiler: Compiler, id: int) -> str {
         .Number(symbol) => return spelling(compiler.symbols, symbol),
         .Character(symbol) => return spelling(compiler.symbols, symbol),
         .String(symbol) => return spelling(compiler.symbols, symbol),
+        .Boolean(value) => {
+            if value {
+                return keyword_text(.True);
+            }
+            return keyword_text(.False);
+        },
         .Unary(operator = _, value = inner) => return "-" + literal_spelling(compiler, inner),
         _ => return "",
     }
 }
 
-fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) ! FrontendError {
+fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) -> bool ! FrontendError {
     var seen = List[str]();
+    var booleans = 0;
     var index = 0;
     while index < list_len(arms) {
         let arm = list_get(arms, index);
-        if arm.patterns.len() == 0 && index + 1 < list_len(arms) {
-            let next = list_get(compiler.tokens, list_get(arms, index + 1).token);
-            diagnostic(Code.Match, next, "unreachable match arm")?;
-        }
         for pattern in arm.patterns {
             let text = literal_spelling(compiler, pattern);
             for other in seen {
@@ -108,14 +123,42 @@ fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) ! Frontend
                     diagnostic(Code.Match, at, "duplicate match arm")?;
                 }
             }
+            match list_get(compiler.tree.nodes, pattern).kind {
+                .Boolean(_) => {
+                    booleans = booleans + 1;
+                },
+                _ => {},
+            }
             list_push(seen, own text);
+        }
+        let covered = arm.patterns.len() == 0 || booleans == BOOLEAN_VALUES;
+        if covered && index + 1 < list_len(arms) {
+            let next = list_get(compiler.tokens, list_get(arms, index + 1).token);
+            diagnostic(Code.Match, next, "unreachable match arm")?;
         }
         index = index + 1;
     }
+    if booleans == BOOLEAN_VALUES {
+        return true;
+    }
     if list_get(arms, list_len(arms) - 1).patterns.len() > 0 {
         let at = list_get(compiler.tokens, token);
+        if booleans > 0 {
+            var missing = keyword_text(.True);
+            for other in seen {
+                if other == missing {
+                    missing = keyword_text(.False);
+                }
+            }
+            diagnostic(
+                Code.Match,
+                at,
+                "non-exhaustive match on bool; add '" + missing + " =>' or '_ =>'",
+            )?;
+        }
         diagnostic(Code.Match, at, "non-exhaustive match on literals; add '_ =>'")?;
     }
+    return false;
 }
 
 fn arm_condition(compiler: write Compiler, subject: int, patterns: List[int]) -> int {
@@ -158,7 +201,7 @@ pub fn literal_match(
     valued: bool,
     token: int,
 ) -> int ! FrontendError {
-    check_arms(compiler, arms, token)?;
+    let complete = check_arms(compiler, arms, token)?;
     var subject = value;
     var prelude = -1;
     if !place(compiler, value) {
@@ -178,7 +221,7 @@ pub fn literal_match(
         if !valued {
             body = statement_body(write compiler, body);
         }
-        if arm.patterns.len() == 0 {
+        if arm.patterns.len() == 0 || complete && index == list_len(arms) - 1 {
             result = body;
         } else {
             let condition = arm_condition(write compiler, subject, arm.patterns);
@@ -189,6 +232,10 @@ pub fn literal_match(
             );
         }
         index = index - 1;
+    }
+    if prelude < 0 && valued && list_len(arms) == 1 {
+        let range = children(write compiler.tree, [result]);
+        return like(write compiler, Syntax.Block(statements = range), value);
     }
     if prelude < 0 {
         return result;
