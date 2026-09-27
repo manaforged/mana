@@ -75,3 +75,56 @@ pub(std) fn executable_path(buffer: Ptr[u8], size: int) -> int {
         return length;
     }
 }
+
+@link("kernel32")
+extern "GetStdHandle" fn win_standard_handle(which: int) -> int;
+@link("kernel32")
+extern "GetConsoleScreenBufferInfo" fn win_screen_info(handle: int, info: int) -> int;
+@link("kernel32")
+extern "GetConsoleMode" fn win_get_mode(handle: int, mode: int) -> int;
+@link("kernel32")
+extern "SetConsoleMode" fn win_set_mode(handle: int, mode: int) -> int;
+
+const SCREEN_INFO_BYTES: int = 32;
+const WINDOW_LEFT_AT: int = 10;
+const STANDARD_OUTPUT: int = -11;
+const STANDARD_ERROR: int = -12;
+const VIRTUAL_TERMINAL: int = 4;
+const HALF_MASK: int = 65535;
+
+fn console_handle(fd: int) -> int {
+    unsafe {
+        return win_standard_handle(if fd == 2 { STANDARD_ERROR } else { STANDARD_OUTPUT });
+    }
+}
+
+pub(std) fn terminal_size(fd: int) -> (int, int) {
+    unsafe {
+        let info = alloc(SCREEN_INFO_BYTES);
+        var found = (0, 0);
+        if win_screen_info(console_handle(fd), info) != 0 {
+            let left = word_read(info + WINDOW_LEFT_AT) & HALF_MASK;
+            let top = (word_read(info + WINDOW_LEFT_AT) >> 16) & HALF_MASK;
+            let right = (word_read(info + WINDOW_LEFT_AT) >> 32) & HALF_MASK;
+            let bottom = (word_read(info + WINDOW_LEFT_AT) >> 48) & HALF_MASK;
+            found = (right - left + 1, bottom - top + 1);
+        }
+        free(info);
+        return found;
+    }
+}
+
+pub(std) fn enable_ansi(fd: int) -> bool {
+    unsafe {
+        let handle = console_handle(fd);
+        let mode = alloc(8);
+        word_write(mode, 0);
+        if win_get_mode(handle, mode) == 0 {
+            free(mode);
+            return false;
+        }
+        let current = word_read(mode) & U32_MASK;
+        free(mode);
+        return win_set_mode(handle, current | VIRTUAL_TERMINAL) != 0;
+    }
+}
