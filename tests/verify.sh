@@ -9,7 +9,8 @@ mkdir -p "$mana_output"
 mana_require_snapshot
 ./mana check-style
 ./mana bootstrap
-find compiler std apps examples bench -name '*.mana' | sort | xargs ./mana fmt --check mana.mana
+find compiler std apps examples bench -name '*.mana' -type f ! -path '*/.mana/*' \
+    | sort | xargs ./mana fmt --check mana.mana
 echo "formatting matches mana fmt"
 ./mana emit mana.mana -o "$mana_output/stage4"
 cmp "$mana_snapshot" "$mana_output/stage4.s"
