@@ -120,6 +120,11 @@ This is the full command list.
   `tests/accept/`.
 - `./mana build file.mana -o out`: build a program; with no file, build the
   nearest `mana.toml` entry. `--target` selects the target.
+- `./mana add GIT_URL [--name NAME] [--rev REV]`: add a Git dependency to
+  `mana.toml` and pin its commit in `mana.lock`. A build clones each
+  dependency into `.mana/deps/NAME`, checks out the locked commit, and adds
+  the dependency's source directory to the module search path; a missing
+  lock entry resolves the branch, tag, or default branch and is written back.
 - `./mana run file.mana [-- args]`: build and run; with no file, run the
   project entry.
 - `./mana check file.mana [--json]`: diagnostics only; exit 1 on any
