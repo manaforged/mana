@@ -6,7 +6,8 @@ $out = Join-Path $root ".mana\verify"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $bootstrap = Join-Path $root ".mana\build\mana.exe"
 if (-not (Test-Path $bootstrap)) {
-    Write-Output "no bootstrap compiler: put a released or cross-built mana.exe at .mana\build\mana.exe"
+    $hint = "put a released or cross-built mana.exe at .mana\build\mana.exe"
+    Write-Output "no bootstrap compiler: $hint"
     exit 1
 }
 $stage2 = Join-Path $out "stage2.exe"
@@ -58,7 +59,8 @@ $savedHome = $env:MANA_HOME
 Push-Location (Join-Path $dist "elsewhere")
 $env:PATH = "C:\nonexistent"
 Remove-Item Env:MANA_HOME
-Invoke-Captured (Join-Path $dist "archive\mana.exe") @("run", "hello.mana") (Join-Path $dist "hello.txt")
+$archived = Join-Path $dist "archive\mana.exe"
+Invoke-Captured $archived @("run", "hello.mana") (Join-Path $dist "hello.txt")
 $env:PATH = $savedPath
 $env:MANA_HOME = $savedHome
 Pop-Location
@@ -84,7 +86,8 @@ foreach ($example in Get-ChildItem (Join-Path $root "examples\*.mana")) {
 }
 
 foreach ($bench in Get-ChildItem (Join-Path $root "bench\*.mana")) {
-    Invoke-Mana $stage2 @("build", $bench.FullName, "-o", (Join-Path $out "bench-$($bench.BaseName).exe"))
+    $benchOut = Join-Path $out "bench-$($bench.BaseName).exe"
+    Invoke-Mana $stage2 @("build", $bench.FullName, "-o", $benchOut)
     Write-Output "pass: bench/$($bench.BaseName)"
 }
 
@@ -119,7 +122,8 @@ Invoke-Git @("init", "-q")
 Invoke-Git @("add", "-A")
 Invoke-Git @("commit", "-qm", "first")
 Write-Text (Join-Path $app "mana.toml") $manifest.Replace("NAME", "app").Replace("ENTRY", "main")
-Write-Text (Join-Path $app "src\main.mana") 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n'
+$main = 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n'
+Write-Text (Join-Path $app "src\main.mana") $main
 Push-Location $app
 Invoke-Mana $stage2 @("add", $lib, "--name", "greet")
 Write-Text (Join-Path $lib "src\greet.mana") 'pub fn hello() -> str {\n    return "second";\n}\n'
