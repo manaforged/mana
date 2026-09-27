@@ -1,0 +1,248 @@
+import attributes.{Attribute, has_attribute};
+import call_checks.{check_arity};
+import declarations.{declaration_token};
+import diagnostics.{Code, FrontendError, record};
+import expected.{Expected};
+import expressions.{expression};
+import exports.{export_symbol};
+import functions.{specialize};
+import intrinsic_kind.{Intrinsic};
+import ir.{Operation, append, checked, edges};
+import model.{Compiler, Expr, Token, diagnostic, fail};
+import names.{std_scope};
+import resolve_types.{resolve_type};
+import scalars.{is_bool, is_char, is_integer, is_scalar, scalar_id};
+import symbols.{intern};
+import syntax.{Authority, Range, argument_value, child};
+import type_display.{type_name};
+import type_intern.{intern_type};
+import type_model.{TypeKind, argument, arguments, parameter_at};
+import types.{types_match, view_inner, view_type};
+import unsafe_context.{require_unsafe};
+
+pub fn foreign_type(compiler: Compiler, type_id: int) -> bool {
+    if is_scalar(type_id, .Void) || is_bool(type_id) || is_scalar(type_id, .F64) || is_char(type_id)
+        || is_integer(type_id) {
+        return true;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Pointer(_) => return true,
+        .ForeignFn(params = _, result = _) => return true,
+        _ => return false,
+    }
+}
+
+pub fn foreign_function_type(
+    compiler: write Compiler,
+    parameters: Range,
+    result: int,
+    owner: int,
+    bindings: Range,
+    token: Token,
+) -> int ! FrontendError {
+    var params = List[int]();
+    var index = 0;
+    while index < parameters.count {
+        let item = child(compiler.tree, parameters, index);
+        let type_id = resolve_type(write compiler, item, owner, bindings)?;
+        if is_scalar(type_id, .Void) || !foreign_type(compiler, type_id) {
+            let message = "extern fn parameters take C types: integers, f64, bool, char, Ptr, "
+                + "or extern fn; got " + type_name(compiler, type_id);
+            diagnostic(Code.Type, token, message)?;
+        }
+        list_push(params, type_id);
+        index = index + 1;
+    }
+    let output = resolve_type(write compiler, result, owner, bindings)?;
+    if !foreign_type(compiler, output) {
+        let message = "an extern fn returns a C type or nothing; got "
+            + type_name(compiler, output);
+        diagnostic(Code.Type, token, message)?;
+    }
+    let range = arguments(write compiler.types, params);
+    return intern_type(
+        write compiler.types,
+        TypeKind.ForeignFn(params = range, result = output),
+        token,
+    )?;
+}
+
+pub fn foreign_value_type(compiler: Compiler, type_id: int) -> int {
+    if type_id < 0 {
+        return -1;
+    }
+    var inner = type_id;
+    if view_type(compiler, type_id) {
+        inner = view_inner(compiler, type_id);
+    }
+    match list_get(compiler.types.values, inner).kind {
+        .ForeignFn(params = _, result = _) => return inner,
+        _ => return -1,
+    }
+}
+
+fn same_signature(compiler: Compiler, function_id: int, wanted: int) -> bool {
+    let function = list_get(compiler.types.functions, function_id);
+    match list_get(compiler.types.values, wanted).kind {
+        .ForeignFn(params, result) => {
+            if params.count != function.params.count || result != function.output {
+                return false;
+            }
+            var index = 0;
+            while index < params.count {
+                let parameter = parameter_at(compiler.types, function.params, index);
+                if parameter.type_id != argument(compiler.types, params, index) {
+                    return false;
+                }
+                index = index + 1;
+            }
+            return true;
+        },
+        _ => return false,
+    }
+}
+
+pub fn foreign_address(
+    compiler: write Compiler,
+    declaration: int,
+    wanted: int,
+    token: Token,
+) -> Expr ! FrontendError {
+    if export_symbol(compiler, declaration) == "" {
+        let message = "only an @export fn converts to " + type_name(compiler, wanted)
+            + "; add @export(\"symbol\")";
+        diagnostic(Code.Type, token, message)?;
+    }
+    let empty = Range(start = 0, count = 0);
+    let function_id = specialize(write compiler, declaration, empty, token, -1)?;
+    if !same_signature(compiler, function_id, wanted) {
+        diagnostic(
+            Code.Type,
+            token,
+            "the @export fn does not match " + type_name(compiler, wanted),
+        )?;
+    }
+    let literal = intern(write compiler.checked.literals, function_id.to_str());
+    let number = Operation.Number(value = literal, integer = function_id);
+    let target = append(write compiler, number, scalar_id(.Int), token);
+    let argument_id = append(
+        write compiler,
+        Operation.Argument(value = target, mode = Authority.Read, field = 0),
+        scalar_id(.Int),
+        token,
+    );
+    let range = edges(write compiler, [argument_id]);
+    let kind = Operation.Intrinsic(kind = Intrinsic.FnAddress, arguments = range);
+    return checked(write compiler, kind, wanted, token);
+}
+
+pub fn invoke_foreign(
+    compiler: write Compiler,
+    callee: Expr,
+    wanted: int,
+    argument_range: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    require_unsafe(compiler, token, "calling an extern fn value needs unsafe")?;
+    var params = Range(start = 0, count = 0);
+    var result = scalar_id(.Void);
+    match list_get(compiler.types.values, wanted).kind {
+        .ForeignFn(params = found, result = output) => {
+            params = found;
+            result = output;
+        },
+        _ => {},
+    }
+    check_arity(argument_range.count, params.count, token)?;
+    var checked_arguments = List[int]();
+    var index = 0;
+    while index < argument_range.count {
+        let node = child(compiler.tree, argument_range, index);
+        let want = argument(compiler.types, params, index);
+        compiler.expected = Expected.from_type(want);
+        let value = expression(write compiler, argument_value(compiler.tree, node))?;
+        compiler.expected = Expected.None;
+        if !types_match(compiler, value.type_id, want) {
+            diagnostic(Code.Call, token, "argument has the wrong type")?;
+        }
+        let item = append(
+            write compiler,
+            Operation.Argument(value = value.id, mode = Authority.Read, field = index),
+            want,
+            token,
+        );
+        checked_arguments.push(item);
+        index = index + 1;
+    }
+    let range = edges(write compiler, checked_arguments);
+    return checked(
+        write compiler,
+        Operation.Invoke(value = callee.id, arguments = range),
+        result,
+        token,
+    );
+}
+
+const RUNTIME_PREFIX: str = "tgen_";
+
+fn export_failure(compiler: write Compiler, token: Token, message: str) {
+    fail(write compiler, Code.Type, token, message);
+}
+
+fn check_export(compiler: write Compiler, index: int, seen: write List[str]) {
+    let token = declaration_token(compiler, index);
+    let symbol = export_symbol(compiler, index);
+    if symbol == "" {
+        export_failure(write compiler, token, "@export takes one symbol name: @export(\"name\")");
+        return;
+    }
+    if symbol.starts_with(RUNTIME_PREFIX) || seen.contains(symbol) {
+        export_failure(write compiler, token, "export symbol " + symbol + " is taken");
+        return;
+    }
+    seen.push(copy(symbol));
+    if list_get(compiler.declarations, index).parameters.count > 0 {
+        export_failure(write compiler, token, "an @export fn takes no type parameters");
+        return;
+    }
+    let empty = Range(start = 0, count = 0);
+    var function_id = -1;
+    match specialize(write compiler, index, empty, token, -1) {
+        .Ok(found) => {
+            function_id = found;
+        },
+        .Err(error) => {
+            record(write compiler.diagnostics, own error);
+            return;
+        },
+    }
+    let function = list_get(compiler.types.functions, function_id);
+    if function.error >= 0 {
+        export_failure(write compiler, token, "an @export fn cannot return an error; C has no !");
+    }
+    var parameter = 0;
+    while parameter < function.params.count {
+        let item = parameter_at(compiler.types, function.params, parameter);
+        if item.mode != Authority.Read || !foreign_type(compiler, item.type_id) {
+            let message = "@export parameters take C types by value: integers, f64, bool, "
+                + "char, Ptr, or extern fn";
+            export_failure(write compiler, token, message);
+        }
+        parameter = parameter + 1;
+    }
+    if !is_scalar(function.result, .Void) && !foreign_type(compiler, function.result) {
+        export_failure(write compiler, token, "an @export fn returns a C type or nothing");
+    }
+}
+
+pub fn check_exports(compiler: write Compiler) {
+    var seen = List[str]();
+    var index = 0;
+    while index < list_len(compiler.declarations) {
+        let exported = has_attribute(compiler, index, Attribute.Export);
+        if exported && !std_scope(compiler, list_get(compiler.declarations, index).scope) {
+            check_export(write compiler, index, write seen);
+        }
+        index = index + 1;
+    }
+}
