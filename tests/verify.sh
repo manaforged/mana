@@ -96,6 +96,31 @@ for mana_app in apps/*/mana.toml; do
     (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)
     echo "pass: $mana_app_dir"
 done
+mana_pkg="$mana_output/packages"
+rm -rf "$mana_pkg"
+mkdir -p "$mana_pkg/lib/src" "$mana_pkg/app/src"
+printf '[package]\nname = "greet"\nversion = "0.1.0"\nentry = "src/greet.mana"\n' \
+    > "$mana_pkg/lib/mana.toml"
+printf 'pub fn hello() -> str {\n    return "first";\n}\n' > "$mana_pkg/lib/src/greet.mana"
+mana_git() {
+    git -C "$mana_pkg/lib" -c user.email=verify@localhost -c user.name=verify "$@" > /dev/null
+}
+mana_git init -q
+mana_git add -A
+mana_git commit -qm first
+printf '[package]\nname = "app"\nversion = "0.1.0"\nentry = "src/main.mana"\n' \
+    > "$mana_pkg/app/mana.toml"
+printf 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n' > "$mana_pkg/app/src/main.mana"
+(cd "$mana_pkg/app" && "$mana_output/stage2" add "$mana_pkg/lib" --name greet > /dev/null)
+printf 'pub fn hello() -> str {\n    return "second";\n}\n' > "$mana_pkg/lib/src/greet.mana"
+mana_git commit -qam second
+rm -rf "$mana_pkg/app/.mana/deps"
+mana_pinned=$(cd "$mana_pkg/app" && "$mana_output/stage2" run 2> /dev/null)
+if [ "$mana_pinned" != "first" ]; then
+    echo "fail: mana.lock did not pin the first commit, got '$mana_pinned'"
+    exit 1
+fi
+echo "pass: git dependencies resolve through mana.lock"
 "$mana_output/stage2" test --repeat
 "$mana_output/stage2" test --self
 echo "verification passed"
