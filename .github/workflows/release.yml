@@ -1,0 +1,105 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: linux-x86_64
+          - runner: macos-14
+            target: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the SQLite library
+        if: matrix.target == 'linux-x86_64'
+        run: sudo apt-get install -y libsqlite3-dev
+      - name: Verify
+        run: |
+          ./mana bootstrap
+          ./mana verify
+      - name: Build the Windows compiler
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          mkdir -p .mana/dist
+          .mana/verify/stage2 build mana.mana --target windows -o .mana/dist/mana.exe
+      - name: Archive
+        env:
+          NAME: mana-${{ github.ref_name }}-${{ matrix.target }}
+        run: |
+          mkdir -p "dist/$NAME"
+          cp .mana/verify/stage2 "dist/$NAME/mana"
+          cp -R std "dist/$NAME/std"
+          cp LICENSE README.md CHANGELOG.md SECURITY.md "dist/$NAME/"
+          cp -R docs/guide "dist/$NAME/guide"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'linux-x86_64'
+        with:
+          name: windows-compiler
+          path: .mana/dist/mana.exe
+
+  windows:
+    needs: unix
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-compiler
+          path: .mana/build
+      - name: Verify
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1
+      - name: Archive
+        shell: pwsh
+        env:
+          NAME: mana-${{ github.ref_name }}-windows-x86_64
+        run: |
+          $dir = "dist\$env:NAME"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item .mana\verify\stage2.exe "$dir\mana.exe"
+          Copy-Item -Recurse std "$dir\std"
+          Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md $dir
+          Copy-Item -Recurse docs\guide "$dir\guide"
+          Compress-Archive -Path $dir -DestinationPath "dist\$env:NAME.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+
+  draft:
+    needs: [unix, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --draft --title "$TAG" --notes-file CHANGELOG.md \
+            dist/linux-x86_64/*.tar.gz dist/macos-arm64/*.tar.gz dist/windows-x86_64/*.zip
