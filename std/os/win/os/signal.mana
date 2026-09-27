@@ -1,5 +1,6 @@
 import os.heap.{raw_alloc, raw_free};
 import os.platform.{CONTEXT_RBP, CONTEXT_RIP};
+import rt.cells.{cell};
 import rt.fault.{stack_overflow};
 
 @link("kernel32")
@@ -48,3 +49,71 @@ pub(std) fn signal_stack_start() -> int {
 }
 
 pub(std) fn signal_stack_end(stack: int) {}
+
+@link("kernel32")
+extern "CreateEventA" fn win_create_event(
+    attributes: int,
+    manual: int,
+    initial: int,
+    name: int,
+) -> int;
+@link("kernel32")
+extern "SetEvent" fn win_set_event(handle: int) -> int;
+@link("kernel32")
+extern "WaitForSingleObject" fn win_wait_event(handle: int, milliseconds: int) -> int;
+@link("kernel32")
+extern "SetConsoleCtrlHandler" fn win_console_handler(
+    handler: extern fn(int) -> int,
+    add: int,
+) -> int;
+
+const CTRL_KIND_MASK: int = 4294967295;
+const WAIT_FOREVER: int = 4294967295;
+
+fn console_code(kind: int) -> int {
+    match kind {
+        0 | 1 => return 0,
+        5 | 6 => return 1,
+        2 => return 2,
+        _ => return -1,
+    }
+}
+
+@export("tgen_console_ctrl")
+fn console_ctrl(kind: int) -> int {
+    let code = console_code(kind & CTRL_KIND_MASK);
+    unsafe {
+        if code < 0 || atomic_load(cell(.SignalMask)) & (1 << code) == 0 {
+            return 0;
+        }
+        atomic_store(cell(.SignalKind), code);
+        win_set_event(atomic_load(cell(.SignalEvent)));
+    }
+    return 1;
+}
+
+pub(std) fn signals_block(codes: List[int]) -> int {
+    var mask = 0;
+    for code in codes {
+        mask = mask | (1 << code);
+    }
+    unsafe {
+        let event = win_create_event(0, 0, 0, 0);
+        if event == 0 {
+            return 0;
+        }
+        atomic_store(cell(.SignalMask), mask);
+        atomic_store(cell(.SignalEvent), event);
+        if win_console_handler(console_ctrl, 1) == 0 {
+            return 0;
+        }
+        return event;
+    }
+}
+
+pub(std) fn signals_wait(event: int) -> int {
+    unsafe {
+        win_wait_event(event, WAIT_FOREVER);
+        return atomic_load(cell(.SignalKind));
+    }
+}
