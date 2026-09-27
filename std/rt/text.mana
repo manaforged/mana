@@ -1,6 +1,8 @@
 import encoding.{HexCase, hex_digit};
 import option.{Option};
 import os.mem.{alloc, free};
+import rt.case.{simple_lower, simple_upper};
+import utf8.{decode_at, encode_into};
 
 @lang(text_len)
 @noalloc
@@ -233,4 +235,77 @@ pub(std) fn ascii_shift(value: str, low: int, high: int, delta: int) -> str {
     }
     text_append(write out, text_slice(value, start, n));
     return out;
+}
+
+const ASCII_LIMIT: int = 128;
+const CONTINUATION_MASK: int = 192;
+const CONTINUATION: int = 128;
+const REPLACEMENT: int = 65533;
+const MAX_GROWTH: int = 2;
+
+pub(std) fn whitespace_at(value: str, at: int) -> int {
+    let byte = text_byte(value, at);
+    if byte < ASCII_LIMIT {
+        return if byte == 32 || (byte >= 9 && byte <= 13) { 1 } else { 0 };
+    }
+    unsafe {
+        let scalar = decode_at(ptr_add(slice_ptr(value.bytes()), at), text_len(value) - at);
+        if scalar.0 >= 0 && char(scalar.0).is_whitespace() {
+            return scalar.1;
+        }
+    }
+    return 0;
+}
+
+pub(std) fn whitespace_before(value: str, end: int) -> int {
+    var start = end - 1;
+    while start > 0 && text_byte(value, start) & CONTINUATION_MASK == CONTINUATION {
+        start = start - 1;
+    }
+    let width = whitespace_at(value, start);
+    if width == end - start {
+        return width;
+    }
+    return 0;
+}
+
+fn ascii_only(value: str) -> bool {
+    var index = 0;
+    while index < text_len(value) {
+        if text_byte(value, index) >= ASCII_LIMIT {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub(std) fn case_map(value: str, upper: bool) -> str {
+    if ascii_only(value) {
+        if upper {
+            return ascii_shift(value, 97, 122, -32);
+        }
+        return ascii_shift(value, 65, 90, 32);
+    }
+    let n = text_len(value);
+    unsafe {
+        let buffer = alloc(n * MAX_GROWTH + 4);
+        let source = slice_ptr(value.bytes());
+        var at = 0;
+        var written = 0;
+        while at < n {
+            let scalar = decode_at(ptr_add(source, at), n - at);
+            var code = scalar.0;
+            if code < 0 {
+                code = REPLACEMENT;
+            }
+            let mapped = if upper { simple_upper(code) } else { simple_lower(code) };
+            written = written + encode_into(buffer + written, mapped);
+            at = at + scalar.1.max(1);
+        }
+        let bytes: Ptr[u8] = ptr_cast(buffer);
+        let result = str_from_bytes(bytes, written);
+        free(buffer);
+        return result;
+    }
 }
