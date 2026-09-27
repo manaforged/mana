@@ -1,0 +1,50 @@
+import http;
+import http.{ClientConfig, HttpError, Request, Response, ServerConfig, Status};
+import map.{Map};
+import thread;
+import thread.{Channel};
+
+fn reply(request: Request) -> Response {
+    if request.url == "/stated" {
+        var response = Response.plain(Status(code = 200), "");
+        response.headers.insert("content-length", "4096");
+        return response;
+    }
+    if request.url == "/stream" {
+        let chunks = Channel[List[u8]].new();
+        let sender = chunks.share();
+        let producer = thread.spawn(own fn() {
+            sender.send("part".bytes().to_list());
+            sender.close();
+        });
+        return Response.stream(Status(code = 200), "text/plain", own chunks, own producer);
+    }
+    return Response.plain(Status(code = 200), "body text");
+}
+
+fn head(url: str) -> str ! HttpError {
+    var headers: Map[str, str] = Map();
+    headers.insert("accept-encoding", "identity");
+    let request = Request(method = .Head, url = url, headers = headers);
+    let response = http.send(request, ClientConfig())?;
+    let length = response.header("content-length") ?? "none";
+    return f"{response.status.code} body={response.body.len()} length={length}";
+}
+
+fn main() ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let base = f"http://127.0.0.1:{server.port()}";
+    let worker = thread.spawn(own fn() {
+        match server.serve(reply, ServerConfig(workers = 1, max_requests = .Some(4))) {
+            .Ok => {},
+            .Err(error) => print(f"serve: {error}"),
+        }
+    });
+    print(f"plain {head(base + "/")?}");
+    print(f"stated {head(base + "/stated")?}");
+    print(f"stream {head(base + "/stream")?}");
+    let full = http.get(base + "/")?;
+    print(f"get {full.body_str() ?? "?"}");
+    own worker.join();
+    return .Ok;
+}
