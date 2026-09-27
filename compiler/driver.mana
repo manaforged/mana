@@ -1,4 +1,4 @@
-import diagnostics.{is_warning, render};
+import diagnostics.{Code, Diagnostic, is_warning, render};
 
 import build.{build_native, emit_native, emit_object};
 import link.{run_or_exit};
@@ -189,7 +189,7 @@ fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
 fn usage() {
     print("mana bootstrap");
     print("mana snapshot|check-style|verify");
-    print("mana init NAME");
+    print("mana init NAME [--lib]");
     print("mana add GIT_URL [--name NAME] [--rev REV]");
     print("mana doc [--check] [-o dir]");
     print("mana build [source.mana] [-o executable] [--sysroot path]");
@@ -252,6 +252,12 @@ fn compile(entry: Entry, request: Request) ! IOError {
         variant = found.std_variant();
     }
     let resolved = resolve_target(request.source, request.source_set, request.output)?;
+    let runs = entry.command == Command.Build || entry.command == Command.Run;
+    if resolved.library && runs {
+        let message = "this package is a library with no entry; mana check and mana test work "
+            + "on it, and a program that imports it builds";
+        return .Err(IOError.InvalidInput(message = message));
+    }
     let source = copy(resolved.source);
     var chosen = copy(request);
     chosen.root = path_absolute(request.root)?;
@@ -266,7 +272,16 @@ fn compile(entry: Entry, request: Request) ! IOError {
             + "; set MANA_HOME or keep std next to the mana executable";
         return .Err(IOError.InvalidInput(message = message));
     }
-    let compiler = checked_program(source, root, resolved.search, variant, chosen.json);
+    var compiler = checked_program(source, root, resolved.search, variant, chosen.json);
+    if entry.command == Command.Check {
+        var kept = List[Diagnostic]();
+        for found in compiler.diagnostics {
+            if found.code != Code.MissingEntry {
+                kept.push(copy(found));
+            }
+        }
+        compiler.diagnostics = kept;
+    }
     if compiler.diagnostics.len() > 0 {
         if entry.command == Command.Holes {
             print(holes_report(compiler));

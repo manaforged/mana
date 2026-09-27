@@ -13,13 +13,17 @@ pub struct Project {
     name: str;
     version: str;
     entry: str;
+    library: bool;
 }
 
 pub struct Target {
     pub source: str;
     pub output: str;
     pub search: List[str];
+    pub library: bool;
 }
+
+const DEFAULT_ENTRY: str = "src/main.mana";
 
 fn manifest_error(message: str) -> IOError {
     return IOError.InvalidInput(message = "mana.toml: " + message);
@@ -43,11 +47,14 @@ fn load_project(root: str) -> Project ! IOError {
     if name == "" {
         return .Err(manifest_error("package.name is required"));
     }
+    let written = manifest_text(package, "entry");
+    let library = written.is_none() && !is_file(path_join(root, DEFAULT_ENTRY));
     return Project(
         root = copy(root),
         name = name,
         version = manifest_text(package, "version") ?? "0.1.0",
-        entry = manifest_text(package, "entry") ?? "src/main.mana",
+        entry = written ?? DEFAULT_ENTRY,
+        library = library,
     );
 }
 
@@ -78,6 +85,9 @@ pub fn resolve_target(source: str, source_set: bool, output: str) -> Target ! IO
             var file = source;
             if !source_set {
                 file = path_join(project.root, project.entry);
+                if project.library {
+                    file = library_root(project)?;
+                }
             }
             var built = output;
             if built == "" && !source_set {
@@ -88,49 +98,87 @@ pub fn resolve_target(source: str, source_set: bool, output: str) -> Target ! IO
             }
             var search = [copy(path_parent(path_join(project.root, project.entry)) ?? "")];
             search.extend(dependency_sources(project.root)?);
-            return Target(source = file, output = built, search = search);
+            let library = project.library && !source_set;
+            return Target(source = file, output = built, search = search, library = library);
         },
         .None => {
             var built = output;
             if built == "" {
                 built = path_join(".mana/build", path_stem(source) ?? "");
             }
-            return Target(source = copy(source), output = built, search = []);
+            return Target(source = copy(source), output = built, search = [], library = false);
         },
     }
 }
 
-fn starter_files(name: str) -> List[(str, str)] {
-    let manifest = f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
-        + "entry = \"src/main.mana\"\n";
+fn module_of(source: str, file: str) -> Option[str] {
+    if !file.ends_with(".mana") || file.len() <= source.len() + 6 {
+        return .None;
+    }
+    let relative = file.slice(source.len() + 1, file.len() - 5).to_str();
+    let parent = copy(path_parent(relative) ?? "");
+    if parent != "" && is_file(path_join(source, parent + ".mana")) {
+        return .None;
+    }
+    return .Some(relative.replace("/", "."));
+}
+
+fn library_root(project: Project) -> str ! IOError {
+    let source = path_join(project.root, path_parent(DEFAULT_ENTRY) ?? "src");
+    var text = "";
+    var index = 0;
+    for file in fs.walk(source)? {
+        if let .Some(module) = module_of(source, file) {
+            text = text + f"import {module} as _{index};\n";
+            index += 1;
+        }
+    }
+    let dir = path_join(project.root, ".mana");
+    fs_mkdir(dir)?;
+    let generated = path_join(dir, "library.mana");
+    fs.write_str(generated, text + "\nfn main() {}\n")?;
+    return generated;
+}
+
+fn starter_files(name: str, library: bool) -> List[(str, str)] {
+    var manifest = f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n";
     let greet = "pub fn greeting(name: str) -> str {\n    return f\"hello, {name}\";\n}\n";
-    let main = "import greet;\n\nfn main() {\n    print(greet.greeting(\"" + name + "\"));\n}\n";
-    let case = "import greet;\n\nfn main() {\n    print(greet.greeting(\"test\"));\n}\n";
+    let module = if library { copy(name) } else { "greet" };
+    let case = f"import {module};\n\nfn main() {{\n    print({module}.greeting(\"test\"));\n}}\n";
     let expect = "case: run\nstatus: 0\n--- stdout\nhello, test\n--- stderr\n";
-    return [
-        ("mana.toml", manifest),
-        (".gitignore", ".mana/\n"),
-        ("src/main.mana", main),
-        ("src/greet.mana", greet),
-        ("tests/accept/greeting.mana", case),
-        ("tests/accept/greeting.expect", expect),
-    ];
+    var files = [(".gitignore", ".mana/\n")];
+    if library {
+        files.push((f"src/{name}.mana", greet));
+    } else {
+        manifest = manifest + "entry = \"src/main.mana\"\n";
+        let call = "    print(greet.greeting(\"" + name + "\"));\n";
+        let main = "import greet;\n\nfn main() {\n" + call + "}\n";
+        files.push(("src/main.mana", main));
+        files.push(("src/greet.mana", greet));
+    }
+    files.push(("mana.toml", manifest));
+    files.push(("tests/accept/greeting.mana", case));
+    files.push(("tests/accept/greeting.expect", expect));
+    return files;
 }
 
 pub fn init_project(arguments: List[str]) ! IOError {
-    if arguments.len() != 3 {
-        return .Err(IOError.InvalidInput(message = "usage: mana init NAME"));
+    let library = arguments.contains("--lib");
+    let expected = if library { 4 } else { 3 };
+    if arguments.len() != expected {
+        return .Err(IOError.InvalidInput(message = "usage: mana init NAME [--lib]"));
     }
-    let name = arguments[2];
+    let name = if arguments[2] == "--lib" { copy(arguments[3]) } else { copy(arguments[2]) };
     if fs_exists(name)? {
         return .Err(IOError.InvalidInput(message = "already exists: " + name));
     }
     fs_mkdir(path_join(name, "src"))?;
     fs_mkdir(path_join(name, "tests/accept"))?;
-    for (file, contents) in starter_files(name) {
+    for (file, contents) in starter_files(name, library) {
         fs.write_str(path_join(name, file), contents)?;
     }
-    print(f"created {name}: mana run, mana test");
+    let next = if library { "mana check, mana test" } else { "mana run, mana test" };
+    print(f"created {name}: {next}");
 }
 
 pub fn add_command(arguments: List[str]) ! IOError {
