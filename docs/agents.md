@@ -103,7 +103,7 @@ documentation, because prose drifts. An `example` declaration is attached
 to an entity, compiled, run, and tracked as a test that reaches it.
 `mana context` returns the examples with the signatures. An agent learns an
 API from code that provably runs. A `pub` declaration in the library without
-an example fails the toolchain gate (roadmap M9).
+an example fails the toolchain gate (planned).
 
 ### Budgets
 

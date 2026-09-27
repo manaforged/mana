@@ -6,7 +6,7 @@ stored. The rules are checkable from signatures plus the current body only.
 The corpus at the end is the acceptance test: every accepted program must
 check, and every rejected program must fail with the named code.
 
-Owners: pillars 1 and 3, surface sections 5, 6, and 8, roadmap M2.
+Owners: pillars 1 and 3, surface sections 5, 6, and 8.
 
 ## Terms
 
@@ -323,4 +323,3 @@ All accepted programs check and run as cases in `tests/accept/`. All
 rejected programs fail with the named code as cases in `tests/reject/`,
 with diagnostics carrying every span R9 requires. The compiler's own
 source, written with methods and `ref` returns, passes `./mana verify`.
-This is roadmap M2.

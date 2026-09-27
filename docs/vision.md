@@ -1,9 +1,7 @@
 # Mana vision
 
 Date: 2026-09-20. This page says what Mana is for and what it refuses to
-be. The rules that follow from it are in [pillars.md](pillars.md). What
-exists today is in [status.md](status.md). The milestones are in
-[roadmap.md](roadmap.md).
+be. The rules that follow from it are in [pillars.md](pillars.md).
 
 ## What Mana is
 
@@ -77,16 +75,15 @@ where it breaks it, or Mana does not take the feature.
   records. `@noalloc` is a signature budget. A runtime allocation
   counter covers any binary ([repo-map.md](repo-map.md), section
   Environment). Planned: copy counters in
-  `MANA_STATS` (roadmap M12, invariant 6) and a `--profile` flag that
-  prints time and allocation for each function (roadmap, section Later).
+  `MANA_STATS` (invariant 6) and a `--profile` flag that prints time and
+  allocation for each function.
 - **A complete standard library.** Collections, text, files, processes,
   networking, TLS, JSON, SQL, time, and compression, in tiers: `core`,
   `alloc`, `sys`, and versioned packages. There is one IO surface and no
   colored functions. As in Go, TLS, crypto, and
   compression are written in Mana on every target and proven against
   published test vectors and independent peers; the OS verifies
-  certificate chains where it offers a verifier. Planned: a GUI toolkit
-  (roadmap, section Later).
+  certificate chains where it offers a verifier. Planned: a GUI toolkit.
 
 ## What an agent gets
 
