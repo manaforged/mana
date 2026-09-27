@@ -2,7 +2,7 @@ import compress.{gzip_encode};
 import http.{Method, Request, Response, ServerConfig, ServerHandle, Status, stopped};
 import http.wire.{
     Chunks, chunked, content_length, decode_chunked, head_end, head_text, parse_head, write_chunk,
-    write_head, write_message,
+    write_fixed_head, write_head, write_message,
 };
 import io.{Reader, Writer};
 import net.{Conn};
@@ -191,12 +191,25 @@ fn send_stream[S: Writer](stream: write S, first: str, reply: write Response, ke
     return stream.write_all("0\r\n\r\n".bytes()).is_ok();
 }
 
-fn respond[S: Writer](stream: write S, reply: write Response, keep: bool) -> bool {
+fn respond[S: Writer](stream: write S, reply: write Response, keep: bool, head: bool) -> bool {
     let first = f"HTTP/1.1 {reply.status.code} {reply.status.reason()}";
+    if head {
+        return send_head(write stream, first, write reply, keep);
+    }
     if reply.chunks.is_some() {
         return send_stream(write stream, first, write reply, keep);
     }
     return stream.write_all(write_message(first, reply.headers, reply.body, keep)).is_ok();
+}
+
+fn send_head[S: Writer](stream: write S, first: str, reply: write Response, keep: bool) -> bool {
+    if let .Some(chunks) = reply.chunks {
+        while let .Some(_) = chunks.recv() {}
+        return stream.write_all(write_head(first, reply.headers, keep)).is_ok();
+    }
+    let stated = (reply.headers.at("content-length") ?? "").to_int();
+    let length = stated ?? reply.body.len();
+    return stream.write_all(write_fixed_head(first, reply.headers, length, keep)).is_ok();
 }
 
 pub(std) fn stopping(stop: Mutex[bool]) -> bool {
@@ -239,7 +252,7 @@ fn handle[S: Reader + Writer](
                             Status(code = code),
                             Status(code = code).reason(),
                         );
-                        respond(write connection, write failed, false);
+                        respond(write connection, write failed, false, false);
                     },
                 }
                 return;
@@ -251,11 +264,12 @@ fn handle[S: Reader + Writer](
         if !claim(control, budget) {
             return;
         }
+        let head = next.request.method == Method.Head;
         var reply = handler(next.request);
         compress(next.request, write reply, settings);
         served += 1;
         let keep = next.keep && served < settings.max_per_connection && !stopped(control);
-        if !respond(write connection, write reply, keep) || !keep {
+        if !respond(write connection, write reply, keep, head) || !keep {
             return;
         }
     }

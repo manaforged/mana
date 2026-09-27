@@ -2,7 +2,7 @@ import compress.{gzip_decode};
 import http.{HttpError, Response, Status};
 import http.wire.{chunked, content_length, decode_chunked, head_end, head_text, parse_head};
 
-pub(std) fn parse_response(raw: List[u8]) -> Response ! HttpError {
+pub(std) fn parse_response(raw: List[u8], head_only: bool) -> Response ! HttpError {
     let end = head_end(raw);
     if end < 0 {
         return .Err(.Protocol(message = "incomplete response head"));
@@ -21,7 +21,9 @@ pub(std) fn parse_response(raw: List[u8]) -> Response ! HttpError {
         return .Err(.Protocol(message = "invalid status code"));
     }
     var body = raw.slice(end, raw.len()).to_list();
-    if chunked(head.headers) {
+    if head_only {
+        body = [];
+    } else if chunked(head.headers) {
         match decode_chunked(body) {
             .Decoded(body = decoded, used = _) => {
                 body = decoded;
@@ -39,7 +41,7 @@ pub(std) fn parse_response(raw: List[u8]) -> Response ! HttpError {
 }
 
 pub(std) fn decompress(response: write Response, max_body: int) ! HttpError {
-    if (response.header("content-encoding") ?? "") != "gzip" {
+    if (response.header("content-encoding") ?? "") != "gzip" || response.body.is_empty() {
         return .Ok;
     }
     match gzip_decode(response.body, .Some(max_body)) {
@@ -49,5 +51,8 @@ pub(std) fn decompress(response: write Response, max_body: int) ! HttpError {
         .Err(error) => return .Err(.Protocol(message = f"gzip body: {error}")),
     }
     response.headers.remove("content-encoding");
+    if response.headers.contains("content-length") {
+        response.headers.insert("content-length", response.body.len().to_str());
+    }
     return .Ok;
 }
