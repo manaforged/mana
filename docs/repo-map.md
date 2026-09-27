@@ -161,12 +161,14 @@ compiler to that exact path before running it, or the snapshot is stale.
 
 1. Run `check-style`.
 2. Run `bootstrap`.
-3. Emit the compiler and compare it with `bootstrap/mana-<os>-<arch>.s`.
-4. Build stage 2 with the bootstrap and stage 3 with stage 2, then compare
+3. Run `fmt --check` on every authored file outside `tests/` and
+   `bootstrap/`.
+4. Emit the compiler and compare it with `bootstrap/mana-<os>-<arch>.s`.
+5. Build stage 2 with the bootstrap and stage 3 with stage 2, then compare
    their object files.
-5. Run the examples.
-6. Check the apps.
-7. Run `stage2 test`.
+6. Run the examples.
+7. Check the apps.
+8. Run `stage2 test`.
 
 A pass prints `verification passed`.
 

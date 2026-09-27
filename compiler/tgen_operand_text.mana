@@ -1,0 +1,134 @@
+import rt.text.{text_append, text_slice};
+import target.{Isa};
+import tgen_loc.{RegKind, reg_name};
+import tgen_reg.{Reg};
+import tgen_rt.{append_symbol};
+import tgen_operand.{ArgKind, ImmFormat, Operand, ptr_name};
+
+fn append_regs(out: write str, arg: Operand, cpu: Isa) {
+    text_append(write out, "{");
+    var index = 0;
+    while index < arg.disp {
+        var reg = copy(arg.reg);
+        reg.num += index;
+        text_append(write out, if index == 0 { "" } else { ", " });
+        text_append(write out, reg_name(reg, cpu));
+        index += 1;
+    }
+    text_append(write out, "}");
+}
+
+fn append_sym(out: write str, arg: Operand) {
+    append_symbol(write out, arg.name);
+    match arg.reloc {
+        .None => {},
+        .Page => text_append(write out, "@PAGE"),
+        .PageOff => text_append(write out, "@PAGEOFF"),
+        .Here => text_append(write out, "-."),
+    }
+}
+
+fn append_offset(out: write str, arg: Operand, cpu: Isa) {
+    match arg.offset {
+        .Disp => text_append(write out, arg.disp.to_str()),
+        .Index => {
+            text_append(write out, reg_name(arg.index, cpu));
+            if arg.scale > 0 {
+                text_append(write out, "*");
+                text_append(write out, arg.scale.to_str());
+            }
+        },
+        .Sym => append_sym(write out, arg),
+        .None => {},
+    }
+}
+
+fn append_mem(out: write str, arg: Operand, cpu: Isa) {
+    text_append(write out, ptr_name(arg.size));
+    text_append(write out, "[");
+    let base = if arg.reg.kind == RegKind.Absent { "rip" } else {
+        reg_name(arg.reg, cpu)
+    };
+    text_append(write out, base);
+    match arg.sep {
+        .None => {},
+        .Plus => {
+            text_append(write out, "+");
+            append_offset(write out, arg, cpu);
+        },
+        .Minus => {
+            text_append(write out, "-");
+            text_append(write out, (-arg.disp).to_str());
+        },
+        .Imm => {
+            text_append(write out, ", #");
+            append_offset(write out, arg, cpu);
+        },
+        .Comma => {
+            text_append(write out, ", ");
+            append_offset(write out, arg, cpu);
+        },
+    }
+    text_append(write out, if arg.writeback { "]!" } else { "]" });
+}
+
+const HEX_DIGITS: str = "0123456789ABCDEF";
+
+fn unsigned_text(value: int) -> str {
+    if value >= 0 {
+        return value.to_str();
+    }
+    let quotient = ((value >> 1) & 9223372036854775807) / 5;
+    let rest = value.wrapping_sub(quotient.wrapping_mul(10));
+    return quotient.to_str() + rest.to_str();
+}
+
+fn imm_text(value: int, format: ImmFormat) -> str {
+    match format {
+        .Signed => return value.to_str(),
+        .Unsigned => return unsigned_text(value),
+        .Hex => return hex_text(value),
+    }
+}
+
+fn hex_text(value: int) -> str {
+    var out = "0x";
+    var shift = 4;
+    while shift < 60 && (value >> (shift + 4)) != 0 {
+        shift += 4;
+    }
+    while shift >= 0 {
+        let at = (value >> shift) & 15;
+        text_append(write out, text_slice(HEX_DIGITS, at, at + 1));
+        shift -= 4;
+    }
+    return out;
+}
+
+pub fn append_arg(out: write str, arg: Operand, cpu: Isa) {
+    match arg.kind {
+        .Mem => append_mem(write out, arg, cpu),
+        .Sym => append_sym(write out, arg),
+        .Str => {
+            text_append(write out, "\"");
+            text_append(write out, arg.name);
+            text_append(write out, "\"");
+        },
+        .Regs => append_regs(write out, arg, cpu),
+        .Lsl | .Asr => {
+            text_append(write out, if arg.kind == ArgKind.Lsl { "lsl #" } else { "asr #" });
+            text_append(write out, arg.disp.to_str());
+        },
+        .Reg => text_append(write out, reg_name(arg.reg, cpu)),
+        _ => {
+            text_append(write out, if arg.hash { "#" } else { "" });
+            text_append(write out, imm_text(arg.disp, arg.format));
+        },
+    }
+}
+
+pub fn arg_text(arg: Operand, cpu: Isa) -> str {
+    var out = "";
+    append_arg(write out, arg, cpu);
+    return out;
+}
