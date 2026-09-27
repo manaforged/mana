@@ -1,0 +1,61 @@
+import fs;
+import http.{Request};
+import path;
+import url;
+
+pub enum Target {
+    File(path: str);
+    Directory(folder: str, base: str);
+}
+
+@derive(Eq, Display)
+pub enum ResolveError {
+    BadRequest;
+    Forbidden;
+    NotFound;
+}
+
+fn clean(segments: List[str]) -> List[str] ! ResolveError {
+    var parts: List[str] = [];
+    for segment in segments {
+        let unified = segment.replace("\\", "/");
+        for piece in unified.split("/") {
+            if piece == "" || piece == "." {
+                continue;
+            }
+            if piece == ".." {
+                if parts.is_empty() {
+                    return .Err(ResolveError.Forbidden);
+                }
+                parts.pop();
+                continue;
+            }
+            if piece.contains("\0") {
+                return .Err(ResolveError.Forbidden);
+            }
+            parts.push(piece.to_str());
+        }
+    }
+    return parts;
+}
+
+pub fn resolve(root: str, request: Request) -> Target ! ResolveError {
+    let segments = match request.segments() {
+        .Ok(found) => found,
+        .Err(_) => return .Err(ResolveError.BadRequest),
+    };
+    let parts = clean(segments)?;
+    var full = copy(root);
+    var base = "";
+    for part in parts {
+        full = path.join(full, part);
+        base = base + "/" + url.encode(part);
+    }
+    if fs.is_dir(full) {
+        return Target.Directory(folder = full, base = base + "/");
+    }
+    if fs.is_file(full) {
+        return Target.File(path = full);
+    }
+    return .Err(ResolveError.NotFound);
+}

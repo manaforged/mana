@@ -1,0 +1,71 @@
+import app;
+import app.{Options};
+import cli.{Command};
+import fs;
+import log;
+import log.{Field};
+import process;
+import signal;
+import signal.{Signal};
+import thread;
+
+@derive(Command)
+struct Args {
+    port: int = 8080;
+    host: str = "127.0.0.1";
+    cert: str;
+    key: str;
+    workers: int = 8;
+    root: List[str];
+}
+
+fn optional(value: str) -> Option[str] {
+    if value == "" {
+        return .None;
+    }
+    return .Some(copy(value));
+}
+
+fn fail(message: str) -> Never {
+    eprint(f"fileserve: {message}");
+    process.exit(1);
+}
+
+fn main() {
+    let args = Args.parse();
+    if args.root.len() != 1 {
+        eprint("usage: fileserve ROOT [--port N] [--host H] [--cert PEM --key KEY] [--workers N]");
+        process.exit(2);
+    }
+    if !fs.is_dir(args.root[0]) {
+        fail(f"{args.root[0]} is not a directory");
+    }
+    let options = Options(
+        root = copy(args.root[0]),
+        host = copy(args.host),
+        port = args.port,
+        certificate = optional(args.cert),
+        key = optional(args.key),
+        workers = args.workers,
+    );
+    let signals = match signal.notify([Signal.Interrupt, Signal.Terminate]) {
+        .Ok(found) => found,
+        .Err(error) => fail(f"{error}"),
+    };
+    let server = match app.open(options) {
+        .Ok(found) => found,
+        .Err(error) => fail(f"{error}"),
+    };
+    let handle = server.shutdown_handle();
+    let watcher = thread.spawn(own fn() {
+        let received = signals.wait();
+        log.info("shutting down", [Field.new("signal", f"{received}")]);
+        handle.shutdown();
+    });
+    log.info("listening", [Field.new("host", args.host), Field.new("port", f"{server.port()}")]);
+    match app.serve(server, options) {
+        .Ok => {},
+        .Err(error) => fail(f"{error}"),
+    }
+    own watcher.join();
+}

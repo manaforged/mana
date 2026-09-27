@@ -1,0 +1,76 @@
+import files;
+import files.{Served};
+import fs;
+import http.{Request, Response};
+import listing;
+import log;
+import log.{Field};
+import path;
+import resolve;
+import resolve.{ResolveError};
+
+const INDEX_FILE: str = "index.html";
+const HTML_TYPE: str = "text/html; charset=utf-8";
+const TEXT_TYPE: str = "text/plain; charset=utf-8";
+
+fn failure(request: Request, code: int, message: str) -> Served {
+    return files.serve_text(request, code, TEXT_TYPE, message + "\n");
+}
+
+fn refused(request: Request, error: ResolveError) -> Served {
+    match error {
+        .BadRequest => return failure(request, 400, "bad request"),
+        .Forbidden => return failure(request, 403, "forbidden"),
+        .NotFound => return failure(request, 404, "not found"),
+    }
+}
+
+fn file(request: Request, target: str) -> Served {
+    match files.serve_file(request, target) {
+        .Ok(served) => return served,
+        .Err(error) => {
+            log.error("read failed", [Field.new("path", target), Field.new("error", f"{error}")]);
+            return failure(request, 500, "internal error");
+        },
+    }
+}
+
+fn directory(request: Request, target: str, base: str) -> Served {
+    let index = path.join(target, INDEX_FILE);
+    if fs.is_file(index) {
+        return file(request, index);
+    }
+    match listing.render(target, base) {
+        .Ok(html) => return files.serve_text(request, 200, HTML_TYPE, html),
+        .Err(error) => {
+            log.error("list failed", [Field.new("path", target), Field.new("error", f"{error}")]);
+            return failure(request, 500, "internal error");
+        },
+    }
+}
+
+fn dispatch(root: str, request: Request) -> Served {
+    match request.method {
+        .Get | .Head => {},
+        _ => return failure(request, 405, "method not allowed"),
+    }
+    match resolve.resolve(root, request) {
+        .Ok(.File(target)) => return file(request, target),
+        .Ok(.Directory(folder, base)) => return directory(request, folder, base),
+        .Err(error) => return refused(request, error),
+    }
+}
+
+pub fn handle(root: str, request: Request) -> Response {
+    let served = dispatch(root, request);
+    log.info(
+        "request",
+        [
+            Field.new("method", f"{request.method}"),
+            Field.new("path", request.path() ?? request.url),
+            Field.new("status", f"{served.response.status.code}"),
+            Field.new("bytes", f"{served.bytes}"),
+        ],
+    );
+    return served.response;
+}

@@ -95,7 +95,10 @@ sh tests/guide.sh "$mana_output/stage2" "$mana_output/guide"
 eval "$(sh tests/textkit.sh "$mana_output/textkit" | sed 's/^/export /')"
 for mana_app in apps/*/mana.toml; do
     mana_app_dir=$(dirname "$mana_app")
-    (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)
+    rm -rf "$mana_app_dir/.mana/deps"
+    (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null \
+        && "$mana_output/stage2" test > "$mana_output/app.log" 2>&1) \
+        || { cat "$mana_output/app.log"; echo "fail: $mana_app_dir"; exit 1; }
     echo "pass: $mana_app_dir"
 done
 mana_pkg="$mana_output/packages"

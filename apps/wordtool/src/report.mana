@@ -1,0 +1,92 @@
+import codec.{Encode};
+import fs;
+import io.{IOError, Reader};
+import json;
+import options.{Options};
+import textkit;
+
+@derive(Encode)
+struct CountReport {
+    words: int;
+}
+
+@derive(Encode)
+struct Entry {
+    word: str;
+    count: int;
+}
+
+@derive(Encode)
+struct SlugReport {
+    slug: str;
+}
+
+@derive(Encode)
+struct WrapReport {
+    lines: List[str];
+}
+
+pub fn load[R: Reader](files: List[str], input: write R) -> str ! IOError {
+    if files.is_empty() {
+        return input.read_to_str()?;
+    }
+    var parts: List[str] = [];
+    for path in files {
+        parts.push(fs.read_str(path)?);
+    }
+    return "\n".join(parts);
+}
+
+fn tokens(text: str, ignore_case: bool) -> List[str] {
+    if ignore_case {
+        return textkit.words(text.lower());
+    }
+    return textkit.words(text);
+}
+
+fn top(text: str, limit: int, options: Options) -> str {
+    var entries: List[Entry] = [];
+    for (word, count) in textkit.frequencies(tokens(text, options.ignore_case)) {
+        if entries.len() == limit {
+            break;
+        }
+        entries.push(Entry(word = copy(word), count = count));
+    }
+    if options.json {
+        return json.encode(entries);
+    }
+    var lines: List[str] = [];
+    for entry in entries {
+        lines.push(f"{entry.count}\t{entry.word}");
+    }
+    return "\n".join(lines);
+}
+
+fn wrapped(text: str, width: int, as_json: bool) -> str {
+    let lines = textkit.wrap(text, width);
+    if as_json {
+        return json.encode(WrapReport(lines = lines));
+    }
+    return "\n".join(lines);
+}
+
+pub fn render(options: Options, text: str) -> str {
+    match options.command {
+        .Count => {
+            let total = tokens(text, options.ignore_case).len();
+            if options.json {
+                return json.encode(CountReport(words = total));
+            }
+            return f"{total}";
+        },
+        .Top(limit) => return top(text, limit, options),
+        .Slug(value) => {
+            let slug = textkit.slugify(value);
+            if options.json {
+                return json.encode(SlugReport(slug = slug));
+            }
+            return slug;
+        },
+        .Wrap(width) => return wrapped(text, width, options.json),
+    }
+}

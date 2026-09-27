@@ -1,0 +1,90 @@
+import http;
+import fs;
+import fs.{Metadata};
+import http.{Method, Request, Response, Status};
+import io.{IOError};
+import log;
+import log.{Field};
+import mime;
+import thread;
+import thread.{Channel};
+
+pub const STREAM_THRESHOLD: int = 1048576;
+const CHUNK_SIZE: int = 65536;
+const CHUNK_QUEUE: int = 4;
+
+pub struct Served {
+    pub response: Response;
+    pub bytes: int;
+}
+
+fn empty(code: int, content_type: str) -> Response {
+    let nothing: List[u8] = [];
+    return Response.bytes(Status(code = code), content_type, nothing);
+}
+
+fn not_modified(request: Request, info: Metadata) -> bool {
+    let since = request.header("if-modified-since") ?? "";
+    match http.parse_date(since) {
+        .Some(stamp) => return info.modified.unix_seconds() <= stamp.unix_seconds(),
+        .None => return false,
+    }
+}
+
+fn pump(source: str, sender: Channel[List[u8]]) ! IOError {
+    var file = fs.open(source)?;
+    while true {
+        var chunk: List[u8] = List.with_capacity(CHUNK_SIZE);
+        if file.read(write chunk, CHUNK_SIZE)? == 0 {
+            break;
+        }
+        sender.send(own chunk);
+    }
+    own file.close()?;
+    return .Ok;
+}
+
+fn stream(file: str, content_type: str) -> Response {
+    let chunks = Channel[List[u8]].bounded(CHUNK_QUEUE);
+    let sender = chunks.share();
+    let source = copy(file);
+    let producer = thread.spawn(own fn() {
+        match pump(source, sender) {
+            .Ok => {},
+            .Err(error) => log.error("stream failed", [Field.new("error", f"{error}")]),
+        }
+        sender.close();
+    });
+    return Response.stream(Status(code = 200), content_type, own chunks, own producer);
+}
+
+fn body(request: Request, file: str, info: Metadata, content_type: str) -> Served ! IOError {
+    if request.method == Method.Head {
+        var response = empty(200, content_type);
+        response.headers.insert("content-length", info.size.to_str());
+        return Served(response = response, bytes = 0);
+    }
+    if info.size > STREAM_THRESHOLD {
+        return Served(response = stream(file, content_type), bytes = info.size);
+    }
+    let data = fs.read(file)?;
+    let size = data.len();
+    return Served(response = Response.bytes(Status(code = 200), content_type, data), bytes = size);
+}
+
+pub fn serve_file(request: Request, file: str) -> Served ! IOError {
+    let info = fs.stat(file)?;
+    let content_type = mime.content_type(file);
+    var served = if not_modified(request, info) {
+        Served(response = empty(304, content_type), bytes = 0)
+    } else {
+        body(request, file, info, content_type)?
+    };
+    served.response.headers.insert("last-modified", http.format_date(info.modified));
+    return served;
+}
+
+pub fn serve_text(request: Request, code: int, content_type: str, text: str) -> Served {
+    let sent = if request.method == Method.Head { 0 } else { text.len() };
+    return Served(response = Response.new(Status(code = code), content_type, text), bytes = sent);
+}
