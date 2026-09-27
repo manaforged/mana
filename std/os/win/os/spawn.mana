@@ -1,11 +1,16 @@
-import io.{IOError, os_failure};
+import io.{IOError, code_failure, os_failure};
 import os.mem.{alloc, copy_bytes, fill_bytes, free as release, set_byte};
 import os.ffi.{c_text, cstr, free};
 import os.open_mode.{OpenMode};
 import os.platform.{INFINITE, WAIT_TIMEOUT};
 import os.sys.{handle, open};
 import rt.cells.{Cell, cell};
+import process.{ExitStatus};
 import rt.text.{text_byte, text_len, text_slice};
+
+const TERMINATE_CODE: int = 1;
+const EXIT_CODE_MASK: int = 0xffffffff;
+const MILLIS_PER_SECOND: int = 1000;
 
 @link("kernel32")
 extern "CreateProcessA" fn win_spawn(
@@ -216,7 +221,7 @@ pub(std) fn spawn_wait(
     out: str,
     err: str,
     seconds: int,
-) -> int ! IOError {
+) -> ExitStatus ! IOError {
     unsafe {
         let n = list_len(arguments);
         if n == 0 {
@@ -280,23 +285,24 @@ pub(std) fn spawn_wait(
         let proc = word_read(pi);
         var ms = INFINITE;
         if seconds > 0 {
-            ms = seconds * 1000;
+            ms = seconds * MILLIS_PER_SECOND;
         }
         let state = win_wait(proc, ms);
-        var code = 0;
+        var status = ExitStatus.TimedOut;
+        var failure = 0;
         if state == WAIT_TIMEOUT {
-            win_kill(proc, 124);
-            code = 124;
+            win_kill(proc, TERMINATE_CODE);
+        } else if win_exit_code(proc, cell(.ExitCode)) == 0 {
+            failure = sys_errno();
         } else {
-            if win_exit_code(proc, cell(.ExitCode)) == 0 {
-                code = 255;
-            } else {
-                code = word_read(cell(.ExitCode)) & 255;
-            }
+            status = .Exited(code = word_read(cell(.ExitCode)) & EXIT_CODE_MASK);
         }
         win_close(proc);
         win_close(word_read(pi + 8));
         release(pi);
-        return code;
+        if failure != 0 {
+            return .Err(code_failure(.Wait, first, failure));
+        }
+        return status;
     }
 }

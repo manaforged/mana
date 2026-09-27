@@ -5,7 +5,8 @@ import io.{IOError};
 import lexer.{lex_source};
 import model.{Token};
 import process.{
-    env as process_env, id as process_id, output_env as process_output_env, run as process_run,
+    ExitStatus, ProcessConfig, env as process_env, id as process_id, output as process_output,
+    run as process_run,
 };
 import source.{Source, source_lines};
 import symbols.{spelling, symbols};
@@ -90,10 +91,14 @@ fn prepare(root: str, scratch: str) ! IOError {
     }
 }
 
-fn build(plan: Plan, scratch: str) -> int ! IOError {
+fn build(plan: Plan, scratch: str) -> ExitStatus ! IOError {
     let words = [copy(plan.compiler), "build", scratch + "/mana.mana", "-o", scratch + "/mana"];
+    return process_output(words, nested_config(plan, scratch))?.status;
+}
+
+fn nested_config(plan: Plan, scratch: str) -> ProcessConfig {
     let pairs = [("MANA_HOME", copy(scratch))];
-    return process_output_env(words, pairs, .Some(Duration.seconds(plan.limit)))?.status;
+    return ProcessConfig(env = pairs, timeout = .Some(Duration.seconds(plan.limit)));
 }
 
 fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> str {
@@ -117,14 +122,12 @@ fn killer(plan: Plan, scratch: str, cases: bool, engine: bool, batch: int) -> st
         return "";
     }
     let words = [scratch + "/mana", "test", "--self", "--jobs", "2"];
-    let pairs = [("MANA_HOME", copy(scratch))];
-    match process_output_env(words, pairs, .Some(Duration.seconds(plan.limit))) {
+    match process_output(words, nested_config(plan, scratch)) {
         .Ok(result) => {
-            let status = result.status;
-            if status == 142 {
+            if result.status == ExitStatus.TimedOut {
                 return "the engine self-check timing out";
             }
-            if status != 0 {
+            if !result.status.success() {
                 return "the engine self-check";
             }
         },
@@ -137,7 +140,7 @@ fn control(plan: Plan, scratch: str, index: int, engine: bool, jobs: int) -> Ver
     var failing = "";
     match build(plan, scratch) {
         .Ok(status) => {
-            if status != 0 {
+            if !status.success() {
                 failing = "the unmutated compiler does not build";
             } else {
                 failing = killer(plan, scratch, true, engine, jobs);
@@ -164,12 +167,12 @@ fn judge(plan: Plan, scratch: str, mutant: Mutant, index: int) -> Verdict ! IOEr
     let site = mutant.path + ":" + mutant.line.to_str() + ": " + mutant.before + " -> "
         + mutant.after;
     var by = "";
-    if status == 0 {
+    if status.success() {
         let engine = mutant.path.starts_with("compiler/test_");
         by = killer(plan, scratch, !engine, engine, 4);
     }
     fs.write_str(scratch + "/" + mutant.path, original)?;
-    if status != 0 {
+    if !status.success() {
         return Verdict(index = index, kind = 1, line = "did not compile: " + site);
     }
     if by == "" {

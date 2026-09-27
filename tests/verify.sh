@@ -1,29 +1,29 @@
 #!/bin/sh
 set -eu
 mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+. "$mana_root/tests/host.sh"
 export MANA_HOME="$mana_root"
 cd "$mana_root"
 mana_output="$mana_root/.mana/verify"
 mkdir -p "$mana_output"
-mana_os=$(uname -s | tr '[:upper:]' '[:lower:]')
-mana_arch=$(uname -m)
+mana_require_snapshot
 ./mana check-style
 ./mana bootstrap
 ./mana emit mana.mana -o "$mana_output/stage4"
-cmp "bootstrap/mana-$mana_os-$mana_arch.s" "$mana_output/stage4.s"
+cmp "$mana_snapshot" "$mana_output/stage4.s"
 echo "compiler fixpoint and snapshot match"
 for mana_pair in darwin-arm64:arm64-apple-macos linux-x86_64:x86_64-linux-gnu; do
-    mana_snapshot="bootstrap/mana-${mana_pair%%:*}.s"
-    if test "${mana_pair%%:*}" != "$mana_os-$mana_arch" && command -v clang > /dev/null; then
-        clang -target "${mana_pair#*:}" -c "$mana_snapshot" -o "$mana_output/snapshot.o"
-        echo "pass: assemble $mana_snapshot"
+    mana_other="bootstrap/mana-${mana_pair%%:*}.s"
+    if test "${mana_pair%%:*}" != "$mana_host" && command -v clang > /dev/null; then
+        clang -target "${mana_pair#*:}" -c "$mana_other" -o "$mana_output/snapshot.o"
+        echo "pass: assemble $mana_other"
     fi
 done
 ./mana build mana.mana -o "$mana_output/stage2"
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
 cmp "$mana_output/stage2.o" "$mana_output/stage3.o"
 echo "native stage fixpoint match"
-if test "$mana_os-$mana_arch" = linux-x86_64 && command -v as > /dev/null \
+if test "$mana_host" = linux-x86_64 && command -v as > /dev/null \
     && command -v objcopy > /dev/null; then
     as --64 -o "$mana_output/gas.o" "$mana_output/stage4.s"
     objcopy -O binary -j .text "$mana_output/gas.o" "$mana_output/gas.text"
@@ -44,6 +44,11 @@ for mana_example in examples/*.mana; do
         cmp "examples/$mana_name.out" "$mana_output/$mana_name.example.out"
     fi
     echo "pass: examples/$mana_name"
+done
+for mana_bench in bench/*.mana; do
+    mana_name=$(basename "$mana_bench" .mana)
+    "$mana_output/stage2" build "$mana_bench" -o "$mana_output/bench-$mana_name"
+    echo "pass: bench/$mana_name"
 done
 find std -name '*.mana' ! -path 'std/os/win/*' ! -name prelude.mana | sort > "$mana_output/std.txt"
 {

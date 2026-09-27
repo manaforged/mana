@@ -8,33 +8,53 @@ import os.errno.{ErrorKind, error_kind};
 import os.ffi.{cstr, free};
 import os.mem.{alloc};
 import os.target.{Os, target_os};
-import os.sys.{
-    env_value, exit as sys_exit, getcwd, getpid, mkdir as sys_mkdir, setenv, strlen,
-};
+import os.sys.{env_value, exit as sys_exit, getcwd, getpid, mkdir as sys_mkdir, setenv, strlen};
 import rt.stats.{stats_report};
 import time.{Duration};
 
-pub fn run(arguments: List[str]) -> int ! IOError {
+const MILLIS_PER_SECOND: int = 1000;
+
+@derive(Eq)
+pub enum ExitStatus {
+    Exited(code: int);
+    Signaled(signal: int);
+    TimedOut;
+}
+
+impl ExitStatus {
+    pub fn success(self) -> bool {
+        match self {
+            .Exited(code) => return code == 0,
+            _ => return false,
+        }
+    }
+
+    pub fn code(self) -> Option[int] {
+        match self {
+            .Exited(code) => return .Some(code),
+            _ => return .None,
+        }
+    }
+}
+
+pub struct ProcessConfig {
+    pub env: List[(str, str)] = [];
+    pub timeout: Option[Duration] = .None;
+}
+
+pub fn run(arguments: List[str]) -> ExitStatus ! IOError {
     return spawn(arguments, [], "", "", .None)?;
 }
 
 pub struct Output {
-    pub status: int;
+    pub status: ExitStatus;
     pub stdout: str;
     pub stderr: str;
 }
 
-pub fn output(arguments: List[str], timeout: Option[Duration]) -> Output ! IOError {
-    return output_env(arguments, [], timeout)?;
-}
-
-pub fn output_env(
-    arguments: List[str],
-    variables: List[(str, str)],
-    timeout: Option[Duration],
-) -> Output ! IOError {
+pub fn output(arguments: List[str], config: ProcessConfig) -> Output ! IOError {
     let dir = scratch()?;
-    match spawn(arguments, variables, dir + "/out", dir + "/err", timeout) {
+    match spawn(arguments, config.env, dir + "/out", dir + "/err", config.timeout) {
         .Ok(status) => {
             let out = take(dir + "/out")?;
             let err = take(dir + "/err")?;
@@ -103,10 +123,10 @@ fn spawn(
     out: str,
     err: str,
     timeout: Option[Duration],
-) -> int ! IOError {
+) -> ExitStatus ! IOError {
     var seconds = 0;
     if let .Some(span) = timeout {
-        seconds = (span.as_millis() + 999) / 1000;
+        seconds = (span.as_millis() + MILLIS_PER_SECOND - 1) / MILLIS_PER_SECOND;
     }
     return spawn_wait(arguments, variables, out, err, seconds)?;
 }
