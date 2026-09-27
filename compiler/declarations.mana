@@ -17,8 +17,9 @@ import names.{imported_name, std_scope, visible_declaration};
 import resolve_types.{resolve_type};
 import source.{Span};
 import symbols.{intern, spelling};
-import literals.{constant_text};
+import literals.{string_value};
 import ir.{Operation, checked};
+import operator_kind.{BinOp};
 import syntax.{Range, child};
 import impl_checks.{check_impls};
 import type_model.{type_children};
@@ -166,11 +167,41 @@ fn evaluate_constant(
     initializer: int,
     token: Token,
 ) -> Expr ! FrontendError {
-    if let .Some(text) = constant_text(compiler, initializer) {
+    if let .Some(text) = folded_text(write compiler, initializer)? {
         let literal = intern(write compiler.checked.literals, text);
         return checked(write compiler, Operation.String(value = literal), scalar_id(.Str), token);
     }
     return expression(write compiler, initializer)?;
+}
+
+fn folded_text(compiler: write Compiler, id: int) -> Option[str] ! FrontendError {
+    match list_get(compiler.tree.nodes, id).kind {
+        .String(symbol) => return .Some(string_value(spelling(compiler.symbols, symbol))),
+        .Name(symbol) => {
+            let index = constant_index(compiler, symbol);
+            if index < 0 {
+                return .None;
+            }
+            let item = constant_value(write compiler, index)?;
+            match list_get(compiler.checked.nodes, item.value).kind {
+                .String(value) => return .Some(spelling(compiler.checked.literals, value).to_str()),
+                _ => return .None,
+            }
+        },
+        .Binary(operator, left, right) => {
+            if operator != BinOp.Add {
+                return .None;
+            }
+            guard .Some(head) = folded_text(write compiler, left)? else {
+                return .None;
+            }
+            guard .Some(tail) = folded_text(write compiler, right)? else {
+                return .None;
+            }
+            return .Some(head + tail);
+        },
+        _ => return .None,
+    }
 }
 
 pub fn constant_value(compiler: write Compiler, index: int) -> Constant ! FrontendError {
