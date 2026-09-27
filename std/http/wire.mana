@@ -70,10 +70,13 @@ fn bodiless(first: str) -> bool {
     return status < 200 || status == 204 || status == 304;
 }
 
-pub(std) fn response_framing(raw: Slice[u8]) -> Framing {
+pub(std) fn response_framing(raw: Slice[u8], head_only: bool) -> Framing {
     let end = head_end(raw);
     if end < 0 {
         return .Pending;
+    }
+    if head_only {
+        return .Complete;
     }
     guard .Some(head) = parse_head(decode_lossy(raw.slice(0, end - 4))) else {
         return .Complete;
@@ -111,22 +114,26 @@ fn read_failed(error: own IOError, framing: Framing) -> Result[bool, IOError] {
     return .Err(error);
 }
 
-pub(std) fn read_response[R: Reader](source: write R, max_body: int) -> List[u8] ! IOError {
+pub(std) fn read_response[R: Reader](
+    source: write R,
+    max_body: int,
+    head_only: bool,
+) -> List[u8] ! IOError {
     var out: List[u8] = [];
-    while response_framing(out) != Framing.Complete {
+    while response_framing(out, head_only) != Framing.Complete {
         var count = 0;
         match source.read(write out, 65536) {
             .Ok(got) => {
                 count = got;
             },
             .Err(error) => {
-                if read_failed(own error, response_framing(out))? {
+                if read_failed(own error, response_framing(out, head_only))? {
                     return out;
                 }
             },
         }
         if count == 0 {
-            if response_framing(out) == Framing.Pending && head_end(out) >= 0 {
+            if response_framing(out, head_only) == Framing.Pending && head_end(out) >= 0 {
                 return .Err(.InvalidInput(message = "truncated response body"));
             }
             return out;
@@ -313,12 +320,22 @@ pub(std) fn write_message(
     body: Slice[u8],
     keep: bool,
 ) -> List[u8] {
+    var out = write_fixed_head(first, headers, body.len(), keep);
+    append(write out, body);
+    return out;
+}
+
+pub(std) fn write_fixed_head(
+    first: str,
+    headers: Map[str, str],
+    length: int,
+    keep: bool,
+) -> List[u8] {
     var head = Builder.new();
     put_headers(write head, first, headers, keep);
-    head.push(f"content-length: {body.len()}\r\n\r\n");
+    head.push(f"content-length: {length}\r\n\r\n");
     var out: List[u8] = [];
     let text = own head.finish();
     append(write out, text.bytes());
-    append(write out, body);
     return out;
 }
