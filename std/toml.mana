@@ -1,8 +1,12 @@
 import document.{Document};
 import option.{Option};
 import toml.parse.{parse_document};
+import codec.{Decode};
+import json.{Json};
 
 pub enum TomlError {
+    @display("toml {path}: {message}")
+    Field(path: str, message: str);
     @display("toml line {line}: {message}")
     Syntax(line: int, message: str);
     @display("toml line {line}: duplicate key {key}")
@@ -20,6 +24,42 @@ pub enum Toml {
 
 pub fn parse(text: str) -> Toml ! TomlError {
     return parse_document(text)?;
+}
+
+pub fn decode[T: Decode](text: str) -> T ! TomlError {
+    let tree = to_json(parse_document(text)?);
+    match T.decode(tree, "") {
+        .Ok(value) => return value,
+        .Err(error) => {
+            match error {
+                .Field(path, message) => return .Err(.Field(path = path, message = message)),
+                _ => return .Err(.Field(path = "$", message = error.display())),
+            }
+        },
+    }
+}
+
+fn to_json(value: Toml) -> Json {
+    match value {
+        .String(text) => return .String(value = copy(text)),
+        .Integer(number) => return .Number(value = number.to_str()),
+        .Float(number) => return .Number(value = f"{number}"),
+        .Boolean(flag) => return .Bool(value = flag),
+        .Array(items) => {
+            var out = List[Json].with_capacity(items.len());
+            for item in items {
+                out.push(to_json(item));
+            }
+            return .Array(items = out);
+        },
+        .Table(fields) => {
+            var out: Map[str, Json] = Map();
+            for (name, item) in fields {
+                out.insert(copy(name), to_json(item));
+            }
+            return .Object(fields = out);
+        },
+    }
 }
 
 pub trait TomlKey {
