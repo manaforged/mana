@@ -1,0 +1,242 @@
+import os.heap.{raw_alloc, raw_fill, raw_free};
+import os.sys.{frame_start};
+import rt.cells.{Cell, cell};
+import rt.where_format.{WHERE_LINE_UNIT};
+import rt.where.{
+    Walk, WhereTable, etext, user_row, where_row, where_table, write_line,
+};
+
+const HEADER: int = 16;
+const ENTRY: int = 16;
+const FIRST_CAPACITY: int = 1024;
+const HASH_MULTIPLIER: int = -7046029254386353131;
+const HASH_SHIFT: int = 4;
+const NO_SITE: int = -1;
+const UNTRACKED: int = -2;
+
+fn lock() {
+    unsafe {
+        while atomic_swap(cell(.SitesLock), 1) != 0 {}
+    }
+}
+
+fn unlock() {
+    unsafe {
+        atomic_store(cell(.SitesLock), 0);
+    }
+}
+
+fn capacity(table: int) -> int {
+    unsafe {
+        return word_read(table);
+    }
+}
+
+fn entry(table: int, slot: int) -> int {
+    return table + HEADER + slot * ENTRY;
+}
+
+fn home(table: int, address: int) -> int {
+    let mixed = wrapping_mul(address >> HASH_SHIFT, HASH_MULTIPLIER) >> HASH_SHIFT;
+    return mixed & (capacity(table) - 1);
+}
+
+fn table_new(slots: int) -> int {
+    unsafe {
+        let bytes = HEADER + slots * ENTRY;
+        let table = raw_alloc(bytes);
+        if table != 0 {
+            raw_fill(table, 0, bytes);
+            word_write(table, slots);
+        }
+        return table;
+    }
+}
+
+fn find(table: int, address: int) -> int {
+    let mask = capacity(table) - 1;
+    var slot = home(table, address);
+    unsafe {
+        while word_read(entry(table, slot)) != 0 {
+            if word_read(entry(table, slot)) == address {
+                return slot;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return slot;
+}
+
+fn put(table: int, address: int, site: int) {
+    let slot = find(table, address);
+    unsafe {
+        if word_read(entry(table, slot)) == 0 {
+            word_write(table + 8, word_read(table + 8) + 1);
+        }
+        word_write(entry(table, slot), address);
+        word_write(entry(table, slot) + 8, site);
+    }
+}
+
+fn grown(table: int) -> int {
+    unsafe {
+        if table != 0 && word_read(table + 8) * 2 < capacity(table) {
+            return table;
+        }
+        var slots = FIRST_CAPACITY;
+        if table != 0 {
+            slots = capacity(table) * 2;
+        }
+        let fresh = table_new(slots);
+        if fresh == 0 || table == 0 {
+            return fresh;
+        }
+        var slot = 0;
+        while slot < capacity(table) {
+            let address = word_read(entry(table, slot));
+            if address != 0 {
+                put(fresh, address, word_read(entry(table, slot) + 8));
+            }
+            slot = slot + 1;
+        }
+        raw_free(table);
+        return fresh;
+    }
+}
+
+fn take(table: int, address: int) -> int {
+    if table == 0 {
+        return UNTRACKED;
+    }
+    let mask = capacity(table) - 1;
+    var slot = find(table, address);
+    unsafe {
+        if word_read(entry(table, slot)) == 0 {
+            return UNTRACKED;
+        }
+        let site = word_read(entry(table, slot) + 8);
+        word_write(table + 8, word_read(table + 8) - 1);
+        var next = (slot + 1) & mask;
+        while word_read(entry(table, next)) != 0 {
+            let moved = word_read(entry(table, next));
+            let wanted = home(table, moved);
+            if (next - wanted) & mask >= (next - slot) & mask {
+                word_write(entry(table, slot), moved);
+                word_write(entry(table, slot) + 8, word_read(entry(table, next) + 8));
+                slot = next;
+            }
+            next = (next + 1) & mask;
+        }
+        word_write(entry(table, slot), 0);
+        return site;
+    }
+}
+
+fn current_site() -> int {
+    return user_row(where_table(), Walk(pc = 0, frame = frame_start()));
+}
+
+pub(std) fn site_alloc(address: int) {
+    let site = current_site();
+    lock();
+    unsafe {
+        let table = grown(word_read(cell(.SiteTable)));
+        word_write(cell(.SiteTable), table);
+        if table != 0 {
+            put(table, address, site);
+        }
+    }
+    unlock();
+}
+
+pub(std) fn site_free(address: int) {
+    lock();
+    unsafe {
+        take(word_read(cell(.SiteTable)), address);
+    }
+    unlock();
+}
+
+pub(std) fn site_move(from: int, to: int) {
+    lock();
+    unsafe {
+        let table = word_read(cell(.SiteTable));
+        let site = take(table, from);
+        if site != UNTRACKED {
+            put(table, to, site);
+        }
+    }
+    unlock();
+}
+
+fn site_counts(table: int, rows: WhereTable) -> int {
+    unsafe {
+        let bytes = (rows.count + 1) * 8;
+        let counts = raw_alloc(bytes);
+        if counts == 0 {
+            return 0;
+        }
+        raw_fill(counts, 0, bytes);
+        var slot = 0;
+        while table != 0 && slot < capacity(table) {
+            if word_read(entry(table, slot)) != 0 {
+                let at = counts + (word_read(entry(table, slot) + 8) + 1) * 8;
+                word_write(at, word_read(at) + 1);
+            }
+            slot = slot + 1;
+        }
+        return counts;
+    }
+}
+
+fn same_line(rows: WhereTable, left: int, right: int) -> bool {
+    let first = where_row(rows, left);
+    let second = where_row(rows, right);
+    return first.path == second.path
+        && first.pos / WHERE_LINE_UNIT == second.pos / WHERE_LINE_UNIT;
+}
+
+fn report_row(rows: WhereTable, counts: int, index: int) {
+    unsafe {
+        var total = 0;
+        var other = index;
+        while other < rows.count {
+            let at = counts + (other + 1) * 8;
+            if word_read(at) != 0 && same_line(rows, index, other) {
+                total = total + word_read(at);
+                word_write(at, 0);
+            }
+            other = other + 1;
+        }
+        etext(f"  {total} at ");
+        write_line(where_row(rows, index));
+        etext("\n");
+    }
+}
+
+pub(std) fn site_report() {
+    let rows = where_table();
+    unsafe {
+        let table = word_read(cell(.SiteTable));
+        var live = 0;
+        if table != 0 {
+            live = word_read(table + 8);
+        }
+        etext(f"mana stats: live={live}\n");
+        let counts = site_counts(table, rows);
+        if counts == 0 {
+            return;
+        }
+        var index = 0;
+        while index < rows.count {
+            if word_read(counts + (index + 1) * 8) != 0 {
+                report_row(rows, counts, index);
+            }
+            index = index + 1;
+        }
+        if word_read(counts) != 0 {
+            etext(f"  {word_read(counts)} in runtime\n");
+        }
+        raw_free(counts);
+    }
+}

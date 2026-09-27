@@ -1,6 +1,7 @@
 import target.{Isa, Target};
 import tgen_pool.{Pool, pool_number, pool_text};
-import diagnostics.{line_at, path_of};
+import diagnostics.{line_at};
+import rt.where_format.{WHERE_COLUMN_LIMIT, WHERE_LINE_UNIT};
 import layouts.{Layouts, align_of, size_of};
 import model.{Compiler, contains};
 import runtime.{std_file};
@@ -48,8 +49,9 @@ pub struct Unsupported {
 }
 
 pub struct WhereRow {
-    pub path: str;
+    pub source: int;
     pub pos: int;
+    pub title: str;
 }
 
 pub struct Tgen {
@@ -332,9 +334,9 @@ pub fn emit_where(compiler: Compiler, g: write Tgen, span: Span) {
     if span.source < 0 || std_file(compiler, span.source) {
         return;
     }
-    let plab = pool_text(write g.texts, path_of(compiler.sources, compiler.sysroot, span.source));
     let at = span_position(compiler, write g, span);
-    where_row(write g, plab, at.0 * 65536 + at.1);
+    let pos = at.0 * WHERE_LINE_UNIT + at.1;
+    where_row(write g, WhereRow(source = span.source, pos = pos, title = ""));
 }
 
 pub fn span_position(compiler: Compiler, g: write Tgen, span: Span) -> (int, int) {
@@ -345,20 +347,18 @@ pub fn span_position(compiler: Compiler, g: write Tgen, span: Span) -> (int, int
     let n = list_len(list_get(compiler.sources, span.source).lines);
     var line = g.wlline;
     if line <= 0 || line > n
-        || list_get(list_get(compiler.sources, span.source).lines, line - 1) > span.start {
+        || list_get(list_get(compiler.sources, span.source).lines, line - 1) > span.start
+        || line < n && list_get(list_get(compiler.sources, span.source).lines, line) <= span.start {
         line = line_at(compiler.sources, span);
-    }
-    while line < n && list_get(list_get(compiler.sources, span.source).lines, line) <= span.start {
-        line = line + 1;
     }
     g.wlline = line;
     let col = span.start - list_get(list_get(compiler.sources, span.source).lines, line - 1) + 1;
-    return (line, if col > 65535 { 65535 } else { col });
+    return (line, if col > WHERE_COLUMN_LIMIT { WHERE_COLUMN_LIMIT } else { col });
 }
 
-pub fn where_row(g: write Tgen, path: str, pos: int) {
+pub fn where_row(g: write Tgen, row: own WhereRow) {
     tlabel(write g, WHERE_LABEL + g.wheres.len().to_str());
-    g.wheres.push(WhereRow(path = copy(path), pos = pos));
+    g.wheres.push(own row);
 }
 
 pub fn intern_text(g: write Tgen, s: str) -> str {

@@ -1,0 +1,91 @@
+import os.heap.{raw_alloc, raw_fill, raw_free};
+import os.posix_abi.{PosixAbi, SIGNAL_STACK_SIZE, context_registers, posix_abi};
+import rt.fault.{stack_overflow};
+
+extern "sigaction" fn c_sigaction(signal: int, action: int, previous: int) -> int;
+extern "sigaltstack" fn c_sigaltstack(stack: int, previous: int) -> int;
+extern "tgen_fault_entry_address" fn fault_entry_address() -> int;
+
+const STACK_FAULT_REACH: int = 1048576;
+
+fn write_flags(address: int, flags: int) {
+    unsafe {
+        let field: Ptr[u32] = ptr_cast(address);
+        ptr_write(field, u32(flags));
+    }
+}
+
+fn install(abi: PosixAbi, signal: int, code: int) {
+    unsafe {
+        let action = raw_alloc(abi.sigaction_size);
+        if action == 0 {
+            return;
+        }
+        raw_fill(action, 0, abi.sigaction_size);
+        word_write(action, code);
+        let flags = abi.sa_siginfo | abi.sa_onstack | abi.sa_resethand;
+        write_flags(action + abi.sigaction_flags_at, flags);
+        c_sigaction(signal, action, 0);
+        raw_free(action);
+    }
+}
+
+@export("tgen_fault")
+fn rt_fault(signal: int, info: int, context: int) {
+    let abi = posix_abi();
+    unsafe {
+        let address = word_read(info + abi.siginfo_address_at);
+        let registers = context_registers(context);
+        let stack = word_read(registers + abi.register_stack_at);
+        if address < stack - STACK_FAULT_REACH || address > stack + STACK_FAULT_REACH {
+            return;
+        }
+        let pc = word_read(registers + abi.register_pc_at);
+        stack_overflow(pc, word_read(registers + abi.register_frame_at));
+    }
+}
+
+pub(std) fn guard_install() {
+    let abi = posix_abi();
+    unsafe {
+        let code = fault_entry_address();
+        install(abi, abi.sigsegv, code);
+        install(abi, abi.sigbus, code);
+    }
+}
+
+fn set_signal_stack(stack: int, flags: int) {
+    let abi = posix_abi();
+    unsafe {
+        let record = raw_alloc(abi.stack_record_size);
+        if record == 0 {
+            return;
+        }
+        raw_fill(record, 0, abi.stack_record_size);
+        word_write(record, stack);
+        word_write(record + abi.stack_size_at, SIGNAL_STACK_SIZE);
+        write_flags(record + abi.stack_flags_at, flags);
+        c_sigaltstack(record, 0);
+        raw_free(record);
+    }
+}
+
+pub(std) fn signal_stack_start() -> int {
+    unsafe {
+        let stack = raw_alloc(SIGNAL_STACK_SIZE);
+        if stack != 0 {
+            set_signal_stack(stack, 0);
+        }
+        return stack;
+    }
+}
+
+pub(std) fn signal_stack_end(stack: int) {
+    if stack == 0 {
+        return;
+    }
+    set_signal_stack(0, posix_abi().ss_disable);
+    unsafe {
+        raw_free(stack);
+    }
+}

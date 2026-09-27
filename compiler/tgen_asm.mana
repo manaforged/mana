@@ -1,7 +1,7 @@
 import tgen_op.{Op};
 import tgen_ins.{InsRole};
 import target.{Isa, ObjFormat};
-import tgen.{Tgen, WHERE_LABEL, tdirective, temit, tframe, tlabel, tsym, where_row};
+import tgen.{Tgen, WHERE_LABEL, WhereRow, tdirective, temit, tframe, tlabel, tsym, where_row};
 import tgen_rt.{RtSym};
 import asm.{SecKind};
 import tgen_a64 as a64;
@@ -25,8 +25,13 @@ import tgen_operand.{
 import tgen_loc.{frame_pointer, link_register, stack_pointer};
 import tgen_gpr.{Gpr};
 import tgen_debug.{line_clear, line_reset};
+import tgen_pool.{escape};
+import diagnostics.{path_of};
+import model.{Compiler};
+import rt.text.{text_len};
+import rt.where_format.{WHERE_LINE_UNIT};
 
-pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
+pub fn prologue(g: write Tgen, name: str, exported: str, frame: int, title: str) {
     line_reset(write g);
     if g.target.isa == Isa.Arm64 {
         let public = if exported == "" { "" } else { g.target.symbol(exported) };
@@ -34,31 +39,111 @@ pub fn prologue(g: write Tgen, name: str, exported: str, frame: int) {
     } else {
         x64.prologue(write g.out, name, exported, frame);
     }
-    where_row(write g, "", 0);
+    where_row(write g, WhereRow(source = -1, pos = 0, title = copy(title)));
 }
 
-pub fn where_table(g: write Tgen) {
+const WHERE_BATCH: int = 32;
+
+struct WhereTexts {
+    values: List[str];
+    offsets: Map[str, int];
+    sources: Map[int, int];
+    size: int;
+}
+
+struct WherePositions {
+    values: List[int];
+    indexes: Map[int, int];
+}
+
+fn text_offset(texts: write WhereTexts, text: str) -> int {
+    if let .Some(found) = texts.offsets.at(text) {
+        return found;
+    }
+    let offset = texts.size;
+    texts.offsets.insert(copy(text), offset);
+    texts.values.push(copy(text));
+    texts.size += text_len(text) + 1;
+    return offset;
+}
+
+fn row_text(compiler: Compiler, texts: write WhereTexts, row: WhereRow) -> int {
+    if row.source < 0 {
+        return text_offset(write texts, row.title);
+    }
+    if let .Some(found) = texts.sources.at(row.source) {
+        return found;
+    }
+    let offset = text_offset(write texts, path_of(compiler.sources, compiler.sysroot, row.source));
+    texts.sources.insert(row.source, offset);
+    return offset;
+}
+
+fn position_index(positions: write WherePositions, text: int, pos: int) -> int {
+    let key = text * WHERE_LINE_UNIT * WHERE_LINE_UNIT + pos;
+    if let .Some(found) = positions.indexes.at(key) {
+        return found;
+    }
+    let index = positions.values.len() / 2;
+    positions.indexes.insert(key, index);
+    positions.values.push(text);
+    positions.values.push(pos);
+    return index;
+}
+
+fn where_rows(compiler: Compiler, g: write Tgen, positions: write WherePositions) -> WhereTexts {
+    var texts = WhereTexts(values = [], offsets = Map(), sources = Map(), size = 0);
+    var rows = List[int]();
+    var index = 0;
+    while index < g.wheres.len() {
+        let text = row_text(compiler, write texts, g.wheres[index]);
+        rows.push(position_index(write positions, text, g.wheres[index].pos));
+        index = index + 1;
+    }
+    tdirective(write g, .Long, [imm(rows.len()), imm(positions.values.len() / 2)]);
+    index = 0;
+    var batch = List[Operand]();
+    while index < rows.len() {
+        var code = name_arg(WHERE_LABEL + index.to_str());
+        code.reloc = .Here;
+        batch.push(own code);
+        batch.push(imm(rows[index]));
+        index = index + 1;
+        if batch.len() >= WHERE_BATCH || index == rows.len() {
+            tdirective(write g, .Long, batch.take());
+        }
+    }
+    return texts;
+}
+
+pub fn where_table(compiler: Compiler, g: write Tgen) {
     let table = g.target.symbol(RtSym.WhereTable.name());
     if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, .Section, [name_arg("__DATA"), name_arg("__const")]);
+        tdirective(write g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
     } else {
         tdirective(write g, .Section, [name_arg(SecKind.RelRo.name()), string_arg("aw")]);
     }
     tdirective(write g, .P2align, [imm(3)]);
-    tdirective(write g, .Globl, [name_arg(table)]);
-    tlabel(write g, table);
-    var index = 0;
-    while index < g.wheres.len() {
-        let path = g.wheres[index].path;
-        let file = if path == "" { imm(0) } else { name_arg(path) };
-        let row = [name_arg(WHERE_LABEL + index.to_str()), file, imm(g.wheres[index].pos)];
-        tdirective(write g, .Quad, own row);
-        index = index + 1;
-    }
     let count = g.target.symbol(RtSym.WhereCount.name());
     tdirective(write g, .Globl, [name_arg(count)]);
     tlabel(write g, count);
     tdirective(write g, .Quad, [imm(g.wheres.len())]);
+    tdirective(write g, .Globl, [name_arg(table)]);
+    tlabel(write g, table);
+    var positions = WherePositions(values = [], indexes = Map());
+    let texts = where_rows(compiler, write g, write positions);
+    var index = 0;
+    var batch = List[Operand]();
+    while index < positions.values.len() {
+        batch.push(imm(positions.values[index]));
+        index = index + 1;
+        if batch.len() >= WHERE_BATCH || index == positions.values.len() {
+            tdirective(write g, .Long, batch.take());
+        }
+    }
+    for text in texts.values {
+        tdirective(write g, .Asciz, [string_arg(escape(text))]);
+    }
 }
 
 pub fn teardown(g: write Tgen, frame: int) {
