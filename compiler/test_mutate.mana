@@ -2,11 +2,11 @@ import diagnostics.{line_at};
 import fs;
 import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import io.{IOError};
+import path.{basename as path_basename, parent as path_parent};
 import lexer.{lex_source};
 import model.{Token};
 import process.{
     ExitStatus, ProcessConfig, env as process_env, id as process_id, output as process_output,
-    run as process_run,
 };
 import source.{Source, source_lines};
 import symbols.{spelling, symbols};
@@ -81,12 +81,33 @@ struct Plan {
     limit: int;
 }
 
+fn copy_tree(from: str, to: str) ! IOError {
+    if !fs.is_dir(from) {
+        fs.copy_file(from, to)?;
+        return .Ok;
+    }
+    fs_mkdir(to)?;
+    for name in fs.list(from)? {
+        copy_tree(from + "/" + name, to + "/" + name)?;
+    }
+}
+
+fn remove_scratch(stem: str) ! IOError {
+    let dir = copy(path_parent(stem) ?? ".");
+    let prefix = copy(path_basename(stem) ?? stem) + "-";
+    for name in fs.list(dir)? {
+        if name.starts_with(prefix) {
+            fs.remove_all(dir + "/" + name)?;
+        }
+    }
+}
+
 fn prepare(root: str, scratch: str) ! IOError {
-    process_run(["rm", "-rf", scratch])?;
+    fs.remove_all(scratch)?;
     fs_mkdir(scratch + "/.mana/build")?;
     fs_mkdir(scratch + "/.mana/test")?;
     for part in ["/compiler", "/std", "/tests", "/docs", "/mana.mana"] {
-        process_run(["cp", "-R", root + part, scratch])?;
+        copy_tree(root + part, scratch + part)?;
     }
 }
 
@@ -288,7 +309,7 @@ pub fn prove(
     for handle in own workers {
         own handle.join();
     }
-    process_run(["sh", "-c", "rm -rf \"$0\"-*", stem])?;
+    remove_scratch(stem)?;
     if slots[0].kind == 4 {
         print("control run fails before any mutation: " + slots[0].line);
         return 1;
