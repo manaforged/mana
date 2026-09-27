@@ -220,7 +220,6 @@ As of 2026-09-27:
 
 | Rule | Violation |
 | --- | --- |
-| 1 | `std/rt/text.mana` and `std/rt/float_parse.mana` export prefixed free functions (`text_len`, `text_slice`, `text_float_valid`); the compiler imports them, so they stay `pub` until it uses the `str` methods |
 | 2 | `compress` inflater and `CliDeclare` keep an internal `-1` or `""` sentinel behind the public `Option` |
 | 8 | `SignatureHash` exposes TLS dispatch methods (`expand_label`, `extract`, `hmac`) next to the `hkdf` and `hmac` owners; methods cannot be `pub(std)` |
 | 10 | No `pub` function in `std/` has an `example` |

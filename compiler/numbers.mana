@@ -5,13 +5,11 @@ import diagnostics.{Code, FrontendError};
 import authority.{own_value};
 import expressions.{expression};
 import model.{Compiler, Expr, Token, diagnostic};
-import rt.float_parse.{text_float_valid};
-import rt.text.{text_byte, text_char, text_len, text_slice};
 import type_model.{char_id, pointer_element};
 import types.{view_inner};
 import scalars.{
     Scalar, int_bits, is_integer, is_numeric, is_unsigned, scalar_id, scalar_name, scalar_named,
-    scalar_of, scalar_width, type_scalar_name,
+    scalar_of, type_scalar_name,
 };
 import calls.{call};
 import option.{Option};
@@ -47,13 +45,13 @@ fn integer_limit(type_id: int, negative: bool) -> str {
 }
 
 fn exceeds_limit(value: str, limit: str) -> bool {
-    if text_len(value) != text_len(limit) {
-        return text_len(value) > text_len(limit);
+    if value.len() != limit.len() {
+        return value.len() > limit.len();
     }
     var index = 0;
-    while index < text_len(value) {
-        let left = text_byte(value, index);
-        let right = text_byte(limit, index);
+    while index < value.len() {
+        let left = int(value.byte(index));
+        let right = int(limit.byte(index));
         if left != right {
             return left > right;
         }
@@ -65,15 +63,15 @@ fn exceeds_limit(value: str, limit: str) -> bool {
 fn decimal_step(value: str, base: int, digit: int) -> str {
     var result = "";
     var carry = digit;
-    var index = text_len(value) - 1;
+    var index = value.len() - 1;
     while index >= 0 {
-        let next = (text_byte(value, index) - 48) * base + carry;
-        result = text_char(48 + next % 10) + result;
+        let next = (int(value.byte(index)) - 48) * base + carry;
+        result = char(48 + next % 10).to_str() + result;
         carry = next / 10;
         index = index - 1;
     }
     while carry > 0 {
-        result = text_char(48 + carry % 10) + result;
+        result = char(48 + carry % 10).to_str() + result;
         carry = carry / 10;
     }
     return result;
@@ -101,13 +99,13 @@ fn integer_digits(
         base = 8;
         index = 2;
     }
-    if index == text_len(value) {
+    if index == value.len() {
         diagnostic(Code.Number, token, "integer literal requires digits")?;
     }
     var result = "0";
     var integer = 0;
-    while index < text_len(value) {
-        let byte = text_byte(value, index);
+    while index < value.len() {
+        let byte = int(value.byte(index));
         var digit = byte - 48;
         if byte >= 65 && byte <= 70 {
             digit = byte - 65 + 10;
@@ -150,8 +148,8 @@ pub fn number_literal(
     let hexadecimal = value.starts_with("0x") || value.starts_with("0X");
     var width = 2;
     while width <= 3 {
-        if text_len(value) > width {
-            let candidate = text_slice(value, text_len(value) - width, text_len(value));
+        if value.len() > width {
+            let candidate = value.slice(value.len() - width, value.len());
             if let .Some(named) = scalar_named(candidate) {
                 let id = scalar_id(named);
                 if is_numeric(id) && candidate != "int" && (!hexadecimal || is_integer(id)) {
@@ -163,7 +161,7 @@ pub fn number_literal(
         width = width + 1;
     }
     if suffix > 0 {
-        value = text_slice(value, 0, text_len(value) - suffix);
+        value = value.slice(0, value.len() - suffix);
     } else if !hexadecimal && (value.contains(".") || value.contains("e") || value.contains("E")) {
         scalar = .F64;
     } else {
@@ -179,8 +177,9 @@ pub fn number_literal(
         normalized = digits.0;
         integer = digits.1;
     } else {
-        let bits = scalar_width(type_id) * 8;
-        if !text_float_valid(value, bits) {
+        let valid = if type_id
+            == scalar_id(.F32) { value.to_f32().is_some() } else { value.to_float().is_some() };
+        if !valid {
             let name = scalar_name(scalar);
             diagnostic(Code.Number, token, "invalid or out-of-range " + name + " literal")?;
         }
@@ -231,7 +230,7 @@ pub fn constant_integer(compiler: Compiler, id: int) -> Option[int] {
     match list_get(compiler.checked.nodes, id).kind {
         .Number(value = literal, integer = _) => {
             let text = spelling(compiler.checked.literals, literal);
-            if text.contains(".") || text_len(text) > 10 {
+            if text.contains(".") || text.len() > 10 {
                 return .None;
             }
             return text.to_int();
@@ -270,7 +269,7 @@ pub fn check_constant(compiler: Compiler, id: int, type_id: int, token: Token) !
     let type_name = type_scalar_name(type_id);
     var digits = value.to_str();
     if negative {
-        digits = text_slice(digits, 1, text_len(digits));
+        digits = digits.slice(1, digits.len());
     }
     let unsigned = negative && is_unsigned(type_id);
     if unsigned || exceeds_limit(digits, integer_limit(type_id, negative)) {

@@ -11,15 +11,16 @@ import source.{Span};
 import lang_items.{LangItem, lang_is};
 import symbols.{spelling};
 import syntax.{Authority, Range};
-import tgen.{Tgen, repr_ty, scalar_ty, tcall, toff, tunimpl, value_ty};
+import tgen.{Tgen, bslot, repr_ty, scalar_ty, tcall, toff, tunimpl, value_ty};
 import tgen_asm as asm;
 import tgen_stmt.{computed_write, write_address};
 import tgen_isa as isa;
 import scalars.{is_float, is_scalar, scalar_id};
 import tgen_expr.{
-    copy_in, local_store, operand, operand_addr, operand_done, place_addr, rvalue, value, view_of,
+    copy_in, local_store, operand, operand_addr, operand_done, place_addr, rvalue, slot_off, value,
+    view_of,
 };
-import tgen_inline.{inline_body, inline_params};
+import tgen_inline.{inline_body, inline_params, view_param};
 import tgen_intr.{text_intrinsic};
 import tgen_own.{drop_in_x0, zero_bytes};
 import tgen_keep.{keep_args, keeps_args};
@@ -206,14 +207,22 @@ pub fn call(
     if !stage(compiler, write g, args, base, base + args.count) {
         return;
     }
-    let inlined = inline_body(compiler, g, fid);
+    let inlined = inline_body(compiler, g, fid, args);
     if inlined >= 0 {
         let params = inline_params(compiler, g, fid);
         var p = 0;
         while p < params.count {
-            let ty = repr_ty(compiler, list_get(compiler.bindings, params.start + p).type_id);
-            isa.load(write g, Reg.X9, toff(g, base + p), ty);
-            local_store(compiler, write g, params.start + p, ty);
+            let name = params.start + p;
+            if view_param(compiler, name) {
+                place_addr(compiler, write g, arg_node(compiler, args, p), Reg.X9);
+                let slot = bslot(compiler, write g, name);
+                let off = slot_off(g, slot);
+                isa.store(write g, off, Reg.X9, scalar_id(.Int));
+            } else {
+                let ty = repr_ty(compiler, list_get(compiler.bindings, name).type_id);
+                isa.load(write g, Reg.X9, toff(g, base + p), ty);
+                local_store(compiler, write g, name, ty);
+            }
             p += 1;
         }
         g.inline_depth += 1;
