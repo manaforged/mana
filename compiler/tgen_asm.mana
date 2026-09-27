@@ -19,7 +19,7 @@ import tgen_pool.{escape};
 import diagnostics.{path_of};
 import model.{Compiler};
 import rt.text.{text_len};
-import rt.where_format.{WHERE_LINE_UNIT};
+import rt.where_format.{WHERE_INDEX_UNIT, WHERE_LINE_UNIT, WHERE_ROW_COLUMN_LIMIT};
 
 pub fn prologue(g: write Tgen, name: str, exported: str, frame: int, title: str) {
     line_reset(write g);
@@ -69,12 +69,24 @@ fn row_text(compiler: Compiler, texts: write WhereTexts, row: WhereRow) -> int {
     return offset;
 }
 
+fn row_slot(positions: write WherePositions, text: int, pos: int) -> int {
+    let column = pos % WHERE_LINE_UNIT;
+    if column > WHERE_ROW_COLUMN_LIMIT {
+        return position_index(write positions, text, pos);
+    }
+    return position_index(write positions, text, pos - column) + column * WHERE_INDEX_UNIT;
+}
+
 fn position_index(positions: write WherePositions, text: int, pos: int) -> int {
-    let key = text * WHERE_LINE_UNIT * WHERE_LINE_UNIT + pos;
+    let line = pos / WHERE_LINE_UNIT;
+    let key = (text * WHERE_LINE_UNIT + pos % WHERE_LINE_UNIT) * WHERE_LINE_UNIT + line;
     if let .Some(found) = positions.indexes.at(key) {
         return found;
     }
     let index = positions.values.len() / 2;
+    if index >= WHERE_INDEX_UNIT {
+        panic(f"the location table holds at most {WHERE_INDEX_UNIT} distinct source lines");
+    }
     positions.indexes.insert(key, index);
     positions.values.push(text);
     positions.values.push(pos);
@@ -87,7 +99,7 @@ fn where_rows(compiler: Compiler, g: write Tgen, positions: write WherePositions
     var index = 0;
     while index < g.wheres.len() {
         let text = row_text(compiler, write texts, g.wheres[index]);
-        rows.push(position_index(write positions, text, g.wheres[index].pos));
+        rows.push(row_slot(write positions, text, g.wheres[index].pos));
         index = index + 1;
     }
     tdirective(write g, .Long, [imm(rows.len()), imm(positions.values.len() / 2)]);
