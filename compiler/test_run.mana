@@ -2,7 +2,7 @@ import fs.{mkdir as fs_mkdir, read_str as fs_read};
 import path.{parent as path_parent, to_slash as path_to_slash};
 import diagnostics.{first_error};
 import io.{IOError};
-import process.{Output, output_env as process_output_env};
+import process.{ExitStatus, Output, ProcessConfig, output as process_output};
 import test_case.{Case, CaseKind, Expect, Variable, digest, format_expect, parse_expect, runs_on};
 import target.{host_target};
 import rt.text.{text_len, text_slice};
@@ -59,7 +59,21 @@ fn environment(home: str, variables: List[Variable]) -> List[(str, str)] {
 }
 
 fn capture(words: List[str], pairs: List[(str, str)], seconds: int) -> Output ! IOError {
-    return process_output_env(words, pairs, .Some(Duration.seconds(seconds)))?;
+    let config = ProcessConfig(env = copy(pairs), timeout = .Some(Duration.seconds(seconds)));
+    return process_output(words, config)?;
+}
+
+fn exit_code(status: ExitStatus, limit: int) -> int ! IOError {
+    match status {
+        .Exited(code) => return code,
+        .Signaled(signal) => {
+            return .Err(IOError.InvalidInput(message = "killed by signal " + signal.to_str()));
+        },
+        .TimedOut => {
+            let message = "timed out after " + limit.to_str() + " seconds";
+            return .Err(IOError.InvalidInput(message = message));
+        },
+    }
 }
 
 fn line_at(text: str, index: int) -> str {
@@ -96,9 +110,6 @@ fn first_difference(label: str, expected: str, actual: str) -> str {
 }
 
 fn compare(expected: Expect, actual: Expect) -> str {
-    if actual.status == 142 && expected.status != 142 {
-        return "timed out after " + expected.limit.to_str() + " seconds";
-    }
     if expected.status != actual.status {
         return "status: expected " + expected.status.to_str() + ", got " + actual.status.to_str();
     }
@@ -144,7 +155,7 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
     let words = invocation(tool, kind, case.source, binary);
     var result = capture(words, environment(tool.home, []), 30)?;
     if kind.builds() {
-        if result.status != 0 {
+        if !result.status.success() {
             let message = "build failed: " + first_error(result.stderr) + "\n" + result.stderr;
             return .Err(IOError.InvalidInput(message = message));
         }
@@ -159,7 +170,7 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
         engine = copy(expected.engine),
         limit = expected.limit,
         env = copy(expected.env),
-        status = result.status,
+        status = exit_code(result.status, expected.limit)?,
         stdout = result.stdout.replace(prefix, ""),
         stderr = result.stderr.replace(prefix, ""),
     );

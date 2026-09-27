@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 export MANA_HOME="$mana_root"
 cd "$mana_root"
 if [ "$#" -ne 1 ]; then
@@ -23,7 +23,7 @@ echo "gate: digests in .mana/gate/digests.txt; compare targets with mana test --
 
 echo "gate: fail-first"
 gate_cases=$(git diff --name-only --diff-filter=AM "$gate_base" -- tests \
-    | sed -n 's#^tests/\([a-z]*\)/\([a-z0-9_]*\)\.\(mana\|expect\)$#\1/\2#p' \
+    | sed -E -n 's#^tests/([a-z]+)/([a-z0-9_]+)\.(mana|expect)$#\1/\2#p' \
     | grep -v '^engine/' | grep -v '_support$' | sort -u || true)
 if git log --format=%s "$gate_base"..HEAD | grep -q '^fix'; then
     if [ -z "$gate_cases" ]; then

@@ -1,10 +1,16 @@
 import os.errno.{interrupted};
-import io.{Errno, IOError, os_failure};
+import io.{IOError, os_failure};
 import os.ffi.{cstr, free};
 import os.mem.{alloc};
 import os.open_mode.{OpenMode};
 import os.sys.{alarm, dup2, execvp, exit_now, fork, open, setenv, waitpid};
+import process.{ExitStatus};
 import rt.text.{text_len};
+
+const SIGALRM: int = 14;
+const SIGNAL_MASK: int = 0x7f;
+const EXIT_SHIFT: int = 8;
+const EXIT_MASK: int = 0xff;
 
 fn redirect(path: Ptr[u8], fd: int) {
     unsafe {
@@ -22,10 +28,10 @@ pub(std) fn spawn_wait(
     out: str,
     err: str,
     seconds: int,
-) -> int ! IOError {
+) -> ExitStatus ! IOError {
     unsafe {
         let n = list_len(arguments);
-        if n == 0 || n > 62 {
+        if n == 0 {
             return .Err(.InvalidInput(message = "spawn: bad argument count"));
         }
         let first = list_get(arguments, 0);
@@ -93,14 +99,15 @@ pub(std) fn spawn_wait(
             return .Err(os_failure(.Wait, first));
         }
         let sp: Ptr[u32] = ptr_cast(raw);
-        let status = i64(ptr_read(sp));
+        let status = int(ptr_read(sp));
         free(raw);
-        if status % 128 == 0 {
-            return (status / 256) % 256;
+        let signal = status & SIGNAL_MASK;
+        if signal == 0 {
+            return ExitStatus.Exited(code = (status >> EXIT_SHIFT) & EXIT_MASK);
         }
-        if status % 128 != 0 {
-            return 128 + status % 128;
+        if seconds > 0 && signal == SIGALRM {
+            return ExitStatus.TimedOut;
         }
-        return .Err(.Os(operation = .Wait, path = first, code = Errno(code = 5)));
+        return ExitStatus.Signaled(signal = signal);
     }
 }

@@ -114,7 +114,12 @@ one struct whose fields have defaults:
 let response = http.get(url)?;
 let config = ClientConfig(timeout = Duration.seconds(5));
 let response = http.send(Request(method = .Post, url = url, body = body), config)?;
+let result = process.output(arguments, ProcessConfig(timeout = .Some(Duration.seconds(5))))?;
 ```
+
+A child process reports a typed `ExitStatus`: `Exited(code)`, `Signaled(signal)`,
+or `TimedOut`, the same on every OS. `success()` asks whether it exited with 0,
+and `code()` returns the exit code when there is one.
 
 No builders. No boolean parameters: a `bool` argument becomes an enum or
 a field with a name. No more than three positional parameters. Every
@@ -211,14 +216,12 @@ modules: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
 
 ## Where the library stands against this page
 
-As of 2026-09-26:
+As of 2026-09-27:
 
 | Rule | Violation |
 | --- | --- |
 | 1 | `std/rt/text.mana` and `std/rt/float_parse.mana` export prefixed free functions (`text_len`, `text_slice`, `text_float_valid`); the compiler imports them, so they stay `pub` until it uses the `str` methods |
 | 2 | `compress` inflater and `CliDeclare` keep an internal `-1` or `""` sentinel behind the public `Option` |
-| 3 | `Option.unwrap_or`, `expect`, `ok_or`, and `map` take `self` and copy; `Result` takes `own self`. `Digest.finish` takes `write self` |
-| 7 | `Request.text` and `Response.text` decode UTF-8 without the `_str` suffix |
 | 8 | `SignatureHash` exposes TLS dispatch methods (`expand_label`, `extract`, `hmac`) next to the `hkdf` and `hmac` owners; methods cannot be `pub(std)` |
 | 10 | No `pub` function in `std/` has an `example` |
 | 11 | `mana api` does not exist |
