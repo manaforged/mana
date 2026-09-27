@@ -1,3 +1,4 @@
+import expected.{Expected};
 import authority.{check_access, own_value};
 import diagnostics.{Code, FrontendError};
 import expressions.{expression};
@@ -126,7 +127,8 @@ pub fn infer_record(
     token: Token,
     nodes: Range,
 ) -> Expr ! FrontendError {
-    let wanted = compiler.expected;
+    let outer = compiler.expected;
+    let wanted = compiler.expected.id();
     let bindings = parameter_bindings(write compiler, target, token)?;
     let pattern = named_type(write compiler, target, bindings, token)?;
     let fields = list_get(compiler.types.values, pattern).fields;
@@ -139,10 +141,11 @@ pub fn infer_record(
     while index < nodes.count {
         let field_index = argument_field(compiler, fields, nodes, index, token)?;
         let field_type = list_get(compiler.types.fields, fields.start + field_index).type_id;
-        compiler.expected = expected_for(write compiler, field_type, slots, token)?;
+        let field_expected = expected_for(write compiler, field_type, slots, token)?;
+        compiler.expected = Expected.from_type(field_expected);
         let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
         let value = expression(write compiler, value_id)?;
-        compiler.expected = wanted;
+        compiler.expected = outer;
         unify(compiler, field_type, value.type_id, write slots, token)?;
         list_push(values, value);
         index = index + 1;
@@ -196,7 +199,7 @@ fn construct_with(
             value = list_get(values, index);
         } else {
             let saved = compiler.expected;
-            compiler.expected = field.type_id;
+            compiler.expected = Expected.from_type(field.type_id);
             let value_id = argument_value(compiler.tree, child(compiler.tree, nodes, index));
             value = expression(write compiler, value_id)?;
             compiler.expected = saved;
@@ -241,7 +244,7 @@ fn construct_with(
             }
             let saved = compiler.expected;
             let saved_scope = compiler.flow.scope;
-            compiler.expected = field.type_id;
+            compiler.expected = Expected.from_type(field.type_id);
             compiler.flow.scope = type_scope(compiler, type_id, saved_scope);
             let fallback = expression(write compiler, field.default)?;
             compiler.flow.scope = saved_scope;
@@ -294,13 +297,13 @@ fn construct_with(
 }
 
 pub fn expected_record(compiler: Compiler, target: int) -> int {
-    if compiler.expected < 0 {
+    if compiler.expected.id() < 0 {
         return -1;
     }
-    match list_get(compiler.types.values, compiler.expected).kind {
+    match list_get(compiler.types.values, compiler.expected.id()).kind {
         .Named(declaration, arguments = _) => {
             if declaration == target {
-                return compiler.expected;
+                return compiler.expected.id();
             }
         },
         _ => {},

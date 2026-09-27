@@ -56,7 +56,7 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Functions and function values | `functions.mana`, `fn_values.mana`, `closures.mana`, `captures.mana` |
 | Traits, impls, lang items | `traits.mana`, `impl_checks.mana`, `trait_calls.mana`, `builtin_traits.mana`, `compare_traits.mana`, `protocols.mana`, `lang_items.mana` |
 | Derives and generated impls | `derive_traits.mana`, `derive_variants.mana`, `display_attribute.mana`, `displays.mana`, `cli_derive.mana` |
-| Expressions and control flow | `checker.mana`, `expressions.mana`, `statements.mana`, `conditions.mana`, `bindings.mana`, `value_blocks.mana`, `construct.mana`, `tuples.mana`, `index_access.mana`, `materialize.mana` |
+| Expressions and control flow | `checker.mana`, `expressions.mana`, `expected.mana`, `statements.mana`, `conditions.mana`, `bindings.mana`, `value_blocks.mana`, `construct.mana`, `tuples.mana`, `index_access.mana`, `materialize.mana` |
 | Patterns and `match` | `matching.mana`, `patterns.mana`, `nested_patterns.mana` |
 | Methods and loops | `methods.mana`, `method_calls.mana`, `method_lookup.mana`, `receivers.mana`, `loops.mana`, `for_loop.mana`, `for_pairs.mana` |
 | Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana`, `pointer_intrinsics.mana` |
@@ -204,9 +204,9 @@ warnings and do not fail `check`.
 | --- | --- | --- |
 | `E_LEX` | Lexical error | `lexer.mana` |
 | `E_PARSE` | Grammar error | `parser.mana` |
-| `E_NAME` | Unknown or duplicate name | `names.mana` |
+| `E_NAME` | Unknown or duplicate name, unknown binding | `names.mana` |
 | `E_MODULE` | Import or privacy error | `modules.mana` |
-| `E_TYPE` | Type mismatch, unknown binding, invalid assignment | `expressions.mana` |
+| `E_TYPE` | Type mismatch, invalid assignment | `expressions.mana` |
 | `E_CALL` | Arity, argument type, intrinsic misuse | `calls.mana` |
 | `E_CALL_ONCE` | Second call of an `own fn` | `closures.mana` |
 | `E_AUTHORITY` | Authority violation | `authority.mana` |

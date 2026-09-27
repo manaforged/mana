@@ -3,6 +3,7 @@ import path.{join as path_join, strip_prefix as path_strip_prefix};
 import names.{implicit_name, import_index, visible_declaration};
 import symbols.{spelling};
 import diagnostics.{Code};
+import option.{Option};
 
 pub fn user_source(compiler: Compiler, source: int) -> bool {
     if source < 0 {
@@ -13,7 +14,8 @@ pub fn user_source(compiler: Compiler, source: int) -> bool {
 }
 
 fn quiet_name(compiler: Compiler, name: int) -> bool {
-    return spelling(compiler.symbols, name).starts_with("_");
+    let spelled = spelling(compiler.symbols, name);
+    return spelled.starts_with("_") || spelled.contains("$");
 }
 
 fn name_counts(compiler: Compiler, tokens: List[int]) -> List[int] {
@@ -99,24 +101,38 @@ pub fn unused_lets(compiler: write Compiler, first: int) {
     }
 }
 
-fn declared_kind(compiler: Compiler, id: int) -> str {
-    if id < 0 {
-        return "";
-    }
-    let value = list_get(compiler.declarations, id).value;
-    match list_get(compiler.tree.nodes, value).kind {
-        .Record(_) => return "type",
-        .Enumeration(_) => return "type",
-        .TraitBody(_) => return "trait",
-        _ => return "",
+enum Shadowed {
+    Import;
+    Type;
+    Trait;
+}
+
+fn shadowed_text(kind: Shadowed) -> str {
+    match kind {
+        .Import => return "import",
+        .Type => return "type",
+        .Trait => return "trait",
     }
 }
 
-fn shadowed_kind(compiler: Compiler, scope: int, name: int) -> str {
-    if import_index(compiler, scope, name) >= 0 {
-        return "import";
+fn declared_kind(compiler: Compiler, id: int) -> Option[Shadowed] {
+    if id < 0 {
+        return .None;
     }
-    var id = visible_declaration(compiler, scope, name);
+    let value = list_get(compiler.declarations, id).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .Record(_) => return .Some(.Type),
+        .Enumeration(_) => return .Some(.Type),
+        .TraitBody(_) => return .Some(.Trait),
+        _ => return .None,
+    }
+}
+
+fn shadowed_kind(compiler: Compiler, source: int, name: int) -> Option[Shadowed] {
+    if import_index(compiler, source, name) >= 0 {
+        return .Some(.Import);
+    }
+    var id = visible_declaration(compiler, source, name);
     if id < 0 {
         id = implicit_name(compiler, name);
     }
@@ -129,10 +145,9 @@ pub fn shadowed_names(compiler: write Compiler, first: int) {
         let binding = copy(list_get(compiler.bindings, index));
         let source = binding.token.span.source;
         if user_source(compiler, source) && !quiet_name(compiler, binding.name) {
-            let kind = shadowed_kind(compiler, source, binding.name);
-            if kind != "" {
+            if let .Some(kind) = shadowed_kind(compiler, source, binding.name) {
                 let name = copy(spelling(compiler.symbols, binding.name));
-                let message = "local " + name + " shadows the " + kind + " " + name;
+                let message = "local " + name + " shadows the " + shadowed_text(kind) + " " + name;
                 warn(write compiler, Code.Shadow, binding.token, message);
             }
         }

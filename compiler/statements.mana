@@ -1,3 +1,4 @@
+import expected.{Expected};
 import ir.{Operation, append, edges};
 import lang_items.{result_variant};
 import diagnostics.{Code, FrontendError, record};
@@ -14,7 +15,7 @@ import errors.{fallible, member_variant, NOT_MEMBER};
 import expressions.{expression, local_value};
 import matching.{match_statement};
 import patterns.{guard_statement, if_let_statement};
-import model.{Block, Compiler, Expr, Token, diagnostic, fail, local_index, EXPECT_WRITE};
+import model.{Block, Compiler, Expr, Token, diagnostic, fail, local_index};
 import model.{node_token};
 import bindings.{assignment, assignment_value, collect_uses, declaration};
 import operators.{binary};
@@ -23,6 +24,7 @@ import scope_drops.{drops_from, end_defers, exit_drops};
 import drops.{check_noalloc_drop};
 import index_access.{index_assign};
 import calls.{shorthand_value};
+import names.{unknown_binding};
 import conditions.{conditional};
 import tuples.{tuple_bind};
 import type_display.{type_name};
@@ -138,9 +140,9 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                 }
             }
             if failed {
-                compiler.expected = compiler.flow.error;
+                compiler.expected = Expected.from_type(compiler.flow.error);
                 let error_value = expression(write compiler, inner)?;
-                compiler.expected = -1;
+                compiler.expected = Expected.None;
                 if compiler.flow.error < 0 {
                     diagnostic(Code.ErrorSet, token, "return .Err needs a declared error set")?;
                 }
@@ -165,9 +167,9 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             }
             var skip = -1;
             if inner >= 0 {
-                compiler.expected = compiler.flow.result;
+                compiler.expected = Expected.from_type(compiler.flow.result);
                 let value = expression(write compiler, inner)?;
-                compiler.expected = -1;
+                compiler.expected = Expected.None;
                 type_id = align_return(compiler, value, compiler.flow.result, token)?;
                 stored = return_store(write compiler, value, token)?;
                 skip = returned_local(compiler, value);
@@ -300,11 +302,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                 .Name(symbol) => {
                     let binding = symbol;
                     if local_index(compiler, binding) < 0 {
-                        diagnostic(
-                            Code.Type,
-                            token,
-                            "unknown binding: " + spelling(compiler.symbols, symbol),
-                        )?;
+                        unknown_binding(compiler, symbol, token)?;
                     }
                     let target = local_value(write compiler, binding, token, true)?;
                     return assignment(write compiler, target, token, value)?;
@@ -321,7 +319,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     return Block(id = assigned.id, returns = false);
                 },
                 _ => {
-                    compiler.expected = EXPECT_WRITE;
+                    compiler.expected = Expected.Write;
                     let target = expression(write compiler, target_id)?;
                     return assignment(write compiler, target, token, value)?;
                 },

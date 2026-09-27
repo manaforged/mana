@@ -12,13 +12,14 @@ import infer.{call_decl};
 import intrinsic_kind.{intrinsic_of};
 import literals.{character_value, format_value, list_value, repeat_value};
 import literals.{string_value, tuple_value};
-import fn_values.{call_local, call_value, function_named, function_value, local_fn};
+import fn_values.{call_local, call_value, function_named, function_value, local_callable};
 import index_access.{index_value};
 import method_calls.{call_field, typed_method};
 import matching.{match_value};
 import ir.{Operation, checked};
 import model.{Compiler, Expr, Token, diagnostic, local_binding, local_index};
-import names.{field_access, method_head, resolve_symbol, settle_apply, visible_declaration};
+import names.{field_access, method_head, resolve_symbol, settle_apply};
+import names.{unknown_binding, visible_declaration};
 import const_generics.{const_use};
 import numbers.{number_cast, number_literal, plain_intrinsic, truncate_call, truncating};
 import operators.{binary, unary, coalesce};
@@ -48,7 +49,7 @@ fn invocation(
         },
         .Name(name) => {
             let text = spelling(compiler.symbols, name);
-            if local_fn(compiler, name) >= 0 {
+            if local_callable(compiler, name) {
                 return call_local(write compiler, name, arguments, token)?;
             }
             let intrinsic = intrinsic_of(compiler.intrinsics, text);
@@ -246,7 +247,7 @@ pub fn local_value(
 ) -> Expr ! FrontendError {
     let index = local_index(compiler, name);
     if index < 0 {
-        diagnostic(Code.Type, token, "unknown binding: " + spelling(compiler.symbols, name))?;
+        unknown_binding(compiler, name, token)?;
     }
     let local = list_get(compiler.flow.locals, index);
     let binding = local_binding(compiler, index);
@@ -353,10 +354,10 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
         .FString(parts) => return format_value(write compiler, parts, token)?,
         .Character(symbol) => return character_value(write compiler, symbol, token)?,
         .Todo => {
-            if compiler.expected < 0 {
+            if compiler.expected.id() < 0 {
                 diagnostic(Code.Type, token, "todo needs an expected type")?;
             }
-            let expected = compiler.expected;
+            let expected = compiler.expected.id();
             let where = location(compiler.sources, compiler.sysroot, token.span);
             let literal = intern(write compiler.checked.literals, where);
             list_push(compiler.holes, token);
@@ -380,10 +381,10 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
             return closure_value(write compiler, id, token)?;
         },
         .Shorthand(name = name_id, arguments) => {
-            if compiler.expected < 0 {
+            if compiler.expected.id() < 0 {
                 diagnostic(Code.Type, token, "a variant needs an expected type")?;
             }
-            let expected = compiler.expected;
+            let expected = compiler.expected.id();
             if !enum_type(compiler, expected) {
                 diagnostic(
                     Code.Type,
