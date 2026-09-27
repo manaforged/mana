@@ -88,6 +88,9 @@ foreach ($bench in Get-ChildItem (Join-Path $root "bench\*.mana")) {
     Write-Output "pass: bench/$($bench.BaseName)"
 }
 
+Invoke-Mana $stage2 @("doc", "--check", "-o", (Join-Path $out "doc"))
+Write-Output "pass: std reference examples"
+
 foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml")) {
     Push-Location $manifest.DirectoryName
     Invoke-Mana $stage2 @("check")

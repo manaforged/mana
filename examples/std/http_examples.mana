@@ -1,0 +1,201 @@
+import http;
+import http.{ClientConfig, HttpError, Method, Request, Response, ServerConfig, Status};
+import thread;
+import thread.{Channel};
+import time.{Duration};
+import url.{UrlError};
+import utf8.{Utf8Error};
+
+fn hello(request: Request) -> Response {
+    return Response.plain(Status(code = 200), "hello");
+}
+
+example http_error for http.HttpError {
+    match http.get("https://example.com/") {
+        .Ok(response) => print(response.status.code),
+        .Err(.Net(cause)) => print(f"network: {cause}"),
+        .Err(error) => print(f"{error}"),
+    }
+}
+
+example method for http.Method {
+    let method = Method.Post;
+    match method {
+        .Get | .Head => print("safe"),
+        _ => print(f"{method} changes state"),
+    }
+}
+
+example status for http.Status {
+    let status = Status(code = 404);
+    print(f"{status.code} {status.reason()}");
+}
+
+example request for http.Request ! HttpError {
+    var headers: Map[str, str] = Map();
+    headers.insert("accept", "application/json");
+    let request = Request(method = .Get, url = "https://example.com/api", headers = headers);
+    let response = http.send(request, ClientConfig())?;
+    print(response.status.code);
+}
+
+example response for http.Response ! HttpError {
+    let response = http.get("https://example.com/")?;
+    print(f"{response.status.code} {response.body.len()} bytes");
+}
+
+example server_config for http.ServerConfig ! HttpError {
+    let server = http.listen("127.0.0.1", 8080)?;
+    let config = ServerConfig(workers = 4, timeout = Duration.seconds(10), compress = false);
+    server.serve(hello, config)?;
+}
+
+example client_config for http.ClientConfig ! HttpError {
+    let config = ClientConfig(timeout = Duration.seconds(5), max_body = 1048576);
+    let response = http.send(Request(url = "https://example.com/"), config)?;
+    print(response.status.code);
+}
+
+example server for http.Server ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    print(f"serving on port {server.port()}");
+    server.serve(hello, ServerConfig())?;
+}
+
+example server_handle for http.ServerHandle ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let handle = server.shutdown_handle();
+    handle.shutdown();
+    server.serve(hello, ServerConfig())?;
+}
+
+example send for http.send ! HttpError {
+    let request = Request(
+        method = .Put,
+        url = "https://example.com/items/1",
+        body = "{}".to_bytes(),
+    );
+    let response = http.send(request, ClientConfig())?;
+    print(response.status.reason());
+}
+
+example get for http.get ! HttpError | Utf8Error {
+    let response = http.get("https://example.com/")?;
+    print(response.body_str()?);
+}
+
+example post for http.post ! HttpError {
+    let response = http.post("https://example.com/notes", "application/json", "{\"text\":\"hi\"}")?;
+    print(response.status.code);
+}
+
+example listen for http.listen ! HttpError {
+    let server = http.listen("0.0.0.0", 8080)?;
+    server.serve(hello, ServerConfig(workers = 8))?;
+}
+
+example listen_tls for http.listen_tls ! HttpError {
+    let server = http.listen_tls("0.0.0.0", 8443, "server.pem", "server.key")?;
+    server.serve(hello, ServerConfig())?;
+}
+
+example status_reason for http.Status.reason {
+    print(Status(code = 503).reason());
+}
+
+example request_path for http.Request.path ! UrlError {
+    let request = Request(url = "/notes?tag=work");
+    if request.path()? == "/notes" {
+        print("list notes");
+    }
+}
+
+example request_header for http.Request.header {
+    let request = Request(url = "/");
+    let agent = request.header("user-agent") ?? "unknown";
+    print(agent);
+}
+
+example request_param for http.Request.param ! UrlError {
+    let request = Request(url = "/search?q=mana&page=2");
+    let page = request.param("page")? ?? "1";
+    print(page);
+}
+
+example request_body_str for http.Request.body_str ! Utf8Error {
+    let request = Request(method = .Post, url = "/notes", body = "hello".to_bytes());
+    print(request.body_str()?);
+}
+
+example request_segments for http.Request.segments ! UrlError {
+    let request = Request(url = "/notes/42/done");
+    let parts = request.segments()?;
+    print(parts[1]);
+}
+
+example response_new for http.Response.new {
+    let response = Response.new(Status(code = 200), "text/html", "<h1>Hello</h1>");
+    print(response.body.len());
+}
+
+example response_bytes for http.Response.bytes {
+    let data: List[u8] = [137, 80, 78, 71];
+    let response = Response.bytes(Status(code = 200), "image/png", data);
+    print(response.header("content-type") ?? "");
+}
+
+example response_plain for http.Response.plain {
+    let response = Response.plain(Status(code = 404), "not found");
+    print(response.status.code);
+}
+
+example response_json for http.Response.json {
+    let response = Response.json(Status(code = 201), "{\"id\":7}");
+    print(response.status.reason());
+}
+
+example response_stream for http.Response.stream {
+    let chunks = Channel[List[u8]].bounded(4);
+    let sender = chunks.share();
+    let producer = thread.spawn(own fn() {
+        sender.send("part one\n".to_bytes());
+        sender.send("part two\n".to_bytes());
+        sender.close();
+    });
+    let response = Response.stream(Status(code = 200), "text/plain", own chunks, own producer);
+}
+
+example response_header for http.Response.header ! HttpError {
+    let response = http.get("https://example.com/")?;
+    print(response.header("content-type") ?? "none");
+}
+
+example response_body_str for http.Response.body_str ! HttpError | Utf8Error {
+    let response = http.get("https://example.com/")?;
+    let text = response.body_str()?;
+    print(text.len());
+}
+
+example handle_shutdown for http.ServerHandle.shutdown ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let handle = server.shutdown_handle();
+    let stopper = thread.spawn(own fn() handle.shutdown());
+    server.serve(hello, ServerConfig())?;
+    own stopper.join();
+}
+
+example server_port for http.Server.port ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    print(f"http://127.0.0.1:{server.port()}/");
+}
+
+example shutdown_handle for http.Server.shutdown_handle ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let handle = server.shutdown_handle();
+    handle.shutdown();
+}
+
+example serve for http.Server.serve ! HttpError {
+    let server = http.listen("127.0.0.1", 8080)?;
+    server.serve(fn(request) Response.plain(Status(code = 200), request.url), ServerConfig())?;
+}
