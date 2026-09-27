@@ -45,6 +45,14 @@ cp examples/hello.mana "$mana_dist/elsewhere/hello.mana"
     > "$mana_dist/hello.txt"
 cmp "$mana_dist/hello.txt" examples/hello.out
 echo "pass: unpacked archive runs with an empty PATH"
+cp "$mana_output/stage2" "$mana_dist/elsewhere/mana"
+if (cd "$mana_dist/elsewhere" && env -i PATH=/nonexistent ./mana run hello.mana) \
+    2> "$mana_dist/nostd.txt"; then
+    echo "fail: a compiler with no std next to it ran hello.mana"
+    exit 1
+fi
+grep -q "cannot find the standard library" "$mana_dist/nostd.txt"
+echo "pass: a missing std names its directory"
 for mana_example in examples/*.mana; do
     mana_name=$(basename "$mana_example" .mana)
     "$mana_output/stage2" build "$mana_example" -o "$mana_output/$mana_name"
