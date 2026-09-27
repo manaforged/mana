@@ -327,6 +327,24 @@ framework, linked as `-framework name`), as in
 `@link("Security", kind = framework)`. Any other named argument or kind is
 `E_TARGET`.
 
+C interoperation uses C types only: `bool`, `char`, the integer types,
+`f64`, `Ptr[T]`, and `extern fn(...) -> R`. `extern fn(A, B) -> R` is a
+thin C function pointer, 8 bytes wide. The name of an `@export("symbol")`
+function converts to it where that type is expected, with the same
+parameter and result types. Calling an `extern fn` value needs `unsafe`
+and uses the target's C calling convention. `@export("symbol")` gives a
+function a C entry point under that symbol: its parameters are read-only
+C types, it returns a C type or nothing, it has no type parameters and no
+`!` error, and a symbol starting with `tgen_` is reserved.
+
+`@repr(C)` fixes a struct's layout to declaration order with C alignment.
+`@packed` removes padding and sets the alignment to 1. `@align(n)` raises
+the alignment to `n`, a power of two up to 4096, and rounds the size.
+A struct with any of the three holds only C types, fixed-layout structs,
+and arrays of those, and takes no type parameters. `size_of[T]()`,
+`align_of[T]()`, and `offset_of[T](field)` are `int` constants for a
+concrete type `T`.
+
 `todo` holes and `example name for f { ... }` declarations follow
 [agents.md](agents.md), sections Holes and Examples.
 
@@ -335,9 +353,9 @@ framework, linked as `-framework name`), as in
 A keyword changes what a caller may write: `unsafe`, `pub`, `own`,
 `write`. An attribute states a checked property or a linkage that
 callers do not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`,
-`@derive`, `@display`, `@send`. A new marker follows the same rule. `pub(std)`,
-`@export`, and `@lang` are for the standard library; outside the std
-sysroot each is `E_MODULE`.
+`@derive`, `@display`, `@send`, `@repr`, `@packed`, `@align`. A new marker
+follows the same rule. `pub(std)` and `@lang` are for the standard library;
+outside the std sysroot each is `E_MODULE`.
 
 `unsafe { ... }` in statement position is a block. Where a value is
 expected, `unsafe { expr }` holds one expression, as a value branch does:

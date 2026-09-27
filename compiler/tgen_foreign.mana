@@ -1,0 +1,234 @@
+import exports.{export_symbol, exported_functions};
+import foreign_types.{foreign_value_type};
+import model.{Compiler};
+import names.{std_scope};
+import os.target.{Os};
+import scalars.{is_scalar, scalar_id};
+import syntax.{Range};
+import tgen.{Tgen, repr_ty, tdirective, temit, tlabel, toff};
+import tgen_gpr.{Gpr};
+import tgen_loc.{xmm};
+import tgen_op.{Op};
+import tgen_operand.{Operand, imm, mem, name_arg, reg_arg};
+import type_model.{parameter_at};
+import tgen_asm as asm;
+import tgen_call.{arg_node, load_args, release_args, stacked, stage, store_result, ty_of};
+import tgen_conv.{foreign_conv};
+import tgen_debug.{function_symbol};
+import tgen_expr.{operand, operand_addr, operand_done};
+import tgen_isa as isa;
+import tgen_reg.{Reg};
+
+pub fn foreign_callee(compiler: Compiler, v: int) -> bool {
+    return foreign_value_type(compiler, ty_of(compiler, v)) >= 0;
+}
+
+pub fn foreign_invoke(
+    compiler: Compiler,
+    g: write Tgen,
+    v: int,
+    args: Range,
+    ty: int,
+    dst: int,
+    base: int,
+) {
+    let t0 = toff(g, base + args.count);
+    let inner = base + args.count + 1;
+    if !stage(compiler, write g, args, base, inner) {
+        return;
+    }
+    operand(compiler, write g, v, t0, inner);
+    let conv = foreign_conv(g.target);
+    let bytes = conv.reserve(stacked(compiler, conv, args, 0));
+    if bytes > 0 {
+        asm.stack_reserve(write g, bytes);
+    }
+    if !load_args(compiler, write g, conv, args, base, 0) {
+        return;
+    }
+    operand_addr(compiler, write g, v, t0, Reg.X10);
+    isa.pload(write g, Reg.X11, Reg.X10, 0, scalar_id(.Int));
+    asm.call_reg(write g, Reg.X11);
+    if bytes > 0 {
+        asm.stack_release(write g, bytes);
+    }
+    store_result(write g, repr_ty(compiler, ty), dst);
+    release_args(compiler, write g, args, base);
+    operand_done(compiler, write g, v, t0);
+}
+
+fn function_number(compiler: Compiler, args: Range) -> int {
+    let argument = arg_node(compiler, args, 0);
+    match list_get(compiler.checked.nodes, argument).kind {
+        .Argument(value = v, mode = _, field = _) => {
+            match list_get(compiler.checked.nodes, v).kind {
+                .Number(value = _, integer) => return integer,
+                _ => return -1,
+            }
+        },
+        _ => return -1,
+    }
+}
+
+pub fn function_address(compiler: Compiler, g: write Tgen, args: Range, dst: int) {
+    let function_id = function_number(compiler, args);
+    let declaration = list_get(compiler.types.functions, function_id).declaration;
+    var symbol = function_symbol(g, function_id);
+    if g.target.os == Os.Windows {
+        symbol = export_symbol(compiler, declaration);
+    }
+    isa.fn_addr(write g, Reg.X9, symbol);
+    isa.store(write g, dst, Reg.X9, scalar_id(.Int));
+}
+
+const WIN_INT_REGS: int = 4;
+const NATIVE_INT_REGS: int = 6;
+const NATIVE_FLOAT_REGS: int = 8;
+const SAVED_VECTORS: int = 10;
+const FIRST_SAVED_VECTOR: int = 6;
+const VECTOR_BYTES: int = 16;
+const WORD: int = 8;
+const CALLER_ARGS: int = 56;
+
+fn native_int(index: int) -> Gpr {
+    match index {
+        0 => return .Rdi,
+        1 => return .Rsi,
+        2 => return .Rdx,
+        3 => return .Rcx,
+        4 => return .R8,
+        _ => return .R9,
+    }
+}
+
+fn win_int(index: int) -> Gpr {
+    match index {
+        0 => return .Rcx,
+        1 => return .Rdx,
+        2 => return .R8,
+        _ => return .R9,
+    }
+}
+
+fn native_stack_count(compiler: Compiler, fid: int) -> int {
+    let params = list_get(compiler.types.functions, fid).params;
+    var ints = 0;
+    var floats = 0;
+    var index = 0;
+    while index < params.count {
+        if is_scalar(parameter_at(compiler.types, params, index).type_id, .F64) {
+            floats = floats + 1;
+        } else {
+            ints = ints + 1;
+        }
+        index = index + 1;
+    }
+    return (ints - NATIVE_INT_REGS).max(0) + (floats - NATIVE_FLOAT_REGS).max(0);
+}
+
+fn move_parameter(g: write Tgen, float: bool, source: Operand, target: int, stack: int) {
+    let rax = Gpr.Rax.loc(8);
+    let sp = Gpr.Rsp.loc(8);
+    if target >= 0 && float {
+        temit(write g, Op.Movsd, [reg_arg(xmm(target)), copy(source)]);
+    } else if target >= 0 {
+        temit(write g, Op.Mov, [reg_arg(native_int(target).loc(8)), copy(source)]);
+    } else {
+        temit(write g, Op.Mov, [reg_arg(rax), copy(source)]);
+        temit(write g, Op.Mov, [mem(sp, stack * WORD), reg_arg(rax)]);
+    }
+}
+
+fn export_shim(compiler: Compiler, g: write Tgen, fid: int, symbol: str) {
+    let sp = Gpr.Rsp.loc(8);
+    let outgoing = native_stack_count(compiler, fid) * WORD;
+    let spill = outgoing;
+    let vectors = spill + WIN_INT_REGS * WORD * 2;
+    var frame = vectors + SAVED_VECTORS * VECTOR_BYTES;
+    if frame % VECTOR_BYTES == 0 {
+        frame = frame + WORD;
+    }
+    tdirective(write g, .Globl, [name_arg(symbol)]);
+    tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
+    tlabel(write g, symbol);
+    temit(write g, Op.Push, [reg_arg(Gpr.Rdi.loc(8))]);
+    temit(write g, Op.Push, [reg_arg(Gpr.Rsi.loc(8))]);
+    temit(write g, Op.Sub, [reg_arg(sp), imm(frame)]);
+    var index = 0;
+    while index < WIN_INT_REGS {
+        temit(write g, Op.Mov, [mem(sp, spill + index * WORD), reg_arg(win_int(index).loc(8))]);
+        let float_at = spill + (WIN_INT_REGS + index) * WORD;
+        temit(write g, Op.Movsd, [mem(sp, float_at), reg_arg(xmm(index))]);
+        index = index + 1;
+    }
+    index = 0;
+    while index < SAVED_VECTORS {
+        let at = vectors + index * VECTOR_BYTES;
+        temit(write g, Op.Movdqu, [mem(sp, at), reg_arg(xmm(FIRST_SAVED_VECTOR + index))]);
+        index = index + 1;
+    }
+    let params = list_get(compiler.types.functions, fid).params;
+    var ints = 0;
+    var floats = 0;
+    var stack = 0;
+    index = 0;
+    while index < params.count {
+        let float = is_scalar(parameter_at(compiler.types, params, index).type_id, .F64);
+        var source = mem(sp, frame + CALLER_ARGS + (index - WIN_INT_REGS) * WORD);
+        if index < WIN_INT_REGS {
+            let slot = if float { WIN_INT_REGS + index } else { index };
+            source = mem(sp, spill + slot * WORD);
+        }
+        var target = -1;
+        if float && floats < NATIVE_FLOAT_REGS {
+            target = floats;
+        } else if !float && ints < NATIVE_INT_REGS {
+            target = ints;
+        }
+        move_parameter(write g, float, source, target, stack);
+        if target < 0 {
+            stack = stack + 1;
+        }
+        if float {
+            floats = floats + 1;
+        } else {
+            ints = ints + 1;
+        }
+        index = index + 1;
+    }
+    temit(write g, Op.Call, [name_arg(function_symbol(g, fid))]);
+    index = 0;
+    while index < SAVED_VECTORS {
+        let at = vectors + index * VECTOR_BYTES;
+        temit(write g, Op.Movdqu, [reg_arg(xmm(FIRST_SAVED_VECTOR + index)), mem(sp, at)]);
+        index = index + 1;
+    }
+    temit(write g, Op.Add, [reg_arg(sp), imm(frame)]);
+    temit(write g, Op.Pop, [reg_arg(Gpr.Rsi.loc(8))]);
+    temit(write g, Op.Pop, [reg_arg(Gpr.Rdi.loc(8))]);
+    temit(write g, Op.Ret, []);
+}
+
+fn user_export(compiler: Compiler, declaration: int) -> bool {
+    let scope = list_get(compiler.declarations, declaration).scope;
+    return export_symbol(compiler, declaration) != "" && !std_scope(compiler, scope);
+}
+
+pub fn exported_alias(compiler: Compiler, g: Tgen, declaration: int) -> str {
+    if g.target.os == Os.Windows && user_export(compiler, declaration) {
+        return "";
+    }
+    return export_symbol(compiler, declaration);
+}
+
+pub fn export_shims(compiler: Compiler, g: write Tgen) {
+    if g.target.os != Os.Windows {
+        return;
+    }
+    for fid in exported_functions(compiler) {
+        let declaration = list_get(compiler.types.functions, fid).declaration;
+        if user_export(compiler, declaration) && fid < g.reach.len() && g.reach[fid] != 0 {
+            export_shim(compiler, write g, fid, export_symbol(compiler, declaration));
+        }
+    }
+}
