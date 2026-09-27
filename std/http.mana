@@ -7,7 +7,7 @@ import net.{Conn, Listener, NetError};
 import option.{Option};
 import thread;
 import time.{Duration};
-import thread.{Channel};
+import thread.{AtomicInt, Channel};
 import tls;
 import sync.{Mutex};
 import tls.{TlsConfig, TlsServerConfig};
@@ -287,6 +287,10 @@ pub fn listen_tls(host: str, port: int, certificate: str, key: str) -> Server ! 
     return Server(listener = listener, stop = Mutex.new(false), secure = .Some(secure));
 }
 
+pub(std) fn stopped(control: ServerHandle) -> bool {
+    return stopping(control.stop);
+}
+
 impl ServerHandle {
     pub fn shutdown(self) {
         var held = self.stop.lock();
@@ -317,6 +321,13 @@ impl Server {
         if settings.workers < 1 {
             return .Err(.Config(message = f"workers must be positive, got {settings.workers}"));
         }
+        var budget: Option[AtomicInt] = .None;
+        if let .Some(limit) = settings.max_requests {
+            if limit < 1 {
+                return .Ok;
+            }
+            budget = .Some(AtomicInt.new(limit));
+        }
         let jobs = Channel[Conn].bounded(settings.workers);
         var workers: List[thread.Thread] = [];
         var index = 0;
@@ -324,13 +335,17 @@ impl Server {
             let queue = jobs.share();
             let work = copy(handler);
             let local = copy(settings);
-            let stop = self.stop.share();
+            let control = self.shutdown_handle();
+            var left: Option[AtomicInt] = .None;
+            if let .Some(count) = budget {
+                left = .Some(count.share());
+            }
             let secure = copy(self.secure);
             workers.push(thread.spawn(own fn() {
                 var running = true;
                 while running {
                     match queue.recv() {
-                        .Some(conn) => serve_conn(own conn, secure, work, local, stop),
+                        .Some(conn) => serve_conn(own conn, secure, work, local, control, left),
                         .None => {
                             running = false;
                         },
@@ -339,7 +354,7 @@ impl Server {
             }));
             index += 1;
         }
-        let outcome = self.dispatch(jobs, copy(settings.max_requests));
+        let outcome = self.dispatch(jobs);
         jobs.close();
         for worker in own workers {
             own worker.join();
@@ -348,16 +363,13 @@ impl Server {
         return .Ok;
     }
 
-    fn dispatch(self, jobs: Channel[Conn], max_requests: Option[int]) ! HttpError {
-        var served = 0;
-        let unlimited = max_requests.is_none();
-        while unlimited || served < (max_requests ?? 0) {
+    fn dispatch(self, jobs: Channel[Conn]) ! HttpError {
+        while !stopping(self.stop) {
             let conn = self.listener.accept()?;
             if stopping(self.stop) {
                 return .Ok;
             }
             jobs.send(own conn);
-            served += 1;
         }
         return .Ok;
     }
