@@ -1,0 +1,374 @@
+import diagnostics.{Diagnostic, is_warning, render};
+import fs;
+import fs.{is_dir, is_file, mkdir as fs_mkdir};
+import io.{IOError};
+import map.{Map};
+import model.{Compiler};
+import owners.{Owner};
+import path.{join as path_join};
+import process.{exit as process_exit, id as process_id, sysroot as process_sysroot};
+import program.{checked_program};
+import symbols.{spelling};
+import target.{host_target};
+import type_display.{type_name};
+
+const EXAMPLE_SUFFIX: str = "_examples.mana";
+
+struct Item {
+    key: str;
+    module: str;
+    declaration: int;
+}
+
+struct Options {
+    check: bool;
+    output: str;
+}
+
+fn options(arguments: List[str], root: str) -> Options ! IOError {
+    var found = Options(check = false, output = path_join(root, ".mana/doc"));
+    var index = 2;
+    while index < arguments.len() {
+        let word = arguments[index];
+        if word == "--check" {
+            found.check = true;
+        } else if word == "-o" && index + 1 < arguments.len() {
+            index += 1;
+            found.output = copy(arguments[index]);
+        } else {
+            return .Err(IOError.InvalidInput(message = "usage: mana doc [--check] [-o dir]"));
+        }
+        index += 1;
+    }
+    return found;
+}
+
+fn documented(relative: str) -> bool {
+    return !relative.starts_with("os/") && !relative.starts_with("rt/")
+        && relative != "prelude.mana";
+}
+
+fn module_files(root: str, prefix: str, found: write List[str]) ! IOError {
+    let dir = path_join(path_join(root, "std"), prefix);
+    for name in fs.list(dir)? {
+        let relative = if prefix == "" { copy(name) } else { prefix + "/" + name };
+        if is_dir(path_join(dir, name)) {
+            let owner = path_join(dir, name + ".mana");
+            if !is_file(owner) {
+                module_files(root, relative, write found)?;
+            }
+        } else if name.ends_with(".mana") && documented(relative) {
+            found.push(copy(relative));
+        }
+    }
+}
+
+fn module_name(relative: str) -> str {
+    return relative.slice(0, relative.len() - 5).replace("/", ".");
+}
+
+fn relative_module(compiler: Compiler, root: str, scope: int) -> str {
+    let file = list_get(compiler.modules, scope).file;
+    let base = root + "/std/";
+    if !file.starts_with(base) {
+        return "";
+    }
+    let relative = file.slice(base.len(), file.len()).to_str();
+    if !documented(relative) {
+        return "";
+    }
+    return module_name(relative);
+}
+
+fn root_source(root: str, modules: List[str], examples: List[str]) -> str {
+    var text = "";
+    var index = 0;
+    for relative in modules {
+        text = text + "import " + module_name(relative) + " as doc_" + index.to_str() + ";\n";
+        index += 1;
+    }
+    for name in examples {
+        text = text + "import " + name.slice(0, name.len() - 5) + ";\n";
+    }
+    return text + "\nfn main() {}\n";
+}
+
+fn method_declarations(compiler: Compiler) -> Map[int, int] {
+    var found: Map[int, int] = Map();
+    for method in compiler.methods {
+        let declaration = list_get(compiler.types.functions, method.function).declaration;
+        found.insert(declaration, method.trait_declaration);
+    }
+    return found;
+}
+
+fn owner_key(compiler: Compiler, root: str, owner: Owner) -> str {
+    match owner {
+        .Declaration(id) => {
+            let module = relative_module(compiler, root, list_get(compiler.declarations, id).scope);
+            let name = spelling(compiler.symbols, list_get(compiler.declarations, id).name);
+            return module + "." + name;
+        },
+        .List => return "List",
+        .Str => return "str",
+        .Char => return "char",
+        .Result => return "Result",
+        .Array => return "Array",
+        .Slice => return "Slice",
+        .Scalar(id) => return type_name(compiler, id),
+        .Other => return "",
+    }
+}
+
+fn public(compiler: Compiler, declaration: int) -> bool {
+    let item = list_get(compiler.declarations, declaration);
+    return item.exported && !item.std_only && item.name >= 0;
+}
+
+fn documented_kind(compiler: Compiler, declaration: int) -> bool {
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return true,
+        .Record(_) => return true,
+        .Enumeration(_) => return true,
+        .TraitBody(_) => return true,
+        _ => return false,
+    }
+}
+
+fn items(compiler: Compiler, root: str) -> List[Item] {
+    var found = List[Item]();
+    var seen: Map[str, bool] = Map();
+    let methods = method_declarations(compiler);
+    var index = 0;
+    while index < list_len(compiler.declarations) {
+        let item = list_get(compiler.declarations, index);
+        let module = relative_module(compiler, root, item.scope);
+        let top = !methods.contains(index) && documented_kind(compiler, index);
+        if module != "" && top && public(compiler, index) {
+            let key = module + "." + spelling(compiler.symbols, item.name);
+            if !seen.contains(key) {
+                seen.insert(copy(key), true);
+                found.push(Item(key = key, module = module, declaration = index));
+            }
+        }
+        index += 1;
+    }
+    for method in compiler.methods {
+        let declaration = list_get(compiler.types.functions, method.function).declaration;
+        let item = list_get(compiler.declarations, declaration);
+        let module = relative_module(compiler, root, item.scope);
+        if method.trait_declaration < 0 && module != "" && public(compiler, declaration) {
+            let owner = owner_key(compiler, root, method.owner);
+            let key = owner + "." + spelling(compiler.symbols, method.name);
+            let listed = match method.owner {
+                .Declaration(_) => seen.contains(owner),
+                _ => owner != "",
+            };
+            if listed && !seen.contains(key) {
+                seen.insert(copy(key), true);
+                found.push(Item(key = key, module = module, declaration = declaration));
+            }
+        }
+    }
+    return found;
+}
+
+fn target_key(compiler: Compiler, node: int) -> str {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol) => return spelling(compiler.symbols, symbol),
+        .Field(value, name) => return target_key(compiler, value) + "."
+            + spelling(compiler.symbols, name),
+        .Apply(value, arguments = _) => return target_key(compiler, value),
+        _ => return "",
+    }
+}
+
+fn line_start(text: str, at: int) -> int {
+    var start = at;
+    while start > 0 && text.byte(start - 1) != u8(10) {
+        start -= 1;
+    }
+    return start;
+}
+
+fn block_end(text: str, from: int) -> int {
+    var at = from;
+    var depth = 0;
+    var opened = false;
+    while at < text.len() {
+        let byte = text.byte(at);
+        if byte == u8(123) {
+            depth += 1;
+            opened = true;
+        } else if byte == u8(125) {
+            depth -= 1;
+            if opened && depth == 0 {
+                return at + 1;
+            }
+        }
+        at += 1;
+    }
+    return text.len();
+}
+
+fn declaration_text(compiler: Compiler, declaration: int, whole: bool) -> str {
+    let item = list_get(compiler.declarations, declaration);
+    let span = list_get(compiler.tree.nodes, item.value).span;
+    let text = list_get(compiler.sources, span.source).text;
+    let start = line_start(text, span.start);
+    let indent = span.start - start;
+    if whole {
+        return shown(
+            text.slice(start, block_end(text, start)).to_str(),
+            indent,
+            record(compiler, declaration),
+        );
+    }
+    let open = text.find_from("{", start) ?? text.len();
+    return shown(text.slice(start, open).trim_end().to_str(), indent, false);
+}
+
+fn record(compiler: Compiler, declaration: int) -> bool {
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .Record(_) => return true,
+        _ => return false,
+    }
+}
+
+fn shown(block: str, indent: int, public_fields: bool) -> str {
+    var text = "";
+    var first = true;
+    for line in block.lines() {
+        let body = if line.len() >= indent {
+            line.slice(indent, line.len())
+        } else { line.trim() };
+        let field = !first && body.starts_with(" ") && !body.trim().starts_with("pub ");
+        if public_fields && field {
+            continue;
+        }
+        if !first {
+            text = text + "\n";
+        }
+        text = text + body;
+        first = false;
+    }
+    return text;
+}
+
+fn example_texts(compiler: Compiler, directory: str) -> Map[str, List[str]] {
+    var found: Map[str, List[str]] = Map();
+    var index = 0;
+    while index < list_len(compiler.declarations) {
+        let item = list_get(compiler.declarations, index);
+        let file = list_get(compiler.modules, item.scope).file;
+        if file.starts_with(directory) {
+            match list_get(compiler.tree.nodes, item.value).kind {
+                .Example(target, error = _, body = _) => {
+                    let key = target_key(compiler, target);
+                    let text = declaration_text(compiler, index, true);
+                    var list = found.at(key) ?? List[str]();
+                    list.push(copy(text));
+                    found.insert(copy(key), list);
+                },
+                _ => {},
+            }
+        }
+        index += 1;
+    }
+    return found;
+}
+
+fn page(compiler: Compiler, module: str, all: List[Item], examples: Map[str, List[str]]) -> str {
+    var text = "# " + module + "\n";
+    for item in all {
+        if item.module != module {
+            continue;
+        }
+        let whole = !item.key.ends_with(".") && is_type(compiler, item.declaration);
+        text = text + "\n## " + item.key + "\n\n```mana\n";
+        text = text + declaration_text(compiler, item.declaration, whole) + "\n```\n";
+        if let .Some(list) = examples.at(item.key) {
+            for sample in list {
+                text = text + "\n```mana\n" + sample + "\n```\n";
+            }
+        }
+    }
+    return text;
+}
+
+fn is_type(compiler: Compiler, declaration: int) -> bool {
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return false,
+        _ => return true,
+    }
+}
+
+fn example_files(directory: str) -> List[str] ! IOError {
+    var found = List[str]();
+    if !is_dir(directory) {
+        return found;
+    }
+    for name in fs.list(directory)? {
+        if name.ends_with(EXAMPLE_SUFFIX) {
+            found.push(copy(name));
+        }
+    }
+    return found;
+}
+
+pub fn doc_command(arguments: List[str]) ! IOError {
+    let root = process_sysroot();
+    let chosen = options(arguments, root)?;
+    var modules = List[str]();
+    module_files(root, "", write modules)?;
+    let directory = path_join(root, "examples/std");
+    let examples = example_files(directory)?;
+    let scratch = path_join(root, ".mana/doc/root-" + process_id().to_str());
+    fs_mkdir(path_join(root, ".mana/doc"))?;
+    fs_mkdir(scratch)?;
+    let source = path_join(scratch, "root.mana");
+    fs.write_str(source, root_source(root, modules, examples))?;
+    let variant = host_target().std_variant();
+    let compiler = checked_program(source, root, [copy(directory)], variant, false);
+    fs.remove_all(scratch)?;
+    var errors = List[Diagnostic]();
+    for diagnostic in compiler.diagnostics {
+        if !is_warning(diagnostic.code) {
+            errors.push(copy(diagnostic));
+        }
+    }
+    if !errors.is_empty() {
+        render(errors, compiler.sources, false);
+        process_exit(1);
+    }
+    let all = items(compiler, root);
+    let texts = example_texts(compiler, directory);
+    var problems = List[str]();
+    var known: Map[str, bool] = Map();
+    for item in all {
+        known.insert(copy(item.key), true);
+        if !texts.contains(item.key) {
+            problems.push("missing example: " + item.key);
+        }
+    }
+    for key in texts.keys() {
+        if !known.contains(key) {
+            problems.push("example names no public std item: " + key);
+        }
+    }
+    fs_mkdir(chosen.output)?;
+    var index = "# Standard library\n\n";
+    for relative in modules {
+        let module = module_name(relative);
+        fs.write_str(path_join(chosen.output, module + ".md"), page(compiler, module, all, texts))?;
+        index = index + "- [" + module + "](" + module + ".md)\n";
+    }
+    fs.write_str(path_join(chosen.output, "index.md"), index)?;
+    print(f"{all.len()} items, {texts.len()} with examples, pages in {chosen.output}");
+    if chosen.check && !problems.is_empty() {
+        for problem in problems {
+            eprint(problem);
+        }
+        process_exit(1);
+    }
+}
