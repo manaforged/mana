@@ -177,7 +177,7 @@ A pass prints `verification passed`.
 ## Environment
 
 The compiler finds `std/` in `MANA_HOME` when it is set. Otherwise it
-looks next to its own executable and in that directory's parent, so an
+looks next to its own executable and in the two directories above it, so an
 unpacked release archive runs from any directory. The root `mana`
 script sets `MANA_HOME` to the checkout.
 
