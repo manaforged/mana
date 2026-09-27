@@ -1,0 +1,111 @@
+import codec.{Decode, Encode};
+import sqlite;
+import sqlite.{Db, SqliteError};
+
+@derive(Decode)
+pub struct NewBookmark {
+    pub url: str;
+    pub title: str;
+    pub tags: List[str] = [];
+}
+
+@derive(Encode)
+pub struct Bookmark {
+    pub id: int;
+    pub url: str;
+    pub title: str;
+    pub tags: List[str];
+}
+
+pub fn open(path: str) -> Db ! SqliteError {
+    let db = sqlite.open(path)?;
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY, url TEXT NOT NULL, "
+            + "title TEXT NOT NULL)",
+    )?;
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS tags (bookmark_id INTEGER NOT NULL, tag TEXT NOT NULL, "
+            + "position INTEGER NOT NULL)",
+    )?;
+    return db;
+}
+
+pub fn add(db: Db, input: NewBookmark) -> Bookmark ! SqliteError {
+    var insert = db.prepare("INSERT INTO bookmarks (url, title) VALUES (?, ?)")?;
+    insert.bind(1, input.url)?;
+    insert.bind(2, input.title)?;
+    insert.step()?;
+    let id = db.last_insert_rowid();
+    var tag_insert = db.prepare("INSERT INTO tags (bookmark_id, tag, position) VALUES (?, ?, ?)")?;
+    var position = 0;
+    for tag in input.tags {
+        tag_insert.bind(1, id)?;
+        tag_insert.bind(2, copy(tag))?;
+        tag_insert.bind(3, position)?;
+        tag_insert.step()?;
+        tag_insert.reset()?;
+        position += 1;
+    }
+    return Bookmark(
+        id = id,
+        url = copy(input.url),
+        title = copy(input.title),
+        tags = copy(input.tags),
+    );
+}
+
+fn tags_of(db: Db, id: int) -> List[str] ! SqliteError {
+    var query = db.prepare("SELECT tag FROM tags WHERE bookmark_id = ? ORDER BY position")?;
+    query.bind(1, id)?;
+    var tags: List[str] = [];
+    while query.step()? {
+        tags.push(query.column_str(0));
+    }
+    return tags;
+}
+
+pub fn list(db: Db, tag: Option[str]) -> List[Bookmark] ! SqliteError {
+    let filter = tag ?? "";
+    var query = db.prepare(
+        "SELECT id, url, title FROM bookmarks WHERE ? = '' OR id IN "
+            + "(SELECT bookmark_id FROM tags WHERE tag = ?) ORDER BY id",
+    )?;
+    query.bind(1, copy(filter))?;
+    query.bind(2, copy(filter))?;
+    var found: List[Bookmark] = [];
+    while query.step()? {
+        let id = query.column_int(0);
+        found.push(Bookmark(
+            id = id,
+            url = query.column_str(1),
+            title = query.column_str(2),
+            tags = tags_of(db, id)?,
+        ));
+    }
+    return found;
+}
+
+pub fn get(db: Db, id: int) -> Option[Bookmark] ! SqliteError {
+    var query = db.prepare("SELECT url, title FROM bookmarks WHERE id = ?")?;
+    query.bind(1, id)?;
+    if !query.step()? {
+        return .None;
+    }
+    return .Some(Bookmark(
+        id = id,
+        url = query.column_str(0),
+        title = query.column_str(1),
+        tags = tags_of(db, id)?,
+    ));
+}
+
+pub fn delete(db: Db, id: int) -> bool ! SqliteError {
+    var remove = db.prepare("DELETE FROM bookmarks WHERE id = ?")?;
+    remove.bind(1, id)?;
+    remove.step()?;
+    let removed = db.changes() > 0;
+    var tags = db.prepare("DELETE FROM tags WHERE bookmark_id = ?")?;
+    tags.bind(1, id)?;
+    tags.step()?;
+    return removed;
+}

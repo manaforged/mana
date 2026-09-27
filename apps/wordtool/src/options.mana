@@ -1,0 +1,96 @@
+import cli;
+import cli.{Cli, CliError, CliOption};
+
+pub fn usage() -> str {
+    return "usage: wordtool [--ignore-case] [--json] count|top N|slug TEXT|wrap WIDTH [FILE...]";
+}
+
+pub enum Command {
+    Count;
+    Top(limit: int);
+    Slug(text: str);
+    Wrap(width: int);
+}
+
+pub enum UsageError {
+    @display("missing command")
+    MissingCommand;
+    @display("unknown command '{name}'")
+    UnknownCommand(name: str);
+    @display("{command} needs {argument}")
+    MissingArgument(command: str, argument: str);
+    @display("'{value}' is not a positive number")
+    BadNumber(value: str);
+    @display("{error}")
+    Parse(error: CliError);
+}
+
+pub struct Options {
+    pub command: Command;
+    pub ignore_case: bool;
+    pub json: bool;
+    pub files: List[str];
+}
+
+pub fn spec(arguments: own Option[List[str]]) -> Cli {
+    return Cli(
+        program = "wordtool",
+        options = [
+            CliOption(
+                name = "ignore-case",
+                short = .Some("i"),
+                help = .Some("Fold words to lowercase"),
+            ),
+            CliOption(name = "json", help = .Some("Print JSON")),
+        ],
+        positional = .Some("COMMAND [ARG] [FILE...]"),
+        summary = .Some("Count, rank, slugify, and wrap words"),
+        arguments = arguments,
+    );
+}
+
+fn number(value: str) -> int ! UsageError {
+    guard .Some(parsed) = value.to_int() else {
+        return .Err(.BadNumber(value = value));
+    }
+    if parsed <= 0 {
+        return .Err(.BadNumber(value = value));
+    }
+    return parsed;
+}
+
+fn argument(rest: List[str], command: str, name: str) -> str ! UsageError {
+    guard .Some(value) = rest.at(0) else {
+        return .Err(.MissingArgument(command = command, argument = name));
+    }
+    return copy(value);
+}
+
+pub fn parse(arguments: own Option[List[str]]) -> Options ! UsageError {
+    let parsed = match cli.parse(spec(own arguments)) {
+        .Ok(found) => found,
+        .Err(error) => return .Err(.Parse(error = error)),
+    };
+    var rest = parsed.positionals();
+    if rest.is_empty() {
+        return .Err(.MissingCommand);
+    }
+    let name = rest.remove(0);
+    let command = match name {
+        "count" => Command.Count,
+        "top" => Command.Top(limit = number(argument(rest, "top", "N")?)?),
+        "slug" => Command.Slug(text = argument(rest, "slug", "TEXT")?),
+        "wrap" => Command.Wrap(width = number(argument(rest, "wrap", "WIDTH")?)?),
+        _ => return .Err(.UnknownCommand(name = copy(name))),
+    };
+    match command {
+        .Count => {},
+        _ => rest.remove(0),
+    }
+    return Options(
+        command = command,
+        ignore_case = parsed.flag("ignore-case"),
+        json = parsed.flag("json"),
+        files = rest,
+    );
+}

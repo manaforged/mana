@@ -1,0 +1,66 @@
+import app;
+import app.{Options};
+import fs;
+import http;
+import http.{ClientConfig, Method, Request, Response};
+import path;
+import process;
+import thread;
+
+pub struct Running {
+    pub port: int;
+    pub worker: thread.Thread;
+}
+
+pub fn tree(name: str) -> str {
+    let root = path.join(fs.temp_dir(), f"fileserve-{name}-{process.id()}");
+    if fs.is_dir(root) {
+        fs.remove_all(root).expect("clean fixture");
+    }
+    fs.mkdir(root).expect("create fixture");
+    return root;
+}
+
+pub fn folder(root: str, name: str) {
+    fs.mkdir(path.join(root, name)).expect("create folder");
+}
+
+pub fn file(root: str, name: str, text: str) {
+    fs.write_str(path.join(root, name), text).expect("write fixture");
+}
+
+pub fn start(root: str, requests: int) -> Running {
+    let options = Options(root = copy(root), port = 0, workers = 2, max_requests = .Some(requests));
+    let server = app.open(options).expect("listen");
+    let port = server.port();
+    let worker = thread.spawn(own fn() {
+        match app.serve(server, options) {
+            .Ok => {},
+            .Err(error) => print(f"serve: {error}"),
+        }
+    });
+    return Running(port = port, worker = worker);
+}
+
+pub fn send(port: int, method: Method, target: str, headers: Map[str, str]) -> Response {
+    let request = Request(
+        method = method,
+        url = f"http://127.0.0.1:{port}{target}",
+        headers = copy(headers),
+    );
+    return http.send(request, ClientConfig()).expect("send");
+}
+
+pub fn get(port: int, target: str) -> Response {
+    return send(port, .Get, target, Map());
+}
+
+pub fn line(label: str, response: Response) {
+    let kind = response.header("content-type") ?? "-";
+    print(f"{label} {response.status.code} {kind} {response.body.len()}");
+}
+
+pub fn finish(running: own Running, root: str) {
+    own running.worker.join();
+    fs.remove_all(root).expect("remove fixture");
+}

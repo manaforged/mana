@@ -1,0 +1,50 @@
+import config;
+import log;
+import log.{Field};
+import process;
+import server;
+import signal;
+import signal.{Signal};
+import thread;
+
+fn main() {
+    let args = process.args();
+    let path = args.at(1) ?? "bookmarks.toml";
+    let settings = match config.load(path) {
+        .Ok(found) => found,
+        .Err(error) => {
+            eprint(f"bookmarks: {path}: {error}");
+            process.exit(1);
+        },
+    };
+    let signals = match signal.notify([Signal.Interrupt, Signal.Terminate]) {
+        .Ok(found) => found,
+        .Err(error) => {
+            eprint(f"bookmarks: signals: {error}");
+            process.exit(1);
+        },
+    };
+    let listener = match server.bind(settings) {
+        .Ok(found) => found,
+        .Err(error) => {
+            eprint(f"bookmarks: {error}");
+            process.exit(1);
+        },
+    };
+    let handle = listener.shutdown_handle();
+    let watcher = thread.spawn(own fn() {
+        let received = signals.wait();
+        log.info("shutting down", [Field.new("signal", f"{received}")]);
+        handle.shutdown();
+    });
+    log.info("listening", [Field.new("port", f"{listener.port()}")]);
+    match server.serve(listener, settings, .None) {
+        .Ok => {},
+        .Err(error) => {
+            eprint(f"bookmarks: {error}");
+            process.exit(1);
+        },
+    }
+    own watcher.join();
+    process.exit(0);
+}

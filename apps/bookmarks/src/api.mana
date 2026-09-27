@@ -1,0 +1,145 @@
+import http.{Request, Response, Status};
+import json;
+import log;
+import log.{Field};
+import sqlite.{SqliteError};
+import store;
+import store.{NewBookmark};
+
+enum ApiError {
+    @display("{message}")
+    BadRequest(message: str);
+    @display("not found")
+    NotFound;
+    @display("method not allowed")
+    MethodNotAllowed;
+    @display("{message}")
+    Internal(message: str);
+}
+
+enum Route {
+    Health;
+    Collection;
+    Item(id: int);
+}
+
+fn status_of(error: ApiError) -> int {
+    return match error {
+        .BadRequest(_) => 400,
+        .NotFound => 404,
+        .MethodNotAllowed => 405,
+        .Internal(_) => 500,
+    };
+}
+
+fn failure(error: ApiError) -> Response {
+    let body = f"{{\"error\":{f"{error}".quote()}}}";
+    return Response.json(Status(code = status_of(error)), body);
+}
+
+fn bad(message: str) -> Response {
+    return failure(.BadRequest(message = copy(message)));
+}
+
+fn route_of(parts: List[str]) -> Route ! ApiError {
+    if parts.len() == 1 && parts[0] == "health" {
+        return .Health;
+    }
+    if parts.len() == 1 && parts[0] == "bookmarks" {
+        return .Collection;
+    }
+    if parts.len() == 2 && parts[0] == "bookmarks" {
+        guard .Some(id) = parts[1].to_int() else {
+            return .Err(.BadRequest(message = "id must be an integer"));
+        }
+        return .Item(id = id);
+    }
+    return .Err(.NotFound);
+}
+
+fn list(database: str, request: Request) -> Response ! SqliteError {
+    let tag = match request.param("tag") {
+        .Ok(found) => found,
+        .Err(error) => return bad(f"{error}"),
+    };
+    let db = store.open(database)?;
+    return Response.json(Status(code = 200), json.encode(store.list(db, tag)?));
+}
+
+fn create(database: str, request: Request) -> Response ! SqliteError {
+    guard .Ok(body) = request.body_str() else {
+        return bad("body is not UTF-8");
+    }
+    let input = match json.decode[NewBookmark](body) {
+        .Ok(found) => found,
+        .Err(error) => return bad(f"{error}"),
+    };
+    if input.url == "" || input.title == "" {
+        return bad("url and title are required");
+    }
+    let db = store.open(database)?;
+    return Response.json(Status(code = 201), json.encode(store.add(db, input)?));
+}
+
+fn show(database: str, id: int) -> Response ! SqliteError {
+    let db = store.open(database)?;
+    guard .Some(bookmark) = store.get(db, id)? else {
+        return failure(.NotFound);
+    }
+    return Response.json(Status(code = 200), json.encode(bookmark));
+}
+
+fn remove(database: str, id: int) -> Response ! SqliteError {
+    let db = store.open(database)?;
+    if !store.delete(db, id)? {
+        return failure(.NotFound);
+    }
+    return Response.new(Status(code = 204), "application/json", "");
+}
+
+fn dispatch(database: str, request: Request, route: Route) -> Response ! SqliteError {
+    return match route {
+        .Health => match request.method {
+            .Get => Response.json(Status(code = 200), "{\"status\":\"ok\"}"),
+            _ => failure(.MethodNotAllowed),
+        },
+        .Collection => match request.method {
+            .Get => list(database, request)?,
+            .Post => create(database, request)?,
+            _ => failure(.MethodNotAllowed),
+        },
+        .Item(id) => match request.method {
+            .Get => show(database, id)?,
+            .Delete => remove(database, id)?,
+            _ => failure(.MethodNotAllowed),
+        },
+    };
+}
+
+fn respond(database: str, request: Request) -> Response {
+    let parts = match request.segments() {
+        .Ok(found) => found,
+        .Err(error) => return bad(f"{error}"),
+    };
+    let route = match route_of(parts) {
+        .Ok(found) => found,
+        .Err(error) => return failure(error),
+    };
+    match dispatch(database, request, route) {
+        .Ok(response) => return response,
+        .Err(error) => return failure(.Internal(message = f"{error}")),
+    }
+}
+
+pub fn handle(database: str, request: Request) -> Response {
+    let response = respond(database, request);
+    log.info(
+        "request",
+        [
+            Field.new("method", f"{request.method}"),
+            Field.new("path", request.path() ?? request.url),
+            Field.new("status", f"{response.status.code}"),
+        ],
+    );
+    return response;
+}

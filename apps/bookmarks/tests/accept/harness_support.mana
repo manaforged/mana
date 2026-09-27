@@ -1,0 +1,81 @@
+import config.{Config};
+import fs;
+import http;
+import http.{ClientConfig, HttpError, Method, Request};
+import io.{IOError};
+import path;
+import process;
+import server;
+import thread;
+
+pub enum Transport {
+    Plain;
+    Tls;
+}
+
+const CERTIFICATE: str = "tests/fixtures/tls_localhost.pem";
+const KEY: str = "tests/fixtures/tls_localhost.key";
+
+pub fn call(client: ClientConfig, method: Method, url: str, body: str) {
+    let request = Request(method = method, url = url, body = body.to_bytes());
+    match http.send(request, client) {
+        .Ok(response) => print(f"{response.status.code} {response.body_str() ?? "?"}"),
+        .Err(error) => print(f"error {error}"),
+    }
+}
+
+pub fn database(name: str) -> str {
+    return path.join(fs.temp_dir(), f"bookmarks-{name}-{process.id()}.db");
+}
+
+fn settings_for(database: str, transport: Transport) -> Config {
+    return match transport {
+        .Plain => Config(
+            port = 0,
+            database = copy(database),
+            tls_certificate = .None,
+            tls_key = .None,
+        ),
+        .Tls => Config(
+            port = 0,
+            database = copy(database),
+            tls_certificate = .Some(CERTIFICATE),
+            tls_key = .Some(KEY),
+        ),
+    };
+}
+
+fn base_for(transport: Transport, port: int) -> str {
+    return match transport {
+        .Plain => f"http://127.0.0.1:{port}",
+        .Tls => f"https://localhost:{port}",
+    };
+}
+
+fn client_for(transport: Transport) -> ClientConfig {
+    return match transport {
+        .Plain => ClientConfig(),
+        .Tls => ClientConfig(roots = .Some(CERTIFICATE)),
+    };
+}
+
+pub fn run(name: str, transport: Transport, client: fn(str, ClientConfig)) ! HttpError | IOError {
+    let file = database(name);
+    let settings = settings_for(file, transport);
+    let listener = server.bind(settings)?;
+    let base = base_for(transport, listener.port());
+    let handle = listener.shutdown_handle();
+    let worker = thread.spawn(own fn() {
+        match server.serve(listener, settings, .None) {
+            .Ok => {},
+            .Err(error) => print(f"serve failed: {error}"),
+        }
+    });
+    client(base, client_for(transport));
+    handle.shutdown();
+    own worker.join();
+    if fs.exists(file)? {
+        fs.remove(file)?;
+    }
+    return .Ok;
+}
