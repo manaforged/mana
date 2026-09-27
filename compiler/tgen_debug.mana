@@ -1,0 +1,270 @@
+import asm.{SecKind};
+import diagnostics.{path_of};
+import model.{Compiler};
+import runtime.{std_file};
+import source.{Span};
+import rt.text.{text_len, text_slice};
+import target.{Isa, ObjFormat};
+import os.target.{Os};
+import tgen.{Tgen, span_position, tdirective, tlabel};
+import tgen_asm as asm;
+import tgen_directive.{Directive};
+import tgen_emit.{directive, imm_list, rewrite};
+import tgen_ins.{Ins, reg_is};
+import tgen_gpr.{Gpr};
+import tgen_loc.{Loc, frame_pointer, stack_pointer};
+import tgen_op.{Op};
+import tgen_operand.{Operand, imm, name_arg, string_arg};
+import tgen_pool.{escape};
+
+const TEXT_START: str = "Ltext_start";
+const TEXT_END: str = "Ltext_end";
+const ABBREV_START: str = "Ldebug_abbrev";
+const LINE_START: str = "Ldebug_line";
+const INFO_START: str = "Ldebug_info";
+const PRODUCER: str = "mana";
+const COMP_DIR: str = ".";
+const NO_FILE: int = 0;
+const NO_LINE: int = 0;
+
+const DW_REG_RBP: int = 6;
+const DW_REG_RSP: int = 7;
+const DW_REG_SP: int = 31;
+const RETURN_SLOT: int = 8;
+const FRAME_SCAN: int = 4;
+const DW_REG_X29: int = 29;
+const DW_REG_X30: int = 30;
+const FRAME_RECORD: int = 16;
+const SAVED_FRAME_POINTER: int = -16;
+const SAVED_LINK_REGISTER: int = -8;
+
+const DWARF_VERSION: int = 4;
+const ADDRESS_SIZE: int = 8;
+const ABBREV_CODE: int = 1;
+const DW_TAG_COMPILE_UNIT: int = 17;
+const DW_CHILDREN_NO: int = 0;
+const DW_AT_NAME: int = 3;
+const DW_AT_STMT_LIST: int = 16;
+const DW_AT_LOW_PC: int = 17;
+const DW_AT_HIGH_PC: int = 18;
+const DW_AT_COMP_DIR: int = 27;
+const DW_AT_LANGUAGE: int = 19;
+const DW_AT_PRODUCER: int = 37;
+const DW_FORM_ADDR: int = 1;
+const DW_FORM_DATA2: int = 5;
+const DW_FORM_STRING: int = 8;
+const DW_FORM_SEC_OFFSET: int = 23;
+const DW_LANG_MIPS_ASSEMBLER: int = 32769;
+const HALF_BYTES: int = 2;
+const WORD_BYTES: int = 4;
+const BYTE_BITS: int = 8;
+const BYTE_MASK: int = 255;
+
+fn no_line() -> Ins {
+    return directive(.Loc, [imm(NO_FILE), imm(NO_LINE), imm(NO_LINE)]);
+}
+
+pub fn line_clear(g: write Tgen) {
+    g.out.push(no_line());
+}
+
+pub fn line_mark(compiler: Compiler, g: write Tgen, span: Span) {
+    if span.source < 0 || std_file(compiler, span.source) {
+        return;
+    }
+    let at = span_position(compiler, write g, span);
+    tdirective(write g, .Loc, [imm(span.source + 1), imm(at.0), imm(at.1)]);
+}
+
+fn frame_register(isa: Isa) -> int {
+    if isa == Isa.Arm64 {
+        return DW_REG_X29;
+    }
+    return DW_REG_RBP;
+}
+
+fn frame_base(isa: Isa) -> Loc {
+    if isa == Isa.Arm64 {
+        return frame_pointer();
+    }
+    return Gpr.Rbp.loc(8);
+}
+
+fn stack_base(isa: Isa) -> Loc {
+    if isa == Isa.Arm64 {
+        return stack_pointer();
+    }
+    return Gpr.Rsp.loc(8);
+}
+
+fn frame_setup(lines: List[Ins], first: int, isa: Isa) -> int {
+    var at = first;
+    while at < lines.len() && at < first + FRAME_SCAN {
+        let ins = lines[at];
+        if ins.op == Op.Mov && reg_is(ins, 0, frame_base(isa)) && reg_is(ins, 1, stack_base(isa)) {
+            return at;
+        }
+        at += 1;
+    }
+    return -1;
+}
+
+fn frame_pointer_rules(isa: Isa) -> List[Ins] {
+    let fp = frame_register(isa);
+    var rules = [directive(.CfiDefCfa, [imm(fp), imm(FRAME_RECORD)])];
+    if isa == Isa.Arm64 {
+        rules.push(directive(.CfiOffset, [imm(DW_REG_X30), imm(SAVED_LINK_REGISTER)]));
+    }
+    rules.push(directive(.CfiOffset, [imm(fp), imm(SAVED_FRAME_POINTER)]));
+    return rules;
+}
+
+fn stack_rules(ins: Ins, isa: Isa) -> List[Ins] {
+    if ins.op != Op.Sub || !reg_is(ins, 0, stack_base(isa)) || ins.args.len() < 2 {
+        return [];
+    }
+    let size = ins.args[ins.args.len() - 1].disp;
+    if isa == Isa.Arm64 {
+        return [directive(.CfiDefCfa, [imm(DW_REG_SP), imm(size)])];
+    }
+    return [directive(.CfiDefCfa, [imm(DW_REG_RSP), imm(size + RETURN_SLOT)])];
+}
+
+pub fn frame_rules(g: write Tgen) {
+    let isa = g.target.isa;
+    var first = 0;
+    while first < g.out.len() && g.out[first].op != Op.Label {
+        first += 1;
+    }
+    while first < g.out.len() && (g.out[first].op == Op.Label || g.out[first].op == Op.Directive) {
+        first += 1;
+    }
+    if first >= g.out.len() {
+        return;
+    }
+    let setup = frame_setup(g.out, first, isa);
+    var after = setup;
+    var rules = frame_pointer_rules(isa);
+    if setup < 0 {
+        after = first;
+        rules = stack_rules(g.out[first], isa);
+    }
+    var index = rules.len();
+    while index > 0 {
+        index -= 1;
+        g.out.insert(after + 1, copy(rules[index]));
+    }
+    g.out.insert(first, no_line());
+    g.out.insert(first, directive(.CfiStartproc, []));
+    tdirective(write g, .CfiEndproc, []);
+}
+
+pub fn text_end(g: write Tgen) {
+    tlabel(write g, TEXT_END);
+}
+
+fn dense_files(compiler: Compiler, g: write Tgen) -> List[int] {
+    var dense = List[int].with_capacity(compiler.sources.len() + 1);
+    while dense.len() <= compiler.sources.len() {
+        dense.push(0);
+    }
+    var order: List[int] = [];
+    var index = 0;
+    while index < g.out.len() {
+        if g.out[index].op == Op.Directive && g.out[index].dir == Directive.Loc {
+            let file = g.out[index].args[0].disp;
+            if file != NO_FILE && dense[file] == 0 {
+                order.push(file - 1);
+                dense[file] = order.len();
+            }
+            let number = if file == NO_FILE { 1 } else { dense[file] };
+            g.out[index] = rewrite(g.out[index], 0, imm(number));
+        }
+        index += 1;
+    }
+    return order;
+}
+
+pub fn finish_debug(compiler: Compiler, g: write Tgen) {
+    let order = dense_files(compiler, write g);
+    var body = g.out.take();
+    if order.is_empty() {
+        body = without_lines(own body);
+    }
+    asm.text_section(write g);
+    tlabel(write g, TEXT_START);
+    var number = 0;
+    while number < order.len() {
+        let path = path_of(compiler.sources, compiler.sysroot, order[number]);
+        tdirective(write g, .File, [imm(number + 1), string_arg(escape(path))]);
+        number += 1;
+    }
+    g.out.extend(own body);
+    if order.is_empty() || g.target.os == Os.Windows {
+        return;
+    }
+    compile_unit(write g, path_of(compiler.sources, compiler.sysroot, order[0]));
+}
+
+fn without_lines(lines: own List[Ins]) -> List[Ins] {
+    var kept = List[Ins].with_capacity(lines.len());
+    for ins in lines {
+        if ins.dir != Directive.Loc {
+            kept.push(copy(ins));
+        }
+    }
+    return kept;
+}
+
+fn debug_section(g: write Tgen, kind: SecKind, label: str) {
+    let name = kind.name();
+    if g.target.format() != ObjFormat.MachO {
+        tdirective(write g, .Section, [name_arg(name)]);
+        tlabel(write g, label);
+        return;
+    }
+    let short = "__" + text_slice(name, 1, text_len(name));
+    let parts = [name_arg("__DWARF"), name_arg(short), name_arg("regular"), name_arg("debug")];
+    tdirective(write g, .Section, own parts);
+}
+
+fn section_offset(g: Tgen, label: str) -> Operand {
+    if g.target.format() == ObjFormat.MachO {
+        return imm(0);
+    }
+    return name_arg(label);
+}
+
+fn half(g: write Tgen, value: int) {
+    tdirective(write g, .Byte, imm_list([value & BYTE_MASK, value >> BYTE_BITS]));
+}
+
+fn text(g: write Tgen, value: str) {
+    tdirective(write g, .Asciz, [string_arg(escape(value))]);
+}
+
+fn compile_unit(g: write Tgen, name: str) {
+    debug_section(write g, SecKind.DebugAbbrev, ABBREV_START);
+    var abbrev = [ABBREV_CODE, DW_TAG_COMPILE_UNIT, DW_CHILDREN_NO];
+    abbrev.extend([DW_AT_PRODUCER, DW_FORM_STRING, DW_AT_LANGUAGE, DW_FORM_DATA2]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_COMP_DIR, DW_FORM_STRING]);
+    abbrev.extend([DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET]);
+    abbrev.extend([DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_ADDR, 0, 0, 0]);
+    tdirective(write g, .Byte, imm_list(abbrev));
+    debug_section(write g, SecKind.DebugLine, LINE_START);
+    debug_section(write g, SecKind.DebugInfo, INFO_START);
+    let header = HALF_BYTES + WORD_BYTES + 1;
+    let strings = text_len(PRODUCER) + text_len(name) + text_len(COMP_DIR) + 3;
+    let body = 1 + strings + HALF_BYTES + WORD_BYTES + ADDRESS_SIZE * 2;
+    tdirective(write g, .Long, [imm(header + body)]);
+    half(write g, DWARF_VERSION);
+    tdirective(write g, .Long, [section_offset(g, ABBREV_START)]);
+    tdirective(write g, .Byte, [imm(ADDRESS_SIZE), imm(ABBREV_CODE)]);
+    text(write g, PRODUCER);
+    half(write g, DW_LANG_MIPS_ASSEMBLER);
+    text(write g, name);
+    text(write g, COMP_DIR);
+    tdirective(write g, .Long, [section_offset(g, LINE_START)]);
+    tdirective(write g, .Quad, [name_arg(TEXT_START)]);
+    tdirective(write g, .Quad, [name_arg(TEXT_END)]);
+}
