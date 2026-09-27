@@ -88,6 +88,9 @@ for mana_target in linux macos windows; do
         > "$mana_output/std_all.log" 2>&1 || { cat "$mana_output/std_all.log"; exit 1; }
 done
 echo "pass: std modules"
+"$mana_output/stage2" doc --check -o "$mana_output/doc" > "$mana_output/doc.log" 2>&1 \
+    || { cat "$mana_output/doc.log"; exit 1; }
+echo "pass: std reference examples"
 for mana_app in apps/*/mana.toml; do
     mana_app_dir=$(dirname "$mana_app")
     (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)
