@@ -1,0 +1,200 @@
+import io.{Errno};
+import net.{NetError, Operation};
+import net.socket.{DATAGRAM, STREAM, classify, dial, failure, lookup, open_endpoint, wait};
+import os.bytes.{append_raw, from_raw};
+import os.errno.{ErrorKind, error_kind, interrupted};
+import os.ffi.{c_int, free};
+import os.net.{Endpoint, bind, endpoint_text, listen as sys_listen, recvfrom, sendto, zeroed};
+import os.socket.{close_socket as sys_close};
+import os.socket_abi.{socket_abi};
+import os.target.{Os, target_os};
+import option.{Option};
+import rt.text.{text_byte, text_len};
+import time.{Duration, deadline_after};
+
+const PASSIVE: int = 1;
+const ADDRESS_BYTES: int = 128;
+const UNIX_FAMILY: int = 1;
+const UNIX_PATH_LIMIT: int = 104;
+const READABLE: int = 1;
+const WRITABLE: int = 4;
+const BACKLOG: int = 128;
+
+pub(std) fn udp_bind(host: str, port: int) -> int ! NetError {
+    let operation = Operation.Listen(address = host + ":" + port.to_str());
+    let found = lookup(host, port.to_str(), PASSIVE, DATAGRAM)?;
+    for endpoint in found {
+        let fd = open_endpoint(endpoint, operation)?;
+        unsafe {
+            let address = slice_ptr(slice_of(endpoint.address));
+            if c_int(bind(fd, address, endpoint.address.len())) == 0 {
+                return fd;
+            }
+            let error = failure(operation);
+            sys_close(fd);
+            return .Err(error);
+        }
+    }
+    return .Err(.Dns(host = host, message = "no addresses"));
+}
+
+pub(std) fn udp_send(
+    fd: int,
+    timeout: Option[Duration],
+    data: Slice[u8],
+    host: str,
+    port: int,
+) -> int ! NetError {
+    let found = lookup(host, port.to_str(), 0, DATAGRAM)?;
+    if found.is_empty() {
+        return .Err(.Dns(host = host, message = "no addresses"));
+    }
+    let target = found[0];
+    let end = deadline_after(timeout);
+    unsafe {
+        let address = slice_ptr(slice_of(target.address));
+        while true {
+            let flags = socket_abi().send_flags;
+            let sent = c_int(sendto(
+                fd,
+                slice_ptr(data),
+                data.len(),
+                flags,
+                address,
+                target.address.len(),
+            ));
+            if sent >= 0 {
+                return sent;
+            }
+            let code = sys_errno();
+            if error_kind(code) == ErrorKind.WouldBlock {
+                wait(fd, WRITABLE, end, .Write)?;
+            } else if !interrupted(code) {
+                return .Err(classify(.Write, code));
+            }
+        }
+    }
+    return 0;
+}
+
+pub(std) struct Received {
+    pub size: int;
+    pub peer: List[u8];
+}
+
+pub(std) fn udp_receive(
+    fd: int,
+    timeout: Option[Duration],
+    buffer: write List[u8],
+    max: int,
+) -> Received ! NetError {
+    let end = deadline_after(timeout);
+    unsafe {
+        let data = zeroed(max);
+        let address = zeroed(ADDRESS_BYTES);
+        let length = zeroed(8);
+        while true {
+            let size: Ptr[u32] = ptr_cast(length);
+            ptr_write(size, u32(ADDRESS_BYTES));
+            let got = c_int(recvfrom(fd, data, max, 0, address, length));
+            if got >= 0 {
+                append_raw(write buffer, data, got);
+                let peer = from_raw(address, int(ptr_read(size)));
+                free(data);
+                free(address);
+                free(length);
+                return Received(size = got, peer = peer);
+            }
+            let code = sys_errno();
+            if error_kind(code) == ErrorKind.WouldBlock {
+                let waited = wait(fd, READABLE, end, .Read);
+                if waited.is_err() {
+                    free(data);
+                    free(address);
+                    free(length);
+                }
+                waited?;
+            } else if !interrupted(code) {
+                free(data);
+                free(address);
+                free(length);
+                return .Err(classify(.Read, code));
+            }
+        }
+    }
+    return Received(size = 0, peer = []);
+}
+
+pub(std) fn peer_host(peer: Slice[u8]) -> str {
+    if peer.len() < 4 {
+        return "";
+    }
+    var family = int(peer[0]) | int(peer[1]) << 8;
+    if target_os() == Os.Macos {
+        family = int(peer[1]);
+    }
+    return endpoint_text(Endpoint(
+        family = family,
+        kind = DATAGRAM,
+        protocol = 0,
+        address = peer.to_list(),
+    ));
+}
+
+pub(std) fn peer_port(peer: Slice[u8]) -> int {
+    if peer.len() < 4 {
+        return 0;
+    }
+    return int(peer[2]) * 256 + int(peer[3]);
+}
+
+fn unix_endpoint(path: str) -> Endpoint {
+    var address = List[u8]();
+    if target_os() == Os.Macos {
+        let length = text_len(path) + 3;
+        address.push(u8(length));
+        address.push(u8(UNIX_FAMILY));
+    } else {
+        address.push(u8(UNIX_FAMILY));
+        address.push(u8(0));
+    }
+    var index = 0;
+    while index < text_len(path) {
+        address.push(u8(text_byte(path, index)));
+        index += 1;
+    }
+    address.push(u8(0));
+    return Endpoint(family = UNIX_FAMILY, kind = STREAM, protocol = 0, address = address);
+}
+
+const INVALID_ARGUMENT: int = 22;
+
+fn check_path(path: str, operation: Operation) ! NetError {
+    if text_len(path) == 0 || text_len(path) >= UNIX_PATH_LIMIT {
+        return .Err(.Os(operation = copy(operation), code = Errno(code = INVALID_ARGUMENT)));
+    }
+    return .Ok;
+}
+
+pub(std) fn unix_listen(path: str) -> int ! NetError {
+    let operation = Operation.Listen(address = copy(path));
+    check_path(path, operation)?;
+    let endpoint = unix_endpoint(path);
+    let fd = open_endpoint(endpoint, operation)?;
+    unsafe {
+        let address = slice_ptr(slice_of(endpoint.address));
+        if c_int(bind(fd, address, endpoint.address.len())) != 0
+            || c_int(sys_listen(fd, BACKLOG)) != 0 {
+            let error = failure(operation);
+            sys_close(fd);
+            return .Err(error);
+        }
+    }
+    return fd;
+}
+
+pub(std) fn unix_connect(path: str, timeout: Option[Duration]) -> int ! NetError {
+    let operation = Operation.Connect(address = copy(path));
+    check_path(path, operation)?;
+    return dial(unix_endpoint(path), deadline_after(timeout), operation)?;
+}
