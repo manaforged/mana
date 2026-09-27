@@ -128,3 +128,62 @@ pub(std) fn enable_ansi(fd: int) -> bool {
         return win_set_mode(handle, current | VIRTUAL_TERMINAL) != 0;
     }
 }
+
+@link("kernel32")
+extern "ReadFile" fn file_read(handle: int, data: Ptr[u8], size: int, done: int, over: int) -> int;
+@link("kernel32")
+extern "WriteFile" fn file_write(
+    handle: int,
+    data: Ptr[u8],
+    size: int,
+    done: int,
+    over: int,
+) -> int;
+@link("kernel32")
+extern "DeleteFileA" fn delete_file(path: Ptr[u8]) -> int;
+@link("kernel32")
+extern "RemoveDirectoryA" fn remove_directory(path: Ptr[u8]) -> int;
+@link("kernel32")
+extern "Sleep" fn pause(milliseconds: int);
+
+pub(std) fn transfer(handle: int, buf: Ptr[u8], n: int, reading: bool) -> int {
+    unsafe {
+        let done = alloc(8);
+        word_write(done, 0);
+        let ok = if reading {
+            file_read(handle, buf, n, done, 0)
+        } else {
+            file_write(handle, buf, n, done, 0)
+        };
+        let count = word_read(done) & U32_MASK;
+        free(done);
+        if ok == 0 {
+            return 0 - 1;
+        }
+        return count;
+    }
+}
+
+const ACCESS_DENIED: int = 5;
+const SHARING_VIOLATION: int = 32;
+const REMOVE_ATTEMPTS: int = 50;
+const REMOVE_PAUSE_MS: int = 20;
+
+pub(std) fn removed(path: Ptr[u8], directory: bool) -> int {
+    var attempt = 0;
+    while true {
+        unsafe {
+            let ok = if directory { remove_directory(path) } else { delete_file(path) };
+            if ok != 0 {
+                return 0;
+            }
+            attempt = attempt + 1;
+            let code = last_error();
+            if attempt >= REMOVE_ATTEMPTS || code != ACCESS_DENIED && code != SHARING_VIOLATION {
+                return 0 - 1;
+            }
+            pause(REMOVE_PAUSE_MS);
+        }
+    }
+    return 0 - 1;
+}
