@@ -176,6 +176,11 @@ A pass prints `verification passed`.
 
 ## Environment
 
+The compiler finds `std/` in `MANA_HOME` when it is set. Otherwise it
+looks next to its own executable and in that directory's parent, so an
+unpacked release archive runs from any directory. The root `mana`
+script sets `MANA_HOME` to the checkout.
+
 `MANA_STATS=1` makes a Mana program print `mana stats: allocs=N frees=N
 live=N` to stderr at exit. `MANA_STATS=live` prints only
 `mana stats: live=N`, which is the same on every OS

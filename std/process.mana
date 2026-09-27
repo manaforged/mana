@@ -7,12 +7,15 @@ import os.args.{argument, argument_count};
 import os.errno.{ErrorKind, error_kind};
 import os.ffi.{cstr, free};
 import os.mem.{alloc};
+import os.platform.{executable_path};
 import os.target.{Os, target_os};
+import path.{join as path_join, parent as path_parent};
 import os.sys.{env_value, exit as sys_exit, getcwd, getpid, mkdir as sys_mkdir, setenv, strlen};
 import rt.stats.{stats_report};
 import time.{Duration};
 
 const MILLIS_PER_SECOND: int = 1000;
+const PATH_CAPACITY: int = 4096;
 
 @derive(Eq)
 pub enum ExitStatus {
@@ -176,12 +179,50 @@ pub fn cwd() -> str {
     }
 }
 
+pub fn executable() -> str ! IOError {
+    unsafe {
+        let block = alloc(PATH_CAPACITY);
+        let buffer: Ptr[u8] = ptr_cast(block);
+        let length = executable_path(buffer, PATH_CAPACITY);
+        if length <= 0 {
+            free(buffer);
+            return .Err(IOError.NotFound(path = "executable"));
+        }
+        let path = decode_lossy_raw(buffer, length);
+        free(buffer);
+        return path;
+    }
+}
+
+fn installed_root() -> str {
+    let found = executable() ?? "";
+    var dir = parent_dir(found);
+    for _ in [0, 1] {
+        if dir != "" && fs.is_dir(path_join(dir, "std")) {
+            return dir;
+        }
+        dir = parent_dir(dir);
+    }
+    return "";
+}
+
+fn parent_dir(path: str) -> str {
+    if let .Some(dir) = path_parent(path) {
+        return copy(dir);
+    }
+    return "";
+}
+
 pub fn sysroot() -> str {
     let home = env("MANA_HOME") ?? "";
-    if home == "" {
-        return ".";
+    if home != "" {
+        return home;
     }
-    return home;
+    let installed = installed_root();
+    if installed != "" {
+        return installed;
+    }
+    return ".";
 }
 
 pub fn args() -> List[str] {
