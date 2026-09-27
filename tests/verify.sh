@@ -34,6 +34,17 @@ if test "$mana_host" = linux-x86_64 && command -v as > /dev/null \
     cmp "$mana_output/gas.text" "$mana_output/own.text"
     echo "pass: owned assembler matches as"
 fi
+mana_dist="$mana_output/dist"
+rm -rf "$mana_dist"
+mkdir -p "$mana_dist/archive" "$mana_dist/elsewhere"
+cp "$mana_output/stage2" "$mana_dist/archive/mana"
+cp -R std "$mana_dist/archive/std"
+cp examples/hello.mana "$mana_dist/elsewhere/hello.mana"
+(cd "$mana_dist/elsewhere" \
+    && env -i HOME="$HOME" PATH=/nonexistent ../archive/mana run hello.mana) \
+    > "$mana_dist/hello.txt"
+cmp "$mana_dist/hello.txt" examples/hello.out
+echo "pass: unpacked archive runs with an empty PATH"
 for mana_example in examples/*.mana; do
     mana_name=$(basename "$mana_example" .mana)
     "$mana_output/stage2" build "$mana_example" -o "$mana_output/$mana_name"
