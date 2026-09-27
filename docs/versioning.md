@@ -41,5 +41,4 @@ Aliases expire by workspace policy, not by silence.
 
 Supported: macOS ARM64, Linux x86-64. Partial: Windows x86-64 builds and
 self-hosts the compiler, but it has no bootstrap snapshot and is not part
-of the `verify` gate for a version. The current state is in
-[status.md](status.md). Everything else is post-M14.
+of the `verify` gate for a version. Other targets are not supported.

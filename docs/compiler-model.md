@@ -5,7 +5,7 @@ IR, type interning, identity, diagnostic records, recovery, and the
 verification chain. Language rules are not restated here: authority and
 values are [pillars.md](pillars.md), spelling is [surface.md](surface.md),
 views are [regions.md](regions.md), identity across revisions is
-[agents.md](agents.md). What is implemented today is [status.md](status.md).
+[agents.md](agents.md).
 
 ## Representation
 
@@ -122,8 +122,7 @@ queries remain unimplemented.
   operation when the scratch register is dead; on x86-64 the scratch is
   `r10`.
 
-### Order of work
+### Design records
 
-The [roadmap](roadmap.md) owns milestones, gates, and the order of work.
 Design decisions are recorded on the pillars and surface pages by a
 separate documentation unit.

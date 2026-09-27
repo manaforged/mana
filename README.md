@@ -115,8 +115,6 @@ run `./mana init NAME`. The full command list is in
   new snapshot: [docs/repo-map.md](docs/repo-map.md), section New syntax
   lands in two steps. Don't edit `bootstrap/` by hand.
 
-Open work and milestones are in [docs/roadmap.md](docs/roadmap.md).
-
 ## Documentation
 
 Each topic has one authority page. If two pages disagree, the page in this
@@ -135,10 +133,8 @@ table wins for its topic, and the other page is a defect.
 | Compiler representation | [docs/compiler-model.md](docs/compiler-model.md) |
 | Layout, owners, commands, cases | [docs/repo-map.md](docs/repo-map.md) |
 | Source style | [docs/style.md](docs/style.md) |
-| Current state and evidence | [docs/status.md](docs/status.md) |
-| Milestones, gates, order of work | [docs/roadmap.md](docs/roadmap.md) |
 
-Reading order: vision, pillars, surface, spec, regions, status, roadmap.
+Reading order: vision, pillars, surface, spec, regions.
 Before you change source, read repo-map and style.
 
 ## License

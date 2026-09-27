@@ -4,8 +4,7 @@ What Mana is for, and the rule every pillar serves, is
 [vision.md](vision.md). This page holds the rules of the target design. It
 does not claim that every pillar is implemented.
 
-Implementation status is [status.md](status.md). The compiler's
-representation is [compiler-model.md](compiler-model.md).
+The compiler's representation is [compiler-model.md](compiler-model.md).
 
 This page is the authority for language design. When a decision here
 disagrees with older notes, this page wins. When code disagrees with this
@@ -20,7 +19,7 @@ The rules below this line can change. These rules cannot.
    an overlay outside `.mana/` as ordinary source. The entity id map is
    the one exception: it is state, not cache, and lives in `.mana/ids`.
 3. One canonical formatter, per declaration. Save reformats. Formatted
-   source is the only stored form. Owner: roadmap M9.
+   source is the only stored form.
 4. Every semantic fact the compiler knows is queryable and diffable.
 5. A signature is derived from types, never from a body. A local fact
    about a declaration depends only on its body and the facts it
@@ -214,8 +213,7 @@ annotation where it breaks it: an effect summary on a trait, a summary
 on an `extern` line, a declared error set on every fallible function, a
 `Never` return type on a function that does not return.
 
-Targets, measured on the native backend with the protocol in
-[roadmap.md](roadmap.md): diagnostics after a small edit under 100 ms, incremental build
+Targets, measured on the native backend: diagnostics after a small edit under 100 ms, incremental build
 under 500 ms, no-op build instant, transaction revalidation proportional
 to the affected set.
 
@@ -270,7 +268,7 @@ compatibility tested.
 
 Tiers: `core` (no OS, stable), `alloc`, and `sys`, versioned with the
 compiler; `packages` as one distribution, each with its own version and
-a removal policy. The inventory is on the roadmap.
+a removal policy.
 
 There is one IO surface. `fs.read` has one signature. Inside a task
 scope the runtime decides whether a call parks the task or blocks a
@@ -364,7 +362,5 @@ on its source. **authority**: READ, WRITE, or OWN; never "mode" or
 "grant". **declaration**: the source unit; **entity** only when a field,
 variant, or method is included; **entity id** for the persisted identity.
 **read set**: every fact consulted while checking. **trivial**: copies
-implicitly; **`Copy`**: the trait `copy(value)` requires. **milestone**
-for M0 to M14 on the roadmap. **conformance cases** live in `tests/`;
-the **region corpus** is on the regions page. **roadmap** is
-`roadmap.md`.
+implicitly; **`Copy`**: the trait `copy(value)` requires. **conformance
+cases** live in `tests/`; the **region corpus** is on the regions page.
