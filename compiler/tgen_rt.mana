@@ -1,7 +1,10 @@
 import asm.{TEMPORARY_PREFIX};
 import model.{Compiler};
-import rt.text.{text_byte, text_len, text_slice};
-import type_display.{function_name};
+import rt.text.{text_append, text_byte, text_len, text_slice};
+import exports.{export_symbol};
+import map.{Map};
+import symbols.{spelling};
+import type_display.{NameForm, function_name_as};
 
 @derive(Eq)
 pub enum RtSym {
@@ -152,13 +155,15 @@ impl RtSym {
     }
 }
 
-pub fn function_symbol(compiler: Compiler, id: int) -> str {
-    return symbol_name(function_name(compiler, id)) + "." + id.to_str();
-}
+const SPACE: int = 32;
+const QUOTE: int = 34;
+const BACKSLASH: int = 92;
+const LAST_PRINTABLE: int = 126;
+const RESERVED: int = 2;
 
-fn symbol_byte(byte: int) -> bool {
+fn plain_byte(byte: int) -> bool {
     return byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 48 && byte <= 57
-        || byte == 95 || byte == 46;
+        || byte == 95 || byte == 46 || byte == 36 || byte == 64 || byte == 45;
 }
 
 pub fn symbol_name(name: str) -> str {
@@ -166,14 +171,65 @@ pub fn symbol_name(name: str) -> str {
     var index = 0;
     while index < text_len(name) {
         let byte = text_byte(name, index);
-        if symbol_byte(byte) {
+        if byte > SPACE && byte <= LAST_PRINTABLE && byte != QUOTE && byte != BACKSLASH {
             out += text_slice(name, index, index + 1);
-        } else if byte != 32 {
-            out += "_";
         }
         index += 1;
     }
     return out;
+}
+
+pub fn append_symbol(out: write str, name: str) {
+    var index = 0;
+    while index < text_len(name) && plain_byte(text_byte(name, index)) {
+        index += 1;
+    }
+    if index == text_len(name) {
+        text_append(write out, name);
+        return;
+    }
+    text_append(write out, "\"");
+    text_append(write out, name);
+    text_append(write out, "\"");
+}
+
+fn reserve(counts: write Map[str, int], name: str, weight: int) {
+    let seen = counts.at(name) ?? 0;
+    counts.insert(copy(name), seen + weight);
+}
+
+pub fn function_symbols(compiler: Compiler) -> List[str] {
+    let count = compiler.types.functions.len();
+    var bases = List[str].with_capacity(count);
+    var counts: Map[str, int] = Map();
+    var id = 0;
+    while id < count {
+        let f = list_get(compiler.types.functions, id);
+        if f.external {
+            if f.foreign >= 0 {
+                reserve(write counts, spelling(compiler.symbols, f.foreign), RESERVED);
+            }
+            bases.push("");
+        } else {
+            let base = symbol_name(function_name_as(compiler, id, NameForm.Qualified));
+            reserve(write counts, base, 1);
+            reserve(write counts, export_symbol(compiler, f.declaration), RESERVED);
+            bases.push(own base);
+        }
+        id += 1;
+    }
+    var symbols = List[str].with_capacity(count);
+    id = 0;
+    while id < count {
+        let base = bases[id];
+        if (counts.at(base) ?? 0) > 1 || base.starts_with(RT_PREFIX) {
+            symbols.push(base + "." + id.to_str());
+        } else {
+            symbols.push(copy(base));
+        }
+        id += 1;
+    }
+    return symbols;
 }
 
 pub fn closure_symbol(number: str) -> str {

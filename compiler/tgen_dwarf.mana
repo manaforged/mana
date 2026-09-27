@@ -1,0 +1,121 @@
+import asm.{SecKind};
+import rt.text.{text_len, text_slice};
+import target.{ObjFormat};
+import tgen.{Tgen, tdirective, tlabel};
+import tgen_emit.{imm_list};
+import tgen_operand.{Operand, imm, name_arg, string_arg};
+import tgen_pool.{escape};
+
+pub const TEXT_START: str = "Ltext_start";
+pub const TEXT_END: str = "Ltext_end";
+const ABBREV_START: str = "Ldebug_abbrev";
+const LINE_START: str = "Ldebug_line";
+const INFO_START: str = "Ldebug_info";
+const PRODUCER: str = "mana";
+const COMP_DIR: str = ".";
+
+const DWARF_VERSION: int = 4;
+const ADDRESS_SIZE: int = 8;
+const UNIT_CODE: int = 1;
+const FUNCTION_CODE: int = 2;
+const DW_TAG_COMPILE_UNIT: int = 17;
+const DW_TAG_SUBPROGRAM: int = 46;
+const DW_CHILDREN_NO: int = 0;
+const DW_CHILDREN_YES: int = 1;
+const DW_AT_NAME: int = 3;
+const DW_AT_STMT_LIST: int = 16;
+const DW_AT_LOW_PC: int = 17;
+const DW_AT_HIGH_PC: int = 18;
+const DW_AT_LANGUAGE: int = 19;
+const DW_AT_COMP_DIR: int = 27;
+const DW_AT_PRODUCER: int = 37;
+const DW_FORM_ADDR: int = 1;
+const DW_FORM_DATA2: int = 5;
+const DW_FORM_STRING: int = 8;
+const DW_FORM_SEC_OFFSET: int = 23;
+const DW_LANG_C99: int = 12;
+const END_OF_ENTRIES: int = 0;
+const HALF_BYTES: int = 2;
+const WORD_BYTES: int = 4;
+const BYTE_BITS: int = 8;
+const BYTE_MASK: int = 255;
+
+pub struct DebugFunction {
+    pub name: str;
+    pub start: str;
+    pub end: str;
+}
+
+fn debug_section(g: write Tgen, kind: SecKind, label: str) {
+    let name = kind.name();
+    if g.target.format() != ObjFormat.MachO {
+        tdirective(write g, .Section, [name_arg(name)]);
+        tlabel(write g, label);
+        return;
+    }
+    let short = "__" + text_slice(name, 1, text_len(name));
+    let parts = [name_arg("__DWARF"), name_arg(short), name_arg("regular"), name_arg("debug")];
+    tdirective(write g, .Section, own parts);
+}
+
+fn section_offset(g: Tgen, label: str) -> Operand {
+    if g.target.format() == ObjFormat.MachO {
+        return imm(0);
+    }
+    return name_arg(label);
+}
+
+fn half(g: write Tgen, value: int) {
+    tdirective(write g, .Byte, imm_list([value & BYTE_MASK, value >> BYTE_BITS]));
+}
+
+fn text(g: write Tgen, value: str) {
+    tdirective(write g, .Asciz, [string_arg(escape(value))]);
+}
+
+fn abbreviations(g: write Tgen) {
+    debug_section(write g, SecKind.DebugAbbrev, ABBREV_START);
+    var abbrev = [UNIT_CODE, DW_TAG_COMPILE_UNIT, DW_CHILDREN_YES];
+    abbrev.extend([DW_AT_PRODUCER, DW_FORM_STRING, DW_AT_LANGUAGE, DW_FORM_DATA2]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_COMP_DIR, DW_FORM_STRING]);
+    abbrev.extend([DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET]);
+    abbrev.extend([DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_ADDR, 0, 0]);
+    abbrev.extend([FUNCTION_CODE, DW_TAG_SUBPROGRAM, DW_CHILDREN_NO, DW_AT_NAME, DW_FORM_STRING]);
+    abbrev.extend([DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_ADDR, 0, 0]);
+    abbrev.push(END_OF_ENTRIES);
+    tdirective(write g, .Byte, imm_list(abbrev));
+}
+
+fn unit_size(name: str, functions: List[DebugFunction]) -> int {
+    let header = HALF_BYTES + WORD_BYTES + 1;
+    let strings = text_len(PRODUCER) + text_len(name) + text_len(COMP_DIR) + 3;
+    var size = header + 1 + strings + HALF_BYTES + WORD_BYTES + ADDRESS_SIZE * 2 + 1;
+    for function in functions {
+        size += 1 + text_len(function.name) + 1 + ADDRESS_SIZE * 2;
+    }
+    return size;
+}
+
+pub fn compile_unit(g: write Tgen, name: str, functions: List[DebugFunction]) {
+    abbreviations(write g);
+    debug_section(write g, SecKind.DebugLine, LINE_START);
+    debug_section(write g, SecKind.DebugInfo, INFO_START);
+    tdirective(write g, .Long, [imm(unit_size(name, functions))]);
+    half(write g, DWARF_VERSION);
+    tdirective(write g, .Long, [section_offset(g, ABBREV_START)]);
+    tdirective(write g, .Byte, [imm(ADDRESS_SIZE), imm(UNIT_CODE)]);
+    text(write g, PRODUCER);
+    half(write g, DW_LANG_C99);
+    text(write g, name);
+    text(write g, COMP_DIR);
+    tdirective(write g, .Long, [section_offset(g, LINE_START)]);
+    tdirective(write g, .Quad, [name_arg(TEXT_START)]);
+    tdirective(write g, .Quad, [name_arg(TEXT_END)]);
+    for function in functions {
+        tdirective(write g, .Byte, [imm(FUNCTION_CODE)]);
+        text(write g, function.name);
+        tdirective(write g, .Quad, [name_arg(function.start)]);
+        tdirective(write g, .Quad, [name_arg(function.end)]);
+    }
+    tdirective(write g, .Byte, [imm(END_OF_ENTRIES)]);
+}
