@@ -1,15 +1,17 @@
-import os.bytes.{append_raw};
 import io.{Errno, IOError, Reader, Writer};
-import os.net.{
-    Endpoint, accept as sys_accept, addresses, bind, connect as sys_connect, endpoint_text,
-    listen as sys_listen, local_port, send, set_flag, socket, socket_error, zeroed,
+import net.socket.{
+    STREAM, bind_endpoint, classify, dial, failure, lookup, receive_fd, release, transmit_fd, wait,
 };
-import os.errno.{ErrorKind, error_kind, interrupted};
-import os.ffi.{c_int, free};
-import os.socket.{close_socket as sys_close, recv as sys_read};
-import os.socket_abi.{poll_one, prepare, socket_abi};
+import net.datagram.{
+    peer_host, peer_port, udp_bind, udp_receive, udp_send, unix_connect, unix_listen
+};
+import os.errno.{ErrorKind, error_kind};
+import os.ffi.{c_int};
+import os.net.{accept as sys_accept, endpoint_text, local_port};
+import os.socket.{close_socket as sys_close};
+import os.socket_abi.{prepare};
 import option.{Option};
-import time.{Duration, deadline_after, millis_until};
+import time.{Duration, deadline_after};
 
 pub enum Operation {
     @display("connect {address}")
@@ -64,6 +66,19 @@ pub struct Listener {
     port: int;
 }
 
+pub struct UdpSocket {
+    fd: int;
+    port: int;
+    read_timeout: Option[Duration] = .None;
+    write_timeout: Option[Duration] = .None;
+}
+
+pub struct Datagram {
+    pub size: int;
+    pub host: str;
+    pub port: int;
+}
+
 impl Drop for Conn {
     fn drop(write self) {
         unsafe {
@@ -72,6 +87,60 @@ impl Drop for Conn {
             }
         }
     }
+}
+
+impl Drop for UdpSocket {
+    fn drop(write self) {
+        unsafe {
+            if self.fd >= 0 {
+                sys_close(self.fd);
+            }
+        }
+    }
+}
+
+impl UdpSocket {
+    pub fn bind(host: str, port: int) -> UdpSocket ! NetError {
+        let fd = udp_bind(host, port)?;
+        return UdpSocket(fd = fd, port = local_port(fd));
+    }
+
+    pub fn port(self) -> int {
+        return self.port;
+    }
+
+    pub fn send_to(self, data: Slice[u8], host: str, port: int) -> int ! NetError {
+        return udp_send(self.fd, copy(self.write_timeout), data, host, port)?;
+    }
+
+    pub fn recv_from(self, buffer: write List[u8], max: int) -> Datagram ! NetError {
+        let got = udp_receive(self.fd, copy(self.read_timeout), write buffer, max)?;
+        return Datagram(size = got.size, host = peer_host(got.peer), port = peer_port(got.peer));
+    }
+
+    pub fn set_read_timeout(write self, timeout: Option[Duration]) {
+        self.read_timeout = timeout;
+    }
+
+    pub fn set_write_timeout(write self, timeout: Option[Duration]) {
+        self.write_timeout = timeout;
+    }
+
+    pub fn close(own self) ! NetError {
+        let fd = self.fd;
+        self.fd = -1;
+        release(fd)?;
+        return .Ok;
+    }
+}
+
+pub fn listen_unix(path: str) -> Listener ! NetError {
+    return Listener(fd = unix_listen(path)?, port = 0);
+}
+
+pub fn connect_unix(path: str, timeout: Option[Duration]) -> Conn ! NetError {
+    let fd = unix_connect(path, timeout)?;
+    return Conn(fd = fd, read_timeout = .None, write_timeout = .None);
 }
 
 impl Drop for Listener {
@@ -84,108 +153,10 @@ impl Drop for Listener {
     }
 }
 
-pub(std) fn classify(operation: Operation, code: int) -> NetError {
-    match error_kind(code) {
-        .Refused => return .Refused(operation = copy(operation)),
-        .TimedOut => return .TimedOut(operation = copy(operation)),
-        .Reset => return .Reset(operation = copy(operation)),
-        .BrokenPipe => return .Closed(operation = copy(operation)),
-        .NotConnected => return .Closed(operation = copy(operation)),
-        _ => return .Os(operation = copy(operation), code = Errno(code = code)),
-    }
-}
-
-fn failure(operation: Operation) -> NetError {
-    unsafe {
-        return classify(operation, sys_errno());
-    }
-}
-
-pub(std) fn wait(fd: int, events: int, end: int, operation: Operation) ! NetError {
-    unsafe {
-        while true {
-            var timeout = -1;
-            if end >= 0 {
-                timeout = millis_until(end);
-                if timeout <= 0 {
-                    return .Err(.TimedOut(operation = copy(operation)));
-                }
-            }
-            let ready = poll_one(fd, events, timeout);
-            if ready > 0 {
-                return .Ok;
-            }
-            if ready < 0 && !interrupted(sys_errno()) {
-                return .Err(failure(operation));
-            }
-        }
-        return .Ok;
-    }
-}
-
-fn lookup(host: str, service: str, flags: int) -> List[Endpoint] ! NetError {
-    match addresses(host, service, flags) {
-        .Found(found) => return found,
-        .System(code) => return .Err(classify(.Resolve(host = copy(host)), code)),
-        .Resolver(message) => {
-            return .Err(.Dns(host = host, message = message));
-        },
-    }
-}
-
-fn open_endpoint(endpoint: Endpoint, operation: Operation) -> int ! NetError {
-    unsafe {
-        let fd = c_int(socket(endpoint.family, endpoint.kind, endpoint.protocol));
-        if fd < 0 {
-            return .Err(failure(operation));
-        }
-        if !prepare(fd) {
-            let error = failure(operation);
-            sys_close(fd);
-            return .Err(error);
-        }
-        return fd;
-    }
-}
-
-fn dial(endpoint: Endpoint, end: int, operation: Operation) -> int ! NetError {
-    let fd = open_endpoint(endpoint, operation)?;
-    unsafe {
-        let address = slice_ptr(slice_of(endpoint.address));
-        let length = endpoint.address.len();
-        if c_int(sys_connect(fd, address, length)) == 0 {
-            return fd;
-        }
-        let code = sys_errno();
-        let kind = error_kind(code);
-        if kind != ErrorKind.InProgress && kind != ErrorKind.WouldBlock
-            && kind != ErrorKind.Interrupted {
-            sys_close(fd);
-            return .Err(classify(operation, code));
-        }
-        match wait(fd, 4, end, operation) {
-            .Ok => {},
-            .Err(error) => {
-                sys_close(fd);
-                return .Err(error);
-            },
-        }
-        let pending = socket_error(fd);
-        if pending != 0 {
-            sys_close(fd);
-            if pending < 0 {
-                return .Err(failure(operation));
-            }
-            return .Err(classify(operation, pending));
-        }
-        return fd;
-    }
-}
-
 pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError {
     let operation = Operation.Connect(address = host + ":" + port.to_str());
     let end = deadline_after(timeout);
-    let found = lookup(host, port.to_str(), 0)?;
+    let found = lookup(host, port.to_str(), 0, STREAM)?;
     var last = NetError.Dns(host = host, message = "no addresses");
     var i = 0;
     while i < list_len(found) {
@@ -209,25 +180,9 @@ pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetErr
     return .Err(last);
 }
 
-fn bind_endpoint(endpoint: Endpoint, operation: Operation) -> int ! NetError {
-    let fd = open_endpoint(endpoint, operation)?;
-    unsafe {
-        let address = slice_ptr(slice_of(endpoint.address));
-        let length = endpoint.address.len();
-        let abi = socket_abi();
-        let reuse = set_flag(fd, abi.sol_socket, abi.so_reuseaddr);
-        if reuse != 0 || c_int(bind(fd, address, length)) != 0 || c_int(sys_listen(fd, 128)) != 0 {
-            let error = failure(operation);
-            sys_close(fd);
-            return .Err(error);
-        }
-        return fd;
-    }
-}
-
 pub fn listen(host: str, port: int) -> Listener ! NetError {
     let operation = Operation.Listen(address = host + ":" + port.to_str());
-    let found = lookup(host, port.to_str(), 1)?;
+    let found = lookup(host, port.to_str(), 1, STREAM)?;
     var last = NetError.Dns(host = host, message = "no addresses");
     var i = 0;
     while i < list_len(found) {
@@ -283,58 +238,11 @@ impl Listener {
 }
 
 pub(std) fn receive(conn: Conn, buffer: write List[u8], max: int) -> int ! NetError {
-    if max <= 0 {
-        panic("read size must be positive");
-    }
-    if conn.fd < 0 {
-        return .Err(.Closed(operation = .Read));
-    }
-    let end = deadline_after(conn.read_timeout);
-    unsafe {
-        let buf = zeroed(max);
-        while true {
-            let got = c_int(sys_read(conn.fd, buf, max));
-            if got >= 0 {
-                append_raw(write buffer, buf, got);
-                free(buf);
-                return got;
-            }
-            let code = sys_errno();
-            if error_kind(code) == ErrorKind.WouldBlock {
-                let waited = wait(conn.fd, 1, end, .Read);
-                if waited.is_err() {
-                    free(buf);
-                }
-                waited?;
-            } else if !interrupted(code) {
-                free(buf);
-                return .Err(classify(.Read, code));
-            }
-        }
-    }
-    return 0;
+    return receive_fd(conn.fd, copy(conn.read_timeout), write buffer, max)?;
 }
 
 pub(std) fn transmit(conn: Conn, data: Slice[u8]) -> int ! NetError {
-    if conn.fd < 0 {
-        return .Err(.Closed(operation = .Write));
-    }
-    let end = deadline_after(conn.write_timeout);
-    unsafe {
-        while true {
-            let sent = c_int(send(conn.fd, slice_ptr(data), data.len(), socket_abi().send_flags));
-            if sent >= 0 {
-                return sent;
-            }
-            let code = sys_errno();
-            if error_kind(code) == ErrorKind.WouldBlock {
-                wait(conn.fd, 4, end, .Write)?;
-            } else if !interrupted(code) {
-                return .Err(classify(.Write, code));
-            }
-        }
-    }
-    return 0;
+    return transmit_fd(conn.fd, copy(conn.write_timeout), data)?;
 }
 
 impl Reader for Conn {
@@ -370,17 +278,8 @@ pub(std) fn descriptor(conn: Conn) -> int {
     return conn.fd;
 }
 
-fn release(fd: int) ! NetError {
-    unsafe {
-        if c_int(sys_close(fd)) != 0 {
-            return .Err(failure(.Close));
-        }
-    }
-    return .Ok;
-}
-
 pub fn resolve(host: str) -> List[str] ! NetError {
-    let found = lookup(host, "", 0)?;
+    let found = lookup(host, "", 0, STREAM)?;
     var out: List[str] = [];
     for endpoint in found {
         out.push(endpoint_text(endpoint));
