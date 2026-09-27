@@ -6,11 +6,19 @@ Mana is pre-1.0. These rules hold until M14 names a 1.0.
 
 ## What a version is
 
-There is no numbered release line yet. A version is a Git commit that
-passes `./mana verify` on macOS ARM64 and Linux x86-64. The checked-in
-`bootstrap/mana-<os>-<arch>.s` files are the toolchain pin: they build
-every commit they are checked into, so a checkout always contains a
-working compiler for its own source.
+A release is a Git tag of the form `vMAJOR.MINOR.PATCH` on a commit
+that passes `./mana verify` on Linux x86-64 and macOS ARM64 and
+`tests/verify.ps1` on Windows x86-64. The release workflow builds an
+archive for each of the three targets from the tagged commit, and
+[CHANGELOG.md](../CHANGELOG.md) lists what changed.
+
+Before 1.0, a minor release may change syntax, diagnostics, and the
+standard library; a patch release only fixes defects. Between releases,
+every commit on `main` passes the same gate.
+
+The checked-in `bootstrap/mana-<os>-<arch>.s` files are the toolchain
+pin: they build every commit they are checked into, so a checkout always
+contains a working compiler for its own source.
 
 ## Breaking changes
 
@@ -25,7 +33,7 @@ recorded on the page itself.
 
 ## Compatibility promises
 
-- `verify` green on both targets is the only compatibility gate.
+- The verify gate on all three targets is the only compatibility gate.
 - `.mana/` is disposable; `.mana/ids` is not.
 - Diagnostic codes are stable names: tools may match on `E_*`/`W_*`
   codes. Messages may be reworded; codes are not reused.
@@ -39,6 +47,7 @@ Aliases expire by workspace policy, not by silence.
 
 ## Platform support
 
-Supported: macOS ARM64, Linux x86-64. Partial: Windows x86-64 builds and
-self-hosts the compiler, but it has no bootstrap snapshot and is not part
-of the `verify` gate for a version. Other targets are not supported.
+Supported: Linux x86-64, macOS ARM64, and Windows x86-64. Linux and
+macOS bootstrap from the checked-in snapshots. Windows has no snapshot:
+`tests/verify.ps1` starts from a released or cross-built `mana.exe` and
+runs the same checks natively. Other targets are not supported.
