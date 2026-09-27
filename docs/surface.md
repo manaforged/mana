@@ -310,7 +310,8 @@ for line in lines {
 }
 ```
 
-A match on an integer, `char`, or `str` takes literal arms and ends with `_`: `let text = match
+A match on an integer, `char`, or `str` takes literal arms and ends with `_`; a `bool` match may
+list `true` and `false` instead: `let text = match
 status { 200 => "ok", 404 => "missing", _ => "other" };`. A value branch block ends with its value
 and no `;`: `if ok { let n = f(); n + 1 } else { 0 }`. An arm lists alternatives that bind no names:
 `34 | 92 =>`, `.Red | .Blue =>`. Rejected: alternatives that bind names. Each name would need one
