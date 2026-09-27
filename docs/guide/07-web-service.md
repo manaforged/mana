@@ -165,7 +165,10 @@ then waits for its workers and returns.
 ## HTTPS
 
 To serve HTTPS, use `http.listen_tls(host, port, certificate, key)`
-with PEM files. The client side is `http.get`, `http.post`, and
+with PEM files. The server reads both files for each new connection, so
+a renewed certificate takes effect without a restart. Write the new
+files under temporary names and rename them into place, so no handshake
+reads a new certificate with an old key. The client side is `http.get`, `http.post`, and
 `http.send`, which verify server certificates with the operating
 system's trust store.
 
