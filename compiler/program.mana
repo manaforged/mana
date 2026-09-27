@@ -1,0 +1,127 @@
+import expected.{Expected};
+import ir.{checked_tree};
+import diagnostics.{Diagnostic, FrontendError, record, render};
+import source.{Source, Span};
+import symbols.{Symbols, intern};
+import keywords.{keyword_symbols};
+import syntax.{Declaration, tree};
+
+import checker.{check};
+
+import fs.{is_file};
+import path.{join as path_join};
+
+import model.{
+    AllocSite, Binding, Compiler, Constant, CopyFact, Deferred, DropHold, FunctionState, Loan,
+    Local, Method, Module, NameUse, TraitImpl, Place, Token
+};
+import name_index.{name_index};
+import type_model.{types};
+import modules.{load_source, os_variant};
+import process.{exit as process_exit};
+
+struct Loaded {
+    tokens: List[Token];
+    modules: List[Module];
+    sources: List[Source];
+    spellings: Symbols;
+    extra: List[Diagnostic];
+}
+
+fn load_failed(error: own FrontendError, loaded: Loaded, json: bool) -> Never {
+    var diagnostics = List[Diagnostic]();
+    record(write diagnostics, own error);
+    diagnostics.extend(copy(loaded.extra));
+    render(diagnostics, loaded.sources, json);
+    process_exit(1);
+}
+
+fn load(
+    path: str,
+    root: str,
+    search: List[str],
+    variant: str,
+    loaded: write Loaded,
+    json: bool,
+) -> int {
+    match load_source(
+        path,
+        root,
+        search,
+        variant,
+        write loaded.extra,
+        write loaded.modules,
+        write loaded.tokens,
+        write loaded.sources,
+        write loaded.spellings,
+    ) {
+        .Ok(module) => return module,
+        .Err(error) => load_failed(own error, loaded, json),
+    }
+}
+
+pub fn checked_program(
+    source: str,
+    root: str,
+    search: List[str],
+    variant: str,
+    json: bool,
+) -> Compiler {
+    var spellings = keyword_symbols();
+    for word in ["value", "error", "0", "1"] {
+        intern(write spellings, word);
+    }
+    var loaded = Loaded(tokens = [], modules = [], sources = [], spellings = spellings, extra = []);
+    load(source, root, search, variant, write loaded, json);
+    let prelude = os_variant(path_join(path_join(root, "std"), "prelude.mana"), root, variant);
+    var implicit_scope = -1;
+    if is_file(prelude) {
+        implicit_scope = load(prelude, root, [], variant, write loaded, json);
+    }
+    let end = loaded.sources[0].text.len();
+    loaded.tokens.push(Token(symbol = -1, span = Span(source = 0, start = end, end = end)));
+    var compiler = Compiler(
+        sources = loaded.sources,
+        symbols = loaded.spellings,
+        tree = tree(),
+        declarations = List[Declaration](),
+        diagnostics = List[Diagnostic](),
+        checked = checked_tree(),
+        flow = FunctionState(
+            scope = 0,
+            function = -1,
+            result = 0,
+            error = -1,
+            unsafe = 0,
+            depth = 0,
+            frame = 0,
+            locals = List[Local](),
+            loans = List[Loan](),
+            uses = List[NameUse](),
+            defers = List[Deferred](),
+        ),
+        layout = List[int](),
+        names = name_index(),
+        types = types(),
+        entry = -1,
+        places = List[Place](),
+        modules = loaded.modules,
+        bindings = List[Binding](),
+        sysroot = copy(root),
+        tokens = loaded.tokens,
+        position = 0,
+        copies = List[CopyFact](),
+        holes = List[Token](),
+        expected = Expected.None,
+        constants = List[Constant](),
+        methods = List[Method](),
+        impls = List[TraitImpl](),
+        implicit = implicit_scope,
+        drop_fns = List[int](),
+        display_fns = List[int](),
+        allocs = List[AllocSite](),
+        drop_holds = List[DropHold](),
+    );
+    check(write compiler);
+    return compiler;
+}
