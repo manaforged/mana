@@ -84,7 +84,7 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Runtime symbol table | `tgen_rt.mana` |
 | Operand text parser | `tgen_parse.mana` |
 | Assembler and byte encoding | `asm*.mana` |
-| Object files and linking | `obj.mana` (ELF), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
+| Object files and linking | `elf.mana`, `obj.mana` (ELF object), `elf_so.mana` (shared library reader), `elf_dyn.mana`, `elf_plan.mana`, `elf_layout.mana`, `elf_image.mana` (ELF executable), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
 | Diagnostics and warnings | `diagnostics.mana`, `warnings.mana` |
 | Inspection output | `inspection.mana`, `inspect_*.mana` |
 | Repeatable proof | `test_*.mana`, `type_intern_test.mana`, `tests/verify.sh` |
@@ -128,6 +128,7 @@ This is the full command list.
 - `./mana allocs file.mana`: list the allocation sites in user files.
 - `./mana inspect file.mana --json`: syntax, types, bindings, IR, spans.
 - `./mana emit file.mana -o out`: write the assembly without linking it.
+  `--object` writes a relocatable ELF object `out.o` instead.
 - `./mana fmt file.mana [--check]`: format in place; `--check` only
   reports.
 - `./mana bench`: build and run every program in `bench/`.
@@ -165,7 +166,8 @@ compiler to that exact path before running it, or the snapshot is stale.
    `bootstrap/`.
 4. Emit the compiler and compare it with `bootstrap/mana-<os>-<arch>.s`.
 5. Build stage 2 with the bootstrap and stage 3 with stage 2, then compare
-   their object files.
+   the executables. On Linux, compare the owned assembler's `.text` with
+   `as`.
 6. Run the examples.
 7. Check the apps.
 8. Run `stage2 test`.

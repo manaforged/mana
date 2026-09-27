@@ -1,0 +1,195 @@
+import asm.{Asm, RelocKind, asm_error};
+import asm_bytes.{put16, put32, put64};
+import elf.{R_INFO_SHIFT, STB_GLOBAL, put_str, put_sym};
+import elf_so.{SharedLibrary};
+import map.{Map};
+
+const STT_FUNC: int = 2;
+const VER_NDX_GLOBAL: int = 1;
+const VER_NDX_FIRST: int = 2;
+const VERNEED_SIZE: int = 16;
+const VERNAUX_SIZE: int = 16;
+const HASH_HIGH: int = 0xf0000000;
+const HASH_FOLD: int = 24;
+const HASH_SHIFT: int = 4;
+
+pub struct ElfImport {
+    pub name: str;
+    pub library: int;
+    pub version: str;
+}
+
+pub struct ImportTable {
+    pub imports: List[ElfImport];
+    pub slots: Map[str, int];
+    pub data_relocs: int;
+}
+
+pub struct DynTables {
+    pub hash: List[u8];
+    pub dynsym: List[u8];
+    pub dynstr: List[u8];
+    pub versym: List[u8];
+    pub verneed: List[u8];
+    pub verneed_count: int;
+    pub needed: List[int];
+}
+
+struct VersionNeed {
+    library: int;
+    name: str;
+}
+
+fn library_of(libraries: List[SharedLibrary], name: str) -> ElfImport {
+    var index = 0;
+    while index < libraries.len() {
+        if let .Some(version) = libraries[index].versions.at(name) {
+            return ElfImport(name = copy(name), library = index, version = copy(version));
+        }
+        index = index + 1;
+    }
+    return ElfImport(name = copy(name), library = -1, version = "");
+}
+
+pub fn collect_imports(g: write Asm, libraries: List[SharedLibrary]) -> ImportTable {
+    var table = ImportTable(imports = List[ElfImport](), slots = Map(), data_relocs = 0);
+    var missing = List[str]();
+    var r = 0;
+    while r < g.relocs.len() {
+        let symbol = g.relocs[r].symbol;
+        if g.syms[symbol].section < 0 {
+            let name = copy(g.syms[symbol].name);
+            if g.relocs[r].kind == RelocKind.Abs64 {
+                table.data_relocs = table.data_relocs + 1;
+            }
+            if !table.slots.contains(name) {
+                let found = library_of(libraries, name);
+                if found.library < 0 {
+                    missing.push(copy(name));
+                }
+                table.slots.insert(copy(name), table.imports.len());
+                table.imports.push(own found);
+            }
+        }
+        r = r + 1;
+    }
+    for name in missing {
+        asm_error(write g, "undefined symbol " + name);
+    }
+    return table;
+}
+
+pub fn elf_hash(name: str) -> int {
+    var hash = 0;
+    var i = 0;
+    while i < name.len() {
+        hash = (hash << HASH_SHIFT) + int(name.byte(i));
+        let high = hash & HASH_HIGH;
+        if high != 0 {
+            hash = hash ^ (high >> HASH_FOLD);
+        }
+        hash = hash & ~high;
+        i = i + 1;
+    }
+    return hash;
+}
+
+fn version_index(needs: write List[VersionNeed], wanted: ElfImport) -> int {
+    if wanted.version == "" {
+        return VER_NDX_GLOBAL;
+    }
+    var index = 0;
+    while index < needs.len() {
+        if needs[index].library == wanted.library && needs[index].name == wanted.version {
+            return VER_NDX_FIRST + index;
+        }
+        index = index + 1;
+    }
+    needs.push(VersionNeed(library = wanted.library, name = copy(wanted.version)));
+    return VER_NDX_FIRST + index;
+}
+
+fn put_hash(out: write List[u8], count: int) {
+    put32(write out, 1);
+    put32(write out, count);
+    put32(write out, count - 1);
+    put32(write out, 0);
+    var index = 1;
+    while index < count {
+        put32(write out, index - 1);
+        index = index + 1;
+    }
+}
+
+fn put_verneed(tables: write DynTables, needs: List[VersionNeed]) {
+    var owners = List[int]();
+    for need in needs {
+        if !owners.contains(need.library) {
+            owners.push(need.library);
+        }
+    }
+    var owner = 0;
+    while owner < owners.len() {
+        let library = owners[owner];
+        var count = 0;
+        for need in needs {
+            if need.library == library {
+                count = count + 1;
+            }
+        }
+        let next = if owner + 1 < owners.len() { VERNEED_SIZE + count * VERNAUX_SIZE } else { 0 };
+        put16(write tables.verneed, 1);
+        put16(write tables.verneed, count);
+        put32(write tables.verneed, tables.needed[library]);
+        put32(write tables.verneed, VERNEED_SIZE);
+        put32(write tables.verneed, next);
+        var seen = 0;
+        var index = 0;
+        while index < needs.len() {
+            if needs[index].library == library {
+                seen = seen + 1;
+                put32(write tables.verneed, elf_hash(needs[index].name));
+                put16(write tables.verneed, 0);
+                put16(write tables.verneed, VER_NDX_FIRST + index);
+                put32(write tables.verneed, put_str(write tables.dynstr, needs[index].name));
+                put32(write tables.verneed, if seen < count { VERNAUX_SIZE } else { 0 });
+            }
+            index = index + 1;
+        }
+        owner = owner + 1;
+    }
+    tables.verneed_count = owners.len();
+}
+
+pub fn dyn_tables(table: ImportTable, libraries: List[SharedLibrary]) -> DynTables {
+    var tables = DynTables(
+        hash = List[u8](),
+        dynsym = List[u8](),
+        dynstr = List[u8](),
+        versym = List[u8](),
+        verneed = List[u8](),
+        verneed_count = 0,
+        needed = List[int](),
+    );
+    put_str(write tables.dynstr, "");
+    for library in libraries {
+        tables.needed.push(put_str(write tables.dynstr, library.soname));
+    }
+    var needs = List[VersionNeed]();
+    put_sym(write tables.dynsym, 0, 0, 0, 0);
+    put16(write tables.versym, 0);
+    for wanted in table.imports {
+        let name = put_str(write tables.dynstr, wanted.name);
+        put_sym(write tables.dynsym, name, STB_GLOBAL | STT_FUNC, 0, 0);
+        put16(write tables.versym, version_index(write needs, wanted));
+    }
+    put_hash(write tables.hash, table.imports.len() + 1);
+    put_verneed(write tables, needs);
+    return tables;
+}
+
+pub fn put_rela(out: write List[u8], offset: int, symbol: int, kind: int, addend: int) {
+    put64(write out, offset);
+    put64(write out, (symbol << R_INFO_SHIFT) + kind);
+    put64(write out, addend);
+}

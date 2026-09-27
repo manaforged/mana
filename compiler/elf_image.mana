@@ -1,0 +1,189 @@
+import asm.{Asm, RelocKind, asm_error};
+import asm_bytes.{put16, put32, put64, set32, set64};
+import elf.{R_64, STB_GLOBAL, put_sym};
+import elf_dyn.{DynTables, ImportTable, collect_imports, dyn_tables, put_rela};
+import elf_layout.{OutSec, Part, Segment, find_part, layout, section_names, write_image};
+import elf_plan.{GOT_SLOT, PLT_STUB, SymbolPlan, dynamic_entries, plan_sections, plan_symbols};
+import elf_so.{SharedLibrary};
+
+const R_GLOB_DAT: int = 6;
+const STT_OBJECT: int = 1;
+const STT_FUNC: int = 2;
+const JMP_INDIRECT: int = 0x25ff;
+const INT32_LIMIT: int = 0x80000000;
+const UINT32_LIMIT: int = 0x100000000;
+
+fn placement(g: Asm, outs: List[OutSec]) -> List[int] {
+    var placed = List[int]();
+    var index = 0;
+    while index < g.secs.len() {
+        placed.push(-1);
+        index = index + 1;
+    }
+    index = 0;
+    while index < outs.len() {
+        if outs[index].part == Part.Assembled {
+            placed[outs[index].source] = index;
+        }
+        index = index + 1;
+    }
+    return placed;
+}
+
+fn symbol_addr(g: Asm, outs: List[OutSec], placed: List[int], symbol: int) -> int {
+    let section = g.syms[symbol].section;
+    if section < 0 || placed[section] < 0 {
+        return -1;
+    }
+    return outs[placed[section]].addr + g.syms[symbol].offset;
+}
+
+fn import_slot(g: Asm, table: ImportTable, symbol: int) -> int {
+    if let .Some(found) = table.slots.at(g.syms[symbol].name) {
+        return copy(found);
+    }
+    return -1;
+}
+
+fn patch(
+    outs: write List[OutSec],
+    at: int,
+    offset: int,
+    kind: RelocKind,
+    value: int,
+    site: int,
+) -> bool {
+    match kind {
+        .Rel32 | .Plt32 | .Iat32 => {
+            let relative = value - site;
+            if relative < -INT32_LIMIT || relative >= INT32_LIMIT {
+                return false;
+            }
+            set32(write outs[at].bytes, offset, relative);
+        },
+        .Abs64 => set64(write outs[at].bytes, offset, value),
+        .Abs32 => {
+            if value < 0 || value >= UINT32_LIMIT {
+                return false;
+            }
+            set32(write outs[at].bytes, offset, value);
+        },
+    }
+    return true;
+}
+
+fn apply_relocs(
+    g: write Asm,
+    outs: write List[OutSec],
+    placed: List[int],
+    table: ImportTable,
+    rela: write List[u8],
+) {
+    let plt = outs[find_part(outs, .Plt)].addr;
+    var errors = List[str]();
+    var r = 0;
+    while r < g.relocs.len() {
+        let reloc = copy(g.relocs[r]);
+        r = r + 1;
+        let at = placed[reloc.section];
+        if at < 0 {
+            continue;
+        }
+        let site = outs[at].addr + reloc.offset;
+        var target = symbol_addr(g, outs, placed, reloc.symbol);
+        if g.syms[reloc.symbol].section < 0 {
+            let slot = import_slot(g, table, reloc.symbol);
+            if reloc.kind == RelocKind.Abs64 {
+                if outs[at].segment != Segment.Write {
+                    errors.push("read-only reference to " + g.syms[reloc.symbol].name);
+                }
+                put_rela(write rela, site, slot + 1, R_64, reloc.addend);
+                continue;
+            }
+            target = plt + slot * PLT_STUB;
+        } else if target < 0 {
+            errors.push("reference into a discarded section: " + g.syms[reloc.symbol].name);
+            continue;
+        }
+        let value = target + reloc.addend;
+        if !patch(write outs, at, reloc.offset, reloc.kind, value, site) {
+            errors.push("relocation out of range: " + g.syms[reloc.symbol].name);
+        }
+    }
+    for message in errors {
+        asm_error(write g, message);
+    }
+}
+
+fn fill_imports(outs: write List[OutSec], count: int, data: List[u8]) {
+    let got = find_part(outs, .Got);
+    let plt = find_part(outs, .Plt);
+    let rela = find_part(outs, .RelaDyn);
+    var index = 0;
+    while index < count {
+        let slot = outs[got].addr + index * GOT_SLOT;
+        let stub = outs[plt].addr + index * PLT_STUB;
+        put16(write outs[plt].bytes, JMP_INDIRECT);
+        put32(write outs[plt].bytes, slot - (stub + PLT_STUB));
+        put64(write outs[got].bytes, 0);
+        put_rela(write outs[rela].bytes, slot, index + 1, R_GLOB_DAT, 0);
+        index = index + 1;
+    }
+    for byte in data {
+        outs[rela].bytes.push(byte);
+    }
+}
+
+fn fill_dynamic(outs: write List[OutSec], tables: DynTables) {
+    let entries = dynamic_entries(outs, tables);
+    let at = find_part(outs, .Dynamic);
+    for entry in entries {
+        put64(write outs[at].bytes, entry.0);
+        put64(write outs[at].bytes, entry.1);
+    }
+}
+
+fn fill_symbols(g: Asm, outs: write List[OutSec], placed: List[int], symbols: SymbolPlan) {
+    let at = find_part(outs, .SymTab);
+    var table = List[u8]();
+    put_sym(write table, 0, 0, 0, 0);
+    var index = 0;
+    while index < symbols.order.len() {
+        let symbol = symbols.order[index];
+        let out = placed[g.syms[symbol].section];
+        let kind = if outs[out].segment == Segment.Exec { STT_FUNC } else { STT_OBJECT };
+        let binding = if g.syms[symbol].global { STB_GLOBAL } else { 0 };
+        let addr = symbol_addr(g, outs, placed, symbol);
+        put_sym(write table, symbols.names[index], binding | kind, out + 1, addr);
+        index = index + 1;
+    }
+    outs[at].bytes = table;
+    outs[at].info = symbols.locals;
+}
+
+pub fn write_elf_image(g: write Asm, entry: str, libraries: List[SharedLibrary]) -> List[u8] {
+    let table = collect_imports(write g, libraries);
+    if !g.errors.is_empty() {
+        return List[u8]();
+    }
+    let tables = dyn_tables(table, libraries);
+    let symbols = plan_symbols(g);
+    var outs = plan_sections(g, table, tables, symbols);
+    let names = section_names(write outs);
+    layout(write outs);
+    let placed = placement(g, outs);
+    var data = List[u8]();
+    apply_relocs(write g, write outs, placed, table, write data);
+    fill_imports(write outs, table.imports.len(), data);
+    fill_dynamic(write outs, tables);
+    fill_symbols(g, write outs, placed, symbols);
+    var start = -1;
+    if let .Some(found) = g.symat.at(entry) {
+        start = symbol_addr(g, outs, placed, copy(found));
+    }
+    if start < 0 {
+        asm_error(write g, "no entry: " + entry);
+        return List[u8]();
+    }
+    return write_image(outs, names, start);
+}
