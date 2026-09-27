@@ -1,0 +1,289 @@
+import fs;
+import fs.{is_dir, is_file, read_str as fs_read};
+import io.{IOError};
+import map.{Map};
+import path.{basename, join as path_join, parent as path_parent};
+import process;
+import toml;
+import toml.{Toml};
+
+const MANIFEST: str = "mana.toml";
+const LOCKFILE: str = "mana.lock";
+const DEPENDENCY_DIR: str = ".mana/deps";
+const DEFAULT_SOURCE: str = "src";
+
+pub struct Dependency {
+    pub name: str;
+    pub git: str;
+    pub rev: str;
+}
+
+struct Locked {
+    name: str;
+    git: str;
+    commit: str;
+}
+
+fn failure(message: str) -> IOError {
+    return IOError.InvalidInput(message = message);
+}
+
+fn document(path: str) -> Toml ! IOError {
+    match toml.parse(fs_read(path)?) {
+        .Ok(tree) => return tree,
+        .Err(error) => return .Err(failure(path + ": " + error.display())),
+    }
+}
+
+fn text_at(table: Toml, key: str) -> str {
+    if let .Some(found) = table.at(key) {
+        return found.as_str() ?? "";
+    }
+    return "";
+}
+
+pub fn manifest_dependencies(root: str) -> List[Dependency] ! IOError {
+    let tree = document(path_join(root, MANIFEST))?;
+    var found = List[Dependency]();
+    guard .Some(table) = tree.at("dependencies") else {
+        return found;
+    }
+    if let .Some(names) = table.keys() {
+        for name in names {
+            guard .Some(entry) = table.at(copy(name)) else {
+                continue;
+            }
+            var git = entry.as_str() ?? "";
+            var rev = "";
+            if git == "" {
+                git = text_at(entry, "git");
+                rev = text_at(entry, "rev");
+            }
+            if git == "" {
+                return .Err(failure(MANIFEST + ": dependency " + name + " needs git = \"URL\""));
+            }
+            found.push(Dependency(name = copy(name), git = git, rev = rev));
+        }
+    }
+    return found;
+}
+
+fn read_lock(root: str) -> Map[str, Locked] ! IOError {
+    var locked: Map[str, Locked] = Map();
+    let path = path_join(root, LOCKFILE);
+    if !is_file(path) {
+        return locked;
+    }
+    let tree = document(path)?;
+    guard .Some(table) = tree.at("packages") else {
+        return locked;
+    }
+    if let .Some(names) = table.keys() {
+        for name in names {
+            guard .Some(entry) = table.at(copy(name)) else {
+                continue;
+            }
+            let git = text_at(entry, "git");
+            let commit = text_at(entry, "commit");
+            locked.insert(copy(name), Locked(name = copy(name), git = git, commit = commit));
+        }
+    }
+    return locked;
+}
+
+fn write_lock(root: str, locked: List[Locked]) ! IOError {
+    var text = "# mana.lock pins each dependency to one commit. mana writes this file.\n";
+    for item in locked {
+        text = text + "\n[packages." + item.name + "]\n";
+        text = text + "git = \"" + item.git + "\"\n";
+        text = text + "commit = \"" + item.commit + "\"\n";
+    }
+    fs.write_str(path_join(root, LOCKFILE), text)?;
+}
+
+fn git(arguments: List[str]) -> str ! IOError {
+    var command = ["git"];
+    command.extend(copy(arguments));
+    let outcome = process.output(command, process.ProcessConfig())?;
+    if !outcome.status.success() {
+        let words = " ".join(arguments);
+        return .Err(failure("git " + words + " failed: " + outcome.stderr.trim()));
+    }
+    return outcome.stdout.trim().to_str();
+}
+
+fn dependency_dir(root: str, name: str) -> str {
+    return path_join(path_join(root, DEPENDENCY_DIR), name);
+}
+
+fn fetch(root: str, dependency: Dependency) -> str ! IOError {
+    let dir = dependency_dir(root, dependency.name);
+    if !is_dir(dir) {
+        fs.mkdir(path_join(root, DEPENDENCY_DIR))?;
+        git(["clone", "--quiet", copy(dependency.git), copy(dir)])?;
+    }
+    return dir;
+}
+
+fn commit_of(dir: str, name: str) -> str ! IOError {
+    return git(["-C", copy(dir), "rev-parse", "--verify", "--quiet", name + "^{commit}"])?;
+}
+
+fn resolve_commit(dir: str, rev: str) -> str ! IOError {
+    git(["-C", copy(dir), "fetch", "--quiet", "--tags", "origin"])?;
+    if rev == "" {
+        return commit_of(dir, "origin/HEAD")?;
+    }
+    match commit_of(dir, "origin/" + rev) {
+        .Ok(found) => return found,
+        .Err(_) => return commit_of(dir, rev)?,
+    }
+}
+
+fn checkout(dir: str, commit: str) ! IOError {
+    if git(["-C", copy(dir), "rev-parse", "HEAD"])? == commit {
+        return .Ok;
+    }
+    match git(["-C", copy(dir), "checkout", "--quiet", "--detach", copy(commit)]) {
+        .Ok(_) => return .Ok,
+        .Err(_) => {},
+    }
+    git(["-C", copy(dir), "fetch", "--quiet", "origin"])?;
+    git(["-C", copy(dir), "checkout", "--quiet", "--detach", copy(commit)])?;
+}
+
+fn source_dir(dir: str) -> str {
+    let manifest = path_join(dir, MANIFEST);
+    if is_file(manifest) {
+        if let .Ok(tree) = document(manifest) {
+            if let .Some(package) = tree.at("package") {
+                let entry = text_at(package, "entry");
+                if entry != "" {
+                    return copy(path_parent(path_join(dir, entry)) ?? dir);
+                }
+            }
+        }
+    }
+    return path_join(dir, DEFAULT_SOURCE);
+}
+
+fn pinned(root: str, dependency: Dependency, locked: Map[str, Locked]) -> Locked ! IOError {
+    let dir = fetch(root, dependency)?;
+    if let .Some(found) = locked.at(dependency.name) {
+        if found.git == dependency.git && found.commit != "" {
+            return copy(found);
+        }
+    }
+    let commit = resolve_commit(dir, dependency.rev)?;
+    return Locked(name = copy(dependency.name), git = copy(dependency.git), commit = commit);
+}
+
+pub fn dependency_sources(root: str) -> List[str] ! IOError {
+    var sources = List[str]();
+    if !is_file(path_join(root, MANIFEST)) {
+        return sources;
+    }
+    let locked = read_lock(root)?;
+    var resolved = List[Locked]();
+    var queue = manifest_dependencies(root)?;
+    var index = 0;
+    while index < queue.len() {
+        let dependency = copy(queue[index]);
+        index += 1;
+        var seen = false;
+        for item in resolved {
+            if item.name == dependency.name {
+                if item.git != dependency.git {
+                    let message = "dependency " + dependency.name + " comes from two sources: "
+                        + item.git + " and " + dependency.git;
+                    return .Err(failure(message));
+                }
+                seen = true;
+            }
+        }
+        if seen {
+            continue;
+        }
+        let item = pinned(root, dependency, locked)?;
+        let dir = dependency_dir(root, item.name);
+        checkout(dir, item.commit)?;
+        sources.push(source_dir(dir));
+        if is_file(path_join(dir, MANIFEST)) {
+            queue.extend(manifest_dependencies(dir)?);
+        }
+        resolved.push(own item);
+    }
+    var changed = resolved.len() != locked.len();
+    for item in resolved {
+        if let .Some(previous) = locked.at(item.name) {
+            changed = changed || previous.commit != item.commit || previous.git != item.git;
+        } else {
+            changed = true;
+        }
+    }
+    if changed {
+        write_lock(root, resolved)?;
+    }
+    return sources;
+}
+
+fn guess_name(url: str) -> str {
+    var trimmed = copy(url);
+    while trimmed.ends_with("/") {
+        trimmed = trimmed.slice(0, trimmed.len() - 1).to_str();
+    }
+    var name = copy(basename(trimmed) ?? trimmed);
+    if name.ends_with(".git") {
+        name = name.slice(0, name.len() - 4).to_str();
+    }
+    return name;
+}
+
+fn option_value(arguments: List[str], flag: str) -> str {
+    var index = 0;
+    while index + 1 < arguments.len() {
+        if arguments[index] == flag {
+            return copy(arguments[index + 1]);
+        }
+        index += 1;
+    }
+    return "";
+}
+
+pub fn add_dependency(root: str, arguments: List[str]) ! IOError {
+    if arguments.len() < 3 {
+        return .Err(failure("usage: mana add GIT_URL [--name NAME] [--rev REV]"));
+    }
+    let url = copy(arguments[2]);
+    var name = option_value(arguments, "--name");
+    if name == "" {
+        name = guess_name(url);
+    }
+    let rev = option_value(arguments, "--rev");
+    for existing in manifest_dependencies(root)? {
+        if existing.name == name {
+            return .Err(failure("dependency " + name + " is already in " + MANIFEST));
+        }
+    }
+    let dependency = Dependency(name = copy(name), git = copy(url), rev = copy(rev));
+    let dir = fetch(root, dependency)?;
+    let commit = resolve_commit(dir, rev)?;
+    var manifest = fs_read(path_join(root, MANIFEST))?;
+    if !manifest.contains("[dependencies]") {
+        if !manifest.ends_with("\n") {
+            manifest = manifest + "\n";
+        }
+        manifest = manifest + "\n[dependencies]\n";
+    }
+    var line = name + " = { git = \"" + url + "\"";
+    if rev != "" {
+        line = line + ", rev = \"" + rev + "\"";
+    }
+    line = line + " }\n";
+    let at = manifest.find("[dependencies]\n") ?? 0;
+    let split = at + "[dependencies]\n".len();
+    manifest = manifest.slice(0, split).to_str() + line + manifest.slice(split, manifest.len());
+    fs.write_str(path_join(root, MANIFEST), manifest)?;
+    dependency_sources(root)?;
+    print("added " + name + " at " + commit.slice(0, 12));
+}
