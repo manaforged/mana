@@ -171,7 +171,7 @@ const CHUNK_SIZE_LIMIT: int = 576460752303423488;
 pub(std) enum Chunks {
     Incomplete;
     Invalid;
-    Decoded(body: List[u8]);
+    Decoded(body: List[u8], used: int);
 }
 
 fn chunk_extension(byte: int) -> bool {
@@ -188,19 +188,19 @@ fn delimiter_fault(body: Slice[u8], at: int) -> Option[Chunks] {
     return .None;
 }
 
-fn trailers_complete(body: Slice[u8], from: int) -> bool {
+fn trailers_end(body: Slice[u8], from: int) -> int {
     var at = from;
     while at < body.len() {
         let end = line_end(body, at);
         if end < 0 {
-            return false;
+            return -1;
         }
         if end == at {
-            return true;
+            return end + 2;
         }
         at = end + 2;
     }
-    return false;
+    return -1;
 }
 
 pub(std) fn decode_chunked(body: Slice[u8]) -> Chunks {
@@ -225,8 +225,9 @@ pub(std) fn decode_chunked(body: Slice[u8]) -> Chunks {
         }
         let start = end + 2;
         if size == 0 {
-            if trailers_complete(body, start) {
-                return .Decoded(out);
+            let used = trailers_end(body, start);
+            if used >= 0 {
+                return .Decoded(body = out, used = used);
             }
             return .Incomplete;
         }
@@ -272,19 +273,49 @@ pub(std) fn reason(status: int) -> str {
     return "Status";
 }
 
-pub(std) fn write_message(first: str, headers: Map[str, str], body: Slice[u8]) -> List[u8] {
-    var head = Builder.new();
+fn put_headers(head: write Builder, first: str, headers: Map[str, str], keep: bool) {
     head.push(first);
     head.push("\r\n");
     for (name, value) in headers {
-        if name != "content-length" && name != "connection" {
+        let framing = name == "content-length" || name == "transfer-encoding";
+        if !framing && name != "connection" {
             head.push(name);
             head.push(": ");
             head.push(value);
             head.push("\r\n");
         }
     }
-    head.push(f"content-length: {body.len()}\r\nconnection: close\r\n\r\n");
+    head.push(if keep { "connection: keep-alive\r\n" } else { "connection: close\r\n" });
+}
+
+pub(std) fn write_head(first: str, headers: Map[str, str], keep: bool) -> List[u8] {
+    var head = Builder.new();
+    put_headers(write head, first, headers, keep);
+    head.push("transfer-encoding: chunked\r\n\r\n");
+    var out: List[u8] = [];
+    let text = own head.finish();
+    append(write out, text.bytes());
+    return out;
+}
+
+pub(std) fn write_chunk(data: Slice[u8]) -> List[u8] {
+    var out: List[u8] = [];
+    let size = data.len().to_hex() + "\r\n";
+    append(write out, size.bytes());
+    append(write out, data);
+    append(write out, "\r\n".bytes());
+    return out;
+}
+
+pub(std) fn write_message(
+    first: str,
+    headers: Map[str, str],
+    body: Slice[u8],
+    keep: bool,
+) -> List[u8] {
+    var head = Builder.new();
+    put_headers(write head, first, headers, keep);
+    head.push(f"content-length: {body.len()}\r\n\r\n");
     var out: List[u8] = [];
     let text = own head.finish();
     append(write out, text.bytes());

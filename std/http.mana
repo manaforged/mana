@@ -1,5 +1,5 @@
-import http.server.{handle};
-import http.wire.{chunked, content_length, decode_chunked, head_end, head_text, parse_head};
+import http.client.{decompress, parse_response};
+import http.server.{serve_conn, stopping};
 import http.wire.{read_response, reason, write_message};
 import io.{IOError};
 import net;
@@ -9,7 +9,8 @@ import thread;
 import time.{Duration};
 import thread.{Channel};
 import tls;
-import tls.{Tls, TlsConfig};
+import sync.{Mutex};
+import tls.{TlsConfig, TlsServerConfig};
 import url;
 import url.{UrlError};
 import utf8.{Utf8Error, decode};
@@ -58,6 +59,8 @@ pub struct Response {
     pub status: Status;
     pub headers: Map[str, str];
     pub body: List[u8];
+    pub chunks: Option[Channel[List[u8]]] = .None;
+    pub producer: Option[thread.Thread] = .None;
 }
 
 pub struct ServerConfig {
@@ -65,6 +68,8 @@ pub struct ServerConfig {
     pub max_requests: Option[int] = .None;
     pub timeout: Duration = Duration.seconds(30);
     pub max_body: int = 16777216;
+    pub compress: bool = true;
+    pub max_per_connection: int = 100;
 }
 
 pub struct ClientConfig {
@@ -75,6 +80,13 @@ pub struct ClientConfig {
 
 pub struct Server {
     listener: Listener;
+    stop: Mutex[bool];
+    secure: Option[TlsServerConfig] = .None;
+}
+
+pub struct ServerHandle {
+    stop: Mutex[bool];
+    port: int;
 }
 
 impl From[NetError] for HttpError {
@@ -186,6 +198,21 @@ impl Response {
         return Response.new(status, "application/json", body);
     }
 
+    pub fn stream(
+        status: Status,
+        content_type: str,
+        chunks: own Channel[List[u8]],
+        producer: own thread.Thread,
+    ) -> Response {
+        return Response(
+            status = status,
+            headers = one("content-type", content_type),
+            body = [],
+            chunks = .Some(chunks),
+            producer = .Some(producer),
+        );
+    }
+
     pub fn header(self, name: str) -> Option[str] {
         return lookup(self.headers, name);
     }
@@ -193,42 +220,6 @@ impl Response {
     pub fn body_str(self) -> str ! Utf8Error {
         return decode(self.body)?;
     }
-}
-
-fn parse_response(raw: List[u8]) -> Response ! HttpError {
-    let end = head_end(raw);
-    if end < 0 {
-        return .Err(.Protocol(message = "incomplete response head"));
-    }
-    guard .Some(text) = head_text(raw, end) else {
-        return .Err(.Protocol(message = "response head is not UTF-8"));
-    }
-    guard .Some(head) = parse_head(text) else {
-        return .Err(.Protocol(message = "invalid response head"));
-    }
-    let words = head.first.split_whitespace().to_list();
-    if words.len() < 2 || !words[0].starts_with("HTTP/") {
-        return .Err(.Protocol(message = "invalid status line"));
-    }
-    guard .Some(status) = words[1].to_int() else {
-        return .Err(.Protocol(message = "invalid status code"));
-    }
-    var body = raw.slice(end, raw.len()).to_list();
-    if chunked(head.headers) {
-        match decode_chunked(body) {
-            .Decoded(decoded) => {
-                body = decoded;
-            },
-            .Incomplete => return .Err(.Protocol(message = "incomplete chunked body")),
-            .Invalid => return .Err(.Protocol(message = "invalid chunked body")),
-        }
-    } else {
-        let length = content_length(head.headers);
-        if length >= 0 && length < body.len() {
-            body = body.slice(0, length).to_list();
-        }
-    }
-    return Response(status = Status(code = status), headers = copy(head.headers), body = body);
 }
 
 pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError {
@@ -246,8 +237,12 @@ pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError {
     if !fields.contains("user-agent") {
         fields.insert("user-agent", "mana");
     }
+    let asked = !fields.contains("accept-encoding");
+    if asked {
+        fields.insert("accept-encoding", "gzip");
+    }
     let first = f"{request.method} {target.target()} HTTP/1.1";
-    let message = write_message(first, fields, request.body);
+    let message = write_message(first, fields, request.body, false);
     var raw: List[u8] = [];
     if target.scheme == "https" {
         let secure = TlsConfig(roots = copy(config.roots), timeout = .Some(copy(config.timeout)));
@@ -258,7 +253,11 @@ pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError {
         conn.write_all(message)?;
         raw = read_response(write conn, config.max_body)?;
     }
-    return parse_response(raw)?;
+    var response = parse_response(raw)?;
+    if asked {
+        decompress(write response, config.max_body)?;
+    }
+    return response;
 }
 
 pub fn get(address: str) -> Response ! HttpError {
@@ -275,14 +274,43 @@ pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError 
     return send(request, ClientConfig())?;
 }
 
+const LOOPBACK: str = "127.0.0.1";
+
 pub fn listen(host: str, port: int) -> Server ! HttpError {
     let listener = net.listen(host, port)?;
-    return Server(listener = listener);
+    return Server(listener = listener, stop = Mutex.new(false));
+}
+
+pub fn listen_tls(host: str, port: int, certificate: str, key: str) -> Server ! HttpError {
+    let listener = net.listen(host, port)?;
+    let secure = TlsServerConfig(certificate = copy(certificate), key = copy(key));
+    return Server(listener = listener, stop = Mutex.new(false), secure = .Some(secure));
+}
+
+impl ServerHandle {
+    pub fn shutdown(self) {
+        var held = self.stop.lock();
+        let value = held.value();
+        value = true;
+        match net.connect(LOOPBACK, self.port, .Some(Duration.seconds(1))) {
+            .Ok(wake) => {
+                match own wake.close() {
+                    .Ok => {},
+                    .Err(_) => {},
+                }
+            },
+            .Err(_) => {},
+        }
+    }
 }
 
 impl Server {
     pub fn port(self) -> int {
         return self.listener.port();
+    }
+
+    pub fn shutdown_handle(self) -> ServerHandle {
+        return ServerHandle(stop = self.stop.share(), port = self.listener.port());
     }
 
     pub fn serve(self, handler: fn(Request) -> Response, settings: ServerConfig) ! HttpError {
@@ -296,11 +324,13 @@ impl Server {
             let queue = jobs.share();
             let work = copy(handler);
             let local = copy(settings);
+            let stop = self.stop.share();
+            let secure = copy(self.secure);
             workers.push(thread.spawn(own fn() {
                 var running = true;
                 while running {
                     match queue.recv() {
-                        .Some(conn) => handle(own conn, work, local),
+                        .Some(conn) => serve_conn(own conn, secure, work, local, stop),
                         .None => {
                             running = false;
                         },
@@ -323,6 +353,9 @@ impl Server {
         let unlimited = max_requests.is_none();
         while unlimited || served < (max_requests ?? 0) {
             let conn = self.listener.accept()?;
+            if stopping(self.stop) {
+                return .Ok;
+            }
             jobs.send(own conn);
             served += 1;
         }
