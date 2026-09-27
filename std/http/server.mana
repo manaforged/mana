@@ -1,5 +1,5 @@
 import compress.{gzip_encode};
-import http.{Method, Request, Response, ServerConfig, Status};
+import http.{Method, Request, Response, ServerConfig, ServerHandle, Status, stopped};
 import http.wire.{
     Chunks, chunked, content_length, decode_chunked, head_end, head_text, parse_head, write_chunk,
     write_head, write_message,
@@ -10,6 +10,7 @@ import tls;
 import tls.{TlsServerConfig};
 import option.{Option};
 import sync.{Mutex};
+import thread.{AtomicInt};
 import url;
 
 const MAX_HEAD: int = 65536;
@@ -204,11 +205,23 @@ pub(std) fn stopping(stop: Mutex[bool]) -> bool {
     return value;
 }
 
+fn claim(control: ServerHandle, budget: Option[AtomicInt]) -> bool {
+    guard .Some(left) = budget else {
+        return true;
+    }
+    let remaining = left.add(-1);
+    if remaining == 0 {
+        control.shutdown();
+    }
+    return remaining >= 0;
+}
+
 fn handle[S: Reader + Writer](
     stream: own S,
     handler: fn(Request) -> Response,
     settings: ServerConfig,
-    stop: Mutex[bool],
+    control: ServerHandle,
+    budget: Option[AtomicInt],
 ) {
     var connection = stream;
     var data: List[u8] = [];
@@ -217,6 +230,9 @@ fn handle[S: Reader + Writer](
         let incoming = match read_request(write connection, write data, settings.max_body) {
             .Ok(found) => found,
             .Err(rejected) => {
+                if !claim(control, budget) {
+                    return;
+                }
                 match rejected {
                     .Status(code) => {
                         var failed = Response.plain(
@@ -232,10 +248,13 @@ fn handle[S: Reader + Writer](
         guard .Some(next) = incoming else {
             return;
         }
+        if !claim(control, budget) {
+            return;
+        }
         var reply = handler(next.request);
         compress(next.request, write reply, settings);
         served += 1;
-        let keep = next.keep && served < settings.max_per_connection && !stopping(stop);
+        let keep = next.keep && served < settings.max_per_connection && !stopped(control);
         if !respond(write connection, write reply, keep) || !keep {
             return;
         }
@@ -247,16 +266,17 @@ pub(std) fn serve_conn(
     secure: Option[TlsServerConfig],
     handler: fn(Request) -> Response,
     settings: ServerConfig,
-    stop: Mutex[bool],
+    control: ServerHandle,
+    budget: Option[AtomicInt],
 ) {
     var stream = conn;
     stream.set_read_timeout(.Some(copy(settings.timeout)));
     stream.set_write_timeout(.Some(copy(settings.timeout)));
     if let .Some(config) = secure {
         if let .Ok(session) = tls.accept(own stream, config) {
-            handle(own session, handler, settings, stop);
+            handle(own session, handler, settings, control, budget);
         }
         return;
     }
-    handle(own stream, handler, settings, stop);
+    handle(own stream, handler, settings, control, budget);
 }
