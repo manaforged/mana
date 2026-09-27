@@ -101,7 +101,8 @@ tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
     ^^^^^^
 ```
 
-More programs are in `examples/`. To start a project with a `mana.toml`,
+To learn the language by building programs, read
+[the guide](docs/guide/README.md). More programs are in `examples/`. To start a project with a `mana.toml`,
 run `./mana init NAME`. The full command list is in
 [docs/repo-map.md](docs/repo-map.md), section Commands.
 
@@ -123,6 +124,7 @@ table wins for its topic, and the other page is a defect.
 
 | Topic | Authority |
 | --- | --- |
+| Learning Mana by building programs | [docs/guide/README.md](docs/guide/README.md) |
 | Goals and design rule | [docs/vision.md](docs/vision.md) |
 | Invariants and design rules | [docs/pillars.md](docs/pillars.md) |
 | Spelling of everyday code | [docs/surface.md](docs/surface.md) |

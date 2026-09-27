@@ -1,0 +1,203 @@
+# A web service
+
+This chapter builds a JSON API for notes. It stores the notes in SQLite,
+serves them over HTTP, and shuts down cleanly on Ctrl+C or `SIGTERM`.
+
+| Request | Result |
+| --- | --- |
+| `GET /notes` | `200` and a JSON list of notes |
+| `POST /notes` with `{"text": "..."}` | `201` and the new note |
+| Invalid JSON | `400` and an error message |
+| Any other method | `405` |
+
+```mana
+import codec.{Decode, Encode};
+import http;
+import http.{Request, Response, ServerConfig, Status};
+import json;
+import process;
+import signal;
+import signal.{Signal};
+import sqlite;
+import sqlite.{Db, SqliteError};
+import thread;
+
+const DATABASE: str = "notes.db";
+
+@derive(Decode)
+struct NewNote {
+    text: str;
+}
+
+@derive(Encode)
+struct Note {
+    id: int;
+    text: str;
+}
+
+fn open() -> Db ! SqliteError {
+    let db = sqlite.open(DATABASE)?;
+    db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)")?;
+    return db;
+}
+
+fn list_notes() -> List[Note] ! SqliteError {
+    let db = open()?;
+    var query = db.prepare("SELECT id, text FROM notes ORDER BY id")?;
+    var notes: List[Note] = [];
+    while query.step()? {
+        notes.push(Note(id = query.column_int(0), text = query.column_str(1)));
+    }
+    return notes;
+}
+
+fn add_note(text: str) -> Note ! SqliteError {
+    let db = open()?;
+    var insert = db.prepare("INSERT INTO notes (text) VALUES (?)")?;
+    insert.bind(1, text)?;
+    insert.step()?;
+    return Note(id = db.last_insert_rowid(), text = copy(text));
+}
+
+fn failure(code: int, message: str) -> Response {
+    return Response.json(Status(code = code), f"{{\"error\":{message.quote()}}}");
+}
+
+fn create(request: Request) -> Response {
+    let body = request.body_str() ?? "";
+    match json.decode[NewNote](body) {
+        .Ok(input) => {
+            match add_note(input.text) {
+                .Ok(note) => return Response.json(Status(code = 201), json.encode(note)),
+                .Err(error) => return failure(500, f"{error}"),
+            }
+        },
+        .Err(error) => return failure(400, f"{error}"),
+    }
+}
+
+fn route(request: Request) -> Response {
+    let path = request.path() ?? "";
+    if path != "/notes" {
+        return failure(404, "not found");
+    }
+    match request.method {
+        .Get => {
+            match list_notes() {
+                .Ok(notes) => return Response.json(Status(code = 200), json.encode(notes)),
+                .Err(error) => return failure(500, f"{error}"),
+            }
+        },
+        .Post => return create(request),
+        _ => return failure(405, "method not allowed"),
+    }
+}
+
+fn main() {
+    let port = (process.env("PORT") ?? "8080").to_int() ?? 8080;
+    let signals = signal.notify([Signal.Interrupt, Signal.Terminate]) ?? panic("no signals");
+    let server = http.listen("127.0.0.1", port) ?? panic("cannot listen");
+    let handle = server.shutdown_handle();
+    let watcher = thread.spawn(own fn() {
+        let received = signals.wait();
+        eprint(f"{received}: shutting down");
+        handle.shutdown();
+    });
+    eprint(f"listening on http://127.0.0.1:{server.port()}");
+    match server.serve(route, ServerConfig(workers = 4)) {
+        .Ok => {},
+        .Err(error) => eprint(f"serve: {error}"),
+    }
+    own watcher.join();
+}
+```
+
+Run it and send requests from another terminal:
+
+```text
+$ mana build notes_api.mana -o notes_api
+$ ./notes_api
+listening on http://127.0.0.1:8080
+```
+
+```text
+$ curl -s -X POST -d '{"text":"buy milk"}' http://127.0.0.1:8080/notes
+{"id":1,"text":"buy milk"}
+$ curl -s http://127.0.0.1:8080/notes
+[{"id":1,"text":"buy milk"}]
+$ curl -s -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes
+{"error":"json text: missing field"}
+```
+
+Press Ctrl+C in the server terminal. The server finishes the requests in
+progress and exits:
+
+```text
+interrupt: shutting down
+```
+
+## The server
+
+`http.listen(host, port)` binds the socket. `server.serve(handler,
+config)` accepts connections until the server shuts down. Each worker
+thread calls the handler, a function from `Request` to `Response`.
+
+The server keeps connections alive, reads chunked request bodies, and
+compresses responses with gzip when the client accepts it. `ServerConfig`
+sets the worker count, the read timeout, the largest accepted body, and
+`max_requests`, which stops the server after that many requests.
+
+`Response.json`, `Response.plain`, and `Response.new` build a response
+from a status and a body. To send a body in parts, pass a channel of
+chunks and the thread that fills it to `Response.stream`.
+
+## Graceful shutdown
+
+`signal.notify([...])` sets up the listed signals so that
+`signals.wait()` returns the next one instead of ending the process. On
+Windows, Ctrl+C and Ctrl+Break arrive as `Interrupt`, closing the console
+as `Hangup`, and logoff or system shutdown as `Terminate`.
+
+`server.shutdown_handle()` returns a handle that another thread can use.
+`handle.shutdown()` stops `serve` from accepting new connections. `serve`
+then waits for its workers and returns.
+
+## HTTPS
+
+To serve HTTPS, use `http.listen_tls(host, port, certificate, key)`
+with PEM files. The client side is `http.get`, `http.post`, and
+`http.send`, which verify server certificates with the operating
+system's trust store.
+
+## A client in Mana
+
+This program sends the same requests as the `curl` commands above:
+
+```mana
+import http;
+import http.{ClientConfig, HttpError, Method, Request};
+import process;
+
+fn show(method: Method, url: str, body: str) ! HttpError {
+    let request = Request(method = method, url = url, body = body.bytes().to_list());
+    let response = http.send(request, ClientConfig())?;
+    print(f"{response.status.code} {response.body_str() ?? "?"}");
+    return .Ok;
+}
+
+fn main() ! HttpError {
+    let base = "http://127.0.0.1:" + (process.env("PORT") ?? "8080") + "/notes";
+    show(.Post, base, "{\"text\":\"buy milk\"}")?;
+    show(.Get, base, "")?;
+    show(.Delete, base, "")?;
+    return .Ok;
+}
+```
+
+```text
+201 {"id":2,"text":"buy milk"}
+200 [{"id":1,"text":"buy milk"},{"id":2,"text":"buy milk"}]
+405 {"error":"method not allowed"}
+```
+
+Next: [Packages and tests](08-packages.md).

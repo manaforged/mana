@@ -136,6 +136,10 @@ This is the full command list.
   `--object` writes a relocatable ELF object `out.o` instead.
 - `./mana fmt file.mana [--check]`: format in place; `--check` only
   reports.
+- `./mana doc [--check] [-o dir]`: type-check the `example` declarations
+  in `examples/std/` and write one Markdown page per public std module to
+  `.mana/doc` or `dir`. `--check` fails when a public item has no example
+  or an example names no public item.
 - `./mana bench`: build and run every program in `bench/`.
 - `./mana check-style`: width, indentation, whitespace, and file length
   over authored files.
@@ -174,8 +178,10 @@ compiler to that exact path before running it, or the snapshot is stale.
    the executables. On Linux, compare the owned assembler's `.text` with
    `as`.
 6. Run the examples.
-7. Check the apps.
-8. Run `stage2 test`.
+7. Check every std module on each target, and run `stage2 doc --check`.
+8. Check the apps.
+9. Add a Git dependency and check that `mana.lock` pins it.
+10. Run `stage2 test`.
 
 A pass prints `verification passed`.
 

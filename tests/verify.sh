@@ -91,6 +91,20 @@ echo "pass: std modules"
 "$mana_output/stage2" doc --check -o "$mana_output/doc" > "$mana_output/doc.log" 2>&1 \
     || { cat "$mana_output/doc.log"; exit 1; }
 echo "pass: std reference examples"
+mana_guide="$mana_output/guide"
+rm -rf "$mana_guide"
+mkdir -p "$mana_guide"
+awk -v dir="$mana_guide" '
+    /^```mana$/ { count += 1; name = FILENAME; sub(/.*\//, "", name); sub(/\.md$/, "", name)
+        file = dir "/" name "-" count ".mana"; inside = 1; next }
+    /^```$/ { inside = 0; next }
+    inside { print > file }
+' docs/guide/*.md
+for mana_block in "$mana_guide"/*.mana; do
+    "$mana_output/stage2" check "$mana_block" > "$mana_output/guide.log" 2>&1 \
+        || { echo "fail: $mana_block"; cat "$mana_output/guide.log"; exit 1; }
+done
+echo "pass: guide programs"
 for mana_app in apps/*/mana.toml; do
     mana_app_dir=$(dirname "$mana_app")
     (cd "$mana_app_dir" && "$mana_output/stage2" check > /dev/null)
