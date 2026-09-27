@@ -1,0 +1,175 @@
+import asm.{RelocKind};
+import asm_bytes.{get_le, set32};
+
+const WORD_BITS: int = 64;
+const HALF_BITS: int = 16;
+const HALF_MASK: int = 0xffff;
+const LOW_WORD: int = 0xffffffff;
+const PAGE_MASK: int = 0xfff;
+const PAGE_SHIFT: int = 12;
+const BRANCH26_LIMIT: int = 1 << 27;
+const BRANCH19_LIMIT: int = 1 << 20;
+const BRANCH14_LIMIT: int = 1 << 15;
+const PAGE21_LIMIT: int = 1 << 20;
+const IMM26_MASK: int = 0x3ffffff;
+const IMM19_MASK: int = 0x7ffff;
+const IMM14_MASK: int = 0x3fff;
+const IMM12_MASK: int = 0xfff;
+const IMMLO_MASK: int = 3;
+const IMMLO_SHIFT: int = 29;
+const FIELD_SHIFT: int = 5;
+const IMM12_SHIFT: int = 10;
+const LOAD_STORE_MASK: int = 0x3b000000;
+const LOAD_STORE_UNSIGNED: int = 0x39000000;
+const VECTOR_BIT: int = 1 << 26;
+const OPC_HIGH_BIT: int = 1 << 23;
+const SIZE_SHIFT: int = 30;
+const QUAD_SCALE: int = 4;
+
+pub fn fits_signed(value: int, bits: int) -> bool {
+    let limit = 1 << (bits - 1);
+    return value >= -limit && value < limit;
+}
+
+pub fn half_chunk(value: int, wide: bool) -> int {
+    let count = if wide { 4 } else { 2 };
+    var hw = 0;
+    while hw < count {
+        let shift = hw * HALF_BITS;
+        if value & ~(HALF_MASK << shift) == 0 {
+            return hw;
+        }
+        hw = hw + 1;
+    }
+    return -1;
+}
+
+pub fn width_mask(value: int, wide: bool) -> int {
+    if wide {
+        return value;
+    }
+    return value & LOW_WORD;
+}
+
+fn rotate_right(value: u64, count: int, size: int) -> u64 {
+    let mask = if size == WORD_BITS { ~u64(0) } else { (u64(1) << u64(size)) - u64(1) };
+    let field = value & mask;
+    if count == 0 {
+        return field;
+    }
+    return ((field >> u64(count)) | (field << u64(size - count))) & mask;
+}
+
+fn ones_count(value: u64) -> int {
+    var count = 0;
+    var rest = value;
+    while rest != u64(0) {
+        count = count + int(rest & u64(1));
+        rest = rest >> u64(1);
+    }
+    return count;
+}
+
+pub fn bitmask_imm(value: int, wide: bool) -> int {
+    var bits = u64(width_mask(value, wide));
+    if !wide {
+        bits = bits | (bits << u64(32));
+    }
+    if bits == u64(0) || bits == ~u64(0) {
+        return -1;
+    }
+    var size = WORD_BITS;
+    while size > 2 {
+        let half = size / 2;
+        let mask = (u64(1) << u64(half)) - u64(1);
+        if bits & mask != (bits >> u64(half)) & mask {
+            break;
+        }
+        size = half;
+    }
+    let mask = if size == WORD_BITS { ~u64(0) } else { (u64(1) << u64(size)) - u64(1) };
+    let element = bits & mask;
+    let ones = ones_count(element);
+    let pattern = (u64(1) << u64(ones)) - u64(1);
+    var rotation = 0;
+    while rotation < size {
+        if rotate_right(pattern, rotation, size) == element {
+            let n = if size == WORD_BITS { 1 } else { 0 };
+            let imms = ((~(size - 1) << 1) | (ones - 1)) & 0x3f;
+            return (n << 12) | (rotation << 6) | imms;
+        }
+        rotation = rotation + 1;
+    }
+    return -1;
+}
+
+fn page_off_scale(word: int) -> int {
+    if word & LOAD_STORE_MASK != LOAD_STORE_UNSIGNED {
+        return 0;
+    }
+    let size = (word >> SIZE_SHIFT) & 3;
+    if word & VECTOR_BIT != 0 && word & OPC_HIGH_BIT != 0 && size == 0 {
+        return QUAD_SCALE;
+    }
+    return size;
+}
+
+fn split_imm(word: int, value: int) -> int {
+    return word | ((value & IMMLO_MASK) << IMMLO_SHIFT)
+        | (((value >> 2) & IMM19_MASK) << FIELD_SHIFT);
+}
+
+pub fn a64_fixup(word: int, kind: RelocKind, target: int, site: int) -> int {
+    let delta = target - site;
+    match kind {
+        .Branch26 => {
+            if delta & 3 != 0 || delta < -BRANCH26_LIMIT || delta >= BRANCH26_LIMIT {
+                return -1;
+            }
+            return word | ((delta >> 2) & IMM26_MASK);
+        },
+        .Branch19 => {
+            if delta & 3 != 0 || delta < -BRANCH19_LIMIT || delta >= BRANCH19_LIMIT {
+                return -1;
+            }
+            return word | (((delta >> 2) & IMM19_MASK) << FIELD_SHIFT);
+        },
+        .Branch14 => {
+            if delta & 3 != 0 || delta < -BRANCH14_LIMIT || delta >= BRANCH14_LIMIT {
+                return -1;
+            }
+            return word | (((delta >> 2) & IMM14_MASK) << FIELD_SHIFT);
+        },
+        .Adr21 => {
+            if !fits_signed(delta, 21) {
+                return -1;
+            }
+            return split_imm(word, delta);
+        },
+        .Page21 => {
+            let pages = (target >> PAGE_SHIFT) - (site >> PAGE_SHIFT);
+            if pages < -PAGE21_LIMIT || pages >= PAGE21_LIMIT {
+                return -1;
+            }
+            return split_imm(word, pages);
+        },
+        .PageOff12 => {
+            let scale = page_off_scale(word);
+            let offset = target & PAGE_MASK;
+            if offset & ((1 << scale) - 1) != 0 {
+                return -1;
+            }
+            return word | (((offset >> scale) & IMM12_MASK) << IMM12_SHIFT);
+        },
+        _ => return -1,
+    }
+}
+
+pub fn a64_patch(bytes: write List[u8], at: int, kind: RelocKind, target: int, site: int) -> bool {
+    let word = a64_fixup(get_le(bytes, at, 4), kind, target, site);
+    if word < 0 {
+        return false;
+    }
+    set32(write bytes, at, word);
+    return true;
+}

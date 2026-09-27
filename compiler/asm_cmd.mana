@@ -1,8 +1,5 @@
-import asm.{Asm, new_asm, parse_ins_lines, parse_lines};
-
-fn usage() -> str {
-    return "usage: mana asm file.s -o file.o [--pe] [--entry name]";
-}
+import asm.{Asm, new_asm, parse_ins_lines};
+import asm_text.{parse_lines};
 import asm_drive.{assemble};
 import asm_debug.{debug_sections};
 import tgen_ins.{Ins};
@@ -11,13 +8,28 @@ import io.{IOError};
 import elf_image.{write_elf_image};
 import elf_so.{SharedLibrary};
 import obj.{write_elf64};
+import macho_image.{write_macho_image};
 import pe_link.{write_pe};
+import target.{Isa};
 
-@derive(Eq)
 pub enum ObjectForm {
     Relocatable;
     PeImage;
-    ElfImage;
+    ElfImage(libraries: List[SharedLibrary]);
+    MachImage(dylibs: List[str]);
+}
+
+impl ObjectForm {
+    fn isa(self) -> Isa {
+        match self {
+            .MachImage(_) => return .Arm64,
+            _ => return .X64,
+        }
+    }
+}
+
+fn usage() -> str {
+    return "usage: mana asm file.s -o file.o [--pe] [--entry name]";
 }
 
 pub fn asm_command(arguments: List[str]) ! IOError {
@@ -57,38 +69,27 @@ pub fn asm_command(arguments: List[str]) ! IOError {
 }
 
 pub fn assemble_file(source: str, output: str, form: ObjectForm, entry: str) ! IOError {
-    var g = new_asm();
+    var g = new_asm(form.isa());
     parse_lines(write g, fs.read_str(source)?);
     assemble(write g);
-    write_object(write g, output, form, entry, List[SharedLibrary]())?;
+    write_object(write g, output, form, entry)?;
 }
 
-pub fn assemble_lines(
-    lines: List[Ins],
-    output: str,
-    form: ObjectForm,
-    entry: str,
-    libraries: List[SharedLibrary],
-) ! IOError {
-    var g = new_asm();
+pub fn assemble_lines(lines: List[Ins], output: str, form: ObjectForm, entry: str) ! IOError {
+    var g = new_asm(form.isa());
     parse_ins_lines(write g, lines);
     assemble(write g);
-    write_object(write g, output, form, entry, libraries)?;
+    write_object(write g, output, form, entry)?;
 }
 
-fn write_object(
-    g: write Asm,
-    output: str,
-    form: ObjectForm,
-    entry: str,
-    libraries: List[SharedLibrary],
-) ! IOError {
+fn write_object(g: write Asm, output: str, form: ObjectForm, entry: str) ! IOError {
     asm_errors(g)?;
     debug_sections(write g);
     let data = match form {
         .Relocatable => write_elf64(g),
         .PeImage => write_pe(write g, entry),
-        .ElfImage => write_elf_image(write g, entry, libraries),
+        .ElfImage(libraries) => write_elf_image(write g, entry, libraries),
+        .MachImage(dylibs) => write_macho_image(write g, entry, dylibs),
     };
     asm_errors(g)?;
     fs.write(output, data)?;

@@ -1,0 +1,216 @@
+import a64_enc.{RN_SHIFT, fail, is_imm, is_reg, reg_num, sf, three};
+import asm.{Asm};
+import tgen_ins.{Ins};
+import tgen_loc.{Loc, RegKind};
+import tgen_op.{Op};
+
+const QUAD: int = 1 << 30;
+const DOUBLE_TYPE: int = 1 << 22;
+
+pub fn simd_op(op: Op) -> bool {
+    match op {
+        .Fcvt | .Fmov | .Fadd | .Fsub | .Fmul | .Fdiv | .Fcmp | .Fneg => return true,
+        .Scvtf | .Ucvtf | .Fcvtzs | .Fcvtzu => return true,
+        .Sha256h | .Sha256h2 | .Sha256su0 | .Sha256su1 | .Rev32 | .Rbit => return true,
+        .Aese | .Aesmc | .Pmull | .Pmull2 | .Ext | .Uzp1 | .Uxtl | .Uxtl2 | .Dup | .Movi => {
+            return true;
+        },
+        _ => return false,
+    }
+}
+
+fn is_vector(loc: Loc) -> bool {
+    return loc.kind == RegKind.Vector;
+}
+
+fn quad(loc: Loc) -> int {
+    return if loc.bytes == 16 { QUAD } else { 0 };
+}
+
+fn lane_bits(loc: Loc) -> int {
+    match loc.lane {
+        1 => return 0,
+        2 => return 1 << 22,
+        4 => return 2 << 22,
+        _ => return 3 << 22,
+    }
+}
+
+fn float_type(loc: Loc) -> int {
+    return if loc.bytes == 8 { DOUBLE_TYPE } else { 0 };
+}
+
+fn regs(g: write Asm, ins: Ins, count: int) -> bool {
+    if ins.args.len() < count {
+        fail(write g, ins);
+        return false;
+    }
+    var index = 0;
+    while index < count {
+        if !is_reg(ins, index) {
+            fail(write g, ins);
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn float_move(g: write Asm, ins: Ins) -> int {
+    let d = ins.args[0].reg;
+    let n = ins.args[1].reg;
+    let registers = (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
+    if is_vector(d) && is_vector(n) {
+        return 0x1e204000 | float_type(d) | registers;
+    }
+    if is_vector(n) {
+        let base = if d.bytes == 8 { 0x9e660000 } else { 0x1e260000 };
+        return base | registers;
+    }
+    if is_vector(d) {
+        let base = if n.bytes == 8 { 0x9e670000 } else { 0x1e270000 };
+        return base | registers;
+    }
+    return fail(write g, ins);
+}
+
+fn float_arith(ins: Ins) -> int {
+    let base = match ins.op {
+        .Fadd => 0x1e202800,
+        .Fsub => 0x1e203800,
+        .Fmul => 0x1e200800,
+        _ => 0x1e201800,
+    };
+    let d = reg_num(ins.args[0]);
+    let n = reg_num(ins.args[1]);
+    return base | float_type(ins.args[0].reg) | three(0, d, n, reg_num(ins.args[2]));
+}
+
+fn convert(ins: Ins) -> int {
+    let d = ins.args[0];
+    let n = ins.args[1];
+    let registers = (reg_num(n) << RN_SHIFT) | reg_num(d);
+    match ins.op {
+        .Fcvt => {
+            let base = if d.reg.bytes == 8 { 0x1e22c000 } else { 0x1e624000 };
+            return base | registers;
+        },
+        .Scvtf => return sf(n) | 0x1e220000 | float_type(d.reg) | registers,
+        .Ucvtf => return sf(n) | 0x1e230000 | float_type(d.reg) | registers,
+        .Fcvtzs => return sf(d) | 0x1e380000 | float_type(n.reg) | registers,
+        _ => return sf(d) | 0x1e390000 | float_type(n.reg) | registers,
+    }
+}
+
+fn vector_three(ins: Ins) -> int {
+    let d = ins.args[0].reg;
+    let n = reg_num(ins.args[1]);
+    let m = reg_num(ins.args[2]);
+    let dn = reg_num(ins.args[0]);
+    match ins.op {
+        .Add => return 0x0e208400 | quad(d) | lane_bits(d) | three(0, dn, n, m),
+        .Eor => return 0x2e201c00 | quad(d) | three(0, dn, n, m),
+        .Sha256h => return three(0x5e004000, dn, n, m),
+        .Sha256h2 => return three(0x5e005000, dn, n, m),
+        .Sha256su1 => return three(0x5e006000, dn, n, m),
+        .Pmull => return three(0x0ee0e000, dn, n, m),
+        .Pmull2 => return three(0x4ee0e000, dn, n, m),
+        .Uzp1 => return 0x0e001800 | quad(d) | lane_bits(d) | three(0, dn, n, m),
+        _ => return 0x0ea01c00 | quad(d) | three(0, dn, n, m),
+    }
+}
+
+fn vector_two(ins: Ins) -> int {
+    let d = ins.args[0].reg;
+    let registers = (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
+    match ins.op {
+        .Sha256su0 => return 0x5e282800 | registers,
+        .Rev32 => return 0x2e200800 | quad(d) | lane_bits(d) | registers,
+        .Rbit => return 0x2e605800 | quad(d) | registers,
+        .Aese => return 0x4e284800 | registers,
+        .Aesmc => return 0x4e286800 | registers,
+        .Uxtl => return 0x2f20a400 | registers,
+        _ => return 0x6f20a400 | registers,
+    }
+}
+
+pub fn encode_simd(g: write Asm, ins: Ins) -> int {
+    match ins.op {
+        .Mov => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            let source = reg_num(ins.args[1]);
+            let word = 0x0ea01c00 | quad(ins.args[0].reg);
+            return word | three(0, reg_num(ins.args[0]), source, source);
+        },
+        .Fmov => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            return float_move(write g, ins);
+        },
+        .Fadd | .Fsub | .Fmul | .Fdiv => {
+            if !regs(write g, ins, 3) {
+                return 0;
+            }
+            return float_arith(ins);
+        },
+        .Fcmp => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            let base = 0x1e202000 | float_type(ins.args[0].reg);
+            return three(base, 0, reg_num(ins.args[0]), reg_num(ins.args[1]));
+        },
+        .Fneg => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            let base = 0x1e214000 | float_type(ins.args[0].reg);
+            return base | (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
+        },
+        .Fcvt | .Scvtf | .Ucvtf | .Fcvtzs | .Fcvtzu => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            return convert(ins);
+        },
+        .Ext => {
+            if !regs(write g, ins, 3) || !is_imm(ins, 3) {
+                return fail(write g, ins);
+            }
+            let d = ins.args[0].reg;
+            let word = 0x2e000000 | quad(d) | (ins.args[3].disp << 11);
+            return word
+                | three(0, reg_num(ins.args[0]), reg_num(ins.args[1]), reg_num(ins.args[2]));
+        },
+        .Dup => {
+            if !regs(write g, ins, 2) {
+                return 0;
+            }
+            let d = ins.args[0].reg;
+            let word = 0x0e000c00 | quad(d) | (d.lane << 16);
+            return word | (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
+        },
+        .Movi => {
+            if !is_reg(ins, 0) || !is_imm(ins, 1) {
+                return fail(write g, ins);
+            }
+            let value = ins.args[1].disp & 0xff;
+            let word = 0x0f00e400 | quad(ins.args[0].reg) | ((value >> 5) << 16);
+            return word | ((value & 31) << 5) | reg_num(ins.args[0]);
+        },
+        _ => {},
+    }
+    if ins.args.len() == 3 {
+        if !regs(write g, ins, 3) {
+            return 0;
+        }
+        return vector_three(ins);
+    }
+    if !regs(write g, ins, 2) {
+        return 0;
+    }
+    return vector_two(ins);
+}

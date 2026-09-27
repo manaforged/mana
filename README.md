@@ -4,7 +4,8 @@ Mana is a compiled systems language that builds itself. Every parameter
 states whether the function reads, writes, or takes ownership of it, and the
 compiler checks that at every call. Programs compile to native executables
 with no garbage collector. Mana code implements the runtime, compression,
-cryptography, TLS, the x86-64 assembler, and the ELF and PE linkers.
+cryptography, TLS, the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE
+linkers.
 
 Mana is pre-1.0. Syntax and the standard library change between commits.
 
@@ -13,7 +14,7 @@ Mana is pre-1.0. Syntax and the standard library change between commits.
 | Target | Bootstrap | Builds the compiler | System tools for builds |
 | --- | --- | --- | --- |
 | Linux x86-64 | yes | yes | none |
-| macOS arm64 | yes | yes | `as`, `ld` |
+| macOS arm64 | yes | yes | none |
 | Windows x86-64 | no | yes | none |
 
 Windows has no bootstrap snapshot. To get a Windows compiler, build it from

@@ -1,10 +1,8 @@
-import tgen_directive.{Directive, directive_named};
-import asm_ops.{skip_space};
+import tgen_directive.{Directive};
 import target.{Isa};
-import tgen_ins.{Ins, ins_text, labeled, parse_ins};
+import tgen_ins.{Ins, ins_text, labeled};
 import tgen_operand.{ArgKind};
 import tgen_operand_text.{arg_text};
-import tgen_parse.{directive_args};
 import tgen_emit.{blank};
 import tgen_mnemonic.{OpIndex, op_index};
 import map.{Map};
@@ -22,6 +20,12 @@ pub enum RelocKind {
     Iat32;
     Plt32;
     Abs32;
+    Branch26;
+    Branch19;
+    Branch14;
+    Page21;
+    Adr21;
+    PageOff12;
 }
 
 @derive(Eq)
@@ -62,6 +66,28 @@ pub enum SecKind {
 }
 
 impl SecKind {
+    pub fn macho(self) -> (str, str) {
+        match self {
+            .Text => return ("__TEXT", "__text"),
+            .Rodata => return ("__TEXT", "__const"),
+            .RelRo => return ("__DATA_CONST", "__const"),
+            .Data => return ("__DATA", "__data"),
+            .Bss => return ("__DATA", "__bss"),
+            .Discard => return ("", ""),
+            .DebugAbbrev => return ("__DWARF", "__debug_abbrev"),
+            .DebugInfo => return ("__DWARF", "__debug_info"),
+            .DebugLine => return ("__DWARF", "__debug_line"),
+            .DebugFrame => return ("__DWARF", "__debug_frame"),
+        }
+    }
+
+    pub fn debug(self) -> bool {
+        match self {
+            .DebugAbbrev | .DebugInfo | .DebugLine | .DebugFrame => return true,
+            _ => return false,
+        }
+    }
+
     pub fn name(self) -> str {
         match self {
             .Text => return ".text",
@@ -105,7 +131,7 @@ pub struct AsmLine {
 }
 
 pub struct Asm {
-    pub win: bool;
+    pub isa: Isa;
     pub secs: List[AsmSection];
     pub syms: List[AsmSym];
     pub relocs: List[AsmReloc];
@@ -122,9 +148,9 @@ pub struct Asm {
     pub debug: LineTable;
 }
 
-pub fn new_asm() -> Asm {
+pub fn new_asm(isa: Isa) -> Asm {
     return Asm(
-        win = false,
+        isa = isa,
         secs = List[AsmSection](),
         syms = List[AsmSym](),
         relocs = List[AsmReloc](),
@@ -182,7 +208,7 @@ pub fn sym_index(g: write Asm, name: str) -> int {
     return index;
 }
 
-fn define_label(g: write Asm, name: str, line: int) {
+pub fn define_label(g: write Asm, name: str, line: int) {
     if name.len() == 0 {
         return;
     }
@@ -208,6 +234,40 @@ fn define_label(g: write Asm, name: str, line: int) {
     }
 }
 
+fn macho_section(segment: str, section: str) -> str {
+    for kind in SecKind.variants() {
+        let names = kind.macho();
+        if names.0 == segment && names.1 == section {
+            return kind.name();
+        }
+    }
+    return segment + "," + section;
+}
+
+fn section_arg(ins: Ins) -> str {
+    let first = arg_name(ins, 0);
+    if ins.args.len() >= 2 && first.starts_with("__") {
+        return macho_section(first, arg_name(ins, 1));
+    }
+    return first;
+}
+
+fn zerofill(g: write Asm, ins: Ins) {
+    if ins.args.len() != 5 || ins.args[3].kind != ArgKind.Imm || ins.args[4].kind != ArgKind.Imm {
+        asm_error(write g, "bad .zerofill: " + ins_text(ins, g.isa));
+        return;
+    }
+    let previous = g.cur;
+    g.cur = section_named(write g, macho_section(arg_name(ins, 0), arg_name(ins, 1)));
+    let align = labeled("", .P2align, [copy(ins.args[4])]);
+    push_line(write g, .Directive, own align);
+    let index = list_len(g.lines);
+    let fill = labeled("", .Zero, [copy(ins.args[3])]);
+    push_line(write g, .Directive, own fill);
+    define_label(write g, arg_name(ins, 2), index);
+    g.cur = previous;
+}
+
 fn arg_name(ins: Ins, index: int) -> str {
     if index >= ins.args.len() {
         return "";
@@ -225,7 +285,7 @@ fn directive_line(g: write Asm, ins: Ins) -> LineKind {
     }
     match ins.dir {
         .Section => {
-            g.cur = section_named(write g, arg_name(ins, 0));
+            g.cur = section_named(write g, section_arg(ins));
         },
         .Text => {
             g.cur = section_named(write g, SecKind.Text.name());
@@ -251,76 +311,22 @@ fn directive_line(g: write Asm, ins: Ins) -> LineKind {
             }
         },
         .None => {},
-        .Zerofill => asm_error(write g, "unknown directive: " + ins.dir.name()),
+        .Zerofill => zerofill(write g, ins),
         _ => return .Directive,
     }
     return .Label;
 }
 
-fn push_line(g: write Asm, kind: LineKind, ins: own Ins) {
+pub fn push_line(g: write Asm, kind: LineKind, ins: own Ins) {
     let line = AsmLine(sec = g.cur, kind = kind, ins = ins, wide = false, size = 0, off = 0);
     list_push(g.lines, own line);
 }
 
-fn push_directive(g: write Asm, ins: own Ins) -> int {
+pub fn push_directive(g: write Asm, ins: own Ins) -> int {
     let kind = directive_line(write g, ins);
     let index = list_len(g.lines);
     push_line(write g, kind, own ins);
     return index;
-}
-
-fn parse_line(g: write Asm, raw: str) {
-    var at = skip_space(raw, 0);
-    let end = raw.len();
-    var labels = List[str]();
-    var scanning = true;
-    while scanning && at < end {
-        var stop = at;
-        while stop < end {
-            let b = int(raw.byte(stop));
-            if b == 58 {
-                break;
-            }
-            if !(b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 95
-                || b == 46 || b == 36) {
-                break;
-            }
-            stop = stop + 1;
-        }
-        if stop < end && raw.byte(stop) == 58 && stop > at {
-            list_push(labels, raw.slice(at, stop).to_str());
-            at = skip_space(raw, stop + 1);
-        } else {
-            scanning = false;
-        }
-    }
-    let index = list_len(g.lines);
-    if at >= end {
-        push_line(write g, .Label, blank());
-    } else if raw.byte(at) == 46 {
-        var split = at;
-        while split < end && raw.byte(split) > 32 {
-            split = split + 1;
-        }
-        let mne = raw.slice(at, split);
-        let dir = directive_named(mne);
-        if dir == Directive.None {
-            asm_error(write g, "unknown directive: " + mne);
-        }
-        push_directive(write g, labeled("", dir, directive_args(dir, raw, split)));
-    } else {
-        push_line(write g, .Code, parse_ins(raw.slice(at, end), Isa.X64, g.index));
-    }
-    for name in labels {
-        define_label(write g, name, index);
-    }
-}
-
-pub fn parse_lines(g: write Asm, source: str) {
-    g.cur = section_named(write g, SecKind.Text.name());
-    for line in source.lines() {
-        parse_line(write g, line);
-    }
 }
 
 pub fn parse_ins_lines(g: write Asm, lines: List[Ins]) {

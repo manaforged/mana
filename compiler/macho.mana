@@ -1,0 +1,256 @@
+import asm_bytes.{put, put32, put64, put_text};
+
+pub const MACHO_BASE: int = 0x100000000;
+pub const MACHO_PAGE: int = 0x4000;
+pub const HEADER_SIZE: int = 32;
+const MH_MAGIC_64: int = 0xfeedfacf;
+const CPU_TYPE_ARM64: int = 0x0100000c;
+const MH_EXECUTE: int = 2;
+const MH_NOUNDEFS: int = 1;
+const MH_DYLDLINK: int = 4;
+const MH_PIE: int = 0x200000;
+const LC_SEGMENT_64: int = 0x19;
+const LC_SYMTAB: int = 0x2;
+const LC_DYSYMTAB: int = 0xb;
+const LC_LOAD_DYLIB: int = 0xc;
+const LC_LOAD_DYLINKER: int = 0xe;
+const LC_UUID: int = 0x1b;
+const LC_CODE_SIGNATURE: int = 0x1d;
+const LC_DYLD_INFO_ONLY: int = 0x80000022;
+const LC_MAIN: int = 0x80000028;
+const LC_BUILD_VERSION: int = 0x32;
+const PLATFORM_MACOS: int = 1;
+const MIN_OS: int = 0xb0000;
+const NAME_FIELD: int = 16;
+const SEGMENT_SIZE: int = 72;
+const SECTION_SIZE: int = 80;
+const DYLINKER_PATH: str = "/usr/lib/dyld";
+const DYLIB_TIMESTAMP: int = 2;
+const DYLIB_VERSION: int = 0x10000;
+const COMMAND_ALIGN: int = 8;
+const DYLD_INFO_SIZE: int = 48;
+const SYMTAB_SIZE: int = 24;
+const DYSYMTAB_SIZE: int = 80;
+const DYSYMTAB_TAIL: int = 14;
+const DYLINKER_FIXED: int = 12;
+const DYLIB_FIXED: int = 24;
+const UUID_COMMAND_SIZE: int = 24;
+const BUILD_VERSION_SIZE: int = 24;
+const MAIN_SIZE: int = 24;
+const SIGNATURE_COMMAND_SIZE: int = 16;
+const FIXED_COMMANDS: int = 8;
+
+@derive(Eq)
+pub enum MachPart {
+    Assembled;
+    Stubs;
+    Got;
+}
+
+pub struct MachSection {
+    pub part: MachPart;
+    pub segment: int;
+    pub name: str;
+    pub source: int;
+    pub bytes: List[u8];
+    pub size: int;
+    pub align: int;
+    pub flags: int;
+    pub zerofill: bool;
+    pub addr: int;
+    pub offset: int;
+}
+
+pub struct MachSegment {
+    pub name: str;
+    pub vmaddr: int;
+    pub vmsize: int;
+    pub fileoff: int;
+    pub filesize: int;
+    pub prot: int;
+}
+
+pub struct LinkeditInfo {
+    pub rebase: (int, int);
+    pub bind: (int, int);
+    pub symbols: (int, int);
+    pub strings: (int, int);
+    pub counts: (int, int);
+    pub signature: (int, int);
+}
+
+fn put_name(out: write List[u8], name: str) {
+    put_text(write out, name);
+    var index = name.len();
+    while index < NAME_FIELD {
+        put(write out, 0);
+        index = index + 1;
+    }
+}
+
+fn padded(text: str, fixed: int) -> int {
+    let raw = fixed + text.len() + 1;
+    return (raw + COMMAND_ALIGN - 1) / COMMAND_ALIGN * COMMAND_ALIGN;
+}
+
+fn put_padded(out: write List[u8], text: str, fixed: int) {
+    put_text(write out, text);
+    var index = fixed + text.len();
+    while index < padded(text, fixed) {
+        put(write out, 0);
+        index = index + 1;
+    }
+}
+
+pub fn section_count(sections: List[MachSection], segment: int) -> int {
+    var count = 0;
+    for section in sections {
+        if section.segment == segment {
+            count = count + 1;
+        }
+    }
+    return count;
+}
+
+pub fn commands_size(
+    segments: List[MachSegment],
+    sections: List[MachSection],
+    dylibs: List[str],
+) -> int {
+    var size = DYLD_INFO_SIZE + SYMTAB_SIZE + DYSYMTAB_SIZE + padded(DYLINKER_PATH, DYLINKER_FIXED);
+    size = size + UUID_COMMAND_SIZE + BUILD_VERSION_SIZE + MAIN_SIZE + SIGNATURE_COMMAND_SIZE;
+    size = size + SEGMENT_SIZE * segments.len() + SECTION_SIZE * sections.len();
+    for dylib in dylibs {
+        size = size + padded(dylib, DYLIB_FIXED);
+    }
+    return size;
+}
+
+fn command_count(segments: List[MachSegment], dylibs: List[str]) -> int {
+    return segments.len() + dylibs.len() + FIXED_COMMANDS;
+}
+
+fn put_segment(
+    out: write List[u8],
+    segment: MachSegment,
+    sections: List[MachSection],
+    number: int,
+) {
+    let count = section_count(sections, number);
+    put32(write out, LC_SEGMENT_64);
+    put32(write out, SEGMENT_SIZE + SECTION_SIZE * count);
+    put_name(write out, segment.name);
+    put64(write out, segment.vmaddr);
+    put64(write out, segment.vmsize);
+    put64(write out, segment.fileoff);
+    put64(write out, segment.filesize);
+    put32(write out, segment.prot);
+    put32(write out, segment.prot);
+    put32(write out, count);
+    put32(write out, 0);
+    for section in sections {
+        if section.segment != number {
+            continue;
+        }
+        put_name(write out, section.name);
+        put_name(write out, segment.name);
+        put64(write out, section.addr);
+        put64(write out, section.size);
+        put32(write out, if section.zerofill { 0 } else { section.offset });
+        put32(write out, align_log(section.align));
+        put32(write out, 0);
+        put32(write out, 0);
+        put32(write out, section.flags);
+        put32(write out, 0);
+        put32(write out, 0);
+        put32(write out, 0);
+    }
+}
+
+fn align_log(align: int) -> int {
+    var log = 0;
+    while (1 << log) < align {
+        log = log + 1;
+    }
+    return log;
+}
+
+fn put_pair(out: write List[u8], pair: (int, int)) {
+    put32(write out, pair.0);
+    put32(write out, pair.1);
+}
+
+pub fn put_commands(
+    out: write List[u8],
+    segments: List[MachSegment],
+    sections: List[MachSection],
+    dylibs: List[str],
+    info: LinkeditInfo,
+    entry: int,
+    uuid: List[u8],
+) {
+    put32(write out, MH_MAGIC_64);
+    put32(write out, CPU_TYPE_ARM64);
+    put32(write out, 0);
+    put32(write out, MH_EXECUTE);
+    put32(write out, command_count(segments, dylibs));
+    put32(write out, commands_size(segments, sections, dylibs));
+    put32(write out, MH_NOUNDEFS | MH_DYLDLINK | MH_PIE);
+    put32(write out, 0);
+    var number = 0;
+    while number < segments.len() {
+        put_segment(write out, segments[number], sections, number);
+        number = number + 1;
+    }
+    put32(write out, LC_DYLD_INFO_ONLY);
+    put32(write out, DYLD_INFO_SIZE);
+    put_pair(write out, info.rebase);
+    put_pair(write out, info.bind);
+    put_pair(write out, (0, 0));
+    put_pair(write out, (0, 0));
+    put_pair(write out, (0, 0));
+    put32(write out, LC_SYMTAB);
+    put32(write out, SYMTAB_SIZE);
+    put_pair(write out, info.symbols);
+    put_pair(write out, info.strings);
+    put32(write out, LC_DYSYMTAB);
+    put32(write out, DYSYMTAB_SIZE);
+    put_pair(write out, (0, info.counts.0));
+    put_pair(write out, (info.counts.0, info.counts.1));
+    var field = 0;
+    while field < DYSYMTAB_TAIL {
+        put32(write out, if field == 0 { info.counts.0 + info.counts.1 } else { 0 });
+        field = field + 1;
+    }
+    put32(write out, LC_LOAD_DYLINKER);
+    put32(write out, padded(DYLINKER_PATH, DYLINKER_FIXED));
+    put32(write out, DYLINKER_FIXED);
+    put_padded(write out, DYLINKER_PATH, DYLINKER_FIXED);
+    put32(write out, LC_UUID);
+    put32(write out, UUID_COMMAND_SIZE);
+    for byte in uuid {
+        out.push(byte);
+    }
+    put32(write out, LC_BUILD_VERSION);
+    put32(write out, BUILD_VERSION_SIZE);
+    put32(write out, PLATFORM_MACOS);
+    put32(write out, MIN_OS);
+    put32(write out, 0);
+    put32(write out, 0);
+    put32(write out, LC_MAIN);
+    put32(write out, MAIN_SIZE);
+    put64(write out, entry);
+    put64(write out, 0);
+    for dylib in dylibs {
+        put32(write out, LC_LOAD_DYLIB);
+        put32(write out, padded(dylib, DYLIB_FIXED));
+        put32(write out, DYLIB_FIXED);
+        put32(write out, DYLIB_TIMESTAMP);
+        put32(write out, DYLIB_VERSION);
+        put32(write out, DYLIB_VERSION);
+        put_padded(write out, dylib, DYLIB_FIXED);
+    }
+    put32(write out, LC_CODE_SIGNATURE);
+    put32(write out, SIGNATURE_COMMAND_SIZE);
+    put_pair(write out, info.signature);
+}

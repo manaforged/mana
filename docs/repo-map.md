@@ -83,8 +83,8 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Assembly output, entry, data pool | `tgen_asm.mana`, `tgen_emit.mana`, `tgen_entry.mana`, `tgen_pool.mana`, `tgen_w64.mana` (Windows imports) |
 | Runtime symbol table | `tgen_rt.mana` |
 | Operand text parser | `tgen_parse.mana` |
-| Assembler and byte encoding | `asm*.mana` |
-| Object files and linking | `elf.mana`, `obj.mana` (ELF object), `elf_so.mana` (shared library reader), `elf_dyn.mana`, `elf_plan.mana`, `elf_layout.mana`, `elf_image.mana` (ELF executable), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
+| Assembler and byte encoding | `asm*.mana` (x86-64, shared driver), `a64_*.mana` (arm64) |
+| Object files and linking | `elf.mana`, `obj.mana` (ELF object), `elf_so.mana` (shared library reader), `elf_dyn.mana`, `elf_plan.mana`, `elf_layout.mana`, `elf_image.mana` (ELF executable), `macho.mana`, `macho_layout.mana`, `macho_link.mana`, `macho_image.mana`, `macho_sign.mana` (Mach-O executable and ad-hoc signature), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
 | Diagnostics and warnings | `diagnostics.mana`, `warnings.mana` |
 | Inspection output | `inspection.mana`, `inspect_*.mana` |
 | Repeatable proof | `test_*.mana`, `type_intern_test.mana`, `tests/verify.sh` |

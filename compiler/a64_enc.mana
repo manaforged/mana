@@ -1,0 +1,359 @@
+import a64_bits.{bitmask_imm, half_chunk, width_mask};
+import a64_branch.{branch, condition_set, register_branch};
+import a64_mem.{encode_memory, memory_op};
+import a64_simd.{encode_simd, simd_op};
+import asm.{Asm, RelocKind, asm_error};
+import asm_bytes.{put32};
+import asm_enc.{rel};
+import target.{Isa};
+import tgen_ins.{Ins, ins_text};
+import tgen_loc.{RegKind};
+import tgen_op.{Op};
+import tgen_operand.{ArgKind, Operand, Reloc};
+
+const SF: int = 1 << 31;
+pub const REG_31: int = 31;
+const RD_SHIFT: int = 0;
+pub const RN_SHIFT: int = 5;
+const RM_SHIFT: int = 16;
+const RA_SHIFT: int = 10;
+const IMM12_LIMIT: int = 4096;
+const SHIFTED_IMM_LIMIT: int = 1 << 24;
+const HALF_BITS: int = 16;
+
+pub fn reg_num(arg: Operand) -> int {
+    if arg.reg.kind == RegKind.Stack || arg.reg.kind == RegKind.Zero {
+        return REG_31;
+    }
+    return arg.reg.num;
+}
+
+pub fn wide(arg: Operand) -> bool {
+    return arg.reg.bytes == 8;
+}
+
+pub fn sf(arg: Operand) -> int {
+    return if wide(arg) { SF } else { 0 };
+}
+
+pub fn is_reg(ins: Ins, index: int) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Reg;
+}
+
+pub fn is_imm(ins: Ins, index: int) -> bool {
+    return index < ins.args.len() && ins.args[index].kind == ArgKind.Imm;
+}
+
+fn is_stack(ins: Ins, index: int) -> bool {
+    return is_reg(ins, index) && ins.args[index].reg.kind == RegKind.Stack;
+}
+
+pub fn three(base: int, d: int, n: int, m: int) -> int {
+    return base | (m << RM_SHIFT) | (n << RN_SHIFT) | d;
+}
+
+pub fn fail(g: write Asm, ins: Ins) -> int {
+    asm_error(write g, "cannot encode: " + ins_text(ins, Isa.Arm64));
+    return 0;
+}
+
+fn addsub_base(op: Op) -> (int, bool) {
+    match op {
+        .Add => return (0x0b000000, false),
+        .Adds | .Cmn => return (0x2b000000, true),
+        .Sub | .Neg => return (0x4b000000, false),
+        _ => return (0x6b000000, true),
+    }
+}
+
+fn addsub_imm(g: write Asm, ins: Ins, op: Op, d: Operand, n: int, value: int, shift: int) -> int {
+    var chosen = copy(op);
+    var amount = value << shift;
+    if amount < 0 {
+        amount = -amount;
+        chosen = match op {
+            .Add => .Sub,
+            .Adds => .Subs,
+            .Sub => .Add,
+            .Subs => .Adds,
+            .Cmp => .Cmn,
+            .Cmn => .Cmp,
+            _ => op,
+        };
+    }
+    let base = (addsub_base(chosen).0 & 0x60000000) | 0x11000000;
+    var field = amount;
+    var high = 0;
+    if amount >= IMM12_LIMIT {
+        if amount & (IMM12_LIMIT - 1) != 0 || amount >= SHIFTED_IMM_LIMIT {
+            return fail(write g, ins);
+        }
+        field = amount >> 12;
+        high = 1 << 22;
+    }
+    return sf(d) | base | high | (field << RA_SHIFT) | (n << RN_SHIFT) | reg_num(d);
+}
+
+fn addsub(g: write Asm, ins: Ins, i: int) -> int {
+    let op = copy(ins.op);
+    var args = copy(ins.args);
+    if op == Op.Cmp || op == Op.Cmn {
+        args.insert(0, copy(args[0]));
+        args[0].reg.kind = RegKind.Zero;
+    }
+    if op == Op.Neg || op == Op.Negs {
+        var zero = copy(args[1]);
+        zero.reg.kind = RegKind.Zero;
+        args.insert(1, own zero);
+    }
+    if args.len() < 3 || args[0].kind != ArgKind.Reg || args[1].kind != ArgKind.Reg {
+        return fail(write g, ins);
+    }
+    let d = copy(args[0]);
+    let n = reg_num(args[1]);
+    let third = copy(args[2]);
+    if third.kind == ArgKind.Imm {
+        let shift = if args.len() > 3 && args[3].kind == ArgKind.Lsl { args[3].disp } else { 0 };
+        return addsub_imm(write g, ins, op, d, n, third.disp, shift);
+    }
+    if third.kind == ArgKind.Sym && third.reloc == Reloc.PageOff {
+        rel(write g, i, 0, RelocKind.PageOff12, third.name, 0);
+        return sf(d) | 0x11000000 | (n << RN_SHIFT) | reg_num(d);
+    }
+    if third.kind != ArgKind.Reg {
+        return fail(write g, ins);
+    }
+    let base = addsub_base(op).0;
+    let m = reg_num(third);
+    let stack = args[0].reg.kind == RegKind.Stack || args[1].reg.kind == RegKind.Stack;
+    if stack {
+        return sf(d) | base | 0x00200000 | (3 << 13) | three(0, reg_num(d), n, m);
+    }
+    let extra = if args.len() > 3 { shift_of_arg(args[3]) } else {
+        (0, 0)
+    };
+    if extra.0 < 0 {
+        return fail(write g, ins);
+    }
+    return sf(d) | base | (extra.0 << 22) | (extra.1 << 10) | three(0, reg_num(d), n, m);
+}
+
+fn shift_of_arg(arg: Operand) -> (int, int) {
+    if arg.kind == ArgKind.Lsl {
+        return (0, arg.disp);
+    }
+    if arg.kind == ArgKind.Asr {
+        return (2, arg.disp);
+    }
+    return (-1, 0);
+}
+
+fn logical_base(op: Op) -> int {
+    match op {
+        .And => return 0x0a000000,
+        .Orr => return 0x2a000000,
+        .Eor => return 0x4a000000,
+        _ => return 0x6a000000,
+    }
+}
+
+fn logical(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() < 3 || !is_reg(ins, 0) || !is_reg(ins, 1) {
+        return fail(write g, ins);
+    }
+    let d = copy(ins.args[0]);
+    let n = reg_num(ins.args[1]);
+    let base = logical_base(ins.op);
+    if is_imm(ins, 2) {
+        let packed = bitmask_imm(ins.args[2].disp, wide(d));
+        if packed < 0 {
+            return fail(write g, ins);
+        }
+        let imm_base = (base & 0x60000000) | 0x12000000;
+        return sf(d) | imm_base | (packed << 10) | (n << RN_SHIFT) | reg_num(d);
+    }
+    let shift = if ins.args.len() > 3 { shift_of_arg(ins.args[3]) } else {
+        (0, 0)
+    };
+    if !is_reg(ins, 2) || shift.0 < 0 {
+        return fail(write g, ins);
+    }
+    let m = reg_num(ins.args[2]);
+    return sf(d) | base | (shift.0 << 22) | (shift.1 << 10) | three(0, reg_num(d), n, m);
+}
+
+fn move_wide(d: Operand, base: int, value: int, hw: int) -> int {
+    return sf(d) | base | (hw << 21) | ((value & 0xffff) << 5) | reg_num(d);
+}
+
+fn move_imm(g: write Asm, ins: Ins, d: Operand, value: int) -> int {
+    let bits = width_mask(value, wide(d));
+    let hw = half_chunk(bits, wide(d));
+    if hw >= 0 {
+        return move_wide(d, 0x52800000, bits >> (hw * HALF_BITS), hw);
+    }
+    let inverted = width_mask(~value, wide(d));
+    let inverse = half_chunk(inverted, wide(d));
+    if inverse >= 0 {
+        return move_wide(d, 0x12800000, inverted >> (inverse * HALF_BITS), inverse);
+    }
+    let packed = bitmask_imm(value, wide(d));
+    if packed >= 0 {
+        return sf(d) | 0x32000000 | (packed << 10) | (REG_31 << RN_SHIFT) | reg_num(d);
+    }
+    return fail(write g, ins);
+}
+
+fn move(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() != 2 || !is_reg(ins, 0) {
+        return fail(write g, ins);
+    }
+    let d = copy(ins.args[0]);
+    if is_imm(ins, 1) {
+        return move_imm(write g, ins, d, ins.args[1].disp);
+    }
+    if !is_reg(ins, 1) {
+        return fail(write g, ins);
+    }
+    if d.reg.kind == RegKind.Vector {
+        return encode_simd(write g, ins);
+    }
+    if is_stack(ins, 0) || is_stack(ins, 1) {
+        return SF | 0x11000000 | (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(d);
+    }
+    return sf(d) | 0x2a000000 | three(0, reg_num(d), REG_31, reg_num(ins.args[1]));
+}
+
+fn wide_move(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() < 2 || !is_reg(ins, 0) || !is_imm(ins, 1) {
+        return fail(write g, ins);
+    }
+    let shift = if ins.args.len() > 2
+        && ins.args[2].kind == ArgKind.Lsl { ins.args[2].disp } else { 0 };
+    let value = ins.args[1].disp;
+    if value < 0 || value > 0xffff || shift % HALF_BITS != 0 {
+        return fail(write g, ins);
+    }
+    let base = match ins.op {
+        .Movz => 0x52800000,
+        .Movk => 0x72800000,
+        _ => 0x12800000,
+    };
+    return move_wide(ins.args[0], base, value, shift / HALF_BITS);
+}
+
+fn bitfield(d: Operand, signed: bool, n: int, immr: int, imms: int) -> int {
+    let base = if signed { 0x13000000 } else { 0x53000000 };
+    let high = if wide(d) { SF | (1 << 22) } else { 0 };
+    return base | high | (immr << 16) | (imms << 10) | (n << RN_SHIFT) | reg_num(d);
+}
+
+fn shift(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() != 3 || !is_reg(ins, 0) || !is_reg(ins, 1) {
+        return fail(write g, ins);
+    }
+    let d = copy(ins.args[0]);
+    let n = reg_num(ins.args[1]);
+    if is_reg(ins, 2) {
+        let kind = match ins.op {
+            .Lsl => 0,
+            .Lsr => 1,
+            _ => 2,
+        };
+        return sf(d) | 0x1ac02000 | (kind << 10) | three(0, reg_num(d), n, reg_num(ins.args[2]));
+    }
+    if !is_imm(ins, 2) {
+        return fail(write g, ins);
+    }
+    let size = if wide(d) { 64 } else { 32 };
+    let amount = ins.args[2].disp;
+    if amount < 0 || amount >= size {
+        return fail(write g, ins);
+    }
+    match ins.op {
+        .Lsl => return bitfield(d, false, n, (size - amount) % size, size - 1 - amount),
+        .Lsr => return bitfield(d, false, n, amount, size - 1),
+        _ => return bitfield(d, true, n, amount, size - 1),
+    }
+}
+
+fn extract(g: write Asm, ins: Ins) -> int {
+    if ins.args.len() != 4 || !is_reg(ins, 0) || !is_reg(ins, 1) || !is_imm(ins, 2)
+        || !is_imm(ins, 3) {
+        return fail(write g, ins);
+    }
+    let lsb = ins.args[2].disp;
+    let width = ins.args[3].disp;
+    let d = copy(ins.args[0]);
+    return bitfield(d, ins.op == Op.Sbfx, reg_num(ins.args[1]), lsb, lsb + width - 1);
+}
+
+fn multiply(g: write Asm, ins: Ins) -> int {
+    let count = ins.args.len();
+    var index = 0;
+    while index < count {
+        if !is_reg(ins, index) {
+            return fail(write g, ins);
+        }
+        index = index + 1;
+    }
+    if count < 3 {
+        return fail(write g, ins);
+    }
+    let d = copy(ins.args[0]);
+    let n = reg_num(ins.args[1]);
+    let m = reg_num(ins.args[2]);
+    let a = if count > 3 { reg_num(ins.args[3]) } else { REG_31 };
+    let base = match ins.op {
+        .Mul | .Madd => 0x1b000000 | (a << RA_SHIFT),
+        .Msub => 0x1b008000 | (a << RA_SHIFT),
+        .Smulh => 0x1b407c00,
+        .Umulh => 0x1bc07c00,
+        .Sdiv => 0x1ac00c00,
+        _ => 0x1ac00800,
+    };
+    return sf(d) | base | three(0, reg_num(d), n, m);
+}
+
+fn vector_first(ins: Ins) -> bool {
+    return is_reg(ins, 0) && ins.args[0].reg.kind == RegKind.Vector && ins.args[0].reg.lane > 0;
+}
+
+fn encode_word(g: write Asm, ins: Ins, i: int, at: int) -> int {
+    if vector_first(ins) && (ins.op == Op.Add || ins.op == Op.Eor || ins.op == Op.Mov) {
+        return encode_simd(write g, ins);
+    }
+    match ins.op {
+        .Mov => return move(write g, ins),
+        .Movz | .Movk | .Movn => return wide_move(write g, ins),
+        .Add | .Adds | .Sub | .Subs | .Cmp | .Cmn | .Neg | .Negs => return addsub(write g, ins, i),
+        .And | .Orr | .Eor => return logical(write g, ins),
+        .Mvn => {
+            let d = copy(ins.args[0]);
+            return sf(d) | 0x2a200000 | three(0, reg_num(d), REG_31, reg_num(ins.args[1]));
+        },
+        .Lsl | .Lsr | .Asr => return shift(write g, ins),
+        .Ubfx | .Sbfx => return extract(write g, ins),
+        .Mul | .Madd | .Msub | .Smulh | .Umulh | .Sdiv | .Udiv => return multiply(write g, ins),
+        .Cset => return condition_set(write g, ins),
+        .B | .Bl | .BCond | .Cbz | .Cbnz | .Tbz | .Tbnz | .Adr | .Adrp => {
+            return branch(write g, ins, i, at);
+        },
+        .Ret | .Br | .Blr => return register_branch(write g, ins),
+        .Nop => return 0xd503201f,
+        _ => {},
+    }
+    if memory_op(ins.op) {
+        return encode_memory(write g, ins, i);
+    }
+    if simd_op(ins.op) {
+        return encode_simd(write g, ins);
+    }
+    return fail(write g, ins);
+}
+
+pub fn a64_encode(g: write Asm, i: int) {
+    let line = copy(g.lines[i]);
+    let word = encode_word(write g, line.ins, i, line.off);
+    put32(write g.secs[line.sec].bytes, word);
+}

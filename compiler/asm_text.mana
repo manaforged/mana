@@ -1,0 +1,61 @@
+import asm.{Asm, SecKind, asm_error, define_label, push_directive, push_line, section_named};
+import asm_ops.{skip_space};
+import target.{Isa};
+import tgen_directive.{Directive, directive_named};
+import tgen_emit.{blank};
+import tgen_ins.{labeled, parse_ins};
+import tgen_parse.{directive_args};
+
+fn parse_line(g: write Asm, raw: str) {
+    var at = skip_space(raw, 0);
+    let end = raw.len();
+    var labels = List[str]();
+    var scanning = true;
+    while scanning && at < end {
+        var stop = at;
+        while stop < end {
+            let b = int(raw.byte(stop));
+            if b == 58 {
+                break;
+            }
+            if !(b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 95
+                || b == 46 || b == 36) {
+                break;
+            }
+            stop = stop + 1;
+        }
+        if stop < end && raw.byte(stop) == 58 && stop > at {
+            list_push(labels, raw.slice(at, stop).to_str());
+            at = skip_space(raw, stop + 1);
+        } else {
+            scanning = false;
+        }
+    }
+    let index = list_len(g.lines);
+    if at >= end {
+        push_line(write g, .Label, blank());
+    } else if raw.byte(at) == 46 {
+        var split = at;
+        while split < end && raw.byte(split) > 32 {
+            split = split + 1;
+        }
+        let mne = raw.slice(at, split);
+        let dir = directive_named(mne);
+        if dir == Directive.None {
+            asm_error(write g, "unknown directive: " + mne);
+        }
+        push_directive(write g, labeled("", dir, directive_args(dir, raw, split)));
+    } else {
+        push_line(write g, .Code, parse_ins(raw.slice(at, end), Isa.X64, g.index));
+    }
+    for name in labels {
+        define_label(write g, name, index);
+    }
+}
+
+pub fn parse_lines(g: write Asm, source: str) {
+    g.cur = section_named(write g, SecKind.Text.name());
+    for line in source.lines() {
+        parse_line(write g, line);
+    }
+}

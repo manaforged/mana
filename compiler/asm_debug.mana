@@ -2,6 +2,7 @@ import asm.{Asm, AsmReloc, RelocKind, SecKind, section_named, sym_index};
 import asm_bytes.{put, put16, put32, put64, put_bytes, put_sleb, put_uleb, set32};
 import asm_dir.{text_bytes};
 import line_table.{CfiKind, CfiRow, LineRow};
+import target.{Isa};
 import tgen_ins.{Ins};
 import tgen_operand.{ArgKind};
 
@@ -34,6 +35,8 @@ const CODE_ALIGN: int = 1;
 const DATA_ALIGN: int = -8;
 const DW_REG_RSP: int = 7;
 const DW_REG_RA: int = 16;
+const DW_REG_A64_SP: int = 31;
+const DW_REG_A64_LR: int = 30;
 const CALL_FRAME_SIZE: int = 8;
 const DW_CFA_NOP: int = 0;
 const DW_CFA_ADVANCE_LOC4: int = 4;
@@ -220,19 +223,23 @@ fn close_entry(out: write List[u8], start: int) {
     set32(write out, start, out.len() - start - UNIT_LENGTH_BYTES);
 }
 
-fn common_entry(out: write List[u8]) {
+fn common_entry(out: write List[u8], isa: Isa) {
+    let arm = isa == Isa.Arm64;
+    let return_address = if arm { DW_REG_A64_LR } else { DW_REG_RA };
     put32(write out, 0);
     put32(write out, CIE_ID);
     put(write out, CIE_VERSION);
     put(write out, 0);
     put_uleb(write out, CODE_ALIGN);
     put_sleb(write out, DATA_ALIGN);
-    put(write out, DW_REG_RA);
+    put(write out, return_address);
     put(write out, DW_CFA_DEF_CFA);
-    put_uleb(write out, DW_REG_RSP);
-    put_uleb(write out, CALL_FRAME_SIZE);
-    put(write out, DW_CFA_OFFSET | DW_REG_RA);
-    put_uleb(write out, CALL_FRAME_SIZE / -DATA_ALIGN);
+    put_uleb(write out, if arm { DW_REG_A64_SP } else { DW_REG_RSP });
+    put_uleb(write out, if arm { 0 } else { CALL_FRAME_SIZE });
+    if !arm {
+        put(write out, DW_CFA_OFFSET | DW_REG_RA);
+        put_uleb(write out, CALL_FRAME_SIZE / -DATA_ALIGN);
+    }
     close_entry(write out, 0);
 }
 
@@ -256,7 +263,7 @@ fn frame_table(g: write Asm, text: int) {
     let code = anchor(write g, TEXT_ANCHOR, text);
     let table = anchor(write g, FRAME_ANCHOR, section);
     var out = List[u8]();
-    common_entry(write out);
+    common_entry(write out, g.isa);
     var begin = -1;
     var index = 0;
     while index < rows.len() {
