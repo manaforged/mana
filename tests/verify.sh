@@ -110,7 +110,8 @@ mana_git add -A
 mana_git commit -qm first
 printf '[package]\nname = "app"\nversion = "0.1.0"\nentry = "src/main.mana"\n' \
     > "$mana_pkg/app/mana.toml"
-printf 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n' > "$mana_pkg/app/src/main.mana"
+printf 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n' \
+    > "$mana_pkg/app/src/main.mana"
 (cd "$mana_pkg/app" && "$mana_output/stage2" add "$mana_pkg/lib" --name greet > /dev/null)
 printf 'pub fn hello() -> str {\n    return "second";\n}\n' > "$mana_pkg/lib/src/greet.mana"
 mana_git commit -qam second
