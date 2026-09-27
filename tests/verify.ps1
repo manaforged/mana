@@ -157,6 +157,39 @@ if ($pinned -ne "first") {
 }
 Write-Output "pass: git dependencies resolve through mana.lock"
 
+$proj = Join-Path $out "project"
+if (Test-Path $proj) { Remove-Item -Recurse -Force $proj }
+New-Item -ItemType Directory -Force -Path $proj | Out-Null
+Push-Location $proj
+Invoke-Mana $stage2 @("init", "shapes", "--lib")
+Pop-Location
+$shapes = Join-Path $proj "shapes"
+$square = 'pub const SIDES: int = 4;\n\npub fn area(side: int) -> int {\n' +
+    '    return side * SIDES;\n}\n'
+Write-Text (Join-Path $shapes "src\square.mana") $square
+$area = 'import fs;\nimport square;\n\nfn main() {\n    print(square.area(square.SIDES));\n' +
+    '    print(fs.is_file("mana.toml"));\n}\n'
+Push-Location $shapes
+Invoke-Mana $stage2 @("check")
+Invoke-Mana $stage2 @("check", (Join-Path $shapes "src\square.mana"))
+& $stage2 build 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) { throw "a library built as a program" }
+Write-Text (Join-Path $shapes "tests\accept\area.mana") $area
+Pop-Location
+Push-Location (Join-Path $shapes "src")
+$orphan = (& $stage2 test | Out-String)
+if ($LASTEXITCODE -eq 0 -or $orphan -notmatch "area.mana: no .expect file") {
+    throw "a case with no .expect was not reported"
+}
+& $stage2 test --bless | Out-Null
+Invoke-Mana $stage2 @("test")
+Pop-Location
+$blessed = Get-Content (Join-Path $shapes "tests\accept\area.expect")
+if (-not ($blessed -contains "16") -or -not ($blessed -contains "true")) {
+    throw "the blessed case did not run from the project root"
+}
+Write-Output "pass: library projects, new cases, and the case working directory"
+
 Invoke-Mana $stage2 @("test", "--repeat")
 Invoke-Mana $stage2 @("test", "--self")
 Write-Output "verification passed"

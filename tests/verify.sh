@@ -136,6 +136,43 @@ if [ "$mana_pinned" != "first" ]; then
     exit 1
 fi
 echo "pass: git dependencies resolve through mana.lock"
+mana_proj="$mana_output/project"
+rm -rf "$mana_proj"
+mkdir -p "$mana_proj"
+(cd "$mana_proj" && "$mana_output/stage2" init shapes --lib > /dev/null)
+mana_lib="$mana_proj/shapes"
+cat > "$mana_lib/src/square.mana" <<'MANA'
+pub const SIDES: int = 4;
+
+pub fn area(side: int) -> int {
+    return side * SIDES;
+}
+MANA
+(cd "$mana_lib" && "$mana_output/stage2" check > /dev/null)
+"$mana_output/stage2" check "$mana_lib/src/square.mana" > /dev/null
+if (cd "$mana_lib" && "$mana_output/stage2" build > /dev/null 2>&1); then
+    echo "fail: a library built as a program"
+    exit 1
+fi
+cat > "$mana_lib/tests/accept/area.mana" <<'MANA'
+import fs;
+import square;
+
+fn main() {
+    print(square.area(square.SIDES));
+    print(fs.is_file("mana.toml"));
+}
+MANA
+if (cd "$mana_lib/src" && "$mana_output/stage2" test > "$mana_proj/orphan.txt"); then
+    echo "fail: a case with no .expect passed"
+    exit 1
+fi
+grep -q "area.mana: no .expect file" "$mana_proj/orphan.txt"
+(cd "$mana_lib/src" && "$mana_output/stage2" test --bless > /dev/null) || true
+(cd "$mana_lib/src" && "$mana_output/stage2" test > /dev/null)
+grep -q "^16$" "$mana_lib/tests/accept/area.expect"
+grep -q "^true$" "$mana_lib/tests/accept/area.expect"
+echo "pass: library projects, new cases, and the case working directory"
 "$mana_output/stage2" test --repeat
 "$mana_output/stage2" test --self
 echo "verification passed"
