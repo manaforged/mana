@@ -1,4 +1,4 @@
-import ir.{edge};
+import ir.{edge, is_place};
 import model.{Compiler};
 import syntax.{Range, rank};
 import tgen.{Tgen, repr_ty, scalar_ty};
@@ -23,10 +23,31 @@ fn simple_range(compiler: Compiler, range: Range, params: Range, budget: write i
     return true;
 }
 
+pub fn view_param(compiler: Compiler, name: int) -> bool {
+    let binding = list_get(compiler.bindings, name);
+    return rank(binding.mode) == 0 && !scalar(compiler, binding.type_id);
+}
+
+fn view_argument(compiler: Compiler, id: int, params: Range) -> bool {
+    if let .Argument(
+        value = value,
+        mode = _,
+        field = _,
+    ) = list_get(compiler.checked.nodes, id).kind {
+        if let .Local(name) = list_get(compiler.checked.nodes, value).kind {
+            return within(params, name) && view_param(compiler, name);
+        }
+    }
+    return false;
+}
+
 fn simple(compiler: Compiler, id: int, params: Range, budget: write int) -> bool {
     budget -= 1;
     if id < 0 || budget < 0 {
         return false;
+    }
+    if view_argument(compiler, id, params) {
+        return true;
     }
     let node = list_get(compiler.checked.nodes, id);
     if !scalar(compiler, node.type_id) {
@@ -79,7 +100,7 @@ pub fn inline_params(compiler: Compiler, g: Tgen, fid: int) -> Range {
     return list_get(compiler.checked.functions, list_get(g.lut, fid)).parameters;
 }
 
-pub fn inline_body(compiler: Compiler, g: Tgen, fid: int) -> int {
+pub fn inline_body(compiler: Compiler, g: Tgen, fid: int, args: Range) -> int {
     if g.inline_depth > 0 || fid >= list_len(g.lut) || list_get(g.lut, fid) < 0 {
         return -1;
     }
@@ -90,9 +111,15 @@ pub fn inline_body(compiler: Compiler, g: Tgen, fid: int) -> int {
     }
     let checked = list_get(compiler.checked.functions, list_get(g.lut, fid));
     var index = 0;
+    if checked.parameters.count != args.count {
+        return -1;
+    }
     while index < checked.parameters.count {
-        let binding = list_get(compiler.bindings, checked.parameters.start + index);
-        if !scalar(compiler, binding.type_id) || rank(binding.mode) == 1 {
+        let name = checked.parameters.start + index;
+        let binding = list_get(compiler.bindings, name);
+        let by_value = scalar(compiler, binding.type_id) && rank(binding.mode) != 1;
+        if !by_value
+            && !(view_param(compiler, name) && is_place(compiler, edge(compiler, args, index))) {
             return -1;
         }
         index += 1;
