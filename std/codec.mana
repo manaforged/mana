@@ -1,0 +1,300 @@
+import json.{Json, JsonError, encode_into};
+import option.{Option};
+import rt.text.{text_quote};
+
+@lang(decode)
+pub trait Decode {
+    fn decode(value: Json, path: str) -> Self ! JsonError;
+
+    fn absent() -> Option[Self] {
+        return .None;
+    }
+}
+
+@lang(encode)
+pub trait Encode {
+    fn encode_json(self, out: write str);
+}
+
+fn at_path(path: str, name: str) -> str {
+    if path == "" {
+        return copy(name);
+    }
+    return path + "." + name;
+}
+
+fn root(path: str) -> str {
+    if path == "" {
+        return "$";
+    }
+    return copy(path);
+}
+
+fn mismatch(path: str, wanted: str) -> JsonError {
+    return .Field(path = root(path), message = "expected " + wanted);
+}
+
+@lang(decode_field)
+pub(std) fn decode_field[T: Decode](value: Json, path: str, name: str) -> T ! JsonError {
+    guard .Object(fields) = value else {
+        return .Err(mismatch(path, "an object"));
+    }
+    let place = at_path(path, name);
+    if let .Some(found) = fields.at(name) {
+        return T.decode(found, place)?;
+    }
+    if let .Some(missing) = T.absent() {
+        return missing;
+    }
+    return .Err(.Field(path = place, message = "missing field"));
+}
+
+@lang(decode_field_or)
+pub(std) fn decode_field_or[T: Decode](
+    value: Json,
+    path: str,
+    name: str,
+    fallback: own T,
+) -> T ! JsonError {
+    guard .Object(fields) = value else {
+        return .Err(mismatch(path, "an object"));
+    }
+    if let .Some(found) = fields.at(name) {
+        return T.decode(found, at_path(path, name))?;
+    }
+    return fallback;
+}
+
+@lang(encode_field)
+pub(std) fn encode_field[T: Encode](out: write str, name: str, value: T, first: bool) {
+    if !first {
+        out.append(",");
+    }
+    out.append(text_quote(name));
+    out.append(":");
+    value.encode_json(write out);
+}
+
+impl Decode for Json {
+    fn decode(value: Json, path: str) -> Json ! JsonError {
+        return copy(value);
+    }
+}
+
+impl Encode for Json {
+    fn encode_json(self, out: write str) {
+        encode_into(write out, self);
+    }
+}
+
+impl Decode for str {
+    fn decode(value: Json, path: str) -> str ! JsonError {
+        match value {
+            .String(content) => return copy(content),
+            _ => return .Err(mismatch(path, "a string")),
+        }
+    }
+}
+
+impl Encode for str {
+    fn encode_json(self, out: write str) {
+        out.append(text_quote(self));
+    }
+}
+
+impl Decode for bool {
+    fn decode(value: Json, path: str) -> bool ! JsonError {
+        match value {
+            .Bool(flag) => return flag,
+            _ => return .Err(mismatch(path, "true or false")),
+        }
+    }
+}
+
+impl Encode for bool {
+    fn encode_json(self, out: write str) {
+        out.append(if self { "true" } else { "false" });
+    }
+}
+
+fn integer(value: Json, path: str) -> int ! JsonError {
+    match value {
+        .Number(digits) => {
+            if let .Some(number) = digits.to_int() {
+                return number;
+            }
+            return .Err(mismatch(path, "an integer"));
+        },
+        _ => return .Err(mismatch(path, "an integer")),
+    }
+}
+
+fn ranged(value: Json, path: str, low: int, high: int) -> int ! JsonError {
+    let number = integer(value, path)?;
+    if number < low || number > high {
+        return .Err(mismatch(path, f"an integer from {low} to {high}"));
+    }
+    return number;
+}
+
+impl Decode for int {
+    fn decode(value: Json, path: str) -> int ! JsonError {
+        return integer(value, path)?;
+    }
+}
+
+impl Encode for int {
+    fn encode_json(self, out: write str) {
+        out.append(self.to_str());
+    }
+}
+
+impl Decode for i32 {
+    fn decode(value: Json, path: str) -> i32 ! JsonError {
+        return i32(ranged(value, path, -2147483648, 2147483647)?);
+    }
+}
+
+impl Encode for i32 {
+    fn encode_json(self, out: write str) {
+        out.append(int(self).to_str());
+    }
+}
+
+impl Decode for u8 {
+    fn decode(value: Json, path: str) -> u8 ! JsonError {
+        return u8(ranged(value, path, 0, 255)?);
+    }
+}
+
+impl Encode for u8 {
+    fn encode_json(self, out: write str) {
+        out.append(int(self).to_str());
+    }
+}
+
+impl Decode for u16 {
+    fn decode(value: Json, path: str) -> u16 ! JsonError {
+        return u16(ranged(value, path, 0, 65535)?);
+    }
+}
+
+impl Encode for u16 {
+    fn encode_json(self, out: write str) {
+        out.append(int(self).to_str());
+    }
+}
+
+impl Decode for u32 {
+    fn decode(value: Json, path: str) -> u32 ! JsonError {
+        return u32(ranged(value, path, 0, 4294967295)?);
+    }
+}
+
+impl Encode for u32 {
+    fn encode_json(self, out: write str) {
+        out.append(int(self).to_str());
+    }
+}
+
+impl Decode for f64 {
+    fn decode(value: Json, path: str) -> f64 ! JsonError {
+        match value {
+            .Number(digits) => {
+                if let .Some(number) = digits.to_float() {
+                    return number;
+                }
+                return .Err(mismatch(path, "a number"));
+            },
+            _ => return .Err(mismatch(path, "a number")),
+        }
+    }
+}
+
+impl Encode for f64 {
+    fn encode_json(self, out: write str) {
+        out.append(f"{self}");
+    }
+}
+
+impl[T: Decode] Decode for List[T] {
+    fn decode(value: Json, path: str) -> List[T] ! JsonError {
+        guard .Array(items) = value else {
+            return .Err(mismatch(path, "an array"));
+        }
+        var out = List[T].with_capacity(items.len());
+        var index = 0;
+        while index < items.len() {
+            out.push(T.decode(items[index], root(path) + "[" + index.to_str() + "]")?);
+            index += 1;
+        }
+        return out;
+    }
+}
+
+impl[T: Encode] Encode for List[T] {
+    fn encode_json(self, out: write str) {
+        out.append("[");
+        var index = 0;
+        while index < self.len() {
+            if index > 0 {
+                out.append(",");
+            }
+            self[index].encode_json(write out);
+            index += 1;
+        }
+        out.append("]");
+    }
+}
+
+impl[T: Decode] Decode for Option[T] {
+    fn decode(value: Json, path: str) -> Option[T] ! JsonError {
+        match value {
+            .Null => return .None,
+            _ => return .Some(T.decode(value, path)?),
+        }
+    }
+
+    fn absent() -> Option[Option[T]] {
+        return .Some(.None);
+    }
+}
+
+impl[T: Encode] Encode for Option[T] {
+    fn encode_json(self, out: write str) {
+        match self {
+            .Some(inner) => inner.encode_json(write out),
+            .None => out.append("null"),
+        }
+    }
+}
+
+impl[T: Decode] Decode for Map[str, T] {
+    fn decode(value: Json, path: str) -> Map[str, T] ! JsonError {
+        guard .Object(fields) = value else {
+            return .Err(mismatch(path, "an object"));
+        }
+        var out: Map[str, T] = Map();
+        for (name, item) in fields {
+            out.insert(copy(name), T.decode(item, at_path(path, name))?);
+        }
+        return out;
+    }
+}
+
+impl[T: Encode] Encode for Map[str, T] {
+    fn encode_json(self, out: write str) {
+        out.append("{");
+        var first = true;
+        for (name, item) in self {
+            if !first {
+                out.append(",");
+            }
+            out.append(text_quote(name));
+            out.append(":");
+            item.encode_json(write out);
+            first = false;
+        }
+        out.append("}");
+    }
+}
