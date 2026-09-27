@@ -1,10 +1,11 @@
 import asm.{Asm, RelocKind, SecKind, asm_error};
 import pe.{
     IMAGE_BASE, IMPORT_SECTION, PeDll, PeImport, PeSec, RELOC_SECTION, SCN_CODE, SCN_DATA,
-    SCN_DISCARD, SCN_READ, SCN_WRITE, build_idata, collect_imports, find_import, has_raw, pe_group,
-    pe_groups, pe_head, sec_named, sym_rva
+    SCN_DISCARD, SCN_READ, SCN_WRITE, build_idata, collect_imports, discardable, find_import,
+    has_raw, pe_group, pe_groups, pe_head, sec_named, sym_rva
 };
 import asm_bytes.{align_up, put16, put32, set32, set64};
+import pe_coff.{coff_symbols, new_coff_table, put_symbol_table, section_field};
 
 fn reloc_pages(sites: write List[int]) -> List[u8] {
     var out = List[u8]();
@@ -217,6 +218,18 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         let sym = copy(list_get(g.syms, rl.symbol));
         var target = sym_rva(g, copy(sym), pe_of, pe_base, pes);
         let imp = find_import(imports, sym.name);
+        if target >= 0 && rl.kind == RelocKind.Abs32 && discardable(pes[pe_of[sym.section]]) {
+            match pes.at_mut(pk) {
+                .Some(ps) => set32(
+                    write ps.bytes,
+                    site,
+                    pe_base[sym.section] + sym.offset + rl.addend,
+                ),
+                .None => {},
+            }
+            r = r + 1;
+            continue;
+        }
         if target < 0 {
             if imp < 0 {
                 asm_error(write g, "unresolved: " + sym.name);
@@ -241,7 +254,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             },
             .None => {},
         }
-        if rl.kind == RelocKind.Abs64 {
+        if rl.kind == RelocKind.Abs64 && !discardable(pes[pk]) {
             list_push(rel64, site_rva);
         }
         r = r + 1;
@@ -272,6 +285,13 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
     }
     if entry_rva < 0 {
         asm_error(write g, "no entry: " + entry);
+    }
+    var coff = new_coff_table();
+    coff_symbols(write coff, g, pe_of, pe_base);
+    var named = 0;
+    while named < pes.len() {
+        pes[named].name = section_field(write coff, pes[named].name);
+        named += 1;
     }
     var out = List[u8]();
     var idesc = (list_len(dlls) + 1) * 20;
@@ -307,5 +327,6 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         }
         q = q + 1;
     }
+    put_symbol_table(write out, write coff);
     return out;
 }
