@@ -2,6 +2,7 @@ import os.sys.{env_value, sys_write};
 import rt.cells.{Cell, cell};
 import rt.io.{release_output};
 import rt.pool.{pool_free};
+import rt.sites.{site_alloc, site_free, site_move, site_report};
 import rt.text.{text_len};
 
 @derive(Eq, Variants)
@@ -9,6 +10,7 @@ enum StatsMode {
     Off;
     Full;
     Live;
+    Sites;
 }
 
 fn requested() -> StatsMode {
@@ -16,6 +18,7 @@ fn requested() -> StatsMode {
         match value {
             "1" => return .Full,
             "live" => return .Live,
+            "sites" => return .Sites,
             _ => return .Off,
         }
     }
@@ -31,36 +34,64 @@ pub(std) fn stats_start() {
     }
 }
 
-pub(std) fn count_alloc() {
+fn mode_on() -> StatsMode {
     unsafe {
-        if word_read(cell(.StatsOn)) != 0 {
-            atomic_add(cell(.Allocs), 1);
-        }
+        return StatsMode.from_ordinal(word_read(cell(.StatsOn))) ?? .Off;
     }
 }
 
-pub(std) fn count_free() {
+pub(std) fn count_alloc(address: int) {
     unsafe {
-        if word_read(cell(.StatsOn)) != 0 {
-            atomic_add(cell(.Frees), 1);
+        if word_read(cell(.StatsOn)) == 0 {
+            return;
         }
+        atomic_add(cell(.Allocs), 1);
+    }
+    if mode_on() == StatsMode.Sites {
+        site_alloc(address);
+    }
+}
+
+pub(std) fn count_move(from: int, to: int) {
+    unsafe {
+        if word_read(cell(.StatsOn)) == 0 {
+            return;
+        }
+    }
+    if mode_on() == StatsMode.Sites && from != to {
+        site_move(from, to);
+    }
+}
+
+pub(std) fn count_free(address: int) {
+    unsafe {
+        if word_read(cell(.StatsOn)) == 0 {
+            return;
+        }
+        atomic_add(cell(.Frees), 1);
+    }
+    if mode_on() == StatsMode.Sites {
+        site_free(address);
     }
 }
 
 pub(std) fn stats_report() {
     var allocs = 0;
     var frees = 0;
-    var mode = StatsMode.Off;
+    let mode = mode_on();
+    if mode == StatsMode.Off {
+        return;
+    }
     unsafe {
-        mode = StatsMode.from_ordinal(word_read(cell(.StatsOn))) ?? .Off;
-        if mode == StatsMode.Off {
-            return;
-        }
         release_output();
         pool_free();
         word_write(cell(.StatsOn), 0);
         allocs = atomic_load(cell(.Allocs));
         frees = atomic_load(cell(.Frees));
+    }
+    if mode == StatsMode.Sites {
+        site_report();
+        return;
     }
     var line = f"mana stats: allocs={allocs} frees={frees} live={allocs - frees}\n";
     if mode == StatsMode.Live {

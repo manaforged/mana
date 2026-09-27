@@ -1,0 +1,51 @@
+import os.heap.{raw_alloc, raw_free};
+import os.platform.{CONTEXT_RBP, CONTEXT_RIP};
+import rt.fault.{stack_overflow};
+
+@link("kernel32")
+extern "AddVectoredExceptionHandler" fn win_add_handler(first: int, handler: int) -> int;
+@link("kernel32")
+extern "SetThreadStackGuarantee" fn win_stack_guarantee(size: int) -> int;
+extern "tgen_fault_entry_address" fn fault_entry_address() -> int;
+
+const EXCEPTION_STACK_OVERFLOW: int = 3221225725;
+const EXCEPTION_CONTINUE_SEARCH: int = 0;
+const EXCEPTION_CODE_MASK: int = 4294967295;
+const CONTEXT_RECORD_AT: int = 8;
+const CALL_FIRST: int = 1;
+const STACK_GUARANTEE: int = 65536;
+
+@export("tgen_fault")
+fn rt_fault(pointers: int) -> int {
+    unsafe {
+        let record = word_read(pointers);
+        if word_read(record) & EXCEPTION_CODE_MASK != EXCEPTION_STACK_OVERFLOW {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        let context = word_read(pointers + CONTEXT_RECORD_AT);
+        stack_overflow(word_read(context + CONTEXT_RIP), word_read(context + CONTEXT_RBP));
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+pub(std) fn guard_install() {
+    unsafe {
+        win_add_handler(CALL_FIRST, fault_entry_address());
+    }
+}
+
+pub(std) fn signal_stack_start() -> int {
+    unsafe {
+        let size = raw_alloc(8);
+        if size == 0 {
+            return 0;
+        }
+        word_write(size, STACK_GUARANTEE);
+        win_stack_guarantee(size);
+        raw_free(size);
+    }
+    return 0;
+}
+
+pub(std) fn signal_stack_end(stack: int) {
+}
