@@ -1,0 +1,113 @@
+import time.{SystemTime};
+
+const SECONDS_PER_DAY: int = 86400;
+
+fn weekdays() -> List[str] {
+    return ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+}
+
+fn months() -> List[str] {
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+}
+
+struct Civil {
+    year: int;
+    month: int;
+    day: int;
+}
+
+fn floor_div(a: int, b: int) -> int {
+    let q = a / b;
+    if (a % b != 0) && ((a < 0) != (b < 0)) {
+        return q - 1;
+    }
+    return q;
+}
+
+fn civil_from_days(days: int) -> Civil {
+    let z = days + 719468;
+    let era = floor_div(z, 146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 });
+    return Civil(year = year, month = month, day = day);
+}
+
+fn days_from_civil(date: Civil) -> int {
+    let year = if date.month <= 2 { date.year - 1 } else { date.year };
+    let era = floor_div(year, 400);
+    let yoe = year - era * 400;
+    let shifted = if date.month > 2 { date.month - 3 } else { date.month + 9 };
+    let doy = (153 * shifted + 2) / 5 + date.day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+fn two(value: int) -> str {
+    if value < 10 {
+        return f"0{value}";
+    }
+    return f"{value}";
+}
+
+pub(std) fn format_date(time: SystemTime) -> str {
+    let unix_seconds = time.unix_seconds();
+    let days = floor_div(unix_seconds, SECONDS_PER_DAY);
+    let rest = unix_seconds - days * SECONDS_PER_DAY;
+    let date = civil_from_days(days);
+    let names = weekdays();
+    let weekday = names[((days % 7) + 7) % 7];
+    let month_names = months();
+    let month = month_names[date.month - 1];
+    let clock = f"{two(rest / 3600)}:{two(rest % 3600 / 60)}:{two(rest % 60)}";
+    return f"{weekday}, {two(date.day)} {month} {date.year} {clock} GMT";
+}
+
+fn month_number(name: str) -> Option[int] {
+    var index = 0;
+    for month in months() {
+        index += 1;
+        if month == name {
+            return .Some(index);
+        }
+    }
+    return .None;
+}
+
+fn within(value: int, low: int, high: int) -> Option[int] {
+    if value < low || value > high {
+        return .None;
+    }
+    return .Some(value);
+}
+
+pub(std) fn parse_date(text: str) -> Option[SystemTime] {
+    var words: List[str] = [];
+    for word in text.split_whitespace() {
+        words.push(word.to_str());
+    }
+    if words.len() != 6 || words[5] != "GMT" {
+        return .None;
+    }
+    var parts: List[int] = [];
+    for piece in words[4].split(":") {
+        parts.push(piece.to_int()?);
+    }
+    if parts.len() != 3 {
+        return .None;
+    }
+    let date = Civil(
+        year = words[3].to_int()?,
+        month = month_number(words[2])?,
+        day = within(words[1].to_int()?, 1, 31)?,
+    );
+    let hours = within(parts[0], 0, 23)?;
+    let minutes = within(parts[1], 0, 59)?;
+    let seconds = within(parts[2], 0, 60)?;
+    let total = days_from_civil(date) * SECONDS_PER_DAY + hours * 3600 + minutes * 60 + seconds;
+    return .Some(SystemTime.from_unix_seconds(total));
+}
