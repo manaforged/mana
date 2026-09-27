@@ -1,0 +1,132 @@
+# Errors
+
+Mana has no exceptions. A function that can fail says so in its
+signature, and the caller must handle the failure or pass it on. This
+chapter builds a loader for a small settings file:
+
+```text
+# limits
+workers = 8
+timeout = 30
+```
+
+```mana
+import fs;
+import io.{IOError};
+import process;
+
+enum ConfigError {
+    @display("line {line}: expected key = value")
+    Syntax(line: int);
+    @display("line {line}: {key} must be a number")
+    Number(line: int, key: str);
+}
+
+struct Setting {
+    key: str;
+    value: int;
+}
+
+fn parse_line(text: str, line: int) -> Setting ! ConfigError {
+    guard .Some(pair) = text.split_once("=") else {
+        return .Err(.Syntax(line = line));
+    }
+    let key = pair.0.trim().to_str();
+    guard .Some(value) = pair.1.trim().to_int() else {
+        return .Err(.Number(line = line, key = key));
+    }
+    return Setting(key = key, value = value);
+}
+
+fn load(path: str) -> List[Setting] ! IOError | ConfigError {
+    let text = fs.read_str(path)?;
+    var settings: List[Setting] = [];
+    var line = 0;
+    for row in text.lines() {
+        line += 1;
+        if row.trim() == "" || row.starts_with("#") {
+            continue;
+        }
+        settings.push(parse_line(row, line)?);
+    }
+    return settings;
+}
+
+fn main() {
+    let args = process.args();
+    let path = args.at(1) ?? "limits.conf";
+    match load(path) {
+        .Ok(settings) => {
+            for setting in settings {
+                print(f"{setting.key} = {setting.value}");
+            }
+        },
+        .Err(error) => {
+            eprint(f"{path}: {error}");
+            process.exit(1);
+        },
+    }
+}
+```
+
+```text
+$ mana build config.mana -o config
+$ ./config
+workers = 8
+timeout = 30
+$ ./config bad.conf
+bad.conf: line 2: timeout must be a number
+$ ./config missing.conf
+missing.conf: not found: missing.conf
+```
+
+## Error sets
+
+`-> Setting ! ConfigError` means the function returns a `Setting` or
+fails with a `ConfigError`. An error type is an enum. `@display` on each
+variant gives the text that `f"{error}"` prints, with the variant's
+fields in braces.
+
+A function can fail in more than one way. `load` lists both sets:
+`! IOError | ConfigError`.
+
+A failing function returns `.Err(value)`. A successful one returns its
+value directly.
+
+## Passing errors on with `?`
+
+`fs.read_str(path)?` returns the text, or returns the error from `load`
+at once. `?` works when the caller's error set includes the callee's
+error, as `IOError | ConfigError` includes `IOError`.
+
+## Handling errors with `match`
+
+The caller of a failing function gets a `Result`. `match` on `.Ok` and
+`.Err` handles both cases. `main` prints the error and exits with status
+1.
+
+## Defaults with `??`
+
+`args.at(1)` returns an `Option[ref str]`: `.Some(value)` or `.None`.
+`args.at(1) ?? "limits.conf"` gives the value, or the fallback when it
+is `.None`. `??` also works on a `Result`, and the fallback can stop the
+program:
+
+```mana
+fn main() {
+    let port = "8080".to_int() ?? panic("port must be a number");
+    print(f"port {port}");
+}
+```
+
+`guard .Some(pair) = ... else { ... }` binds `pair` when the value
+matches and runs the `else` block otherwise. The `else` block must leave
+the function, loop, or block.
+
+## Panics
+
+`panic("message")` stops the program with the message, its location, and
+a backtrace. Use it for bugs, not for input that can be wrong. Indexing
+past the end of a list and dividing by zero also panic.
+
+Next: [A command-line tool](04-cli.md).

@@ -93,6 +93,27 @@ foreach ($bench in Get-ChildItem (Join-Path $root "bench\*.mana")) {
 
 Invoke-Mana $stage2 @("doc", "--check", "-o", (Join-Path $out "doc"))
 Write-Output "pass: std reference examples"
+$guide = Join-Path $out "guide"
+if (Test-Path $guide) { Remove-Item -Recurse -Force $guide }
+New-Item -ItemType Directory -Force -Path $guide | Out-Null
+$count = 0
+foreach ($page in Get-ChildItem (Join-Path $root "docs\guide\*.md")) {
+    $block = $null
+    foreach ($line in Get-Content $page.FullName) {
+        if ($null -eq $block -and $line -eq '```mana') {
+            $block = New-Object System.Collections.Generic.List[string]
+        } elseif ($null -ne $block -and $line -eq '```') {
+            $count += 1
+            $file = Join-Path $guide "$($page.BaseName)-$count.mana"
+            [IO.File]::WriteAllText($file, ($block -join "`n") + "`n")
+            Invoke-Mana $stage2 @("check", $file)
+            $block = $null
+        } elseif ($null -ne $block) {
+            $block.Add($line)
+        }
+    }
+}
+Write-Output "pass: guide programs"
 
 foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml")) {
     Push-Location $manifest.DirectoryName
