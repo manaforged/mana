@@ -1,7 +1,7 @@
 import operator_kind.{BinOp};
 import tgen_where.{rt_call_at};
 import ir.{edge, is_place};
-import layouts.{field_offset, size_of};
+import layouts.{size_of};
 import model.{Compiler};
 import syntax.{rank};
 import scalars.{is_scalar, is_str, scalar_id};
@@ -16,7 +16,7 @@ import tgen_expr.{
 };
 import types.{view_type};
 import tgen_flow.{emit_failure, emit_guard, emit_match, emit_ok};
-import tgen_intr.{get_addr, write_get};
+import tgen_places.{chain_addr, get_addr, root_depth, root_of, write_get};
 import tgen_own.{drop_at, drop_in_x0, holds};
 import tgen_reg.{Reg};
 import tgen_debug.{line_mark};
@@ -69,65 +69,6 @@ fn appends(compiler: Compiler, t: int, v: int) -> int {
         _ => {},
     }
     return -1;
-}
-
-fn root_depth(compiler: Compiler, t: int) -> int {
-    match list_get(compiler.checked.nodes, t).kind {
-        .Field(value = v, name = _, owned = _) => return root_depth(compiler, v) + 1,
-        _ => return 0,
-    }
-}
-
-fn root_of(compiler: Compiler, t: int) -> int {
-    match list_get(compiler.checked.nodes, t).kind {
-        .Field(value = v, name = _, owned = _) => return root_of(compiler, v),
-        _ => return t,
-    }
-}
-
-fn chain_addr(compiler: Compiler, g: write Tgen, t: int, slot: int) {
-    match list_get(compiler.checked.nodes, t).kind {
-        .Field(value = v, name = field, owned = _) => {
-            chain_addr(compiler, write g, v, slot);
-            let off = field_offset(g.lay, field);
-            if off > 0 {
-                isa.add_imm(write g, Reg.X10, off);
-            }
-            if view_ptr(compiler, list_get(compiler.types.fields, field).type_id) {
-                isa.deref(write g, Reg.X10);
-            }
-        },
-        _ => isa.load(write g, Reg.X10, slot, scalar_id(.Int)),
-    }
-}
-
-fn unwrap_argument(compiler: Compiler, id: int) -> int {
-    match list_get(compiler.checked.nodes, id).kind {
-        .Argument(value = v, mode = _, field = _) => return unwrap_argument(compiler, v),
-        _ => return id,
-    }
-}
-
-pub fn computed_write(compiler: Compiler, arg: int) -> bool {
-    let root = root_of(compiler, unwrap_argument(compiler, arg));
-    return view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id)
-        || write_get(compiler, root);
-}
-
-pub fn write_address(compiler: Compiler, g: write Tgen, arg: int, at: int, base: int) -> bool {
-    if !computed_write(compiler, arg) {
-        return false;
-    }
-    let target = unwrap_argument(compiler, arg);
-    let root = root_of(compiler, target);
-    if view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id) {
-        value(compiler, write g, root, at, base);
-    } else {
-        get_addr(compiler, write g, root, at, base);
-    }
-    chain_addr(compiler, write g, target, at);
-    isa.store(write g, at, Reg.X10, scalar_id(.Int));
-    return true;
 }
 
 fn computed_assign(compiler: Compiler, g: write Tgen, t: int, v: int, base: int) -> bool {
