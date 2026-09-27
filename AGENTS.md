@@ -20,10 +20,9 @@ counts as done: one conformance case for each changed load-bearing invariant,
 and each case must fail on the commit before the fix. The implementing agent
 does not write these cases. Preserve unrelated edits.
 
-Commit only when authorized in the same turn, one commit per unit, subject
-`area: what the commit does`, body with Problem, Fix, Impact, and Test lines.
-Never push. Until the workspace process of `docs/agents.md` exists, agents
-run Git under these rules; after it exists, agents never run Git.
+Commits, pushes, and releases follow the machine-wide agent rules. Until the
+workspace process of `docs/agents.md` exists, agents run Git under those
+rules; after it exists, agents never run Git.
 
 Run checks on each target platform: Linux, macOS, and Windows. Do not use
 Docker, and do not build in temporary directories. Preserve the processes of
