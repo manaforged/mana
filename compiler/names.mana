@@ -1,6 +1,6 @@
 import declarations.{constant_index};
-import diagnostics.{Code, FrontendError};
-import model.{Compiler, Module, Token, diagnostic, local_index};
+import diagnostics.{Code, Fix, FrontendError};
+import model.{Compiler, Module, Token, diagnostic, diagnostic_fix, local_binding, local_index};
 import name_index.{find};
 import option.{Option};
 import path.{join as path_join, strip_prefix as path_strip_prefix};
@@ -242,4 +242,59 @@ pub fn settle_apply(compiler: write Compiler, id: int) {
         entry.kind = Syntax.Index(value = head, index = index);
         list_set(compiler.tree.nodes, id, entry);
     }
+}
+
+pub fn unknown_binding(compiler: Compiler, name: int, token: Token) ! FrontendError {
+    let spelled = spelling(compiler.symbols, name);
+    let message = "unknown binding: " + spelled;
+    let limit = spelled.len() / 3 + 1;
+    var best = "";
+    var best_distance = limit + 1;
+    var index = 0;
+    while index < list_len(compiler.flow.locals) {
+        let candidate = spelling(compiler.symbols, local_binding(compiler, index).name);
+        let distance = edit_distance(spelled, candidate);
+        if distance <= limit && distance < best_distance {
+            best = copy(candidate);
+            best_distance = distance;
+        }
+        index = index + 1;
+    }
+    if best_distance > limit {
+        diagnostic(Code.Name, token, message)?;
+    }
+    let fix = Fix.Edit(span = token.span, text = copy(best));
+    diagnostic_fix(Code.Name, token, message + "; did you mean " + best + "?", own fix)?;
+}
+
+fn edit_distance(left: str, right: str) -> int {
+    var previous = List[int]();
+    var column = 0;
+    while column <= right.len() {
+        previous.push(column);
+        column = column + 1;
+    }
+    var row = 1;
+    while row <= left.len() {
+        var current = [row];
+        column = 1;
+        while column <= right.len() {
+            var cost = 1;
+            if left.byte(row - 1) == right.byte(column - 1) {
+                cost = 0;
+            }
+            var best = previous[column - 1] + cost;
+            if previous[column] + 1 < best {
+                best = previous[column] + 1;
+            }
+            if current[column - 1] + 1 < best {
+                best = current[column - 1] + 1;
+            }
+            current.push(best);
+            column = column + 1;
+        }
+        previous = current;
+        row = row + 1;
+    }
+    return previous[right.len()];
 }

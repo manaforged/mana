@@ -5,6 +5,8 @@ import ir.{Operation, append, edges};
 import field_moves.{moved_slot};
 import model.{Block, Compiler, Deferred, Expr, Local, Token};
 import places.{root_local};
+import origin.{moved_value};
+import symbols.{spelling};
 import syntax.{Authority};
 
 fn release_local(compiler: write Compiler, binding: int, token: Token) -> int ! FrontendError {
@@ -69,9 +71,50 @@ fn release_place(
     return append(write compiler, Operation.Evaluate(value = call_id), 0, token);
 }
 
-pub fn push_defer(compiler: write Compiler, body: int) {
+pub fn push_defer(compiler: write Compiler, body: int, moves: own List[Local]) {
     let after = list_len(compiler.flow.locals);
-    list_push(compiler.flow.defers, Deferred(body = body, after = after));
+    list_push(compiler.flow.defers, Deferred(body = body, after = after, moves = moves));
+}
+
+pub fn deferred_moves(compiler: write Compiler, before: List[Local]) -> List[Local] {
+    var moves = List[Local]();
+    var index = 0;
+    while index < list_len(before) {
+        let now = list_get(compiler.flow.locals, index);
+        var moved = copy(list_get(before, index));
+        let fields = now.moved_fields ^ moved.moved_fields;
+        moved.moved = now.moved && !moved.moved;
+        moved.moved_fields = fields;
+        moved.moved_at = now.moved_at;
+        list_push(moves, moved);
+        index = index + 1;
+    }
+    compiler.flow.locals = copy(before);
+    return moves;
+}
+
+fn run_deferred(
+    compiler: Compiler,
+    state: write List[Local],
+    entry: Deferred,
+    skip: int,
+    token: Token,
+) ! FrontendError {
+    var index = 0;
+    while index < list_len(entry.moves) && index < list_len(state) {
+        let moved = list_get(entry.moves, index);
+        if moved.moved || moved.moved_fields != 0 {
+            var local = list_get(state, index);
+            if local.moved || index == skip || (local.moved_fields & moved.moved_fields) != 0 {
+                let binding = list_get(compiler.bindings, local.binding);
+                moved_value(compiler, index, spelling(compiler.symbols, binding.name), token)?;
+            }
+            local.moved = local.moved || moved.moved;
+            local.moved_fields = local.moved_fields | moved.moved_fields;
+            list_set(state, index, local);
+        }
+        index = index + 1;
+    }
 }
 
 pub fn take_defers(compiler: write Compiler) -> List[Deferred] {
@@ -99,14 +142,17 @@ pub fn drops_from(
     skip: int,
 ) -> int ! FrontendError {
     var statements = List[int]();
+    var state = copy(compiler.flow.locals);
     var deferred = list_len(compiler.flow.defers) - 1;
     var index = list_len(compiler.flow.locals) - 1;
     while index >= from && index >= compiler.flow.frame {
         while deferred >= defers && list_get(compiler.flow.defers, deferred).after > index {
-            list_push(statements, list_get(compiler.flow.defers, deferred).body);
+            let entry = list_get(compiler.flow.defers, deferred);
+            run_deferred(compiler, write state, entry, skip, token)?;
+            list_push(statements, entry.body);
             deferred = deferred - 1;
         }
-        let local = list_get(compiler.flow.locals, index);
+        let local = list_get(state, index);
         let binding = list_get(compiler.bindings, local.binding);
         if index != skip && binding.mode == Authority.Own && !local.moved
             && holds_drop(write compiler, binding.type_id) {

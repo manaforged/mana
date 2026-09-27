@@ -1,3 +1,4 @@
+import expected.{Expected};
 import drops.{check_noalloc_drop, holds_drop};
 import ir.{Operation, append};
 import scope_drops.{release_owned};
@@ -14,7 +15,7 @@ import generics.{intern_view};
 import expressions.{expression};
 import model.{
     Block, Compiler, Expr, NameUse, Token, bind, binding_local, contains, diagnostic, fail,
-    local_binding, Origin,
+    local_binding, node_token, Origin,
 };
 import origin.{moved_value, set_origin, write_hint};
 import poison.{poisoned};
@@ -46,7 +47,7 @@ pub fn declaration(
             },
         }
     }
-    compiler.expected = type_id;
+    compiler.expected = Expected.from_type(type_id);
     let base = list_len(compiler.flow.loans);
     var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
     if !failed {
@@ -60,7 +61,7 @@ pub fn declaration(
             },
         }
     }
-    compiler.expected = -1;
+    compiler.expected = Expected.None;
     let owned_text = view_type(compiler, value.type_id)
         && is_str(view_inner(compiler, value.type_id));
     if type_id < 0 && mutable && owned_text {
@@ -79,19 +80,14 @@ pub fn declaration(
         fail(
             write compiler,
             Code.Type,
-            token,
+            node_token(compiler, initializer),
             named + " is declared " + want + " but the value is " + got
                 + conversion_hint(compiler, type_id, value.type_id),
         );
         failed = true;
     }
     if failed {
-        if type_id <= 0 {
-            type_id = never_id();
-        }
-        let failed_id = bind(write compiler, binding, type_id, mutable, Authority.Own, token);
-        set_origin(write compiler, failed_id, Origin.Let);
-        return Block(id = -1, returns = false);
+        return failed_binding(write compiler, binding, type_id, mutable, token);
     }
     if !mutable && hint < 0 && projection(compiler, value) {
         let view = intern_view(write compiler, value.type_id, false, List[int](), token)?;
@@ -105,7 +101,15 @@ pub fn declaration(
     }
     var stored = value.id;
     if !view_type(compiler, type_id) || !view_type(compiler, value.type_id) {
-        stored = own_value(write compiler, value, token)?;
+        match own_value(write compiler, value, token) {
+            .Ok(owned) => {
+                stored = owned;
+            },
+            .Err(error) => {
+                record(write compiler.diagnostics, own error);
+                return failed_binding(write compiler, binding, type_id, mutable, token);
+            },
+        }
     }
     if materializes {
         end_loans(write compiler, base);
@@ -128,6 +132,22 @@ pub fn declaration(
         token,
     );
     return Block(id = id, returns = false);
+}
+
+fn failed_binding(
+    compiler: write Compiler,
+    binding: int,
+    type_id: int,
+    mutable: bool,
+    token: Token,
+) -> Block {
+    var bound_type = type_id;
+    if bound_type <= 0 {
+        bound_type = never_id();
+    }
+    let failed_id = bind(write compiler, binding, bound_type, mutable, Authority.Own, token);
+    set_origin(write compiler, failed_id, Origin.Let);
+    return Block(id = -1, returns = false);
 }
 
 pub fn assignment_value(
@@ -203,10 +223,10 @@ pub fn assignment(
     token: Token,
     initializer: int,
 ) -> Block ! FrontendError {
-    compiler.expected = target.type_id;
+    compiler.expected = Expected.from_type(target.type_id);
     let base = list_len(compiler.flow.loans);
     let value = expression(write compiler, initializer)?;
-    compiler.expected = -1;
+    compiler.expected = Expected.None;
     if is_str(target.type_id) && view_type(compiler, value.type_id)
         && is_str(view_inner(compiler, value.type_id)) {
         end_loans(write compiler, base);

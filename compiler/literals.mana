@@ -1,3 +1,4 @@
+import expected.{Expected};
 import operator_kind.{BinOp};
 import intrinsic_kind.{Intrinsic};
 import authority.{own_value, trivial_type};
@@ -17,6 +18,7 @@ import type_model.{argument, char_id};
 import symbols.{intern, spelling};
 import scalars.{is_integer, is_scalar, scalar_id};
 import displays.{displayable};
+import identifiers.{escape_value, BACKSLASH, SINGLE_QUOTE};
 
 fn tuple_kind(compiler: Compiler, type_id: int) -> bool {
     match list_get(compiler.types.values, type_id).kind {
@@ -29,30 +31,14 @@ pub fn string_value(value: str) -> str {
     return unescape(text_slice(value, 1, text_len(value) - 1));
 }
 
-fn escape_byte(byte: int) -> int {
-    if byte == 110 {
-        return 10;
-    }
-    if byte == 114 {
-        return 13;
-    }
-    if byte == 116 {
-        return 9;
-    }
-    if byte == 48 {
-        return 0;
-    }
-    return byte;
-}
-
 fn unescape(value: str) -> str {
     var result = "";
     var index = 0;
     while index < text_len(value) {
         var byte = text_byte(value, index);
-        if byte == 92 {
+        if byte == BACKSLASH {
             index = index + 1;
-            byte = escape_byte(text_byte(value, index));
+            byte = escape_value(text_byte(value, index)) ?? text_byte(value, index);
         }
         result = result + text_char(byte);
         index = index + 1;
@@ -61,11 +47,11 @@ fn unescape(value: str) -> str {
 }
 
 fn character_code(raw: str) -> int {
-    if text_len(raw) < 3 || text_byte(raw, 0) != 39 {
+    if text_len(raw) < 3 || text_byte(raw, 0) != SINGLE_QUOTE {
         return 0;
     }
-    if text_byte(raw, 1) == 92 {
-        return escape_byte(text_byte(raw, 2));
+    if text_byte(raw, 1) == BACKSLASH {
+        return escape_value(text_byte(raw, 2)) ?? text_byte(raw, 2);
     }
     var chars = text_slice(raw, 1, text_len(raw) - 1).chars();
     if let .Some(found) = chars.next() {
@@ -75,7 +61,7 @@ fn character_code(raw: str) -> int {
 }
 
 pub fn list_value(compiler: write Compiler, token: Token, elements: Range) -> Expr ! FrontendError {
-    var type_id = compiler.expected;
+    var type_id = compiler.expected.id();
     let array = type_id >= 0 && array_count(compiler, type_id) >= 0;
     if array && array_count(compiler, type_id) != elements.count {
         diagnostic(
@@ -101,9 +87,9 @@ pub fn list_value(compiler: write Compiler, token: Token, elements: Range) -> Ex
     var index = 0;
     while index < elements.count {
         let item_id = child(compiler.tree, elements, index);
-        compiler.expected = element;
+        compiler.expected = Expected.from_type(element);
         let item = expression(write compiler, item_id)?;
-        compiler.expected = -1;
+        compiler.expected = Expected.None;
         if !types_match(compiler, item.type_id, element) {
             diagnostic(
                 Code.Type,
@@ -140,7 +126,8 @@ pub fn tuple_value(
     var members = List[int]();
     var stored = List[int]();
     var index = 0;
-    let expected = compiler.expected;
+    let outer = compiler.expected;
+    let expected = compiler.expected.id();
     while index < elements.count {
         var wanted = -1;
         if expected >= 0 {
@@ -151,10 +138,10 @@ pub fn tuple_value(
                 _ => {},
             }
         }
-        compiler.expected = wanted;
+        compiler.expected = Expected.from_type(wanted);
         let item_id = child(compiler.tree, elements, index);
         let item = expression(write compiler, item_id)?;
-        compiler.expected = expected;
+        compiler.expected = outer;
         if wanted >= 0 && !types_match(compiler, item.type_id, wanted) {
             diagnostic(
                 Code.Type,
@@ -201,12 +188,12 @@ pub fn character_value(
     token: Token,
 ) -> Expr ! FrontendError {
     let code = character_code(spelling(compiler.symbols, symbol));
-    if compiler.expected >= 0 && is_integer(compiler.expected) {
-        if is_scalar(compiler.expected, .U8) && code > 127 {
+    if compiler.expected.id() >= 0 && is_integer(compiler.expected.id()) {
+        if is_scalar(compiler.expected.id(), .U8) && code > 127 {
             diagnostic(Code.Literal, token, "character is not ASCII for u8")?;
         }
         let text = intern(write compiler.checked.literals, code.to_str());
-        let expected = compiler.expected;
+        let expected = compiler.expected.id();
         let number = Operation.Number(value = text, integer = code);
         return checked(write compiler, number, expected, token);
     }
@@ -290,14 +277,14 @@ pub fn repeat_value(
     value_id: int,
     count_id: int,
 ) -> Expr ! FrontendError {
-    let expected = compiler.expected;
+    let expected = compiler.expected.id();
     var element = -1;
     if expected >= 0 && array_count(compiler, expected) >= 0 {
         element = element_type(compiler, expected);
     }
-    compiler.expected = element;
+    compiler.expected = Expected.from_type(element);
     let value = expression(write compiler, value_id)?;
-    compiler.expected = -1;
+    compiler.expected = Expected.None;
     let count = literal_count(compiler, count_id, compiler.flow.scope);
     if count < 0 {
         diagnostic(Code.Type, token, "a repeat count must be an integer literal or const")?;

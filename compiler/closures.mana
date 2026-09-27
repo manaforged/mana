@@ -1,3 +1,4 @@
+import expected.{Expected};
 import sendable.{capture_sendable};
 import scalars.{is_scalar};
 import authority.{merge_moves, own_value, pass_value, trivial_type};
@@ -16,7 +17,8 @@ import calls.{invoke_source};
 import resolve_types.{resolve_type};
 import scope_drops.{take_defers};
 import statements.{block};
-import noalloc.{check_noalloc, note_alloc};
+import noalloc.{check_noalloc, note_alloc, record_alloc};
+import poison.{error_since};
 import symbols.{spelling};
 import syntax.{Authority, Range, argument_value, child, stronger};
 import type_model.{TypeKind, argument, arguments};
@@ -169,8 +171,9 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                 )?;
             }
             compiler.flow.result = output;
-            compiler.expected = output;
+            compiler.expected = Expected.from_type(output);
             var body_id = -1;
+            let body_diagnostics = list_len(compiler.diagnostics);
             match list_get(compiler.tree.nodes, body).kind {
                 .Block(_) => {
                     let compiled = block(write compiler, body)?;
@@ -196,7 +199,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                     );
                 },
             }
-            compiler.expected = -1;
+            compiler.expected = Expected.None;
             compiler.flow.result = saved_result;
             var used = copy(compiler.flow.locals);
             while list_len(used) > list_len(saved) {
@@ -268,7 +271,9 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                 can_send,
                 token,
             )?;
-            if list_len(capture_nodes) > 0 {
+            if list_len(capture_nodes) > 0 && error_since(compiler, body_diagnostics) {
+                record_alloc(write compiler, token, .ClosureEnvironment);
+            } else if list_len(capture_nodes) > 0 {
                 note_alloc(write compiler, token, .ClosureEnvironment)?;
             }
             let captures = edges(write compiler, capture_nodes);
@@ -293,7 +298,9 @@ pub fn invoke_fn(
     argument_range: Range,
     token: Token,
 ) -> Expr ! FrontendError {
-    check_noalloc(compiler, token)?;
+    let message = "calling a fn value may allocate under @noalloc; call a named @noalloc "
+        + "function or remove @noalloc";
+    check_noalloc(compiler, token, message)?;
     if !fn_type(compiler, callee.type_id) {
         diagnostic(Code.Type, token, "value is not callable")?;
     }
@@ -322,9 +329,9 @@ pub fn invoke_fn(
                 let spelled = argument_spelling(compiler, node, token)?;
                 let value_id = argument_value(compiler.tree, node);
                 let want = argument(compiler.types, params, index);
-                compiler.expected = want;
+                compiler.expected = Expected.from_type(want);
                 let value = expression(write compiler, value_id)?;
-                compiler.expected = -1;
+                compiler.expected = Expected.None;
                 if !types_match(compiler, value.type_id, want) {
                     diagnostic(Code.Call, token, "argument has the wrong type")?;
                 }

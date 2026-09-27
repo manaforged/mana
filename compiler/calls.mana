@@ -1,3 +1,4 @@
+import expected.{Expected};
 import sendable.{check_send_args};
 import authority.{borrow, moves_binding, own_value, require_write, trivial_type};
 import call_checks.{
@@ -15,7 +16,7 @@ import intrinsic_kind.{
 import intrinsics.{intrinsic_result};
 import option.{Option};
 import ir.{Operation, append, checked, edges};
-import model.{Compiler, CopyFact, EXPECT_WRITE, Expr, Loan, Token, diagnostic};
+import model.{Compiler, CopyFact, Expr, Loan, Token, diagnostic};
 import syntax.{Authority, Range, argument_value, child};
 import drops.{check_noalloc_drop, holds_drop};
 import type_display.{type_name};
@@ -90,15 +91,15 @@ pub fn call(
         }
         let node = child(compiler.tree, nodes, index);
         var spelled = argument_spelling(compiler, node, token)?;
-        compiler.expected = parameter_type;
+        compiler.expected = Expected.from_type(parameter_type);
         if !declared {
-            compiler.expected = -1;
+            compiler.expected = Expected.None;
         }
         if mode == Authority.Write {
-            compiler.expected = EXPECT_WRITE;
+            compiler.expected = Expected.Write;
         }
         var value = argument_expression(write compiler, node, write spelled)?;
-        compiler.expected = -1;
+        compiler.expected = Expected.None;
         value = coerce_sequence(write compiler, value, parameter_type, mode, token)?;
         if named {
             value = slice_argument(write compiler, kind, index, value, mode, token)?;
@@ -130,14 +131,16 @@ pub fn call(
         }
         list_push(modes, mode);
         var stored = value.id;
-        if mode == Authority.Own {
-            stored = own_value(write compiler, value, token)?;
-            list_push(owned, value);
-        } else if mode == Authority.Write {
-            require_write(write compiler, value, token)?;
-            list_push(deferred, value);
-        } else {
-            borrow(write compiler, value, mode, token)?;
+        match mode {
+            .Own => {
+                stored = own_value(write compiler, value, token)?;
+                list_push(owned, value);
+            },
+            .Write => {
+                require_write(write compiler, value, token)?;
+                list_push(deferred, value);
+            },
+            .Read => borrow(write compiler, value, mode, token)?,
         }
         if mode != Authority.Own && value.path < 0 {
             check_noalloc_drop(write compiler, value.type_id, token)?;

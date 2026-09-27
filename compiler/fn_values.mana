@@ -1,3 +1,4 @@
+import expected.{Expected};
 import closures.{closure_value, fn_mode, intern_fn, invoke_fn};
 import diagnostics.{Code, FrontendError};
 import functions.{specialize};
@@ -8,7 +9,7 @@ import parser.{node};
 import synth;
 import syntax.{Authority, Range, Syntax, children};
 import types.{fn_type, view_inner, view_type, view_writable};
-import type_model.{parameter_at};
+import type_model.{never_id, parameter_at};
 
 pub fn function_named(compiler: Compiler, symbol: int) -> int {
     let declaration = visible_declaration(compiler, compiler.flow.scope, symbol);
@@ -81,7 +82,8 @@ pub fn function_value(
     let saved = compiler.expected;
     let output = function.output;
     let read = Authority.Read;
-    compiler.expected = intern_fn(write compiler, types, output, read, false, true, token)?;
+    let fn_type_id = intern_fn(write compiler, types, output, read, false, true, token)?;
+    compiler.expected = Expected.from_type(fn_type_id);
     let value = closure_value(write compiler, closure, token)?;
     compiler.expected = saved;
     return value;
@@ -120,12 +122,24 @@ pub fn call_value(
     return invoke_fn(write compiler, target, arguments, token)?;
 }
 
+pub fn local_callable(compiler: Compiler, name: int) -> bool {
+    let index = local_index(compiler, name);
+    if index < 0 {
+        return false;
+    }
+    let type_id = local_binding(compiler, index).type_id;
+    return type_id == never_id() || fn_value_type(compiler, type_id) >= 0;
+}
+
 pub fn call_local(
     compiler: write Compiler,
     name: int,
     arguments: Range,
     token: Token,
 ) -> Expr ! FrontendError {
+    if local_binding(compiler, local_index(compiler, name)).type_id == never_id() {
+        return Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
+    }
     let once = (fn_mode(compiler, local_fn(compiler, name))) == Authority.Own;
     let callee = local_value(write compiler, name, token, once)?;
     return call_value(write compiler, callee, arguments, token)?;

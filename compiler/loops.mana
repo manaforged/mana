@@ -3,9 +3,10 @@ import diagnostics.{Code, FrontendError};
 import expressions.{expression};
 import for_loop.{for_loop};
 import ir.{Operation, append, edges};
-import scope_drops.{drops_from, push_defer};
+import scope_drops.{deferred_moves, drops_from, push_defer};
 import model.{Block, Compiler, Local, Token, bind, diagnostic};
 import statements.{block};
+import synth;
 import symbols.{intern, spelling};
 import syntax.{Authority, Range, child};
 import scalars.{is_scalar, scalar_id};
@@ -28,7 +29,7 @@ fn range_for(
     let before = copy(compiler.flow.locals);
     let int_type = scalar_id(.Int);
     let index_binding = bind(write compiler, name, int_type, true, Authority.Own, token);
-    let end_name = intern(write compiler.symbols, "_end");
+    let end_name = synth.hidden(write compiler, "range", "end");
     let end_binding = bind(write compiler, end_name, int_type, false, Authority.Own, token);
     let init = append(
         write compiler,
@@ -93,6 +94,7 @@ pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
         .Defer(body) => return defer_statement(write compiler, body, token)?,
+        .Block(statements = _) => return block(write compiler, id)?,
         .Break => return break_statement(write compiler, token)?,
         .Continue => return continue_statement(write compiler, token)?,
         .For(bindings, mode, value, body) => {
@@ -114,9 +116,18 @@ pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block
 }
 
 fn defer_statement(compiler: write Compiler, body: int, token: Token) -> Block ! FrontendError {
+    let before = copy(compiler.flow.locals);
     let inner = block(write compiler, body)?;
+    if compiler.flow.loop_base >= 0 {
+        var outer = copy(before);
+        while list_len(outer) > compiler.flow.loop_base {
+            list_pop(outer);
+        }
+        loop_moves(compiler, outer, token)?;
+    }
+    let moves = deferred_moves(write compiler, before);
     let id = append(write compiler, Operation.Defer(body = inner.id), 0, token);
-    push_defer(write compiler, inner.id);
+    push_defer(write compiler, inner.id, own moves);
     return Block(id = id, returns = false);
 }
 
@@ -196,11 +207,12 @@ pub fn loop_moves(compiler: Compiler, before: List[Local], token: Token) ! Front
         if (now.moved && !was.moved) || now.moved_fields != was.moved_fields {
             let slot = list_get(compiler.flow.locals, index).binding;
             let binding = list_get(compiler.bindings, slot);
+            let name = spelling(compiler.symbols, binding.name);
             diagnostic(
-                Code.Type,
+                Code.Move,
                 token,
-                "OWN transfer of outer binding " + spelling(compiler.symbols, binding.name)
-                    + " inside a loop is unsupported",
+                name + " moves on every iteration; move it after the loop, pass copy(" + name
+                    + "), or declare it inside the loop",
             )?;
         }
         index = index + 1;
