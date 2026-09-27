@@ -83,9 +83,10 @@ missing.conf: not found: missing.conf
 ## Error sets
 
 `-> Setting ! ConfigError` means the function returns a `Setting` or
-fails with a `ConfigError`. An error type is an enum. `@display` on each
-variant gives the text that `f"{error}"` prints, with the variant's
-fields in braces.
+fails with a `ConfigError`. An error type is an enum that can display
+itself. Either put `@display` on each variant, with the variant's fields
+in braces, or write `@derive(Display)` on the enum to print the variant
+and its fields as they are. `f"{error}"` uses that text.
 
 A function can fail in more than one way. `load` lists both sets:
 `! IOError | ConfigError`.
@@ -118,6 +119,14 @@ fn main() {
     print(f"port {port}");
 }
 ```
+
+`??` works when the left side holds a value. For a call that returns
+only success or an error, such as `fs.remove(path)`, use `?`, `match`, or
+`.expect("message")`, which panics with the message on an error.
+
+`??` binds more loosely than comparison and associates to the left, so
+write parentheses when you combine it: `(name ?? "") == "admin"`, and
+`first ?? (second ?? "none")`.
 
 `guard .Some(pair) = ... else { ... }` binds `pair` when the value
 matches and runs the `else` block otherwise. The `else` block must leave
