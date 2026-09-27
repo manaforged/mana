@@ -5,7 +5,7 @@ import source.{Source, Span};
 import symbols.{Symbols, intern};
 import keywords.{keyword_symbols};
 import syntax.{Declaration, tree};
-import build.{build_native, emit_native};
+import build.{build_native, emit_native, emit_object};
 import link.{run_or_exit};
 import checker.{check};
 import alloc_report.{allocs_report};
@@ -52,6 +52,7 @@ struct Entry {
     command: Command;
     json: bool = false;
     target: bool = false;
+    object: bool = false;
 }
 
 fn commands() -> List[Entry] {
@@ -61,7 +62,7 @@ fn commands() -> List[Entry] {
         Entry(name = "layout", command = .Layout),
         Entry(name = "holes", command = .Holes, json = true),
         Entry(name = "allocs", command = .Allocs),
-        Entry(name = "emit", command = .Emit, target = true),
+        Entry(name = "emit", command = .Emit, target = true, object = true),
         Entry(name = "build", command = .Build, target = true),
         Entry(name = "run", command = .Run),
         Entry(name = "fmt", command = .Format),
@@ -86,6 +87,7 @@ struct Request {
     output: str;
     root: str;
     json: bool;
+    object: bool;
     target: Option[Target];
     program: List[str];
 }
@@ -100,6 +102,9 @@ fn command_spec(entry: Entry) -> Cli {
     }
     if entry.target {
         options.push(CliOption(name = "target", takes_value = true));
+    }
+    if entry.object {
+        options.push(CliOption(name = "object"));
     }
     let program = "mana " + entry.name;
     return Cli(program = program, options = options, positional = .Some("SOURCE"));
@@ -143,6 +148,7 @@ fn request(entry: Entry, arguments: List[str]) -> Request ! IOError {
         output = parsed.value("output") ?? "",
         root = parsed.value("sysroot") ?? process_sysroot(),
         json = parsed.flag("json"),
+        object = parsed.flag("object"),
         target = target,
         program = program,
     );
@@ -162,7 +168,13 @@ fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
         .Layout => print(layout_json(compiler, type_layouts(compiler))),
         .Holes => print(holes_report(compiler)),
         .Allocs => print(allocs_report(compiler)),
-        .Emit => print(emit_native(compiler, output, chosen.target)?),
+        .Emit => {
+            if chosen.object {
+                print(emit_object(compiler, output, chosen.target)?);
+            } else {
+                print(emit_native(compiler, output, chosen.target)?);
+            }
+        },
         .Build => {
             build_native(compiler, chosen.root, output, chosen.target)?;
             print(output);
@@ -184,6 +196,7 @@ fn usage() {
     print("mana init NAME");
     print("mana build [source.mana] [-o executable] [--sysroot path]");
     print("mana run [source.mana] [-- program arguments]");
+    print("mana emit [source.mana] [-o output] [--object]");
     print("mana check|inspect|layout|holes|allocs|emit [source.mana] [--json]\n"
         + "          [--target " + target_names() + "]\n" + "mana fmt [--check] file.mana...\n"
         + "mana test [--bless] [--spec] [--repeat] [--self] [--compare a b]\n"

@@ -8,14 +8,23 @@ import asm_debug.{debug_sections};
 import tgen_ins.{Ins};
 import fs;
 import io.{IOError};
+import elf_image.{write_elf_image};
+import elf_so.{SharedLibrary};
 import obj.{write_elf64};
 import pe_link.{write_pe};
+
+@derive(Eq)
+pub enum ObjectForm {
+    Relocatable;
+    PeImage;
+    ElfImage;
+}
 
 pub fn asm_command(arguments: List[str]) ! IOError {
     var source = "";
     var output = "";
     var entry = "mainCRTStartup";
-    var win = false;
+    var form = ObjectForm.Relocatable;
     var index = 2;
     while index < list_len(arguments) {
         let argument = list_get(arguments, index);
@@ -26,7 +35,7 @@ pub fn asm_command(arguments: List[str]) ! IOError {
             }
             output = copy(list_get(arguments, index));
         } else if argument == "--pe" {
-            win = true;
+            form = .PeImage;
         } else if argument == "--entry" {
             index = index + 1;
             if index >= list_len(arguments) {
@@ -44,32 +53,43 @@ pub fn asm_command(arguments: List[str]) ! IOError {
         return .Err(IOError.InvalidInput(message = usage()));
     }
 
-    assemble_file(source, output, win, entry)?;
+    assemble_file(source, output, form, entry)?;
 }
 
-pub fn assemble_file(source: str, output: str, win: bool, entry: str) ! IOError {
+pub fn assemble_file(source: str, output: str, form: ObjectForm, entry: str) ! IOError {
     var g = new_asm();
     parse_lines(write g, fs.read_str(source)?);
     assemble(write g);
-    write_object(write g, output, win, entry)?;
+    write_object(write g, output, form, entry, List[SharedLibrary]())?;
 }
 
-pub fn assemble_lines(lines: List[Ins], output: str, win: bool, entry: str) ! IOError {
+pub fn assemble_lines(
+    lines: List[Ins],
+    output: str,
+    form: ObjectForm,
+    entry: str,
+    libraries: List[SharedLibrary],
+) ! IOError {
     var g = new_asm();
     parse_ins_lines(write g, lines);
     assemble(write g);
-    write_object(write g, output, win, entry)?;
+    write_object(write g, output, form, entry, libraries)?;
 }
 
-fn write_object(g: write Asm, output: str, win: bool, entry: str) ! IOError {
+fn write_object(
+    g: write Asm,
+    output: str,
+    form: ObjectForm,
+    entry: str,
+    libraries: List[SharedLibrary],
+) ! IOError {
     asm_errors(g)?;
-    var data = List[u8]();
     debug_sections(write g);
-    if win {
-        data = write_pe(write g, entry);
-    } else {
-        data = write_elf64(g);
-    }
+    let data = match form {
+        .Relocatable => write_elf64(g),
+        .PeImage => write_pe(write g, entry),
+        .ElfImage => write_elf_image(write g, entry, libraries),
+    };
     asm_errors(g)?;
     fs.write(output, data)?;
 }

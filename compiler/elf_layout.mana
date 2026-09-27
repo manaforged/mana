@@ -1,0 +1,230 @@
+import asm_bytes.{align_up, put32, put64, put_bytes};
+import elf.{EHDR_SIZE, ElfHeader, PHDR_SIZE, SHT_NOBITS, put_ehdr, put_shdr, put_str};
+
+pub const IMAGE_BASE: int = 0x400000;
+pub const PAGE_SIZE: int = 0x1000;
+const ET_EXEC: int = 2;
+const PT_LOAD: int = 1;
+const PT_DYNAMIC: int = 2;
+const PT_INTERP: int = 3;
+const PT_PHDR: int = 6;
+const PT_GNU_STACK: int = 0x6474e551;
+const PF_X: int = 1;
+const PF_W: int = 2;
+const PF_R: int = 4;
+const PHDR_COUNT: int = 7;
+const WORD_ALIGN: int = 8;
+const STACK_ALIGN: int = 16;
+
+@derive(Eq)
+pub enum Segment {
+    Read;
+    Exec;
+    Write;
+    Unloaded;
+}
+
+@derive(Eq)
+pub enum Part {
+    Assembled;
+    Interp;
+    Hash;
+    DynSym;
+    DynStr;
+    VerSym;
+    VerNeed;
+    RelaDyn;
+    Plt;
+    Dynamic;
+    Got;
+    SymTab;
+    StrTab;
+    ShStrTab;
+}
+
+pub struct OutSec {
+    pub part: Part;
+    pub source: int;
+    pub name: str;
+    pub kind: int;
+    pub flags: int;
+    pub bytes: List[u8];
+    pub size: int;
+    pub align: int;
+    pub segment: Segment;
+    pub addr: int;
+    pub offset: int;
+    pub link: int;
+    pub info: int;
+    pub entsize: int;
+}
+
+pub fn headers_size() -> int {
+    return EHDR_SIZE + PHDR_COUNT * PHDR_SIZE;
+}
+
+pub fn find_part(outs: List[OutSec], part: Part) -> int {
+    var index = 0;
+    while index < outs.len() {
+        if outs[index].part == part {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+pub fn section_number(outs: List[OutSec], part: Part) -> int {
+    return find_part(outs, part) + 1;
+}
+
+pub fn layout(outs: write List[OutSec]) {
+    var offset = headers_size();
+    var previous = Segment.Read;
+    var index = 0;
+    while index < outs.len() {
+        let segment = copy(outs[index].segment);
+        if segment != previous && segment != Segment.Unloaded {
+            offset = align_up(offset, PAGE_SIZE);
+        }
+        offset = align_up(offset, outs[index].align);
+        outs[index].offset = offset;
+        if segment != Segment.Unloaded {
+            outs[index].addr = IMAGE_BASE + offset;
+        }
+        if outs[index].kind != SHT_NOBITS {
+            offset = offset + outs[index].size;
+        }
+        previous = segment;
+        index = index + 1;
+    }
+}
+
+fn put_phdr(
+    out: write List[u8],
+    kind: int,
+    flags: int,
+    offset: int,
+    size: int,
+    memory: int,
+    align: int,
+) {
+    put32(write out, kind);
+    put32(write out, flags);
+    put64(write out, offset);
+    put64(write out, IMAGE_BASE + offset);
+    put64(write out, IMAGE_BASE + offset);
+    put64(write out, size);
+    put64(write out, memory);
+    put64(write out, align);
+}
+
+fn put_load(out: write List[u8], outs: List[OutSec], segment: Segment, flags: int) {
+    var start = -1;
+    var file_end = 0;
+    var memory_end = 0;
+    for sec in outs {
+        if sec.segment == segment {
+            if start < 0 {
+                start = sec.offset;
+            }
+            if sec.kind != SHT_NOBITS {
+                file_end = sec.offset + sec.size;
+            }
+            memory_end = sec.offset + sec.size;
+        }
+    }
+    if segment == Segment.Read {
+        start = 0;
+    }
+    put_phdr(write out, PT_LOAD, flags, start, file_end - start, memory_end - start, PAGE_SIZE);
+}
+
+fn put_part(out: write List[u8], outs: List[OutSec], part: Part, kind: int, flags: int) {
+    let sec = outs[find_part(outs, part)];
+    put_phdr(write out, kind, flags, sec.offset, sec.size, sec.size, WORD_ALIGN);
+}
+
+fn put_phdrs(out: write List[u8], outs: List[OutSec]) {
+    let table = PHDR_COUNT * PHDR_SIZE;
+    put_phdr(write out, PT_PHDR, PF_R, EHDR_SIZE, table, table, WORD_ALIGN);
+    put_part(write out, outs, .Interp, PT_INTERP, PF_R);
+    put_load(write out, outs, .Read, PF_R);
+    put_load(write out, outs, .Exec, PF_R | PF_X);
+    put_load(write out, outs, .Write, PF_R | PF_W);
+    put_part(write out, outs, .Dynamic, PT_DYNAMIC, PF_R | PF_W);
+    put32(write out, PT_GNU_STACK);
+    put32(write out, PF_R | PF_W);
+    var field = 0;
+    while field < 5 {
+        put64(write out, 0);
+        field = field + 1;
+    }
+    put64(write out, STACK_ALIGN);
+}
+
+pub fn section_names(outs: write List[OutSec]) -> List[int] {
+    let at = find_part(outs, .ShStrTab);
+    var names = List[int]();
+    var table = List[u8]();
+    put_str(write table, "");
+    for sec in outs {
+        names.push(put_str(write table, sec.name));
+    }
+    outs[at].size = table.len();
+    outs[at].bytes = table;
+    return names;
+}
+
+pub fn write_image(outs: List[OutSec], names: List[int], entry: int) -> List[u8] {
+    var end = headers_size();
+    for sec in outs {
+        if sec.kind != SHT_NOBITS && sec.offset + sec.size > end {
+            end = sec.offset + sec.size;
+        }
+    }
+    let shoff = align_up(end, WORD_ALIGN);
+    var out = List[u8]();
+    let head = ElfHeader(
+        kind = ET_EXEC,
+        entry = entry,
+        phoff = EHDR_SIZE,
+        phnum = PHDR_COUNT,
+        shoff = shoff,
+        shnum = outs.len() + 1,
+        shstrndx = section_number(outs, .ShStrTab),
+    );
+    put_ehdr(write out, head);
+    put_phdrs(write out, outs);
+    for sec in outs {
+        if sec.kind != SHT_NOBITS {
+            while out.len() < sec.offset {
+                out.push(u8(0));
+            }
+            put_bytes(write out, sec.bytes);
+        }
+    }
+    while out.len() < shoff {
+        out.push(u8(0));
+    }
+    put_shdr(write out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    var index = 0;
+    while index < outs.len() {
+        let sec = outs[index];
+        put_shdr(
+            write out,
+            names[index],
+            sec.kind,
+            sec.flags,
+            sec.addr,
+            sec.offset,
+            sec.size,
+            sec.link,
+            sec.info,
+            sec.align,
+            sec.entsize,
+        );
+        index = index + 1;
+    }
+    return out;
+}

@@ -1,0 +1,243 @@
+import asm.{Asm, SecKind, TEMPORARY_PREFIX};
+import elf.{
+    RELA_SIZE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_NOBITS, SHT_PROGBITS, SHT_RELA, SHT_STRTAB,
+    SHT_SYMTAB, SYM_SIZE, put_str, sec_flags
+};
+import elf_dyn.{DynTables, ImportTable};
+import elf_layout.{OutSec, Part, Segment, find_part, section_number};
+import elf_so.{dynamic_linker};
+
+const SHT_HASH: int = 5;
+const SHT_DYNAMIC: int = 6;
+const SHT_DYNSYM: int = 11;
+const SHT_GNU_VERNEED: int = 0x6ffffffe;
+const SHT_GNU_VERSYM: int = 0x6fffffff;
+pub const GOT_SLOT: int = 8;
+pub const PLT_STUB: int = 6;
+pub const DYN_SIZE: int = 16;
+const HASH_ENTRY: int = 4;
+const VERSYM_ENTRY: int = 2;
+const WORD_ALIGN: int = 8;
+const CODE_ALIGN: int = 16;
+const DT_NULL: int = 0;
+const DT_NEEDED: int = 1;
+const DT_HASH: int = 4;
+const DT_STRTAB: int = 5;
+const DT_SYMTAB: int = 6;
+const DT_RELA: int = 7;
+const DT_RELASZ: int = 8;
+const DT_RELAENT: int = 9;
+const DT_STRSZ: int = 10;
+const DT_SYMENT: int = 11;
+const DT_DEBUG: int = 21;
+const DT_FLAGS: int = 30;
+const DT_VERSYM: int = 0x6ffffff0;
+const DT_FLAGS_1: int = 0x6ffffffb;
+const DT_VERNEED: int = 0x6ffffffe;
+const DT_VERNEEDNUM: int = 0x6fffffff;
+const DF_BIND_NOW: int = 8;
+const DF_1_NOW: int = 1;
+
+pub struct SymbolPlan {
+    pub order: List[int];
+    pub names: List[int];
+    pub locals: int;
+    pub strtab: List[u8];
+}
+
+fn segment_of(kind: SecKind) -> Segment {
+    match kind {
+        .Text => return .Exec,
+        .Rodata => return .Read,
+        .RelRo | .Data | .Bss => return .Write,
+        _ => return .Unloaded,
+    }
+}
+
+fn synthetic(part: Part, name: str, kind: int, flags: int, size: int, segment: Segment) -> OutSec {
+    return OutSec(
+        part = part,
+        source = -1,
+        name = name,
+        kind = kind,
+        flags = flags,
+        bytes = List[u8](),
+        size = size,
+        align = WORD_ALIGN,
+        segment = segment,
+        addr = 0,
+        offset = 0,
+        link = 0,
+        info = 0,
+        entsize = 0,
+    );
+}
+
+fn filled(part: Part, name: str, kind: int, bytes: List[u8], entsize: int) -> OutSec {
+    var sec = synthetic(part, name, kind, SHF_ALLOC, bytes.len(), .Read);
+    sec.bytes = copy(bytes);
+    sec.entsize = entsize;
+    return sec;
+}
+
+fn add_assembled(outs: write List[OutSec], g: Asm, kinds: List[SecKind]) {
+    var index = 0;
+    while index < g.secs.len() {
+        let sec = g.secs[index];
+        if kinds.contains(sec.kind) {
+            outs.push(OutSec(
+                part = .Assembled,
+                source = index,
+                name = copy(sec.name),
+                kind = if sec.kind == SecKind.Bss { SHT_NOBITS } else { SHT_PROGBITS },
+                flags = sec_flags(sec.kind),
+                bytes = copy(sec.bytes),
+                size = sec.size,
+                align = 1 << sec.align,
+                segment = segment_of(sec.kind),
+                addr = 0,
+                offset = 0,
+                link = 0,
+                info = 0,
+                entsize = 0,
+            ));
+        }
+        index = index + 1;
+    }
+}
+
+fn part_addr(outs: List[OutSec], part: Part) -> int {
+    return outs[find_part(outs, part)].addr;
+}
+
+fn part_size(outs: List[OutSec], part: Part) -> int {
+    return outs[find_part(outs, part)].size;
+}
+
+pub fn dynamic_entries(outs: List[OutSec], tables: DynTables) -> List[(int, int)] {
+    var entries = List[(int, int)]();
+    for name in tables.needed {
+        entries.push((DT_NEEDED, name));
+    }
+    entries.push((DT_HASH, part_addr(outs, .Hash)));
+    entries.push((DT_STRTAB, part_addr(outs, .DynStr)));
+    entries.push((DT_SYMTAB, part_addr(outs, .DynSym)));
+    entries.push((DT_STRSZ, part_size(outs, .DynStr)));
+    entries.push((DT_SYMENT, SYM_SIZE));
+    entries.push((DT_RELA, part_addr(outs, .RelaDyn)));
+    entries.push((DT_RELASZ, part_size(outs, .RelaDyn)));
+    entries.push((DT_RELAENT, RELA_SIZE));
+    if tables.verneed_count > 0 {
+        entries.push((DT_VERSYM, part_addr(outs, .VerSym)));
+        entries.push((DT_VERNEED, part_addr(outs, .VerNeed)));
+        entries.push((DT_VERNEEDNUM, tables.verneed_count));
+    }
+    entries.push((DT_FLAGS, DF_BIND_NOW));
+    entries.push((DT_FLAGS_1, DF_1_NOW));
+    entries.push((DT_DEBUG, 0));
+    entries.push((DT_NULL, 0));
+    return entries;
+}
+
+pub fn plan_sections(
+    g: Asm,
+    table: ImportTable,
+    tables: DynTables,
+    symbols: SymbolPlan,
+) -> List[OutSec] {
+    let imports = table.imports.len();
+    var interp = List[u8]();
+    put_str(write interp, dynamic_linker());
+    var outs = List[OutSec]();
+    outs.push(filled(.Interp, ".interp", SHT_PROGBITS, interp, 0));
+    outs.push(filled(.Hash, ".hash", SHT_HASH, tables.hash, HASH_ENTRY));
+    outs.push(filled(.DynSym, ".dynsym", SHT_DYNSYM, tables.dynsym, SYM_SIZE));
+    outs.push(filled(.DynStr, ".dynstr", SHT_STRTAB, tables.dynstr, 0));
+    if tables.verneed_count > 0 {
+        outs.push(filled(.VerSym, ".gnu.version", SHT_GNU_VERSYM, tables.versym, VERSYM_ENTRY));
+        outs.push(filled(.VerNeed, ".gnu.version_r", SHT_GNU_VERNEED, tables.verneed, 0));
+    }
+    let relocs = (imports + table.data_relocs) * RELA_SIZE;
+    var rela = synthetic(.RelaDyn, ".rela.dyn", SHT_RELA, SHF_ALLOC, relocs, .Read);
+    rela.entsize = RELA_SIZE;
+    outs.push(own rela);
+    add_assembled(write outs, g, [.Rodata]);
+    add_assembled(write outs, g, [.Text]);
+    let code = SHF_ALLOC | SHF_EXECINSTR;
+    outs.push(synthetic(.Plt, ".plt", SHT_PROGBITS, code, imports * PLT_STUB, .Exec));
+    add_assembled(write outs, g, [.RelRo]);
+    add_assembled(write outs, g, [.Data]);
+    let data = SHF_ALLOC | SHF_WRITE;
+    let dynamic = dynamic_entries(outs, tables).len() * DYN_SIZE;
+    outs.push(synthetic(.Dynamic, ".dynamic", SHT_DYNAMIC, data, dynamic, .Write));
+    outs.push(synthetic(.Got, ".got", SHT_PROGBITS, data, imports * GOT_SLOT, .Write));
+    add_assembled(write outs, g, [.Bss]);
+    add_assembled(write outs, g, [.DebugAbbrev, .DebugInfo, .DebugLine, .DebugFrame]);
+    let symtab = (symbols.order.len() + 1) * SYM_SIZE;
+    outs.push(synthetic(.SymTab, ".symtab", SHT_SYMTAB, 0, symtab, .Unloaded));
+    var strtab = synthetic(.StrTab, ".strtab", SHT_STRTAB, 0, symbols.strtab.len(), .Unloaded);
+    strtab.bytes = copy(symbols.strtab);
+    strtab.align = 1;
+    outs.push(own strtab);
+    var names = synthetic(.ShStrTab, ".shstrtab", SHT_STRTAB, 0, 0, .Unloaded);
+    names.align = 1;
+    outs.push(own names);
+    outs[find_part(outs, .Plt)].align = CODE_ALIGN;
+    link_sections(write outs, tables.verneed_count);
+    return outs;
+}
+
+fn link_sections(outs: write List[OutSec], verneed_count: int) {
+    let dynsym = section_number(outs, .DynSym);
+    let dynstr = section_number(outs, .DynStr);
+    var index = 0;
+    while index < outs.len() {
+        let part = copy(outs[index].part);
+        if part == Part.Hash || part == Part.VerSym || part == Part.RelaDyn {
+            outs[index].link = dynsym;
+        } else if part == Part.DynSym {
+            outs[index].link = dynstr;
+            outs[index].info = 1;
+        } else if part == Part.VerNeed {
+            outs[index].link = dynstr;
+            outs[index].info = verneed_count;
+        } else if part == Part.Dynamic {
+            outs[index].link = dynstr;
+            outs[index].entsize = DYN_SIZE;
+        } else if part == Part.SymTab {
+            outs[index].link = section_number(outs, .StrTab);
+            outs[index].entsize = SYM_SIZE;
+        }
+        index = index + 1;
+    }
+}
+
+fn listed(g: Asm, index: int) -> bool {
+    let sym = g.syms[index];
+    return sym.section >= 0 && g.secs[sym.section].kind != SecKind.Discard
+        && !sym.name.starts_with(TEMPORARY_PREFIX);
+}
+
+pub fn plan_symbols(g: Asm) -> SymbolPlan {
+    var plan = SymbolPlan(
+        order = List[int](),
+        names = List[int](),
+        locals = 1,
+        strtab = List[u8](),
+    );
+    put_str(write plan.strtab, "");
+    for global in [false, true] {
+        var index = 0;
+        while index < g.syms.len() {
+            if listed(g, index) && g.syms[index].global == global {
+                plan.order.push(index);
+                plan.names.push(put_str(write plan.strtab, g.syms[index].name));
+                if !global {
+                    plan.locals = plan.locals + 1;
+                }
+            }
+            index = index + 1;
+        }
+    }
+    return plan;
+}

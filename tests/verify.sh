@@ -23,13 +23,14 @@ for mana_pair in darwin-arm64:arm64-apple-macos linux-x86_64:x86_64-linux-gnu; d
 done
 ./mana build mana.mana -o "$mana_output/stage2"
 "$mana_output/stage2" build mana.mana -o "$mana_output/stage3"
-cmp "$mana_output/stage2.o" "$mana_output/stage3.o"
+cmp "$mana_output/stage2" "$mana_output/stage3"
 echo "native stage fixpoint match"
 if test "$mana_host" = linux-x86_64 && command -v as > /dev/null \
     && command -v objcopy > /dev/null; then
     as --64 -o "$mana_output/gas.o" "$mana_output/stage4.s"
+    "$mana_output/stage2" emit --object mana.mana -o "$mana_output/own"
     objcopy -O binary -j .text "$mana_output/gas.o" "$mana_output/gas.text"
-    objcopy -O binary -j .text "$mana_output/stage2.o" "$mana_output/own.text"
+    objcopy -O binary -j .text "$mana_output/own.o" "$mana_output/own.text"
     cmp "$mana_output/gas.text" "$mana_output/own.text"
     echo "pass: owned assembler matches as"
 fi

@@ -1,0 +1,223 @@
+import asm_bytes.{get_le};
+import fs;
+import fs.{is_dir, is_file};
+import io.{IOError};
+import map.{Map};
+import path.{join as path_join};
+import utf8.{decode_lossy};
+
+const ELF_MAGIC: int = 0x464c457f;
+const ELF_CLASS_64: int = 2;
+const EHDR_SIZE: int = 64;
+const SHDR_SIZE: int = 64;
+const DYNSYM_SIZE: int = 24;
+const DYN_SIZE: int = 16;
+const SHT_DYNAMIC: int = 6;
+const SHT_NOBITS: int = 8;
+const SHT_DYNSYM: int = 11;
+const SHT_GNU_VERDEF: int = 0x6ffffffd;
+const SHT_GNU_VERSYM: int = 0x6fffffff;
+const DT_NULL: int = 0;
+const DT_SONAME: int = 14;
+const SHN_UNDEF: int = 0;
+const STB_SHIFT: int = 4;
+const STB_LOCAL: int = 0;
+const VERSYM_HIDDEN: int = 0x8000;
+const VERSYM_INDEX: int = 0x7fff;
+const VER_FLG_BASE: int = 1;
+
+pub struct SharedLibrary {
+    pub soname: str;
+    pub versions: Map[str, str];
+}
+
+struct ElfSection {
+    kind: int;
+    offset: int;
+    size: int;
+    link: int;
+}
+
+fn malformed(path: str) -> IOError {
+    return IOError.InvalidInput(message = "link: malformed shared library " + path);
+}
+
+fn c_string(bytes: List[u8], at: int) -> str {
+    var end = at;
+    while end < bytes.len() && bytes[end] != u8(0) {
+        end = end + 1;
+    }
+    return decode_lossy(bytes.slice(at, end));
+}
+
+fn is_elf64(bytes: List[u8]) -> bool {
+    return bytes.len() >= EHDR_SIZE && get_le(bytes, 0, 4) == ELF_MAGIC
+        && int(bytes[4]) == ELF_CLASS_64;
+}
+
+fn sections(bytes: List[u8], path: str) -> List[ElfSection] ! IOError {
+    let table = get_le(bytes, 40, 8);
+    let entry_size = get_le(bytes, 58, 2);
+    let count = get_le(bytes, 60, 2);
+    if entry_size != SHDR_SIZE || table + count * SHDR_SIZE > bytes.len() {
+        return .Err(malformed(path));
+    }
+    var found = List[ElfSection]();
+    var index = 0;
+    while index < count {
+        let at = table + index * SHDR_SIZE;
+        let section = ElfSection(
+            kind = get_le(bytes, at + 4, 4),
+            offset = get_le(bytes, at + 24, 8),
+            size = get_le(bytes, at + 32, 8),
+            link = get_le(bytes, at + 40, 4),
+        );
+        if section.offset + section.size > bytes.len() && section.kind != SHT_NOBITS {
+            return .Err(malformed(path));
+        }
+        found.push(section);
+        index = index + 1;
+    }
+    return found;
+}
+
+fn section_of(all: List[ElfSection], kind: int) -> int {
+    var index = 0;
+    while index < all.len() {
+        if all[index].kind == kind {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn version_names(bytes: List[u8], all: List[ElfSection]) -> Map[int, str] {
+    var names = Map[int, str]();
+    let found = section_of(all, SHT_GNU_VERDEF);
+    if found < 0 {
+        return names;
+    }
+    let strings = all[all[found].link].offset;
+    var at = all[found].offset;
+    let end = at + all[found].size;
+    while at + 20 <= end {
+        let flags = get_le(bytes, at + 2, 2);
+        let index = get_le(bytes, at + 4, 2);
+        let aux = get_le(bytes, at + 12, 4);
+        let next = get_le(bytes, at + 16, 4);
+        if flags & VER_FLG_BASE == 0 && at + aux + 4 <= end {
+            names.insert(index, c_string(bytes, strings + get_le(bytes, at + aux, 4)));
+        }
+        if next == 0 {
+            return names;
+        }
+        at = at + next;
+    }
+    return names;
+}
+
+fn soname(bytes: List[u8], all: List[ElfSection], fallback: str) -> str {
+    let found = section_of(all, SHT_DYNAMIC);
+    if found < 0 {
+        return copy(fallback);
+    }
+    let strings = all[all[found].link].offset;
+    var at = all[found].offset;
+    while at + DYN_SIZE <= all[found].offset + all[found].size {
+        let tag = get_le(bytes, at, 8);
+        if tag == DT_NULL {
+            return copy(fallback);
+        }
+        if tag == DT_SONAME {
+            return c_string(bytes, strings + get_le(bytes, at + 8, 8));
+        }
+        at = at + DYN_SIZE;
+    }
+    return copy(fallback);
+}
+
+fn read_library(bytes: List[u8], path: str, file_name: str) -> SharedLibrary ! IOError {
+    let all = sections(bytes, path)?;
+    let symbols = section_of(all, SHT_DYNSYM);
+    if symbols < 0 {
+        return .Err(malformed(path));
+    }
+    let names = version_names(bytes, all);
+    let versym = section_of(all, SHT_GNU_VERSYM);
+    let strings = all[all[symbols].link].offset;
+    var versions = Map[str, str]();
+    var index = 1;
+    while index < all[symbols].size / DYNSYM_SIZE {
+        let at = all[symbols].offset + index * DYNSYM_SIZE;
+        let binding = int(bytes[at + 4]) >> STB_SHIFT;
+        var version = 0;
+        if versym >= 0 {
+            version = get_le(bytes, all[versym].offset + index * 2, 2);
+        }
+        let defined = get_le(bytes, at + 6, 2) != SHN_UNDEF && binding != STB_LOCAL;
+        if defined && version & VERSYM_HIDDEN == 0 {
+            let name = c_string(bytes, strings + get_le(bytes, at, 4));
+            if !versions.contains(name) {
+                var label = "";
+                if let .Some(found) = names.at(version & VERSYM_INDEX) {
+                    label = copy(found);
+                }
+                versions.insert(own name, own label);
+            }
+        }
+        index = index + 1;
+    }
+    return SharedLibrary(soname = soname(bytes, all, file_name), versions = versions);
+}
+
+pub fn linux_dirs() -> List[str] {
+    return [
+        "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib64",
+    ];
+}
+
+fn elf_bytes(path: str) -> List[u8] ! IOError {
+    if !is_file(path) {
+        return List[u8]();
+    }
+    let bytes = fs.read(path)?;
+    if !is_elf64(bytes) {
+        return List[u8]();
+    }
+    return bytes;
+}
+
+pub fn find_library(name: str) -> SharedLibrary ! IOError {
+    let plain = "lib" + name + ".so";
+    for dir in linux_dirs() {
+        let path = path_join(dir, plain);
+        let bytes = elf_bytes(path)?;
+        if !bytes.is_empty() {
+            return read_library(bytes, path, plain)?;
+        }
+    }
+    for dir in linux_dirs() {
+        if is_dir(dir) {
+            for file in fs.list(dir)? {
+                if file.starts_with(plain + ".") {
+                    let path = path_join(dir, file);
+                    let bytes = elf_bytes(path)?;
+                    if !bytes.is_empty() {
+                        return read_library(bytes, path, file)?;
+                    }
+                }
+            }
+        }
+    }
+    return .Err(IOError.NotFound(path = plain));
+}
+
+pub fn dynamic_linker() -> str {
+    for candidate in ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2"] {
+        if is_file(candidate) {
+            return copy(candidate);
+        }
+    }
+    return "/lib64/ld-linux-x86-64.so.2";
+}

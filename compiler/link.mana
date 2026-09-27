@@ -1,5 +1,6 @@
 import fs.{is_dir, is_file, read_str as fs_read};
 import asm_cmd.{assemble_lines};
+import elf_so.{SharedLibrary, find_library};
 import tgen_emit.{render};
 import tgen_ins.{Ins};
 import fs;
@@ -11,6 +12,10 @@ import os.target.{Os};
 import target.{host_target};
 
 const HOMEBREW_KEGS: str = "/opt/homebrew/opt";
+const LIBC: str = "c";
+const ELF_ENTRY: str = "_start";
+const PE_ENTRY: str = "mainCRTStartup";
+const EXECUTABLE_MODE: int = 493;
 
 fn keg_dir(library: str) -> str ! IOError {
     if !is_dir(HOMEBREW_KEGS) {
@@ -26,43 +31,18 @@ fn keg_dir(library: str) -> str ! IOError {
     return found;
 }
 
-fn versioned_file(library: str) -> str ! IOError {
-    let stem = "lib" + library + ".so.";
-    for dir in linux_dirs() {
-        if is_dir(dir) {
-            for name in fs.list(dir)? {
-                if name.starts_with(stem) {
-                    return name;
-                }
-            }
-        }
-    }
-    return "";
-}
-
-fn library_flags(link: write List[str], libraries: List[Library], os: Os) ! IOError {
+fn library_flags(link: write List[str], libraries: List[Library]) ! IOError {
     for entry in libraries {
         let library = entry.name;
         if entry.kind == LibraryKind.Framework {
-            if os != Os.Macos {
-                return .Err(IOError.InvalidInput(message = "@link kind = framework needs macOS"));
-            }
             link.push("-framework");
             link.push(copy(library));
-        } else if os == Os.Macos {
+        } else {
             let dir = keg_dir(library)?;
             if dir != "" {
                 link.push("-L" + dir);
             }
             link.push("-l" + library);
-        } else {
-            var names = List[str]();
-            names.push("lib" + library + ".so");
-            if linux_dir(names)? == "" && versioned_file(library)? != "" {
-                link.push("-l:" + versioned_file(library)?);
-            } else {
-                link.push("-l" + library);
-            }
         }
     }
 }
@@ -114,102 +94,54 @@ fn macos_sdk(output: str) -> str ! IOError {
     return text;
 }
 
-fn linux_dirs() -> List[str] {
-    return [
-        "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib64",
-    ];
-}
-
-fn linux_dir(names: List[str]) -> str ! IOError {
-    let dirs = linux_dirs();
-    var i = 0;
-    while i < list_len(dirs) {
-        let dir = list_get(dirs, i);
-        var ok = true;
-        var j = 0;
-        while j < list_len(names) {
-            if !is_file(path_join(dir, list_get(names, j))) {
-                ok = false;
-            }
-            j = j + 1;
-        }
-        if ok {
-            return dir;
-        }
-        i = i + 1;
-    }
-    return "";
-}
-
-fn dynamic_linker() -> str ! IOError {
-    var candidates = List[str]();
-    list_push(candidates, "/lib64/ld-linux-x86-64.so.2");
-    list_push(candidates, "/lib/ld-linux-x86-64.so.2");
-    var i = 0;
-    while i < list_len(candidates) {
-        let candidate = list_get(candidates, i);
-        if is_file(candidate) {
-            return candidate;
-        }
-        i = i + 1;
-    }
-    return "/lib64/ld-linux-x86-64.so.2";
-}
-
 pub fn link_windows(output: str, lines: List[Ins]) ! IOError {
-    assemble_lines(lines, output, true, "mainCRTStartup")?;
+    assemble_lines(lines, output, .PeImage, PE_ENTRY, List[SharedLibrary]())?;
+}
+
+fn link_elf(output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
+    var shared = List[SharedLibrary]();
+    shared.push(find_library(LIBC)?);
+    for entry in libraries {
+        if entry.kind == LibraryKind.Framework {
+            return .Err(IOError.InvalidInput(message = "@link kind = framework needs macOS"));
+        }
+        shared.push(find_library(entry.name)?);
+    }
+    assemble_lines(lines, output, .ElfImage, ELF_ENTRY, shared)?;
+    fs.set_permissions(output, EXECUTABLE_MODE)?;
 }
 
 pub fn link_native(root: str, output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
-    let object = output + ".o";
-    if host_target().os == Os.Macos {
-        let target = output + ".s";
-        fs.write_str(target, render(lines, host_target().isa))?;
-        var assemble_command = List[str]();
-        list_push(assemble_command, "as");
-        list_push(assemble_command, "-arch");
-        list_push(assemble_command, "arm64");
-        list_push(assemble_command, "-o");
-        list_push(assemble_command, copy(object));
-        list_push(assemble_command, copy(target));
-        run_or_exit(assemble_command)?;
-    } else {
-        assemble_lines(lines, object, false, "")?;
-    }
-    var link = List[str]();
-    list_push(link, "ld");
-    if host_target().os == Os.Macos {
-        let sdk = macos_sdk(output)?;
-        list_push(link, "-arch");
-        list_push(link, "arm64");
-        list_push(link, "-o");
-        list_push(link, copy(output));
-        list_push(link, copy(object));
-        library_flags(write link, libraries, Os.Macos)?;
-        list_push(link, "-lSystem");
-        list_push(link, "-e");
-        list_push(link, "_main");
-        if sdk.len() > 0 {
-            list_push(link, "-syslibroot");
-            list_push(link, copy(sdk));
-        }
-        run_or_exit(link)?;
+    if host_target().os != Os.Macos {
+        link_elf(output, libraries, lines)?;
         return;
     }
-    var names = List[str]();
-    list_push(names, "libc.so");
-    let dir = linux_dir(names)?;
-    if dir.len() == 0 {
-        eprint("link: cannot find libc.so");
-        process_exit(1);
-    }
+    let object = output + ".o";
+    let target = output + ".s";
+    fs.write_str(target, render(lines, host_target().isa))?;
+    var assemble_command = List[str]();
+    list_push(assemble_command, "as");
+    list_push(assemble_command, "-arch");
+    list_push(assemble_command, "arm64");
+    list_push(assemble_command, "-o");
+    list_push(assemble_command, copy(object));
+    list_push(assemble_command, copy(target));
+    run_or_exit(assemble_command)?;
+    let sdk = macos_sdk(output)?;
+    var link = List[str]();
+    list_push(link, "ld");
+    list_push(link, "-arch");
+    list_push(link, "arm64");
     list_push(link, "-o");
     list_push(link, copy(output));
     list_push(link, copy(object));
-    library_flags(write link, libraries, Os.Linux)?;
-    list_push(link, "-lc");
-    list_push(link, "-dynamic-linker");
-    list_push(link, dynamic_linker()?);
-    list_push(link, "-L" + dir);
+    library_flags(write link, libraries)?;
+    list_push(link, "-lSystem");
+    list_push(link, "-e");
+    list_push(link, "_main");
+    if sdk.len() > 0 {
+        list_push(link, "-syslibroot");
+        list_push(link, copy(sdk));
+    }
     run_or_exit(link)?;
 }
