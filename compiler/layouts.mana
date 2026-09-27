@@ -3,6 +3,7 @@ import model.{Compiler, contains, diagnostic};
 import symbols.{spelling};
 import syntax.{Range};
 import type_display.{type_name};
+import layout_rules.{record_rule};
 import types.{concrete, enum_type, record_type};
 import scalars.{is_str, scalar_id, scalar_width};
 
@@ -71,7 +72,13 @@ fn align_up(value: int, alignment: int) -> int {
     return (value + alignment - 1) / alignment * alignment;
 }
 
-fn measure_fields(compiler: Compiler, lay: write Layouts, fields: Range, base: int) -> (int, int) {
+fn measure_fields(
+    compiler: Compiler,
+    lay: write Layouts,
+    fields: Range,
+    base: int,
+    packed: bool,
+) -> (int, int) {
     var offset = 0;
     var widest = 1;
     var index = 0;
@@ -79,9 +86,12 @@ fn measure_fields(compiler: Compiler, lay: write Layouts, fields: Range, base: i
         let field = list_get(compiler.types.fields, fields.start + index);
         compute(compiler, write lay, field.type_id);
         let fsize = list_get(lay.size, field.type_id);
-        let falign = list_get(lay.align, field.type_id);
+        var falign = list_get(lay.align, field.type_id);
         if fsize < 0 || falign < 0 {
             return (-1, -1);
+        }
+        if packed {
+            falign = 1;
         }
         if falign > widest {
             widest = falign;
@@ -105,7 +115,7 @@ fn measure_enum(compiler: Compiler, lay: write Layouts, type: int) -> (int, int)
     var index = 0;
     while index < value.variants.count {
         let variant = list_get(compiler.types.variants, value.variants.start + index);
-        let measured = measure_fields(compiler, write lay, variant.fields, 0);
+        let measured = measure_fields(compiler, write lay, variant.fields, 0, false);
         if measured.0 < 0 {
             return (-1, -1);
         }
@@ -193,15 +203,18 @@ fn compute(compiler: Compiler, lay: write Layouts, type_id: int) {
             align = 8;
         },
         .Tuple(_) => {
-            let measured = measure_fields(compiler, write lay, type.fields, 0);
+            let measured = measure_fields(compiler, write lay, type.fields, 0, false);
             size = measured.0;
             align = measured.1;
         },
         _ => {
             if record_type(compiler, type_id) {
-                let measured = measure_fields(compiler, write lay, type.fields, 0);
-                size = measured.0;
-                align = measured.1;
+                let rule = record_rule(compiler, type_id);
+                let measured = measure_fields(compiler, write lay, type.fields, 0, rule.packed);
+                if measured.0 >= 0 {
+                    align = measured.1.max(rule.align);
+                    size = align_up(measured.0, align);
+                }
             } else if enum_type(compiler, type_id) {
                 let measured = measure_enum(compiler, write lay, type_id);
                 size = measured.0;

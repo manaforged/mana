@@ -1,0 +1,218 @@
+import attributes.{Attribute, attribute_values, has_attribute};
+import declarations.{declaration_token};
+import diagnostics.{Code, FrontendError};
+import intrinsic_kind.{Intrinsic, intrinsic_of, intrinsic_text};
+import ir.{Operation, checked};
+import layouts.{align_of, field_offset, size_of, typed_layouts};
+import model.{Compiler, Expr, Token, diagnostic, fail};
+import names.{visible_declaration};
+import option.{Option};
+import resolve_types.{current_type};
+import scalars.{is_scalar, is_str, scalar_id};
+import sequence_types.{literal_count};
+import symbols.{intern, spelling};
+import syntax.{Range, argument_value, child};
+import type_display.{type_name};
+import types.{concrete, record_type};
+
+const MAX_ALIGN: int = 4096;
+const REPR_C: str = "C";
+
+pub struct RecordRule {
+    pub packed: bool;
+    pub align: int;
+    pub fixed: bool;
+}
+
+fn plain_rule() -> RecordRule {
+    return RecordRule(packed = false, align = 1, fixed = false);
+}
+
+fn declaration_of(compiler: Compiler, type_id: int) -> int {
+    match list_get(compiler.types.values, type_id).kind {
+        .Named(declaration, arguments = _) => return declaration,
+        _ => return -1,
+    }
+}
+
+fn requested_align(compiler: Compiler, declaration: int) -> int {
+    let values = attribute_values(compiler, declaration, Attribute.Align);
+    if values.len() != 1 || values[0] < 0 {
+        return -1;
+    }
+    let scope = list_get(compiler.declarations, declaration).scope;
+    return literal_count(compiler, values[0], scope);
+}
+
+pub fn record_rule(compiler: Compiler, type_id: int) -> RecordRule {
+    let declaration = declaration_of(compiler, type_id);
+    if declaration < 0 {
+        return plain_rule();
+    }
+    let packed = has_attribute(compiler, declaration, Attribute.Packed);
+    let aligned = has_attribute(compiler, declaration, Attribute.Align);
+    let fixed = packed || aligned || has_attribute(compiler, declaration, Attribute.Repr);
+    let align = if aligned {
+        requested_align(compiler, declaration).max(1)
+    } else { 1 };
+    return RecordRule(packed = packed, align = align, fixed = fixed);
+}
+
+fn c_field(compiler: Compiler, type_id: int) -> bool {
+    if is_str(type_id) || is_scalar(type_id, .Void) || is_scalar(type_id, .Never) {
+        return false;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Primitive(_) => return true,
+        .Pointer(_) => return true,
+        .Array(element, count = _) => return c_field(compiler, element),
+        .Named(declaration = _, arguments = _) => {
+            return record_type(compiler, type_id) && record_rule(compiler, type_id).fixed;
+        },
+        _ => return false,
+    }
+}
+
+fn repr_argument(compiler: Compiler, declaration: int) -> bool {
+    let values = attribute_values(compiler, declaration, Attribute.Repr);
+    if values.len() != 1 || values[0] < 0 {
+        return false;
+    }
+    match list_get(compiler.tree.nodes, values[0]).kind {
+        .Name(symbol) => return spelling(compiler.symbols, symbol) == REPR_C,
+        _ => return false,
+    }
+}
+
+fn check_type(compiler: write Compiler, type_id: int) {
+    let declaration = declaration_of(compiler, type_id);
+    let rule = record_rule(compiler, type_id);
+    if declaration < 0 || !rule.fixed {
+        return;
+    }
+    let token = declaration_token(compiler, declaration);
+    if !record_type(compiler, type_id) {
+        fail(write compiler, Code.Type, token, "layout attributes apply only to structs");
+        return;
+    }
+    if list_get(compiler.declarations, declaration).parameters.count > 0 {
+        fail(
+            write compiler,
+            Code.Type,
+            token,
+            "layout attributes need a struct without type parameters",
+        );
+        return;
+    }
+    if has_attribute(compiler, declaration, Attribute.Repr)
+        && !repr_argument(compiler, declaration) {
+        fail(write compiler, Code.Type, token, "@repr takes one layout name: @repr(C)");
+    }
+    if has_attribute(compiler, declaration, Attribute.Align) {
+        let align = requested_align(compiler, declaration);
+        if align < 1 || align > MAX_ALIGN || align & (align - 1) != 0 {
+            fail(write compiler, Code.Type, token, "@align takes a power of two from 1 to 4096");
+        }
+    }
+    let fields = list_get(compiler.types.values, type_id).fields;
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        if !c_field(compiler, field.type_id) {
+            let message = "field " + spelling(compiler.symbols, field.name) + " has type "
+                + type_name(compiler, field.type_id)
+                + ", which has no C layout; use integers, floats, bool, Ptr, arrays, "
+                + "or @repr(C) structs";
+            fail(write compiler, Code.Type, token, message);
+        }
+        index = index + 1;
+    }
+}
+
+pub fn check_layout_attributes(compiler: write Compiler) {
+    var type_id = 0;
+    while type_id < list_len(compiler.types.values) {
+        check_type(write compiler, type_id);
+        type_id = type_id + 1;
+    }
+}
+
+pub fn layout_intrinsic(compiler: Compiler, id: int) -> Option[Intrinsic] {
+    match list_get(compiler.tree.nodes, id).kind {
+        .Name(name) => {
+            let text = spelling(compiler.symbols, name);
+            if let .Some(kind) = intrinsic_of(compiler.intrinsics, text) {
+                let layout = kind == Intrinsic.SizeOf || kind == Intrinsic.AlignOf
+                    || kind == Intrinsic.OffsetOf;
+                if layout && visible_declaration(compiler, compiler.flow.scope, name) < 0 {
+                    return .Some(kind);
+                }
+            }
+            return .None;
+        },
+        _ => return .None,
+    }
+}
+
+fn field_named(compiler: Compiler, type_id: int, arguments: Range) -> int {
+    if arguments.count != 1 || !record_type(compiler, type_id) {
+        return -1;
+    }
+    let value = argument_value(compiler.tree, child(compiler.tree, arguments, 0));
+    match list_get(compiler.tree.nodes, value).kind {
+        .Name(symbol) => {
+            let fields = list_get(compiler.types.values, type_id).fields;
+            var index = 0;
+            while index < fields.count {
+                if list_get(compiler.types.fields, fields.start + index).name == symbol {
+                    return fields.start + index;
+                }
+                index = index + 1;
+            }
+            return -1;
+        },
+        _ => return -1,
+    }
+}
+
+pub fn layout_query(
+    compiler: write Compiler,
+    kind: Intrinsic,
+    types: Range,
+    arguments: Range,
+    token: Token,
+) -> Expr ! FrontendError {
+    let name = intrinsic_text(kind);
+    if types.count != 1 {
+        diagnostic(Code.Call, token, name + " takes one type: " + name + "[T]")?;
+    }
+    let target = current_type(write compiler, child(compiler.tree, types, 0))?;
+    if !concrete(compiler, target) {
+        diagnostic(Code.Call, token, name + " needs a concrete type")?;
+    }
+    let lay = typed_layouts(compiler);
+    var value = -1;
+    if kind == Intrinsic.OffsetOf {
+        let field = field_named(compiler, target, arguments);
+        if field < 0 {
+            let message = "offset_of[T](field) names a field of struct T";
+            diagnostic(Code.Call, token, message)?;
+        }
+        value = field_offset(lay, field);
+    } else {
+        if arguments.count != 0 {
+            diagnostic(Code.Call, token, name + "[T]() takes no values")?;
+        }
+        value = if kind == Intrinsic.SizeOf {
+            size_of(lay, target)
+        } else {
+            align_of(lay, target)
+        };
+    }
+    if value < 0 {
+        diagnostic(Code.Call, token, name + " has no layout for " + type_name(compiler, target))?;
+    }
+    let literal = intern(write compiler.checked.literals, value.to_str());
+    let number = Operation.Number(value = literal, integer = value);
+    return checked(write compiler, number, scalar_id(.Int), token);
+}
