@@ -1,4 +1,4 @@
-import asm.{Asm, RelocKind, SecKind};
+import asm.{Asm, RelocKind, SecKind, TEMPORARY_PREFIX};
 import asm_bytes.{pad_to, put, put16, put32, put64, put_bytes, put_text};
 
 const EM_X86_64: int = 62;
@@ -17,6 +17,14 @@ const R_64: int = 1;
 const R_PC32: int = 2;
 const R_PLT32: int = 4;
 const R_32: int = 10;
+const EHDR_SIZE: int = 64;
+const SHDR_SIZE: int = 64;
+const SYM_SIZE: int = 24;
+const RELA_SIZE: int = 24;
+const ET_REL: int = 1;
+const EV_CURRENT: int = 1;
+const R_INFO_SHIFT: int = 32;
+const TABLE_ALIGN: int = 8;
 
 fn put_str(out: write List[u8], text: str) -> int {
     let at = list_len(out);
@@ -32,6 +40,10 @@ fn sec_flags(kind: SecKind) -> int {
         .RelRo => return SHF_WRITE | SHF_ALLOC,
         .Bss => return SHF_WRITE | SHF_ALLOC,
         .Discard => return 0,
+        .DebugAbbrev => return 0,
+        .DebugInfo => return 0,
+        .DebugLine => return 0,
+        .DebugFrame => return 0,
         _ => return SHF_ALLOC,
     }
 }
@@ -87,6 +99,10 @@ fn has_reloc(g: Asm, sec: int) -> bool {
 
 fn bound(g: Asm, si: int) -> bool {
     return list_get(g.syms, si).global || list_get(g.syms, si).section < 0;
+}
+
+fn temporary(g: Asm, si: int) -> bool {
+    return list_get(g.syms, si).name.starts_with(TEMPORARY_PREFIX);
 }
 
 fn put_sym(out: write List[u8], name: int, info: int, section: int, value: int) {
@@ -145,7 +161,7 @@ pub fn write_elf64(g: Asm) -> List[u8] {
     }
     s = 0;
     while s < list_len(g.syms) {
-        if !bound(g, s) {
+        if !bound(g, s) && !temporary(g, s) {
             list_push(order, s);
         }
         s = s + 1;
@@ -185,10 +201,10 @@ pub fn write_elf64(g: Asm) -> List[u8] {
     s = 0;
     while s < list_len(g.secs) {
         if list_get(g.secs, s).kind == SecKind.Bss {
-            list_push(secoff, 64 + list_len(body));
+            list_push(secoff, EHDR_SIZE + list_len(body));
         } else {
             pad_to(write body, 1 << list_get(g.secs, s).align);
-            list_push(secoff, 64 + list_len(body));
+            list_push(secoff, EHDR_SIZE + list_len(body));
             put_bytes(write body, list_get(g.secs, s).bytes);
         }
         s = s + 1;
@@ -199,8 +215,8 @@ pub fn write_elf64(g: Asm) -> List[u8] {
         if list_get(relname, s) < 0 {
             list_push(reloff, 0);
         } else {
-            pad_to(write body, 8);
-            list_push(reloff, 64 + list_len(body));
+            pad_to(write body, TABLE_ALIGN);
+            list_push(reloff, EHDR_SIZE + list_len(body));
             var r = 0;
             while r < list_len(g.relocs) {
                 let rl = list_get(g.relocs, r);
@@ -213,7 +229,7 @@ pub fn write_elf64(g: Asm) -> List[u8] {
                         addend = addend + target.offset;
                     }
                     put64(write body, rl.offset);
-                    put64(write body, index * 4294967296 + rela_kind(rl.kind));
+                    put64(write body, (index << R_INFO_SHIFT) + rela_kind(rl.kind));
                     put64(write body, addend);
                 }
                 r = r + 1;
@@ -221,15 +237,15 @@ pub fn write_elf64(g: Asm) -> List[u8] {
         }
         s = s + 1;
     }
-    pad_to(write body, 8);
-    let symoff = 64 + list_len(body);
+    pad_to(write body, TABLE_ALIGN);
+    let symoff = EHDR_SIZE + list_len(body);
     put_bytes(write body, symtab);
-    let stroff = 64 + list_len(body);
+    let stroff = EHDR_SIZE + list_len(body);
     put_bytes(write body, strtab);
-    let shstroff = 64 + list_len(body);
+    let shstroff = EHDR_SIZE + list_len(body);
     put_bytes(write body, shstr);
-    pad_to(write body, 8);
-    let shoff = 64 + list_len(body);
+    pad_to(write body, TABLE_ALIGN);
+    let shoff = EHDR_SIZE + list_len(body);
 
     var out = List[u8]();
     let magic = [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -238,17 +254,17 @@ pub fn write_elf64(g: Asm) -> List[u8] {
         put(write out, list_get(magic, p));
         p = p + 1;
     }
-    put16(write out, 1);
+    put16(write out, ET_REL);
     put16(write out, EM_X86_64);
-    put32(write out, 1);
+    put32(write out, EV_CURRENT);
     put64(write out, 0);
     put64(write out, 0);
     put64(write out, shoff);
     put32(write out, 0);
-    put16(write out, 64);
+    put16(write out, EHDR_SIZE);
     put16(write out, 0);
     put16(write out, 0);
-    put16(write out, 64);
+    put16(write out, SHDR_SIZE);
     put16(write out, shnum);
     put16(write out, idx_shstr);
     put_bytes(write out, body);
@@ -290,11 +306,11 @@ pub fn write_elf64(g: Asm) -> List[u8] {
                 SHF_INFO_LINK,
                 0,
                 list_get(reloff, s),
-                count * 24,
+                count * RELA_SIZE,
                 idx_symtab,
                 s + 1,
-                8,
-                24,
+                TABLE_ALIGN,
+                RELA_SIZE,
             );
         }
         s = s + 1;
@@ -309,8 +325,8 @@ pub fn write_elf64(g: Asm) -> List[u8] {
         list_len(symtab),
         idx_strtab,
         nlocals,
-        8,
-        24,
+        TABLE_ALIGN,
+        SYM_SIZE,
     );
     put_shdr(write out, strtab_name, SHT_STRTAB, 0, 0, stroff, list_len(strtab), 0, 0, 1, 0);
     put_shdr(write out, shstr_name, SHT_STRTAB, 0, 0, shstroff, list_len(shstr), 0, 0, 1, 0);
