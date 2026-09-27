@@ -98,6 +98,40 @@ foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml")) {
     Write-Output "pass: apps/$($manifest.Directory.Name)"
 }
 
+$pkg = Join-Path $out "packages"
+if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
+$lib = Join-Path $pkg "lib"
+$app = Join-Path $pkg "app"
+New-Item -ItemType Directory -Force -Path (Join-Path $lib "src"), (Join-Path $app "src") | Out-Null
+function Write-Text {
+    param([string]$Path, [string]$Text)
+    [IO.File]::WriteAllText($Path, $Text.Replace("\n", "`n"))
+}
+function Invoke-Git {
+    param([string[]]$Arguments)
+    & git -C $lib -c user.email=verify@localhost -c user.name=verify @Arguments | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "failed: git $($Arguments -join ' ')" }
+}
+$manifest = '[package]\nname = "NAME"\nversion = "0.1.0"\nentry = "src/ENTRY.mana"\n'
+Write-Text (Join-Path $lib "mana.toml") $manifest.Replace("NAME", "greet").Replace("ENTRY", "greet")
+Write-Text (Join-Path $lib "src\greet.mana") 'pub fn hello() -> str {\n    return "first";\n}\n'
+Invoke-Git @("init", "-q")
+Invoke-Git @("add", "-A")
+Invoke-Git @("commit", "-qm", "first")
+Write-Text (Join-Path $app "mana.toml") $manifest.Replace("NAME", "app").Replace("ENTRY", "main")
+Write-Text (Join-Path $app "src\main.mana") 'import greet;\n\nfn main() {\n    print(greet.hello());\n}\n'
+Push-Location $app
+Invoke-Mana $stage2 @("add", $lib, "--name", "greet")
+Write-Text (Join-Path $lib "src\greet.mana") 'pub fn hello() -> str {\n    return "second";\n}\n'
+Invoke-Git @("commit", "-qam", "second")
+Remove-Item -Recurse -Force (Join-Path $app ".mana\deps")
+$pinned = (& $stage2 run | Out-String).Trim()
+Pop-Location
+if ($pinned -ne "first") {
+    throw "mana.lock did not pin the first commit, got '$pinned'"
+}
+Write-Output "pass: git dependencies resolve through mana.lock"
+
 Invoke-Mana $stage2 @("test", "--repeat")
 Invoke-Mana $stage2 @("test", "--self")
 Write-Output "verification passed"
