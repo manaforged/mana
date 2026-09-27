@@ -190,8 +190,11 @@ $area = 'import fs;\nimport square;\n\nfn main() {\n    print(square.area(square
 Push-Location $shapes
 Invoke-Mana $stage2 @("check")
 Invoke-Mana $stage2 @("check", (Join-Path $shapes "src\square.mana"))
-& $stage2 build 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) { throw "a library built as a program" }
+$ErrorActionPreference = "Continue"
+& $stage2 build 2>$null | Out-Null
+$built = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($built -eq 0) { throw "a library built as a program" }
 Write-Text (Join-Path $shapes "tests\accept\area.mana") $area
 Pop-Location
 Push-Location (Join-Path $shapes "src")
