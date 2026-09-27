@@ -73,8 +73,10 @@ trivial and copy on assignment.
   discards the bits shifted past the width. `>>` is arithmetic on signed
   types and logical on unsigned types.
 - Printing or displaying a float writes the shortest decimal that reads
-  back as the same value of its own type, in `%g` form: `1234567`, `0.1`,
-  `0.30000000000000004`, `1e+30`, `inf`, `nan`.
+  back as the same value of its own type. The decimal is in fixed form
+  when its exponent is from -4 through 16 (`f32`: 8), as `%.17g` and
+  `%.9g` choose, and in exponent form otherwise: `30`, `1234567`, `0.1`,
+  `0.30000000000000004`, `1e+30`, `2.5e-07`, `inf`, `nan`.
 - `bool`, `char` (a Unicode scalar), `str` (UTF-8, byte-indexed),
   `Never` (the type of `process.exit`, `panic`, and expression `return`;
   unifies with every type).
