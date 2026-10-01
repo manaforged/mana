@@ -43,7 +43,8 @@ and data processors built from a release archive and the guide.
   HTTPS serving with certificate reload, graceful shutdown, HEAD, and
   HTTP date helpers. `max_requests` counts requests.
 - Networking: UDP sockets and Unix domain streams.
-- `signal` waits for interrupt, terminate, and hangup on every OS.
+- `signal` waits for interrupt, terminate, and hangup on every OS. On
+  Windows, closing the console counts as hangup.
 - `term` detects terminals, reads their size, and colors output.
 - `codec`, `json.decode`, `json.encode`, and `toml.decode` map
   documents to types and name the failing field.
@@ -66,8 +67,9 @@ and data processors built from a release archive and the guide.
 - `mana init NAME --lib` creates a library package.
 - `mana doc` writes the std reference and `api/std.md`, the list of
   public std items with their signatures. It prints the surface counts
-  and lints for forwarders, types split across modules, items without
-  callers, and items that share one signature. `mana doc --check`
+  and lints for forwarders, types split across modules, and items that
+  share one signature. With `--callers PATH` it also lists items that
+  no program calls. `mana doc --check`
   requires an example for every public item and fails when
   `api/std.md` is stale or std has a forwarder or a split type.
 - `mana test` runs cases from the project root, reports cases without an
@@ -90,7 +92,8 @@ and data processors built from a release archive and the guide.
 
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
-- Linux executables link the system C library.
+- Linux executables link the system glibc; musl systems are not
+  supported.
 - Windows executables carry no PDB debug information yet.
 - Debug information describes lines, not local variables.
 - Windows has no bootstrap snapshot. A Windows compiler comes from the
@@ -105,6 +108,27 @@ and data processors built from a release archive and the guide.
   indexed directly, as in `months()[i]`.
 - `Option.expect` fails to check on `Option[ref T]`.
 - The error type of a `Result` must be an enum.
+- A `match` arm cannot be an assignment such as `.None => x = 1`; write
+  a block, `.None => { x = 1; }`.
+- A binding in a nested pattern can collide with the same name in a
+  later arm and report `E_MATCH: pattern binding already exists`;
+  rename one of them.
+- The loan from `Map.at_mut` in `if let` lasts through the `else`
+  branch, so `if let .Some(n) = m.at_mut(k) { ... } else { m.insert(...) }`
+  is rejected. Read with `m.at(k) ?? 0`, then `insert`.
+- `replace(write place, value)`, a two-place `swap`, and
+  `Option.take`, which [docs/surface.md](docs/surface.md) describes,
+  are not implemented.
+- The view checker misses a view that passes through a generic
+  function or a generic trait bound, and a `defer` that reads a value
+  moved later in the scope. These programs stay memory safe because list
+  and string storage is reference counted. A `List[ref str]` stores
+  copies, not views.
+- `api/std.md` does not list the methods that traits provide, such as
+  `Iterator.map` and `filter`.
+- The TLS 1.2 client requires the extended master secret extension, and
+  it cannot connect to a TLS 1.2 server that presents a P-384
+  certificate. TLS 1.3 servers are not affected.
 - `@derive(Decode, Encode)` needs `import codec.{Decode, Encode}`.
 - `mana add URL` names the dependency after the URL, not the package
   name in its manifest; pass `--name` to choose it.

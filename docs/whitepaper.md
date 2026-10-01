@@ -138,19 +138,19 @@ directory next to it.
 | Compiler | Mana, 242 files under `compiler/` |
 | Runtime | Mana, under `std/rt/` |
 | Machine code | Own encoders for x86-64 and arm64 |
-| Linux executables | Own ELF writer, linked against the system C library |
+| Linux executables | Own ELF writer, linked against the system glibc |
 | macOS executables | Own Mach-O writer with an ad hoc code signature, linked against `libSystem` |
 | Windows executables | Own PE writer, no C runtime |
 | Debug information | DWARF line tables on Linux and macOS, COFF symbols on Windows |
 
 The repository carries the compiler as generated assembly for Linux and
-macOS in `bootstrap/`. `./mana bootstrap` assembles that file with `cc`,
-which is the only step that uses an outside tool. The bootstrap compiler
+macOS in `bootstrap/`. `./mana bootstrap` assembles that file with `cc`;
+building a program never does. The bootstrap compiler
 then builds the compiler from source, that compiler builds it again, and
 `./mana verify` checks that the two executables are identical and that
-the regenerated snapshot matches the checked-in one. Windows builds its
-compiler from a Linux or macOS cross build and runs the same check
-natively.
+the regenerated snapshot matches the checked-in one. Windows starts from
+a Linux or macOS cross build and runs the same fixpoint check natively.
+The verify gate itself also uses common Unix tools and `git`.
 
 ## 7. The standard library
 
@@ -168,9 +168,10 @@ The standard library ships with the compiler and is versioned with it. Version 0
   X25519, P-256 and P-384 ECDSA, and RSA.
 
 `tls` implements TLS 1.3 as client and server and TLS 1.2 as client.
-The test suite checks the cryptography against known-answer vectors from
-the specifications, and the TLS code with handshakes between Mana's own
-client and server. On macOS and Windows the operating system verifies
+The test suite checks the hashes, ciphers, X25519, and P-256 against
+known-answer vectors from the specifications, and TLS 1.3 with
+handshakes between Mana's own client and server. The TLS 1.2 client,
+RSA, and P-384 have no case in the test suite yet. On macOS and Windows the operating system verifies
 certificate chains. No external audit has reviewed this code yet; see
 [SECURITY.md](../SECURITY.md).
 
