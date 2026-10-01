@@ -21,7 +21,7 @@ messages say how to fix the problem, as in `pass copy(report) where it
 moves`.
 
 If you're building an editor plugin or another tool, `mana check --json`
-prints the same diagnostics as a JSON array with byte offsets.
+prints the same diagnostics as a JSON object with byte offsets.
 
 ## Panics and backtraces
 
@@ -53,7 +53,7 @@ division by zero at crash.mana:6:16
 
 A panic prints the reason, the source location, and one line per
 function call, then exits with status 1. The same format appears for
-`panic("...")`, an index out of range, an arithmetic overflow,
+`panic("...")`, an index out of range, an integer overflow,
 and a failed `todo`.
 
 ## Debuggers

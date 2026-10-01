@@ -79,18 +79,21 @@ repository moves on.
 | Option | Effect |
 | --- | --- |
 | `--rev v1.2.0` | Pins a tag, branch, or commit instead of the default branch |
-| `--name greet` | Sets the dependency name. The default is the last part of the URL without `.git` |
+| `--name greet` | Sets the dependency name. The default is the package name in the dependency's `mana.toml`, or the last part of the URL without `.git` |
 
 To move to a newer commit, delete the dependency's entry from
 `mana.lock` and build again. The build resolves the branch or tag and
 writes the new commit back.
 
-Dependencies of dependencies resolve the same way. If two packages need
-different commits of one dependency, the build stops and names both.
+Dependencies of dependencies resolve the same way. If two packages pull
+one dependency from different Git URLs, the build stops and names both.
+If they ask for different commits of the same URL, the first one
+resolved wins.
 
 ## Test cases
 
-`mana test` runs the cases under `tests/` in a project. A case is a
+`mana test` runs the cases under `tests/accept`, `tests/reject`,
+`tests/runtime`, `tests/diagnostics`, and `tests/holes` in a project. A case is a
 program and an `.expect` file with the same name:
 
 ```mana

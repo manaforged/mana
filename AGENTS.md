@@ -1,29 +1,21 @@
-# Repository rules
+# Working in this repository
 
-1. Read `README.md` for the reading order.
-2. Read [docs/repo-map.md](docs/repo-map.md) for layout, owners, and commands.
-3. Read [docs/style.md](docs/style.md) before you change source.
+1. Read [docs/repo-map.md](docs/repo-map.md) for layout, owners, and
+   commands.
+2. Read [docs/style.md](docs/style.md) before you change source.
 
-When pages disagree, the authority table in `README.md`, section
+When two pages disagree, [docs/repo-map.md](docs/repo-map.md), section
 Documentation, names the page that wins.
 
 The Mana compiler owns language behavior. New syntax lands in two
-snapshotted steps: [docs/repo-map.md](docs/repo-map.md), section New syntax
-lands in two steps. Build the new compiler to `.mana/build/mana`, then
-regenerate `bootstrap/` with `./mana snapshot`. Never edit generated
-assembly by hand. The generated snapshot is exempt from style limits.
-`./mana verify` is the gate for every unit.
+snapshotted steps: [docs/repo-map.md](docs/repo-map.md), section New
+syntax lands in two steps. Build the new compiler to `.mana/build/mana`,
+then regenerate `bootstrap/` with `./mana snapshot`. Never edit the
+generated assembly by hand; it's exempt from style limits.
 
-Add no source comments. Write no tests during implementation. After every
-fix or feature lands, the lead agent runs a separate test pass before the work
-counts as done: one conformance case for each changed load-bearing invariant,
-and each case must fail on the commit before the fix. The implementing agent
-does not write these cases. Preserve unrelated edits.
+`./mana verify` is the gate for every change, on Linux, macOS, and
+Windows.
 
-Commits, pushes, and releases follow the machine-wide agent rules. Until the
-workspace process of `docs/agents.md` exists, agents run Git under those
-rules; after it exists, agents never run Git.
-
-Run checks on each target platform: Linux, macOS, and Windows. Do not use
-Docker, and do not build in temporary directories. Preserve the processes of
-other agents on shared machines.
+Source has no comments. Each fix or feature comes with a conformance
+case for every invariant it changes, and that case fails on the commit
+before the fix.

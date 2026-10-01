@@ -4,13 +4,18 @@ import crypto.p256.{P256PublicKey};
 import crypto.p384.{P384PublicKey};
 import crypto.rsa.{RsaPublicKey};
 import crypto.signature_hash.{SignatureHash};
-import alert.{TlsFailure};
+import alert.{TlsFailure, failure};
 import protocol.{SignatureScheme};
 
 pub(std) enum SignatureKind {
     Ecdsa;
     RsaPss;
     RsaPkcs1;
+}
+
+pub(std) enum CurveRule {
+    FromScheme;
+    FromKey;
 }
 
 pub(std) struct SignatureAlgorithm {
@@ -31,11 +36,36 @@ pub(std) fn scheme_algorithm(scheme: SignatureScheme) -> SignatureAlgorithm {
     }
 }
 
-fn verify_ecdsa(spki: Slice[u8], digest: Slice[u8], signature: Slice[u8]) ! TlsFailure {
+fn require_curve(rule: CurveRule, hash: SignatureHash, curve: SignatureHash) ! TlsFailure {
+    match rule {
+        .FromScheme => {
+            if hash != curve {
+                let message = "signature scheme does not match the key's curve";
+                return .Err(failure(.IllegalParameter, message));
+            }
+        },
+        .FromKey => {},
+    }
+}
+
+fn verify_ecdsa(
+    rule: CurveRule,
+    hash: SignatureHash,
+    spki: Slice[u8],
+    digest: Slice[u8],
+    signature: Slice[u8],
+) ! TlsFailure {
     let parsed = EcdsaSignature.from_der(signature)?;
     match P256PublicKey.from_spki(spki) {
-        .Ok(key) => key.verify(digest, parsed)?,
-        .Err(_) => P384PublicKey.from_spki(spki)?.verify(digest, parsed)?,
+        .Ok(key) => {
+            require_curve(rule, hash, SignatureHash.Sha256)?;
+            key.verify(digest, parsed)?;
+        },
+        .Err(_) => {
+            let key = P384PublicKey.from_spki(spki)?;
+            require_curve(rule, hash, SignatureHash.Sha384)?;
+            key.verify(digest, parsed)?;
+        },
     }
 }
 
@@ -54,6 +84,7 @@ fn verify_rsa(
 }
 
 pub(std) fn verify_signature(
+    rule: CurveRule,
     scheme: SignatureScheme,
     spki: Slice[u8],
     message: Slice[u8],
@@ -62,7 +93,7 @@ pub(std) fn verify_signature(
     let algorithm = scheme_algorithm(scheme);
     let digest = algorithm.hash.digest(message);
     match algorithm.kind {
-        .Ecdsa => verify_ecdsa(spki, digest, signature)?,
+        .Ecdsa => verify_ecdsa(rule, copy(algorithm.hash), spki, digest, signature)?,
         _ => verify_rsa(algorithm, spki, digest, signature)?,
     }
 }
@@ -75,7 +106,7 @@ pub(std) fn verify_certificate_signature(
 ) ! TlsFailure {
     let digest = algorithm.hash.digest(message);
     match algorithm.kind {
-        .Ecdsa => verify_ecdsa(spki, digest, signature)?,
+        .Ecdsa => verify_ecdsa(.FromKey, copy(algorithm.hash), spki, digest, signature)?,
         _ => verify_rsa(algorithm, spki, digest, signature)?,
     }
 }

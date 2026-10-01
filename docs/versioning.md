@@ -12,9 +12,10 @@ archive for each of the three targets from the tagged commit, and
 [CHANGELOG.md](../CHANGELOG.md) lists what changed.
 
 Before 1.0, a minor release can change syntax, diagnostics, and the
-standard library, and a patch release only fixes defects. Between
-releases, every commit on `main` passes `./mana verify` before it's
-pushed.
+standard library, and a patch release only fixes defects. Every pull
+request runs the style check, and one that changes code also runs the
+test cases, the format check, and the documentation checks. Every release tag passes `./mana verify` on all
+three targets.
 
 The checked-in `bootstrap/mana-<os>-<arch>.s` files pin the
 toolchain. They build every commit they're checked into, so any
@@ -33,7 +34,8 @@ page itself.
 
 ## Compatibility promises
 
-- The verify gate on all three targets is the only compatibility gate.
+- The release gate, `./mana verify` on all three targets, is the only
+  compatibility gate.
 - `.mana/` holds build output and is safe to delete.
 - Diagnostic codes are stable names, so tools can match on `E_*` and
   `W_*` codes. Messages may be reworded, but codes are never reused.

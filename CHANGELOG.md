@@ -74,7 +74,8 @@ and the guide.
   `fs.Metadata` fields, `io.BytesReader`, `process.executable`, and
   `ProcessConfig.dir`.
 - SQLite on Windows links the system `winsqlite3.dll`.
-- `log` quotes values that contain spaces or control characters.
+- `log` quotes field values that contain spaces, `=`, quotes, or control
+  characters.
 - `regex` returns the leftmost greedy match.
 - `crypto.p384.P384PrivateKey` generates keys and derives shared
   secrets with a constant-time ladder, and TLS offers the `secp384r1`
