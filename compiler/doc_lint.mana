@@ -1,0 +1,245 @@
+import doc_items.{Item, ItemKind};
+import inspection.{mode_name};
+import ir.{edge};
+import map.{Map, Set};
+import model.{Compiler};
+import type_display.{type_name};
+
+@derive(Eq)
+pub enum Lint {
+    Forwarder;
+    SplitOwner;
+    SameSignature;
+    Uncalled;
+}
+
+@derive(Eq)
+pub enum Level {
+    Note;
+    Warn;
+    Deny;
+}
+
+pub struct Finding {
+    pub lint: Lint;
+    pub message: str;
+}
+
+struct Rule {
+    lint: Lint;
+    name: str;
+    level: Level;
+}
+
+fn rules() -> List[Rule] {
+    return [
+        Rule(lint = .Forwarder, name = "forwarder", level = .Warn),
+        Rule(lint = .SplitOwner, name = "split-owner", level = .Warn),
+        Rule(lint = .SameSignature, name = "same-signature", level = .Note),
+        Rule(lint = .Uncalled, name = "uncalled", level = .Warn),
+    ];
+}
+
+fn rule(lint: Lint) -> Rule {
+    for found in rules() {
+        if found.lint == lint {
+            return copy(found);
+        }
+    }
+    return Rule(lint = lint, name = "", level = .Deny);
+}
+
+pub fn level(lint: Lint) -> Level {
+    return rule(lint).level;
+}
+
+pub fn finding_line(finding: Finding) -> str {
+    let chosen = rule(finding.lint);
+    let label = match chosen.level {
+        .Note => "note",
+        .Warn => "warn",
+        .Deny => "deny",
+    };
+    return label + ": " + chosen.name + ": " + finding.message;
+}
+
+fn checked_bodies(compiler: Compiler) -> Map[int, int] {
+    var found: Map[int, int] = Map();
+    var index = 0;
+    while index < list_len(compiler.checked.functions) {
+        found.insert(list_get(compiler.checked.functions, index).function, index);
+        index += 1;
+    }
+    return found;
+}
+
+fn unwrapped(compiler: Compiler, node: int) -> int {
+    match list_get(compiler.checked.nodes, node).kind {
+        .Move(value) => return unwrapped(compiler, value),
+        .Copy(value) => return unwrapped(compiler, value),
+        .Propagate(value, variant = _, drops = _) => return unwrapped(compiler, value),
+        .Argument(value, mode = _, field = _) => return unwrapped(compiler, value),
+        _ => return node,
+    }
+}
+
+fn sole_statement(compiler: Compiler, body: int) -> int {
+    match list_get(compiler.checked.nodes, body).kind {
+        .Block(statements) => {
+            if statements.count != 1 {
+                return -1;
+            }
+            match list_get(compiler.checked.nodes, edge(compiler, statements, 0)).kind {
+                .Return(value, drops = _) => return unwrapped(compiler, value),
+                .Evaluate(value) => return unwrapped(compiler, value),
+                _ => return -1,
+            }
+        },
+        _ => return -1,
+    }
+}
+
+fn forwarded(compiler: Compiler, checked: int) -> int {
+    let body = list_get(compiler.checked.functions, checked);
+    let call = sole_statement(compiler, body.body);
+    if call < 0 {
+        return -1;
+    }
+    match list_get(compiler.checked.nodes, call).kind {
+        .Call(function, arguments) => {
+            if arguments.count != body.parameters.count {
+                return -1;
+            }
+            var parameters = Set[int]();
+            var index = 0;
+            while index < body.parameters.count {
+                parameters.insert(body.parameters.start + index);
+                index += 1;
+            }
+            index = 0;
+            while index < arguments.count {
+                let value = unwrapped(compiler, edge(compiler, arguments, index));
+                match list_get(compiler.checked.nodes, value).kind {
+                    .Local(name) => {
+                        if !parameters.remove(name) {
+                            return -1;
+                        }
+                    },
+                    _ => return -1,
+                }
+                index += 1;
+            }
+            return function;
+        },
+        _ => return -1,
+    }
+}
+
+pub fn forwarders(compiler: Compiler, all: List[Item]) -> List[Finding] {
+    var keys: Map[int, str] = Map();
+    for item in all {
+        keys.insert(item.declaration, copy(item.key));
+    }
+    let bodies = checked_bodies(compiler);
+    var found = List[Finding]();
+    for item in all {
+        if item.function < 0 {
+            continue;
+        }
+        if let .Some(index) = bodies.at(item.function) {
+            let target = forwarded(compiler, index);
+            if target >= 0 {
+                let declaration = list_get(compiler.types.functions, target).declaration;
+                if let .Some(other) = keys.at(declaration) {
+                    let message = item.key + " only calls " + other + " with its own parameters";
+                    found.push(Finding(lint = .Forwarder, message = message));
+                }
+            }
+        }
+    }
+    return found;
+}
+
+pub fn split_owners(all: List[Item]) -> List[Finding] {
+    var modules: Map[str, List[str]] = Map();
+    var order = List[str]();
+    for item in all {
+        if item.kind != ItemKind.Method {
+            continue;
+        }
+        var list = modules.at(item.owner) ?? List[str]();
+        if list.is_empty() {
+            order.push(copy(item.owner));
+        }
+        if !list.contains(item.module) {
+            list.push(copy(item.module));
+        }
+        modules.insert(copy(item.owner), list);
+    }
+    var found = List[Finding]();
+    for owner in order {
+        let list = modules.at(owner) ?? List[str]();
+        if list.len() > 1 {
+            let message = owner + " methods are declared in " + ", ".join(list);
+            found.push(Finding(lint = .SplitOwner, message = message));
+        }
+    }
+    return found;
+}
+
+fn shape(compiler: Compiler, function: int) -> str {
+    let value = list_get(compiler.types.functions, function);
+    var text = "(";
+    var index = 0;
+    while index < value.params.count {
+        let parameter = list_get(compiler.types.parameters, value.params.start + index);
+        if index > 0 {
+            text = text + ", ";
+        }
+        text = text + mode_name(parameter.mode) + " " + type_name(compiler, parameter.type_id);
+        index += 1;
+    }
+    text = text + ") -> " + type_name(compiler, value.result);
+    if value.error >= 0 {
+        text = text + " ! " + type_name(compiler, value.error);
+    }
+    return text;
+}
+
+pub fn same_signatures(compiler: Compiler, all: List[Item]) -> List[Finding] {
+    var groups: Map[str, List[str]] = Map();
+    var order = List[str]();
+    for item in all {
+        if item.function < 0 {
+            continue;
+        }
+        let key = item.owner + " " + shape(compiler, item.function);
+        var list = groups.at(key) ?? List[str]();
+        if list.is_empty() {
+            order.push(copy(key));
+        }
+        list.push(copy(item.key));
+        groups.insert(copy(key), list);
+    }
+    var found = List[Finding]();
+    for key in order {
+        let list = groups.at(key) ?? List[str]();
+        if list.len() > 1 {
+            let at = key.find(" ") ?? 0;
+            let message = ", ".join(list) + " share " + key.slice(at + 1, key.len());
+            found.push(Finding(lint = .SameSignature, message = message));
+        }
+    }
+    return found;
+}
+
+pub fn uncalled(all: List[Item], called: Set[str]) -> List[Finding] {
+    var found = List[Finding]();
+    for item in all {
+        if item.kind != ItemKind.Type && !called.contains(item.key) {
+            let message = item.key + " has no caller outside its module and its examples";
+            found.push(Finding(lint = .Uncalled, message = message));
+        }
+    }
+    return found;
+}
