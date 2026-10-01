@@ -1,22 +1,11 @@
 # Mana
 
-Mana is a programming language for code that people and coding agents
-write together. It's experimental: 0.1.0 is the first release, and
-syntax and the standard library will break before 1.0.
-
-Every function says whether it reads, changes, or takes ownership of
-each argument, and the caller has to write `write` or `own` at the call
-too. You can tell what a call does without opening the function, and so
-can an agent.
-
-Mana compiles to native executables with no garbage collector. The
-compiler is written in Mana and builds itself, including its own
-assemblers and linkers.
-
-For agents, `mana check --json` reports errors with fixes a tool can
-apply, `mana inspect --json` prints the program's structure, and
-`mana holes` lists the `todo`s left to fill in. More is planned in
-[docs/agents.md](docs/agents.md) and [docs/roadmap.md](docs/roadmap.md).
+Mana is a compiled systems language that builds itself. Every parameter
+states whether the function reads, writes, or takes ownership of it, and the
+compiler checks that at every call. Programs compile to native executables
+with no garbage collector. Mana code implements the runtime, compression,
+cryptography, TLS, the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE
+linkers.
 
 [docs/whitepaper.md](docs/whitepaper.md) explains the design and what
 version 0.1.0 implements.
@@ -139,6 +128,8 @@ list is in [docs/repo-map.md](docs/repo-map.md), section Commands.
 
 ## Limits
 
+- Mana is pre-1.0. Syntax and the standard library change between
+  releases.
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
 - Linux executables link glibc, so musl distributions such as Alpine
