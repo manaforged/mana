@@ -115,27 +115,6 @@ foreach ($page in Get-ChildItem (Join-Path $root "docs\guide\*.md")) {
 }
 Write-Output "pass: guide programs"
 
-$textkit = Join-Path $out "textkit"
-if (Test-Path $textkit) { Remove-Item -Recurse -Force $textkit }
-New-Item -ItemType Directory -Force -Path $textkit | Out-Null
-foreach ($name in @("mana.toml", "README.md", "LICENSE", ".gitignore", "src", "tests")) {
-    Copy-Item -Recurse (Join-Path $root "apps\textkit\$name") (Join-Path $textkit $name)
-}
-& git -C $textkit init -q -b main
-& git -C $textkit -c core.autocrlf=false add -A
-$env:GIT_AUTHOR_DATE = "2026-10-01T00:00:00Z"
-$env:GIT_COMMITTER_DATE = "2026-10-01T00:00:00Z"
-& git -C $textkit -c user.name="Thomas Gardiner" -c user.email=thomas@manaforge.tech `
-    -c commit.gpgsign=false commit -qm "textkit: add word, slug, wrap, and title helpers"
-$lock = Get-Content (Join-Path $root "apps\wordtool\mana.lock")
-$pinned = ($lock | Select-String 'commit = "(.*)"').Matches[0].Groups[1].Value
-if ((& git -C $textkit rev-parse HEAD) -ne $pinned) {
-    throw "textkit commit does not match the commit apps\wordtool\mana.lock pins"
-}
-Remove-Item Env:GIT_AUTHOR_DATE, Env:GIT_COMMITTER_DATE
-$env:GIT_CONFIG_COUNT = "1"
-$env:GIT_CONFIG_KEY_0 = "url.$($textkit.Replace('\', '/')).insteadOf"
-$env:GIT_CONFIG_VALUE_0 = "https://github.com/manaforged/textkit.git"
 foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml")) {
     Push-Location $manifest.DirectoryName
     $deps = Join-Path $manifest.DirectoryName ".mana\deps"

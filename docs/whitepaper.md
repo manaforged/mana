@@ -1,6 +1,6 @@
 # Mana: a native language built on local facts
 
-Version 0.1.0, 2026-09-30.
+Version 0.1.0, 2026-10-01.
 
 ## Summary
 
