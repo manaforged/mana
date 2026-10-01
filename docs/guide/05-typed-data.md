@@ -1,10 +1,11 @@
 # Typed data
 
-Programs read settings and exchange data as JSON and TOML. Mana decodes
-both formats straight into your structs and reports the path of any
-field that does not fit.
+Most programs read settings and exchange data as JSON and TOML. Mana
+decodes both formats straight into your structs, and when a field
+doesn't fit, it tells you the path to that field.
 
-This chapter builds an inventory tool. It reads `settings.toml`:
+In this chapter you'll build an inventory tool. It reads
+`settings.toml`:
 
 ```toml
 store = "Corner shop"
@@ -80,9 +81,11 @@ After the run, `items.json` holds three items:
 
 ## Deriving Decode and Encode
 
-`@derive(Decode)` makes a struct readable from JSON and TOML.
-`@derive(Encode)` makes it writable as JSON. Importing `json` or `toml`
-is enough; the derive finds the traits without an import of `codec`.
+- `@derive(Decode)` makes a struct readable from JSON and TOML.
+- `@derive(Encode)` makes it writable as JSON.
+
+Importing `json` or `toml` is all you need. The derive finds the traits
+without an import of `codec`.
 
 Each field maps to the key with the same name:
 
@@ -97,7 +100,8 @@ Each field maps to the key with the same name:
 
 ## Errors name the field
 
-When a value does not fit, the error gives the path to it:
+When a value doesn't fit, the error gives you the path to it, so you
+can find the bad field right away:
 
 ```text
 $ echo '[{"name":"pen","count":"ten","price":1.5}]' > items.json
@@ -109,8 +113,9 @@ inventory: json $[0].count: expected an integer
 
 ## Untyped values
 
-To walk a document without a struct, `json.parse(text)` returns a
-`Json` value, and `toml.parse(text)` returns a `Toml` value. Both have
+Sometimes you want to walk a document without a struct. For that,
+`json.parse(text)` returns a `Json` value, and `toml.parse(text)`
+returns a `Toml` value. Both have
 `at(key)` to look up a member and `as_str`, `as_int`, `as_float`, and
 `as_bool` to read a leaf.
 

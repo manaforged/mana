@@ -1,64 +1,68 @@
 # Roadmap
 
-This page lists the work after version 0.1.0, in the order the pieces
-depend on each other. It gives no dates. When an item ships, the
-[changelog](../CHANGELOG.md) records it and this page drops it. The
-design rules each item must follow are in [pillars.md](pillars.md); a
+This page lists the work planned after version 0.1.0, in the order the
+pieces depend on each other. It doesn't give dates. When an item ships,
+the [changelog](../CHANGELOG.md) records it and it comes off this page.
+Every item follows the design rules in [pillars.md](pillars.md), and any
 change to those rules is decided on that page first.
 
 ## Where 0.1.0 stands
 
-Mana 0.1.0 builds command-line tools, web services, and data processors on
-Linux x86-64, macOS arm64, and Windows x86-64, with its own assemblers and
-linkers and no garbage collector. [whitepaper.md](whitepaper.md), section 9,
-separates what the release implements from what the design describes. The
-changelog lists the known limitations.
+With Mana 0.1.0 you can build command-line tools, web services, and
+data processors on Linux x86-64, macOS arm64, and Windows x86-64. It
+uses its own assemblers and linkers and has no garbage collector.
+Section 9 of the [whitepaper](whitepaper.md) separates what the release
+implements from what the design describes, and the changelog lists the
+known limitations.
 
 ## Next
 
 ### 1. Debugging
 
-- Local variables in DWARF on Linux and macOS, so a debugger shows values,
-  not only lines. Frame slots are fixed per function, so each local has one
-  frame offset; types come from the layout table.
-- PDB files on Windows, so WinDbg and Visual Studio stop on Mana lines and
-  show locals. This reuses the type model of the DWARF work.
+- Local variables in DWARF on Linux and macOS, so a debugger shows
+  values as well as lines. Frame slots are fixed per function, so each
+  local has one frame offset, and its type comes from the layout table.
+- PDB files on Windows, so WinDbg and Visual Studio stop on Mana lines
+  and show locals. This work reuses the type model from the DWARF work.
 
 ### 2. Platforms
 
-- Linux without the C library: system calls in `std/os`, a thread start
-  in the runtime, and a DNS resolver in Mana. Executables become static, so
-  musl distributions such as Alpine run them.
-- A documented Windows starting point: today a Windows compiler comes from
-  the release archive or a cross build, because Windows has no assembler to
-  build the bootstrap snapshot.
+- Linux without the C library. This needs system calls in `std/os`, a
+  thread start in the runtime, and a DNS resolver written in Mana.
+  Executables then become static, so musl distributions such as Alpine
+  can run them.
+- A documented starting point on Windows. Today a Windows compiler
+  comes from the release archive or a cross build, because Windows has
+  no assembler to build the bootstrap snapshot.
 
 ### 3. Speed
 
 - Ownership from data flow in place of reference counts on lists and
   strings.
 - Code generation in parallel, one module per worker.
-- Incremental builds: stable ids for declarations, the set of facts each
-  declaration read, and a cache that rebuilds only what changed.
+- Incremental builds, built from stable ids for declarations, the set
+  of facts each declaration read, and a cache that rebuilds only what
+  changed.
 
-The targets are in [pillars.md](pillars.md), Pillar 5. A speed claim
-ships with its measurement in `bench/`.
+The speed targets are in [pillars.md](pillars.md), Pillar 5. Any speed
+claim ships with its measurement in `bench/`.
 
 ### 4. Effects
 
-Every function boundary declares its effects (file system, network,
-allocation, and others) the way it declares its errors today. The design
-comes first, on [pillars.md](pillars.md); then the checker; then the
-standard library annotations.
+Every function boundary will declare its effects (file system,
+network, allocation, and others) the way it declares its errors today.
+The design comes first, on [pillars.md](pillars.md), then the checker,
+then the annotations in the standard library.
 
 ### 5. Tools for agents
 
-These need the stable ids of step 3. [agents.md](agents.md) describes them.
+These tools need the stable ids from step 3, and
+[agents.md](agents.md) describes them.
 
 - `mana context`: the exact declarations an edit needs to read.
 - `mana diff`: the interface facts that changed between two revisions.
-- Transactions: several agents edit one tree, and each commit is checked
-  for independence from the others.
+- Transactions: several agents edit one tree, and each commit is
+  checked for independence from the others.
 
 ### 6. Library and packages
 
@@ -69,7 +73,7 @@ These need the stable ids of step 3. [agents.md](agents.md) describes them.
 ### Security
 
 The TLS and cryptography code in `std/tls` and `std/crypto` needs an
-external audit before it protects data that matters. See
+external audit before you rely on it to protect data that matters. See
 [SECURITY.md](../SECURITY.md).
 
 ## Open design questions
@@ -87,7 +91,7 @@ external audit before it protects data that matters. See
 1.0 promises that `core`, `alloc`, and `sys` keep their public
 signatures, error variants, and effects within a major version
 ([api-contract.md](api-contract.md), section 12; release rules in
-[versioning.md](versioning.md)). Before that:
+[versioning.md](versioning.md)). Before 1.0 ships:
 
 - effects and the standard library annotations are in place;
 - a deprecation attribute keeps a renamed item working with a warning;
@@ -96,13 +100,14 @@ signatures, error variants, and effects within a major version
 
 ## Not planned
 
-Macros, compiler plugins, build scripts, conditional compilation, a
-tracing garbage collector by default, exceptions, and inheritance. The
-first four would make a fact about a declaration depend on
-code outside it; [vision.md](vision.md) explains the rule. YAML and time
-zone data stay out of the standard library.
+Mana won't add macros, compiler plugins, build scripts, conditional
+compilation, a tracing garbage collector by default, exceptions, or
+inheritance. The first four would make a fact about a declaration
+depend on code outside it, and [vision.md](vision.md) explains that
+rule. YAML and time zone data stay out of the standard library.
 
 ## Later
 
-A GUI library, SIMD, inline assembly, memory mapping, 128-bit integers,
-bare-metal targets, profiling, and a web playground.
+These come after the work above: a GUI library, SIMD, inline
+assembly, memory mapping, 128-bit integers, bare-metal targets,
+profiling, and a web playground.
