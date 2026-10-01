@@ -96,7 +96,10 @@ trivial and copy on assignment.
   of an argument to a parameter of type `Array[T, N]`: `total(values)`.
 - `Map[K, V]` and `Set[T]` iterate in insertion order. Inserting an
   existing key replaces its value and keeps its position; removing a key
-  closes the gap.
+  closes the gap. `map[key]` reads a value that must exist; `map[key] =
+  value` inserts or replaces through the `IndexSet` trait, and copies a
+  named key. Indexing a temporary list, as in `months()[i]`, copies the
+  element.
 - `ref T` and `write ref T` are view types; see section 8.
 - `Array[T, N]` holds exactly `N` elements inline; `N` is an integer
   literal, a `const`, or a const parameter. It allocates nothing, and it is trivial when `T`
@@ -156,6 +159,11 @@ Closures are anonymous `fn` values: `fn(n) n * 2` or `fn() { ... }`.
 Function types record capture authority and an effect row;
 `own fn() -> ()` is callable once.
 
+`replace(write place, own value) -> T` puts `value` into a binding or
+field and returns the value it held, with no copy and no drop.
+`Option.take(write self)` is `replace(write self, .None)`. A list element
+changes through `set` or `remove`.
+
 ## 6. Control flow
 
 `if`/`else if`/`else`, `while`, `for x in e`, `match`, `guard`, `defer`.
@@ -185,9 +193,12 @@ reverse of their lexical order: a defer runs before every local declared ahead
 of it drops, and after every local declared behind it drops.
 
 `match` is exhaustive. `guard pattern = expr else { diverge }` binds for
-the rest of the block. `if let` matches one variant. `while let pattern =
-expr { ... }` evaluates `expr` before each pass and stops when the pattern
-does not match; its bindings follow the `if let` rules.
+the rest of the block. `if let` matches one variant; the loans of its
+bindings end with its first branch, so the `else` branch may change the
+scrutinee's source. `while let pattern = expr { ... }` evaluates `expr`
+before each pass and stops when the pattern does not match; its bindings
+follow the `if let` rules. A `defer` that reads a binding forbids moving
+that binding later in its scope (`E_MOVE`).
 
 A match on an integer, `char`, `u8`, `str`, or `bool` value takes literal
 arms: `8 =>`, `-1 =>`, `'a' =>`, `"get" =>`, `true =>`. Arms are tested in
@@ -206,10 +217,16 @@ rewrites it to the positional form. A variant with several fields names each
 field. A bare name binds the field of that name: `.Rect(w, h)` is
 `.Rect(w = w, h = h)`, and a bare name that is not a field is `E_MATCH`.
 `..` as the last element skips the fields the pattern does not name:
-`.Os(code = code, ..)`.
+`.Os(code = code, ..)`. A field of a variant may be a nested variant,
+plain or qualified: `.Err(.Limit(x))`, `.Err(CompressError.Limit(x))`, or a
+2-tuple: `.Some((name, count))`, in `match`, `if let`, and `while let`;
+`guard` takes no tuple pattern. A name bound in one arm may be bound again
+in a later arm. `match own pair { (a, b) => ... }` moves both parts out of
+a 2-tuple; a temporary tuple is matched bare, and a named one needs `own`.
 
-In statement position an arm body is a block, or one expression
-statement written `=> expr,`. The expression's value is discarded as in
+In statement position an arm body is a block, one expression
+statement written `=> expr,`, or one assignment: `.Text => label = "text",`,
+`.Number => count += 1,`. The expression's value is discarded as in
 an expression statement, so a `Result` must still be consumed. `return`,
 `break`, and `continue` also stand alone as an arm. `mana fmt` writes a
 one-statement arm on one line in this form when the line fits:
@@ -251,6 +268,10 @@ set of source paths fixed by the signature, never by the body.
   the signature names them: `-> ref(a, b) str`. A region named on an
   enum result, or only on OWN parameters, applies to the views the
   result holds; an instance that holds none returns an owned value.
+- A result typed by a bare type parameter `T` derives from every
+  candidate parameter whose type mentions `T`. A call to a generic
+  function whose result holds views holds loans on the arguments that
+  hold views or are non-trivial READ.
 - A signature spells the region list once, on the outer result:
   `-> ref(a, b) Option[ref str]`. A region list inside a type argument
   (`Option[ref(a) str]`) is `E_PARSE`. `ref(` with no space opens a
@@ -276,6 +297,9 @@ index is data.
 
 ## 9. Equality, derives, destruction
 
+`@derive` names a derivable trait by its name. A trait the scope does not
+import resolves when its module is loaded: `import json;` is enough for
+`@derive(Decode, Encode)`, and `import cli;` for `@derive(Command)`.
 `==` needs `Eq`; `<` needs `Ord`. `@derive(Eq, Ord, Hash, Display, Copy)`
 generates impls from fields in order. A derived `Display` renders a struct as
 `Name(field = value, ...)` and a variant as its name, followed by

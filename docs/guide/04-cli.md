@@ -11,7 +11,7 @@ $ wordfreq --top 3 --ignore-case story.txt
 ```
 
 ```mana
-import cli.{Command};
+import cli;
 import fs;
 import io.{IOError};
 import map.{Map};

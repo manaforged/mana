@@ -135,7 +135,7 @@ directory next to it.
 
 | Part | Implementation |
 | --- | --- |
-| Compiler | Mana, 242 files under `compiler/` |
+| Compiler | Mana, 245 files under `compiler/` |
 | Runtime | Mana, under `std/rt/` |
 | Machine code | Own encoders for x86-64 and arm64 |
 | Linux executables | Own ELF writer, linked against the system glibc |
@@ -154,7 +154,9 @@ The verify gate itself also uses common Unix tools and `git`.
 
 ## 7. The standard library
 
-The standard library ships with the compiler and is versioned with it. Version 0.1.0 has 570 public items in 53 modules:
+The standard library ships with the compiler and is versioned with it.
+Version 0.1.0 has 636 public items in 54 modules, counting the methods
+that traits declare:
 
 - Text and data: `str` with Unicode case mapping and classes, `regex`,
   `json` and `toml` with typed decoding, `encoding`, `compress` (deflate,
@@ -169,9 +171,9 @@ The standard library ships with the compiler and is versioned with it. Version 0
 
 `tls` implements TLS 1.3 as client and server and TLS 1.2 as client.
 The test suite checks the hashes, ciphers, X25519, and P-256 against
-known-answer vectors from the specifications, and TLS 1.3 with
-handshakes between Mana's own client and server. The TLS 1.2 client,
-RSA, and P-384 have no case in the test suite yet. On macOS and Windows the operating system verifies
+known-answer vectors from the specifications, RSA and P-384 signatures
+against vectors from OpenSSL, TLS 1.3 with handshakes between Mana's own
+client and server, and TLS 1.2 with handshakes against OpenSSL. On macOS and Windows the operating system verifies
 certificate chains. No external audit has reviewed this code yet; see
 [SECURITY.md](../SECURITY.md).
 

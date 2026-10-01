@@ -6,9 +6,11 @@ Mana implements a TLS 1.3 client and server, a TLS 1.2 client, X.509
 path checks, and the hashes, ciphers, key exchanges, and signatures they
 use, in Mana, in `std/tls` and `std/crypto`. The `crypto_*`, `tls*`,
 and `x509_*` cases in `tests/accept` check the hashes, ciphers, X25519,
-and P-256 against known-answer vectors from the specifications, and TLS
-1.3 with handshakes between Mana's own client and server. The TLS 1.2
-client, RSA, and P-384 have no case in the test suite yet.
+and P-256 against known-answer vectors from the specifications, RSA and
+P-384 signatures against vectors from OpenSSL, and TLS 1.3 with
+handshakes between Mana's own client and server. `tests/tls12.sh`
+completes TLS 1.2 handshakes with `openssl s_server` for RSA and ECDSA
+certificates when OpenSSL is installed.
 
 This code has not had an external security audit. Do not rely on it to
 protect data whose exposure would cause harm until an audit is

@@ -42,21 +42,42 @@ fn block_end(text: str, from: int) -> int {
     return text.len();
 }
 
-pub fn declaration_text(compiler: Compiler, declaration: int, whole: bool) -> str {
-    let item = list_get(compiler.declarations, declaration);
-    let span = list_get(compiler.tree.nodes, item.value).span;
+pub fn item_text(compiler: Compiler, item: Item) -> str {
+    if item.node >= 0 {
+        return node_text(compiler, item.node, false, false);
+    }
+    let value = list_get(compiler.declarations, item.declaration).value;
+    let whole = item.kind == ItemKind.Type && shape(compiler, value);
+    return node_text(compiler, value, whole, record(compiler, item.declaration));
+}
+
+fn shape(compiler: Compiler, value: int) -> bool {
+    match list_get(compiler.tree.nodes, value).kind {
+        .Record(_) => return true,
+        .Enumeration(_) => return true,
+        _ => return false,
+    }
+}
+
+fn node_text(compiler: Compiler, value: int, whole: bool, public_fields: bool) -> str {
+    let span = list_get(compiler.tree.nodes, value).span;
     let text = list_get(compiler.sources, span.source).text;
     let start = line_start(text, span.start);
     let indent = span.start - start;
     if whole {
-        return shown(
-            text.slice(start, block_end(text, start)).to_str(),
-            indent,
-            record(compiler, declaration),
-        );
+        return shown(text.slice(start, block_end(text, start)).to_str(), indent, public_fields);
     }
-    let open = text.find_from("{", start) ?? text.len();
-    return shown(text.slice(start, open).trim_end().to_str(), indent, false);
+    var stop = text.find_from("{", start) ?? text.len();
+    let semicolon = text.find_from(";", start) ?? text.len();
+    if semicolon < stop {
+        stop = semicolon;
+    }
+    return shown(text.slice(start, stop).trim_end().to_str(), indent, false);
+}
+
+pub fn declaration_text(compiler: Compiler, declaration: int, whole: bool) -> str {
+    let value = list_get(compiler.declarations, declaration).value;
+    return node_text(compiler, value, whole, record(compiler, declaration));
 }
 
 fn record(compiler: Compiler, declaration: int) -> bool {
@@ -120,9 +141,8 @@ pub fn page(
         if item.module != module {
             continue;
         }
-        let whole = item.kind == ItemKind.Type;
         text = text + "\n## " + item.key + "\n\n```mana\n";
-        text = text + declaration_text(compiler, item.declaration, whole) + "\n```\n";
+        text = text + item_text(compiler, item) + "\n```\n";
         if let .Some(list) = examples.at(item.key) {
             for sample in list {
                 text = text + "\n```mana\n" + sample + "\n```\n";

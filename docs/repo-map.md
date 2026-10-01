@@ -193,7 +193,10 @@ compiler to that exact path before running it, or the snapshot is stale.
 7. Check every std module on each target, run `stage2 doc --check`, and
    run `tests/doc.sh` on a copy of std with a planted item for each lint,
    and run `tests/inspect.sh`, which fails when `inspect --json` on a
-   program that imports `fs` takes more than 30 seconds.
+   program that imports `fs` takes more than 30 seconds, and
+   `tests/tls12.sh`, which completes TLS 1.2 handshakes with
+   `openssl s_server` when OpenSSL is installed, and `tests/memory.sh`,
+   which runs memory-sensitive cases under Guard Malloc on macOS.
 8. Check the apps.
 9. Add a Git dependency and check that `mana.lock` pins it.
 10. Run `stage2 test`.
