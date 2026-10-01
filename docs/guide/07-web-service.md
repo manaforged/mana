@@ -11,7 +11,6 @@ serves them over HTTP, and shuts down cleanly on Ctrl+C or `SIGTERM`.
 | Any other method | `405` |
 
 ```mana
-import codec.{Decode, Encode};
 import http;
 import http.{Request, Response, ServerConfig, Status};
 import json;

@@ -16,6 +16,9 @@ and data processors built from a release archive and the guide.
   linkers. Building a program needs no C compiler, assembler, or linker.
 - An unpacked release archive finds `std/` next to the `mana`
   executable and runs from any directory.
+- A call whose result is a view of a list element no longer registers
+  that element as a temporary, which released memory the call did not
+  own and corrupted the heap on Windows.
 - Executables carry DWARF line information on Linux and macOS, so
   debuggers stop on source lines. Panics print a backtrace with source
   locations.
@@ -36,6 +39,20 @@ and data processors built from a release archive and the guide.
   time, and a module's public constants are readable as
   `module.NAME`.
 - Character literals hold any single Unicode scalar.
+- Patterns: tuple patterns such as `.Some((name, count))` in `match`,
+  `if let`, and `while let`; `match own pair { (a, b) => ... }`; qualified
+  nested patterns such as `.Err(CompressError.Limit(x))`; and a name bound
+  again in a later arm.
+- A statement `match` arm may be one assignment: `.Text => label = "text",`.
+- `map[key] = value` inserts or replaces through the new `IndexSet`
+  trait, and `months()[i]` indexes a temporary list by copying the element.
+- `replace(write place, own value)` moves a new value into a binding or
+  field and returns the old one; `Option.take` uses it.
+- `@derive(Decode, Encode)` and `@derive(Command)` need only the module
+  import, not the trait.
+- The view checker follows views through generic functions and generic
+  trait bounds, ends the loans of `if let` bindings with the first
+  branch, and rejects a move of a binding that a `defer` reads.
 
 ### Standard library
 
@@ -56,6 +73,8 @@ and data processors built from a release archive and the guide.
 - SQLite on Windows links the system `winsqlite3.dll`.
 - `log` quotes values that contain spaces or control characters.
 - `regex` returns the leftmost greedy match.
+- `Option.expect` and `Option.unwrap_or` take `own self`, as `Result`
+  does, so they return views from an `Option[ref T]`.
 - `compress.decode` reads zlib and gzip data and replaces
   `deflate_decode` and `gzip_decode`. `char.is_digit` is now
   `char.is_ascii_digit`. `crypto.sha256.sha256_file`,
@@ -74,6 +93,10 @@ and data processors built from a release archive and the guide.
   `api/std.md` is stale or std has a forwarder or a split type.
 - `mana test` runs cases from the project root, reports cases without an
   `.expect` file, and `--bless` creates them.
+- `mana add URL` names the dependency after the package name in its
+  `mana.toml`.
+- `api/std.md` lists the prelude traits and the methods every trait
+  declares.
 - `mana inspect --json` writes its output in linear time. A program that
   imports `fs` took more than three minutes and now takes under a
   second.
@@ -101,37 +124,12 @@ and data processors built from a release archive and the guide.
 - `??` binds more loosely than comparison and associates to the left.
   Write parentheses when you combine it with another operator.
 - An `Option` field has no implicit `.None` default in a constructor.
-- Patterns: a tuple pattern does not parse in `match` or `if let`, and a
-  qualified nested pattern such as `.Err(CompressError.Limit(x))` does
-  not parse.
-- `Map` has no index assignment; use `insert`. A call result cannot be
-  indexed directly, as in `months()[i]`.
-- `Option.expect` fails to check on `Option[ref T]`.
-- The error type of a `Result` must be an enum.
-- A `match` arm cannot be an assignment such as `.None => x = 1`; write
-  a block, `.None => { x = 1; }`.
-- A binding in a nested pattern can collide with the same name in a
-  later arm and report `E_MATCH: pattern binding already exists`;
-  rename one of them.
-- The loan from `Map.at_mut` in `if let` lasts through the `else`
-  branch, so `if let .Some(n) = m.at_mut(k) { ... } else { m.insert(...) }`
-  is rejected. Read with `m.at(k) ?? 0`, then `insert`.
-- `replace(write place, value)`, a two-place `swap`, and
-  `Option.take`, which [docs/surface.md](docs/surface.md) describes,
-  are not implemented.
-- The view checker misses a view that passes through a generic
-  function or a generic trait bound, and a `defer` that reads a value
-  moved later in the scope. These programs stay memory safe because list
-  and string storage is reference counted. A `List[ref str]` stores
-  copies, not views.
-- `api/std.md` does not list the methods that traits provide, such as
-  `Iterator.map` and `filter`.
+- A `List[ref str]` stores copies of the strings, not views.
+- A tuple match on a named tuple needs `match own`, and `guard` takes no
+  tuple pattern.
 - The TLS 1.2 client requires the extended master secret extension, and
   it cannot connect to a TLS 1.2 server that presents a P-384
   certificate. TLS 1.3 servers are not affected.
-- `@derive(Decode, Encode)` needs `import codec.{Decode, Encode}`.
-- `mana add URL` names the dependency after the URL, not the package
-  name in its manifest; pass `--name` to choose it.
 - Effect rows, incremental builds, and the agent commands described in
   [docs/agents.md](docs/agents.md) (`mana context`, `mana diff`,
   transactions) are design, not code, in this release.

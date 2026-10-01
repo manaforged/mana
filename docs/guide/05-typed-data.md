@@ -18,7 +18,6 @@ and `items.json`:
 ```
 
 ```mana
-import codec.{Decode, Encode};
 import fs;
 import io.{IOError};
 import json;
@@ -82,8 +81,8 @@ After the run, `items.json` holds three items:
 ## Deriving Decode and Encode
 
 `@derive(Decode)` makes a struct readable from JSON and TOML.
-`@derive(Encode)` makes it writable as JSON. Import both traits from
-`codec`.
+`@derive(Encode)` makes it writable as JSON. Importing `json` or `toml`
+is enough; the derive finds the traits without an import of `codec`.
 
 Each field maps to the key with the same name:
 

@@ -43,7 +43,9 @@ view outside the declared region fails with `E_REGION_ESCAPE`. A region
 named on a generic enum result (`Option`, `Result`, a union), or only on OWN
 parameters, applies to the views the result holds; an instance that holds
 none returns an owned value. A region named on a non-generic enum result
-makes the result a view of that enum. A signature spells the region list
+makes the result a view of that enum. A result typed by a bare type
+parameter `T` derives from every candidate parameter whose type mentions
+`T`, with no list to spell. A signature spells the region list
 once, on the outer result: `-> ref(a, b) Option[ref str]`,
 `-> ref(users) List[ref str]`. A region list inside a type argument
 (`Option[ref(a) str]`) is `E_PARSE`, and `mana fmt` moves it to the outer

@@ -94,6 +94,8 @@ echo "pass: std modules"
 echo "pass: std reference examples"
 sh tests/doc.sh "$mana_output/stage2" "$mana_output/docfix"
 sh tests/inspect.sh "$mana_output/stage2" "$mana_output/inspect"
+sh tests/tls12.sh "$mana_output/stage2" "$mana_output/tls12"
+sh tests/memory.sh "$mana_output/stage2" "$mana_output/memory"
 sh tests/guide.sh "$mana_output/stage2" "$mana_output/guide"
 for mana_app in apps/*/mana.toml; do
     mana_app_dir=$(dirname "$mana_app")
@@ -129,6 +131,17 @@ if [ "$mana_pinned" != "first" ]; then
     exit 1
 fi
 echo "pass: git dependencies resolve through mana.lock"
+mkdir -p "$mana_pkg/named/src"
+printf '[package]\nname = "named"\nversion = "0.1.0"\nentry = "src/main.mana"\n' \
+    > "$mana_pkg/named/mana.toml"
+cp "$mana_pkg/app/src/main.mana" "$mana_pkg/named/src/main.mana"
+(cd "$mana_pkg/named" && "$mana_output/stage2" add "$mana_pkg/lib" > /dev/null)
+if ! grep -q '^greet = ' "$mana_pkg/named/mana.toml"; then
+    echo "fail: mana add did not name the dependency after its manifest"
+    cat "$mana_pkg/named/mana.toml"
+    exit 1
+fi
+echo "pass: mana add names a dependency after its manifest"
 mana_proj="$mana_output/project"
 rm -rf "$mana_proj"
 mkdir -p "$mana_proj"

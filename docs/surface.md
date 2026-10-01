@@ -189,7 +189,8 @@ let retained = copy(words[0]);
 ```
 
 Rejected: indexing that returns `Option`. Out of range is a bug. `items.at(i)` returns `Option[ref
-T]` when the index is data.
+T]` when the index is data. `counts[word] = 1` inserts into a `Map`, and `counts[word] += 1`
+updates a key that exists.
 
 ```mana
 var state: Array[int, 8] = [0; 8];
@@ -221,7 +222,8 @@ words`. `0..n` is a half-open `Range[int]`, itself an `Iterator`. Adaptors (`map
 A destructuring match consumes a whole value: `match own pair { (a, b) => ... }` moves the parts out
 together. `own` on a scrutinee ends a named binding, as at a call; a temporary scrutinee is bare,
 `match parse(text) { ... }`, and `for x in make()` yields views of the temporary. `replace(write
-place, own value) -> T`, `swap`, and `Option.take(write self)` update a field in place.
+place, own value) -> T` and `Option.take(write self)` update a binding or field in place;
+`items.swap(i, j)` exchanges two elements.
 
 ## 7. Strings and characters
 

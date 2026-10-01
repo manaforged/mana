@@ -4,6 +4,7 @@ import option.{Option};
 import owners.{Owner};
 import path.{join as path_join, strip_prefix, to_slash};
 import symbols.{spelling};
+import syntax.{child};
 import type_display.{type_name};
 
 @derive(Eq)
@@ -11,6 +12,7 @@ pub enum ItemKind {
     Type;
     Function;
     Method;
+    TraitMethod;
 }
 
 pub struct Item {
@@ -20,11 +22,11 @@ pub struct Item {
     pub kind: ItemKind;
     pub declaration: int;
     pub function: int;
+    pub node: int = -1;
 }
 
 pub fn documented(relative: str) -> bool {
-    return !relative.starts_with("os/") && !relative.starts_with("rt/")
-        && relative != "prelude.mana";
+    return !relative.starts_with("os/") && !relative.starts_with("rt/");
 }
 
 pub fn std_relative(root: str, file: str) -> str {
@@ -102,6 +104,47 @@ fn top_kind(compiler: Compiler, declaration: int) -> Option[ItemKind] {
     }
 }
 
+fn trait_methods(
+    compiler: Compiler,
+    declaration: int,
+    owner: str,
+    module: str,
+    found: write List[Item],
+) {
+    let value = list_get(compiler.declarations, declaration).value;
+    match list_get(compiler.tree.nodes, value).kind {
+        .TraitBody(methods) => {
+            var index = 0;
+            while index < methods.count {
+                let method = child(compiler.tree, methods, index);
+                match list_get(compiler.tree.nodes, method).kind {
+                    .Method(
+                        name,
+                        value = _,
+                        exported = _,
+                        parameters = _,
+                        bounds = _,
+                        attributes = _,
+                    ) => {
+                        found.push(Item(
+                            key = owner + "." + spelling(compiler.symbols, name),
+                            module = copy(module),
+                            owner = copy(owner),
+                            kind = .TraitMethod,
+                            declaration = declaration,
+                            function = -1,
+                            node = method,
+                        ));
+                    },
+                    _ => {},
+                }
+                index += 1;
+            }
+        },
+        _ => {},
+    }
+}
+
 pub fn items(compiler: Compiler, root: str) -> List[Item] {
     var found = List[Item]();
     var seen: Map[str, bool] = Map();
@@ -120,13 +163,14 @@ pub fn items(compiler: Compiler, root: str) -> List[Item] {
             if module != "" && public(compiler, index) && !seen.contains(key) {
                 seen.insert(copy(key), true);
                 found.push(Item(
-                    key = key,
+                    key = copy(key),
                     module = copy(module),
                     owner = copy(module),
                     kind = chosen,
                     declaration = index,
                     function = functions.at(index) ?? -1,
                 ));
+                trait_methods(compiler, index, key, module, write found);
             }
         }
         index += 1;

@@ -48,21 +48,27 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `cli.CliParser`: `pub struct CliParser { }`
 - `cli.CliValue`: `pub struct CliValue { }`
 - `cli.Cli`: `pub struct Cli { pub program: str; pub options: List[CliOption] = []; pub positional: Option[str] = .None; pub summary: Option[str] = .None; pub arguments: Option[List[str]] = .None; }`
-- `cli.Command`: `@lang(cli) pub trait Command { fn parse() -> Self; }`
+- `cli.Command.parse`: `fn parse() -> Self`
+- `cli.Command`: `@lang(cli) pub trait Command`
 - `cli.exit`: `pub fn exit(spec: Cli, error: CliError) -> Never`
 - `cli.help_text`: `pub fn help_text(spec: Cli) -> str`
 - `cli.parse`: `pub fn parse(spec: Cli) -> CliArgs ! CliError`
 
 ## cmp
 
-- `cmp.Eq`: `@lang(eq) pub trait Eq { fn eq(self, other: Self) -> bool; }`
-- `cmp.Ord`: `@lang(ord) pub trait Ord { fn cmp(self, other: Self) -> Ordering; }`
+- `cmp.Eq.eq`: `fn eq(self, other: Self) -> bool`
+- `cmp.Eq`: `@lang(eq) pub trait Eq`
+- `cmp.Ord.cmp`: `fn cmp(self, other: Self) -> Ordering`
+- `cmp.Ord`: `@lang(ord) pub trait Ord`
 - `cmp.Ordering`: `@derive(Eq) @lang(ordering) pub enum Ordering { Less; Equal; Greater; }`
 
 ## codec
 
-- `codec.Decode`: `@lang(decode) pub trait Decode { fn decode(value: Json, path: str) -> Self ! JsonError; fn absent() -> Option[Self] { return .None; } }`
-- `codec.Encode`: `@lang(encode) pub trait Encode { fn encode_json(self, out: write str); }`
+- `codec.Decode.absent`: `fn absent() -> Option[Self]`
+- `codec.Decode.decode`: `fn decode(value: Json, path: str) -> Self ! JsonError`
+- `codec.Decode`: `@lang(decode) pub trait Decode`
+- `codec.Encode.encode_json`: `fn encode_json(self, out: write str)`
+- `codec.Encode`: `@lang(encode) pub trait Encode`
 
 ## compress
 
@@ -81,7 +87,11 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## crypto.aead
 
-- `crypto.aead.Aead`: `pub trait Aead { fn nonce_size(self) -> int; fn tag_size(self) -> int; fn seal(self, nonce: Slice[u8], plaintext: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError; fn open(self, nonce: Slice[u8], ciphertext: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError; }`
+- `crypto.aead.Aead.nonce_size`: `fn nonce_size(self) -> int`
+- `crypto.aead.Aead.open`: `fn open(self, nonce: Slice[u8], ciphertext: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError`
+- `crypto.aead.Aead.seal`: `fn seal(self, nonce: Slice[u8], plaintext: Slice[u8], aad: Slice[u8]) -> List[u8] ! CryptoError`
+- `crypto.aead.Aead.tag_size`: `fn tag_size(self) -> int`
+- `crypto.aead.Aead`: `pub trait Aead`
 
 ## crypto.aes_gcm
 
@@ -96,7 +106,12 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## crypto.digest
 
-- `crypto.digest.Digest`: `pub trait Digest { fn create() -> Self; fn block_size() -> int; fn size() -> int; fn update(write self, data: Slice[u8]); fn finish(own self) -> List[u8]; }`
+- `crypto.digest.Digest.block_size`: `fn block_size() -> int`
+- `crypto.digest.Digest.create`: `fn create() -> Self`
+- `crypto.digest.Digest.finish`: `fn finish(own self) -> List[u8]`
+- `crypto.digest.Digest.size`: `fn size() -> int`
+- `crypto.digest.Digest.update`: `fn update(write self, data: Slice[u8])`
+- `crypto.digest.Digest`: `pub trait Digest`
 - `crypto.digest.digest`: `pub fn digest[H: Digest](data: Slice[u8]) -> List[u8]`
 
 ## crypto.ecdsa
@@ -241,7 +256,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## hash
 
-- `hash.Hash`: `@lang(hash) pub trait Hash { fn hash(self) -> int; }`
+- `hash.Hash.hash`: `fn hash(self) -> int`
+- `hash.Hash`: `@lang(hash) pub trait Hash`
 
 ## http
 
@@ -312,11 +328,19 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `io.Errno`: `pub struct Errno { pub code: int; }`
 - `io.IOError`: `pub enum IOError { @display("not found: {path}") NotFound(path: str); @display("permission denied: {path}") PermissionDenied(path: str); @display("{message}") InvalidInput(message: str); @display("{operation} {path}: {code}") Os(operation: Operation, path: str, code: Errno); @display("{error}") Net(error: NetError); @display("{error}") Compress(error: CompressError); }`
 - `io.Operation`: `@derive(Eq) pub enum Operation { @display("open") Open; @display("create") Create; @display("close") Close; @display("read") Read; @display("write") Write; @display("remove") Remove; @display("rename") Rename; @display("stat") Stat; @display("list") List; @display("mkdir") Mkdir; @display("chmod") Chmod; @display("resolve") Resolve; @display("random") Random; @display("spawn") Spawn; @display("wait") Wait; }`
-- `io.Reader`: `pub trait Reader { fn read(write self, buffer: write List[u8], max: int) -> int ! IOError; fn read_all(write self) -> List[u8] ! IOError { var out: List[u8] = []; while self.read(write out, 65536)? > 0 {} return out; } fn read_to_str(write self) -> str ! IOError { let data = self.read_all()?; return utf8_text(data, "stream")?; } fn read_line(write self) -> Option[str] ! IOError { var line: List[u8] = []; while self.read(write line, 1)? > 0 { var end = line.len() - 1; if line[end] == u8(10) { if end > 0 && line[end - 1] == u8(13) { end = end - 1; } return .Some(utf8_text(line.slice(0, end), "line")?); } } if line.len() == 0 { return .None; } return .Some(utf8_text(line, "line")?); } }`
+- `io.Reader.read_all`: `fn read_all(write self) -> List[u8] ! IOError`
+- `io.Reader.read_line`: `fn read_line(write self) -> Option[str] ! IOError`
+- `io.Reader.read_to_str`: `fn read_to_str(write self) -> str ! IOError`
+- `io.Reader.read`: `fn read(write self, buffer: write List[u8], max: int) -> int ! IOError`
+- `io.Reader`: `pub trait Reader`
 - `io.Stderr`: `pub struct Stderr {}`
 - `io.Stdin`: `pub struct Stdin { }`
 - `io.Stdout`: `pub struct Stdout {}`
-- `io.Writer`: `pub trait Writer { fn write(write self, data: Slice[u8]) -> int ! IOError; fn flush(write self) ! IOError { return .Ok; } fn write_all(write self, data: Slice[u8]) ! IOError { var done = 0; while done < data.len() { let wrote = self.write(data.slice(done, data.len()))?; if wrote <= 0 { return .Err(IOError.InvalidInput(message = "write made no progress")); } done = done + wrote; } return .Ok; } fn write_str(write self, text: str) ! IOError { self.write_all(text.bytes())?; return .Ok; } }`
+- `io.Writer.flush`: `fn flush(write self) ! IOError`
+- `io.Writer.write_all`: `fn write_all(write self, data: Slice[u8]) ! IOError`
+- `io.Writer.write_str`: `fn write_str(write self, text: str) ! IOError`
+- `io.Writer.write`: `fn write(write self, data: Slice[u8]) -> int ! IOError`
+- `io.Writer`: `pub trait Writer`
 - `io.copy_stream`: `pub fn copy_stream[R: Reader, W: Writer](reader: write R, writer: write W) -> int ! IOError`
 - `io.stderr`: `pub fn stderr() -> Stderr`
 - `io.stdin`: `pub fn stdin() -> Stdin`
@@ -339,7 +363,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `json.Json.as_str`: `pub fn as_str(self) -> Option[str]`
 - `json.Json.at`: `pub fn at[K: JsonKey](self, key: K) -> ref(self) Option[ref Json]`
 - `json.JsonError`: `@lang(json_error) pub enum JsonError { @display("json {path}: {message}") Field(path: str, message: str); @display("json {line}:{column}: {message}") Syntax(line: int, column: int, message: str); @display("json {line}:{column}: nesting exceeds depth limit {limit}") Depth(line: int, column: int, limit: int); @display("json: input of {size} bytes exceeds size limit {limit}") Size(limit: int, size: int); }`
-- `json.JsonKey`: `pub trait JsonKey { fn json_in(self, value: Json) -> ref(value) Option[ref Json]; }`
+- `json.JsonKey.json_in`: `fn json_in(self, value: Json) -> ref(value) Option[ref Json]`
+- `json.JsonKey`: `pub trait JsonKey`
 - `json.JsonLimits`: `pub struct JsonLimits { pub depth: int = 128; pub bytes: int = 67108864; }`
 - `json.Json`: `@lang(json) pub enum Json { Null; Bool(value: bool); Number(value: str); String(value: str); Array(items: List[Json]); Object(fields: Map[str, Json]); }`
 - `json.decode`: `pub fn decode[T: Decode](text: str) -> T ! JsonError`
@@ -433,12 +458,13 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## option
 
-- `option.Option.expect`: `pub fn expect(self, message: str) -> T`
+- `option.Option.expect`: `pub fn expect(own self, message: str) -> T`
 - `option.Option.is_none`: `@noalloc pub fn is_none(self) -> bool`
 - `option.Option.is_some`: `@noalloc pub fn is_some(self) -> bool`
 - `option.Option.map`: `pub fn map[U](self, f: fn(T) -> U) -> Option[U]`
 - `option.Option.ok_or`: `pub fn ok_or[E](self, error: own E) -> Result[T, E]`
-- `option.Option.unwrap_or`: `pub fn unwrap_or(self, fallback: own T) -> T`
+- `option.Option.take`: `pub fn take(write self) -> Option[T]`
+- `option.Option.unwrap_or`: `pub fn unwrap_or(own self, fallback: own T) -> T`
 - `option.Option`: `@lang(option) pub enum Option[T] { None; Some(value: T); }`
 
 ## path
@@ -451,6 +477,47 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `path.stem`: `pub fn stem(path: str) -> Option[ref str]`
 - `path.strip_prefix`: `pub fn strip_prefix(path: str, base: str) -> ref(path) Option[ref str]`
 - `path.to_slash`: `pub fn to_slash(path: str) -> str`
+
+## prelude
+
+- `prelude.Array`: `@lang(array) pub struct Array {}`
+- `prelude.Copy`: `@lang(copy) pub trait Copy`
+- `prelude.Display.display`: `fn display(self) -> str`
+- `prelude.Display`: `@lang(display) pub trait Display`
+- `prelude.Drop.drop`: `fn drop(write self)`
+- `prelude.Drop`: `@lang(drop) pub trait Drop`
+- `prelude.From.from`: `fn from(value: own E) -> Self`
+- `prelude.From`: `@lang(from) pub trait From[E]`
+- `prelude.Index.index`: `fn index(self, key: K) -> V`
+- `prelude.IndexSet.set_index`: `fn set_index(write self, key: own K, value: own V)`
+- `prelude.IndexSet`: `@lang(index_set) pub trait IndexSet[K, V]`
+- `prelude.Index`: `@lang(index) pub trait Index[K, V]`
+- `prelude.Iterable.iter`: `fn iter(self) -> I`
+- `prelude.Iterable`: `@lang(iterable) pub trait Iterable[I]`
+- `prelude.Iterator.all`: `fn all(write self, test: fn(T) -> bool) -> bool`
+- `prelude.Iterator.any`: `fn any(write self, test: fn(T) -> bool) -> bool`
+- `prelude.Iterator.count`: `fn count(write self) -> int`
+- `prelude.Iterator.enumerate`: `fn enumerate(own self) -> Enumerated[Self, T]`
+- `prelude.Iterator.filter`: `fn filter(own self, keep: own (fn(T) -> bool)) -> Filtered[Self, T]`
+- `prelude.Iterator.find`: `fn find(write self, test: fn(T) -> bool) -> ref(self) Option[T]`
+- `prelude.Iterator.fold`: `fn fold[A](write self, initial: own A, f: fn(A, T) -> A) -> A`
+- `prelude.Iterator.join`: `fn join(write self, separator: str) -> str`
+- `prelude.Iterator.map`: `fn map[U](own self, f: own (fn(T) -> U)) -> Mapped[Self, T, U]`
+- `prelude.Iterator.next`: `fn next(write self) -> Option[T]`
+- `prelude.Iterator.position`: `fn position(write self, test: fn(T) -> bool) -> Option[int]`
+- `prelude.Iterator.take`: `fn take(own self, count: int) -> Taken[Self, T]`
+- `prelude.Iterator.to_list`: `fn to_list(write self) -> List[T]`
+- `prelude.Iterator.zip`: `fn zip[J: Iterator[U], U](own self, other: own J) -> ref(self, other) Zipped[Self, J, T, U]`
+- `prelude.Iterator`: `@lang(iterator) pub trait Iterator[T]`
+- `prelude.List`: `@lang(list) pub struct List {}`
+- `prelude.Ptr`: `@lang(ptr) pub struct Ptr {}`
+- `prelude.Result`: `@lang(result) pub enum Result[T, E] { Ok(value: T); Err(error: E); }`
+- `prelude.Send`: `@lang(send) pub trait Send`
+- `prelude.Slice`: `@lang(slice) pub struct Slice {}`
+- `prelude.Variants.from_ordinal`: `fn from_ordinal(index: int) -> Option[Self]`
+- `prelude.Variants.ordinal`: `fn ordinal(self) -> int`
+- `prelude.Variants.variants`: `fn variants() -> List[Self]`
+- `prelude.Variants`: `@lang(variants) pub trait Variants`
 
 ## process
 
@@ -518,7 +585,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## sqlite
 
-- `sqlite.Bind`: `pub trait Bind { fn bind_code(self, stmt: Stmt, index: int) -> int; }`
+- `sqlite.Bind.bind_code`: `fn bind_code(self, stmt: Stmt, index: int) -> int`
+- `sqlite.Bind`: `pub trait Bind`
 - `sqlite.Db.changes`: `pub fn changes(self) -> int`
 - `sqlite.Db.close`: `pub fn close(own self) ! SqliteError`
 - `sqlite.Db.exec`: `pub fn exec(self, sql: str) ! SqliteError`
@@ -671,7 +739,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `toml.Toml.as_str`: `pub fn as_str(self) -> Option[str]`
 - `toml.Toml.at`: `pub fn at[K: TomlKey](self, key: K) -> ref(self) Option[ref Toml]`
 - `toml.TomlError`: `pub enum TomlError { @display("toml {path}: {message}") Field(path: str, message: str); @display("toml line {line}: {message}") Syntax(line: int, message: str); @display("toml line {line}: duplicate key {key}") Duplicate(line: int, key: str); }`
-- `toml.TomlKey`: `pub trait TomlKey { fn toml_in(self, value: Toml) -> ref(value) Option[ref Toml]; }`
+- `toml.TomlKey.toml_in`: `fn toml_in(self, value: Toml) -> ref(value) Option[ref Toml]`
+- `toml.TomlKey`: `pub trait TomlKey`
 - `toml.Toml`: `pub enum Toml { String(value: str); Integer(value: int); Float(value: f64); Boolean(value: bool); Array(items: List[Toml]); Table(fields: Map[str, Toml]); }`
 - `toml.decode`: `pub fn decode[T: Decode](text: str) -> T ! TomlError`
 - `toml.parse`: `pub fn parse(text: str) -> Toml ! TomlError`
