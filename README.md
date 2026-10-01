@@ -152,6 +152,7 @@ table wins for its topic, and the other page is a defect.
 | --- | --- |
 | Learning Mana by building programs | [docs/guide/README.md](docs/guide/README.md) |
 | The design and the state of this release | [docs/whitepaper.md](docs/whitepaper.md) |
+| Work after this release, in order | [docs/roadmap.md](docs/roadmap.md) |
 | Goals and design rule | [docs/vision.md](docs/vision.md) |
 | Invariants and design rules | [docs/pillars.md](docs/pillars.md) |
 | Spelling of everyday code | [docs/surface.md](docs/surface.md) |
