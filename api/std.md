@@ -159,6 +159,12 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## crypto.p384
 
+- `crypto.p384.P384PrivateKey.from_bytes`: `pub fn from_bytes(data: Slice[u8]) -> P384PrivateKey ! KeyError`
+- `crypto.p384.P384PrivateKey.generate`: `pub fn generate() -> P384PrivateKey ! IOError`
+- `crypto.p384.P384PrivateKey.public_key`: `pub fn public_key(self) -> P384PublicKey`
+- `crypto.p384.P384PrivateKey.shared_secret`: `pub fn shared_secret(self, peer: P384PublicKey) -> List[u8] ! KeyError`
+- `crypto.p384.P384PrivateKey.to_bytes`: `pub fn to_bytes(self) -> List[u8]`
+- `crypto.p384.P384PrivateKey`: `pub struct P384PrivateKey { }`
 - `crypto.p384.P384PublicKey.from_bytes`: `pub fn from_bytes(data: Slice[u8]) -> P384PublicKey ! KeyError`
 - `crypto.p384.P384PublicKey.from_spki`: `pub fn from_spki(data: Slice[u8]) -> P384PublicKey ! KeyError`
 - `crypto.p384.P384PublicKey.to_bytes`: `pub fn to_bytes(self) -> List[u8]`

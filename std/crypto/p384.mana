@@ -3,7 +3,9 @@ import encoding.{hex_decode};
 import subtle.{constant_time_eq};
 import ecdsa.{EcdsaSignature, signature_scalars};
 import error.{KeyError, SignatureError};
-import limbs.{equal, is_zero, small, to_bytes};
+import io.{IOError};
+import limbs.{assign, equal, equal_mask, is_zero, nibble, small, to_bytes};
+import random.{random_bytes};
 import modulus.{Modulus};
 import option.{Option};
 
@@ -136,6 +138,50 @@ impl Curve {
         return acc;
     }
 
+    fn multiply_secret(self, point: Point, scalar: Slice[u8]) -> Point {
+        var table: List[Point] = [self.identity(), copy(point)];
+        var index = 2;
+        while index < 16 {
+            let next = self.sum(table[index - 1], point);
+            table.push(own next);
+            index += 1;
+        }
+        var acc = self.identity();
+        var position = 0;
+        while position < scalar.len() * 2 {
+            if position > 0 {
+                var round = 0;
+                while round < 4 {
+                    acc = self.sum(acc, acc);
+                    round += 1;
+                }
+            }
+            let digit = nibble(scalar, position);
+            var entry = self.identity();
+            var slot = 0;
+            while slot < 16 {
+                let mask = equal_mask(slot, digit);
+                assign(mask, write entry.x, table[slot].x);
+                assign(mask, write entry.y, table[slot].y);
+                assign(mask, write entry.z, table[slot].z);
+                slot += 1;
+            }
+            acc = self.sum(acc, entry);
+            position += 1;
+        }
+        return acc;
+    }
+
+    fn encode(self, point: Point) -> List[u8] {
+        let inverse = self.field.power(self.field.from_montgomery(point.z), less_two(P384_FIELD));
+        let x = self.field.multiply(self.field.from_montgomery(point.x), inverse);
+        let y = self.field.multiply(self.field.from_montgomery(point.y), inverse);
+        var out: List[u8] = [u8(4)];
+        out.extend(to_bytes(x, P384_SIZE));
+        out.extend(to_bytes(y, P384_SIZE));
+        return out;
+    }
+
     fn affine_x(self, point: Point) -> List[u8] {
         let z = self.field.from_montgomery(point.z);
         let inverse = self.field.power(z, less_two(P384_FIELD));
@@ -224,5 +270,55 @@ impl P384PublicKey {
         if equal(x, r) == 0 {
             return .Err(.Invalid);
         }
+    }
+}
+
+pub struct P384PrivateKey {
+    scalar: List[u8];
+    public: P384PublicKey;
+}
+
+impl P384PrivateKey {
+    pub fn from_bytes(data: Slice[u8]) -> P384PrivateKey ! KeyError {
+        if data.len() != P384_SIZE {
+            return .Err(.Length(expected = P384_SIZE, actual = data.len()));
+        }
+        let curve = Curve.new();
+        let value = curve.order.decode(data) ?? [];
+        if value.len() == 0 || is_zero(value) == 1 {
+            return .Err(.Range);
+        }
+        let point = curve.multiply_secret(curve.generator(), data);
+        let public = P384PublicKey(bytes = curve.encode(point));
+        return P384PrivateKey(scalar = data.to_list(), public = public);
+    }
+
+    pub fn generate() -> P384PrivateKey ! IOError {
+        while true {
+            let candidate = random_bytes(P384_SIZE)?;
+            match P384PrivateKey.from_bytes(candidate) {
+                .Ok(key) => return key,
+                .Err(_) => {},
+            }
+        }
+        return P384PrivateKey.generate()?;
+    }
+
+    pub fn to_bytes(self) -> List[u8] {
+        return copy(self.scalar);
+    }
+
+    pub fn public_key(self) -> P384PublicKey {
+        return copy(self.public);
+    }
+
+    pub fn shared_secret(self, peer: P384PublicKey) -> List[u8] ! KeyError {
+        let curve = Curve.new();
+        let point = curve.decode(peer.bytes) ?? curve.identity();
+        let product = curve.multiply_secret(point, self.scalar);
+        if is_zero(product.z) == 1 {
+            return .Err(.Identity);
+        }
+        return curve.affine_x(product);
     }
 }

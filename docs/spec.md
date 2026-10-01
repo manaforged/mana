@@ -219,8 +219,8 @@ field. A bare name binds the field of that name: `.Rect(w, h)` is
 `..` as the last element skips the fields the pattern does not name:
 `.Os(code = code, ..)`. A field of a variant may be a nested variant,
 plain or qualified: `.Err(.Limit(x))`, `.Err(CompressError.Limit(x))`, or a
-2-tuple: `.Some((name, count))`, in `match`, `if let`, and `while let`;
-`guard` takes no tuple pattern. A name bound in one arm may be bound again
+2-tuple: `.Some((name, count))`, in `match`, `if let`, `while let`, and
+`guard`. A name bound in one arm may be bound again
 in a later arm. `match own pair { (a, b) => ... }` moves both parts out of
 a 2-tuple; a temporary tuple is matched bare, and a named one needs `own`.
 
@@ -245,6 +245,10 @@ match load(path) {
 variant per member; a union lists each member once. `return .Err(e)` fails;
 `return .Ok(v)` or `.Ok` succeeds; `?` propagates, wrapping on subset. `?` on
 `Option[T]` in an `Option` function returns `.None`. `a ?? b` is `unwrap_or`.
+`??` next to a comparison, `&&`, `||`, or another `??` needs parentheses:
+`(name ?? "") == "admin"`, `first ?? (second ?? "none")`; without them it
+is `E_PARSE`. Arithmetic binds tighter: `count ?? 0 + 1` is
+`count ?? (0 + 1)`.
 There is no `unwrap`, no `throw`, no exceptions. An enum in an error set must
 implement `Display`, usually with `@display` on each variant. A `Result` must
 be consumed or stored. A function with `->` ends every path in `return`; a

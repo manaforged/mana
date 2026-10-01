@@ -44,6 +44,11 @@ and data processors built from a release archive and the guide.
   nested patterns such as `.Err(CompressError.Limit(x))`; and a name bound
   again in a later arm.
 - A statement `match` arm may be one assignment: `.Text => label = "text",`.
+- A struct constructor may omit an `Option` field; it takes `.None`.
+- `guard` takes tuple patterns: `guard .Some((name, count)) = entry else
+  { ... }` binds both names for the rest of the block.
+- `??` next to a comparison, `&&`, `||`, or another `??` needs
+  parentheses, so a reader never has to know which binds tighter.
 - `map[key] = value` inserts or replaces through the new `IndexSet`
   trait, and `months()[i]` indexes a temporary list by copying the element.
 - `replace(write place, own value)` moves a new value into a binding or
@@ -73,6 +78,10 @@ and data processors built from a release archive and the guide.
 - SQLite on Windows links the system `winsqlite3.dll`.
 - `log` quotes values that contain spaces or control characters.
 - `regex` returns the leftmost greedy match.
+- `crypto.p384.P384PrivateKey` generates keys and derives shared
+  secrets with a constant-time ladder, and TLS offers the `secp384r1`
+  group, so TLS 1.2 servers with P-384 certificates and P-384-only key
+  exchange connect. ECDSA verification picks the curve from the key.
 - `Option.expect` and `Option.unwrap_or` take `own self`, as `Result`
   does, so they return views from an `Option[ref T]`.
 - `compress.decode` reads zlib and gzip data and replaces
@@ -121,15 +130,7 @@ and data processors built from a release archive and the guide.
 - Debug information describes lines, not local variables.
 - Windows has no bootstrap snapshot. A Windows compiler comes from the
   release archive or from `--target windows` on Linux or macOS.
-- `??` binds more loosely than comparison and associates to the left.
-  Write parentheses when you combine it with another operator.
-- An `Option` field has no implicit `.None` default in a constructor.
 - A `List[ref str]` stores copies of the strings, not views.
-- A tuple match on a named tuple needs `match own`, and `guard` takes no
-  tuple pattern.
-- The TLS 1.2 client requires the extended master secret extension, and
-  it cannot connect to a TLS 1.2 server that presents a P-384
-  certificate. TLS 1.3 servers are not affected.
 - Effect rows, incremental builds, and the agent commands described in
   [docs/agents.md](docs/agents.md) (`mana context`, `mana diff`,
   transactions) are design, not code, in this release.

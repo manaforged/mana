@@ -124,9 +124,10 @@ fn main() {
 only success or an error, such as `fs.remove(path)`, use `?`, `match`, or
 `.expect("message")`, which panics with the message on an error.
 
-`??` binds more loosely than comparison and associates to the left, so
-write parentheses when you combine it: `(name ?? "") == "admin"`, and
-`first ?? (second ?? "none")`.
+Write parentheses when you combine `??` with a comparison, `&&`, `||`,
+or another `??`: `(name ?? "") == "admin"`, and
+`first ?? (second ?? "none")`. Without them the compiler stops with
+`E_PARSE`.
 
 `guard .Some(pair) = ... else { ... }` binds `pair` when the value
 matches and runs the `else` block otherwise. The `else` block must leave
