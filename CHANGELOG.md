@@ -24,7 +24,8 @@ and data processors built from a release archive and the guide.
 
 - C ABI: `extern fn` types for callbacks, `export fn`, `@repr(C)`,
   `@packed`, `@align(n)`, `size_of`, `align_of`, and field offsets.
-- Bit intrinsics (`popcount`, `clz`, `ctz`, `bswap`, `rotl`, `rotr`) and
+- Bit methods on unsigned integers (`count_ones`, `leading_zeros`,
+  `trailing_zeros`, `swap_bytes`, `rotate_left`, `rotate_right`) and
   unaligned little- and big-endian reads.
 - `@derive(Decode, Encode)` for typed JSON and TOML, and
   `@derive(Command)` for command-line parsing.
@@ -54,6 +55,10 @@ and data processors built from a release archive and the guide.
 - SQLite on Windows links the system `winsqlite3.dll`.
 - `log` quotes values that contain spaces or control characters.
 - `regex` returns the leftmost greedy match.
+- `compress.decode` reads zlib and gzip data and replaces
+  `deflate_decode` and `gzip_decode`. `char.is_digit` is now
+  `char.is_ascii_digit`. `crypto.sha256.sha256_file`,
+  `crypto.x25519.x25519`, and `RsaPublicKey.size` are no longer public.
 
 ### Tools
 
@@ -64,7 +69,7 @@ and data processors built from a release archive and the guide.
   and lints for forwarders, types split across modules, items without
   callers, and items that share one signature. `mana doc --check`
   requires an example for every public item and fails when
-  `api/std.md` is stale.
+  `api/std.md` is stale or std has a forwarder or a split type.
 - `mana test` runs cases from the project root, reports cases without an
   `.expect` file, and `--bless` creates them.
 
