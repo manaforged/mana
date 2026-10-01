@@ -4,7 +4,7 @@ Mana is pre-1.0. Each release lists what changed since the previous one.
 [docs/versioning.md](docs/versioning.md) explains what a release
 promises.
 
-## Unreleased
+## 0.1.0 - 2026-09-30
 
 The first public release. It targets command-line tools, web services,
 and data processors built from a release archive and the guide.
@@ -72,13 +72,19 @@ and data processors built from a release archive and the guide.
   `api/std.md` is stale or std has a forwarder or a split type.
 - `mana test` runs cases from the project root, reports cases without an
   `.expect` file, and `--bless` creates them.
+- `mana inspect --json` writes its output in linear time. A program that
+  imports `fs` took more than three minutes and now takes under a
+  second.
 
 ### Documentation
 
 - A guide in [docs/guide](docs/guide/README.md) teaches the language by
   building programs.
 - Reference apps in `apps/`: a JSON web service, a static file server,
-  and a command-line tool with a Git dependency.
+  and a command-line tool that depends on
+  [textkit](https://github.com/manaforged/textkit) by Git URL.
+- [docs/whitepaper.md](docs/whitepaper.md) states the problem Mana
+  addresses, its design rule, and what this release implements.
 
 ### Known limitations
 
@@ -87,3 +93,21 @@ and data processors built from a release archive and the guide.
 - Linux executables link the system C library.
 - Windows executables carry no PDB debug information yet.
 - Debug information describes lines, not local variables.
+- Windows has no bootstrap snapshot. A Windows compiler comes from the
+  release archive or from `--target windows` on Linux or macOS.
+- `??` binds more loosely than comparison and associates to the left.
+  Write parentheses when you combine it with another operator.
+- An `Option` field has no implicit `.None` default in a constructor.
+- Patterns: a tuple pattern does not parse in `match` or `if let`, and a
+  qualified nested pattern such as `.Err(CompressError.Limit(x))` does
+  not parse.
+- `Map` has no index assignment; use `insert`. A call result cannot be
+  indexed directly, as in `months()[i]`.
+- `Option.expect` fails to check on `Option[ref T]`.
+- The error type of a `Result` must be an enum.
+- `@derive(Decode, Encode)` needs `import codec.{Decode, Encode}`.
+- `mana add URL` names the dependency after the URL, not the package
+  name in its manifest; pass `--name` to choose it.
+- Effect rows, incremental builds, and the agent commands described in
+  [docs/agents.md](docs/agents.md) (`mana context`, `mana diff`,
+  transactions) are design, not code, in this release.
