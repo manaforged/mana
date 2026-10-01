@@ -129,6 +129,11 @@ run `mana init NAME`. The full command list is in
 
 ## Contributing
 
+Mana does not accept external pull requests until its API is more stable.
+To report a bug or request a feature, open an
+[issue](https://github.com/manaforged/mana/issues). The steps below are the
+maintainers' workflow.
+
 - `./mana test` runs the conformance cases in `tests/`.
 - `./mana verify` runs the full gate: the cases, the compiler fixpoint, and
   the snapshot check. Every change must pass it.
