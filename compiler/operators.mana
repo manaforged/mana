@@ -18,6 +18,58 @@ import scalars.{is_bool, is_char, is_integer, is_numeric, is_str, is_unsigned, s
 import loans.{end_loans};
 import operator_kind.{BinOp, UnaryOp, infix};
 
+fn mixes(compiler: Compiler, node: int, built: bool) -> bool {
+    if !built {
+        return false;
+    }
+    match list_get(compiler.tree.nodes, node).kind {
+        .Coalesce(left = _, right = _) => return true,
+        .Binary(operator, left = _, right = _) => {
+            return operator.compare() || operator.short_circuit();
+        },
+        _ => return false,
+    }
+}
+
+fn coalescing(compiler: Compiler, node: int, built: bool) -> bool {
+    if !built {
+        return false;
+    }
+    match list_get(compiler.tree.nodes, node).kind {
+        .Coalesce(left = _, right = _) => return true,
+        _ => return false,
+    }
+}
+
+pub fn check_coalesce(
+    compiler: Compiler,
+    kind: Syntax,
+    left: int,
+    left_built: bool,
+    right: int,
+    right_built: bool,
+    operator: Token,
+) ! FrontendError {
+    var mixed = false;
+    match kind {
+        .Coalesce(left = _, right = _) => {
+            mixed = mixes(compiler, left, left_built) || mixes(compiler, right, right_built);
+        },
+        .Binary(operator = op, left = _, right = _) => {
+            if op.compare() || op.short_circuit() {
+                mixed = coalescing(compiler, left, left_built)
+                    || coalescing(compiler, right, right_built);
+            }
+        },
+        _ => {},
+    }
+    if mixed {
+        let message = "?? next to a comparison, a logical operator, or another ?? needs "
+            + "parentheses: write (a ?? b) == c or a ?? (b ?? c)";
+        diagnostic(Code.Parse, operator, message)?;
+    }
+}
+
 pub fn binary_kind(text: str, operator: Token, left: int, right: int) -> Syntax ! FrontendError {
     guard .Some(kind) = infix(text) else {
         diagnostic(Code.Parse, operator, "unknown operator " + text)?;

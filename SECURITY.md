@@ -18,6 +18,12 @@ published. On macOS and Windows the operating system verifies server
 certificate chains, through the Security framework and `crypt32`. On
 Linux, Mana checks chains against the system certificate files.
 
+The TLS 1.2 client requires the extended master secret extension
+(RFC 7627) and refuses a server that does not offer it, which closes the
+triple handshake attack. Key exchange uses X25519, P-256, or P-384; the
+private scalar multiplication for P-256 and P-384 uses a fixed window with
+constant-time table selection.
+
 ## Supported versions
 
 Mana is pre-1.0. Security fixes land on `main` and ship in the next

@@ -154,7 +154,8 @@ without lookahead; cold reads never guessed wrong here. Rejected: expressions in
 - List literal `[a, b, c]`. Element type from the elements or the expected
   type. Elements are moved. `[]` needs an expected type.
 - Struct construction is named: `User(name = "Mana", age = 1)`. A field with
-  a default (`done: bool = false;`) may be omitted. A struct with one field
+  a default (`done: bool = false;`) may be omitted, and so may an `Option`
+  field, which takes `.None`. A struct with one field
   may be built positionally; the named form is canonical.
 - An enum variant with one payload field is built positionally: `Some(42)`,
   `TodoError.OutOfRange(3)`. Two or more payload fields stay named.
