@@ -2,25 +2,24 @@
 
 ## Install
 
-Mana runs on Linux x86-64, macOS arm64, and Windows x86-64.
-
-To install a release:
+Mana runs on Linux x86-64, macOS arm64, and Windows x86-64. A release
+is one archive, and installing it takes three steps:
 
 1. Download the archive for your platform.
 2. Unpack it. The archive holds the `mana` executable and the `std/`
    directory next to it.
 3. Add the unpacked directory to `PATH`.
 
-The compiler finds `std/` next to its executable, so the directory can
-live anywhere. It needs no C compiler, linker, or other system tools to
-build programs.
+The compiler finds `std/` next to its executable, so you can put the
+directory anywhere you like. You don't need a C compiler, a linker, or
+any other system tools to build programs.
 
-To build from source instead, follow the steps in the repository
+If you'd rather build from source, follow the steps in the repository
 `README.md`, section Build from source.
 
 ## Run a program
 
-Save this as `hello.mana`:
+Your first program greets two people. Save this as `hello.mana`:
 
 ```mana
 fn greeting(name: str) -> str {
@@ -35,7 +34,7 @@ fn main() {
 }
 ```
 
-Run it:
+Now run it:
 
 ```sh
 mana run hello.mana
@@ -46,18 +45,19 @@ hello, Ada
 hello, Grace
 ```
 
-`mana run` builds the program and runs it. To keep the executable, build
-it:
+`mana run` builds the program and runs it in one step. When you want to
+keep the executable, build it instead:
 
 ```sh
 mana build hello.mana -o hello
 ./hello
 ```
 
-The executable has no runtime dependencies. On Windows, name the output
+The executable has no runtime dependencies, so you can copy it to
+another machine and run it there. On Windows, name the output
 `hello.exe`.
 
-Some things to notice:
+Even this small program shows you a few things:
 
 - `fn main()` is the entry point.
 - `let` binds a name that you cannot change. `var` binds one that you can.
@@ -66,7 +66,9 @@ Some things to notice:
 
 ## Create a project
 
-A project is a directory with a `mana.toml` manifest:
+Once a program grows past one file, you'll want a project. A project is
+a directory with a `mana.toml` manifest, and `mana init` makes one for
+you:
 
 ```sh
 mana init hello
@@ -99,12 +101,15 @@ version = "0.1.0"
 entry = "src/main.mana"
 ```
 
-Inside a project, `mana run`, `mana build`, `mana check`, and `mana test`
-need no file argument. Each file in `src/` is a module: `src/greet.mana`
-is the module `greet`, which `main.mana` imports with `import greet;`.
-Only items marked `pub` are visible to other modules.
+- Inside a project, `mana run`, `mana build`, `mana check`, and
+  `mana test` don't need a file argument.
+- Each file in `src/` is a module. `src/greet.mana` is the module
+  `greet`, and `main.mana` imports it with `import greet;`.
+- Only items marked `pub` are visible to other modules.
 
 ## Format and check
+
+Two more commands keep your code tidy and correct as you go:
 
 - `mana fmt file.mana` formats a file in place.
 - `mana check file.mana` reports errors without building.

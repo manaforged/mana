@@ -1,5 +1,9 @@
 # Debugging
 
+When something goes wrong, Mana gives you a clear report at each stage:
+diagnostics when you build, a backtrace when the program panics, and
+source-level breakpoints in a debugger.
+
 ## Diagnostics
 
 `mana check` reports each problem as `file:line:column: CODE: message`,
@@ -12,16 +16,16 @@ tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'write'
 ```
 
 Codes that start with `E_` are errors. Codes that start with `W_` are
-warnings, such as an unused import, and do not stop the build. Many
+warnings, such as an unused import, and don't stop the build. Many
 messages say how to fix the problem, as in `pass copy(report) where it
 moves`.
 
-`mana check --json` prints the same diagnostics as a JSON array with
-byte offsets, for editors and other tools.
+If you're building an editor plugin or another tool, `mana check --json`
+prints the same diagnostics as a JSON array with byte offsets.
 
 ## Panics and backtraces
 
-This program divides by zero on its second call:
+Here's a program that divides by zero on its second call:
 
 ```mana
 fn average(values: List[int]) -> int {
@@ -54,8 +58,8 @@ and a failed `todo`.
 
 ## Debuggers
 
-Executables carry DWARF line information on Linux and macOS. Breakpoints
-on source lines work in `lldb` and `gdb`:
+Executables carry DWARF line information on Linux and macOS, so you can
+set breakpoints on source lines in `lldb` and `gdb`:
 
 ```text
 $ lldb ./crash
@@ -84,10 +88,12 @@ $ MANA_STATS=1 ./tasks
 mana stats: allocs=18 frees=18 live=0
 ```
 
-`live` is the number of allocations that the program never freed. A
-value above zero at exit points to a leak.
+`live` is the number of allocations that the program never freed. If
+it's above zero at exit, you have a leak.
 
 ## Inspecting the compiler's view
+
+These commands show you what the compiler sees in your code:
 
 - `mana inspect file.mana --json` prints the syntax tree, types,
   bindings, and checked code with source spans.

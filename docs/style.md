@@ -1,22 +1,43 @@
 # Mana style
 
-This guide applies to the compiler, standard library, and examples. Change it
-when a rule stops helping. Apply each change to the existing code in the same unit.
+This is the style guide for the compiler, the standard library, and the
+examples. It keeps the code base reading as one piece of work.
+
+When a rule stops helping, change it, and apply the change to the
+existing code in the same unit.
 
 ## Layout
 
-- Use four spaces. Never use tabs for indentation.
-- Keep authored lines at or below 100 columns and source files at or below 400 lines.
+### Limits
+
+| Item | Limit |
+| --- | --- |
+| Indentation | Four spaces. Never tabs. |
+| Authored line width | At most 100 columns. |
+| Source file length | At most 400 lines. |
+| End of file | One newline. |
+| Trailing whitespace | None. |
+
+### Blocks and statements
+
 - Put the opening brace on the declaration or control-flow line.
 - Use braces for every control-flow body, including one statement.
-- Put one statement on each line. Keep explicit `return` and semicolons.
-- Put one blank line between functions and between distinct steps in a function.
-- Keep imports together at the start of the file. Import names explicitly.
-- End every file with one newline. Remove trailing whitespace.
+- Put one statement on each line.
+- Keep explicit `return` and semicolons.
+- Put one blank line between functions and between distinct steps in a
+  function.
+- Keep imports together at the start of the file.
+- Import names explicitly.
 
-Calls and declarations stay on one line when they fit. When they wrap, put one
-argument or parameter on each line, indent once, and align the closing parenthesis
-with the start of the statement. Use a trailing comma.
+### Wrapping
+
+Calls and declarations stay on one line when they fit. When one
+doesn't fit, wrap it like this:
+
+- put one argument or parameter on each line.
+- indent once.
+- align the closing parenthesis with the start of the statement.
+- use a trailing comma.
 
 ```mana
 fn require_write(
@@ -28,9 +49,12 @@ fn require_write(
 }
 ```
 
-Use spaces around operators, including the `=` in named fields. Wrap a long
-expression before its operator. Break a long message into concatenated strings.
-Do not align columns by adding spaces between tokens.
+### Spacing
+
+- Use spaces around operators, including the `=` in named fields.
+- Wrap a long expression before its operator.
+- Break a long message into concatenated strings.
+- Do not align columns by adding spaces between tokens.
 
 ```mana
 return left == right
@@ -40,58 +64,82 @@ return left == right
 
 ## Names and structure
 
-Use `snake_case` for functions, bindings, fields, and modules. Use `PascalCase`
-for types. Name predicates for the question they answer: `paths_overlap`,
-`is_str`, or `contains`.
+### Names
 
-Use `compiler`, `parameter`, and `type_name`, rather than `c`, `param`, and
-`typ`. Short names are fine when they are established terms, such as `lhs`,
-`rhs`, and `id`. Name a function for the operation it owns.
+- Use `snake_case` for functions, bindings, fields, and modules.
+- Use `PascalCase` for types.
+- Name predicates for the question they answer: `paths_overlap`,
+  `is_str`, or `contains`.
+- Use `compiler`, `parameter`, and `type_name`, not `c`, `param`, and
+  `typ`.
+- Short names are fine when they are established terms, such as `lhs`,
+  `rhs`, and `id`.
+- Name a function for the operation it owns.
 
-Keep each function focused on one operation. Separate independent parsing,
-validation, and emission work when that makes the contract easier to follow.
-Keep a cohesive operation together. File limits are not a reason to invent a
-generic manager or wrapper.
+### Functions and owners
 
-Put shared language rules in their existing compiler owner. Authority checks
-belong in `compiler/authority.mana`. Every caller must use the same rule.
+- Keep each function focused on one operation.
+- Separate independent parsing, validation, and emission work when that
+  makes the contract easier to follow.
+- Keep a cohesive operation together. File limits are not a reason to
+  invent a generic manager or wrapper.
+- Put shared language rules in their existing compiler owner. Authority
+  checks belong in `compiler/authority.mana`.
+- Every caller must use the same rule.
 
 ## Values and errors
 
-Use `let` bindings by default. Use `var` when the binding must be assigned
-or grant WRITE. Spell `write` and `own` at call sites as the surface page
-requires. Use `copy(value)` when both the source and the new value must remain
-available. Give each copy a reason. Do not shadow a name in one block.
+### Bindings and copies
 
-Construct structs with named fields. Keep fields in declaration order unless
-evaluation order requires otherwise. Prefer a named intermediate value over
-a deeply nested call.
+- Use `let` bindings by default.
+- Use `var` when the binding must be assigned or grant WRITE.
+- Spell `write` and `own` at call sites as the surface page requires.
+- Use `copy(value)` when both the source and the new value must remain
+  available. Give each copy a reason.
+- Do not shadow a name in one block.
 
-Reject invalid input at the boundary with a location and a concrete diagnostic.
-Do not turn an error into an empty result or a success status. Keep recoverable
-errors separate from broken compiler invariants.
+### Construction
 
-Keep comments out of source. Use precise names, small operations, and this guide
-to record conventions; an `example` declaration is the documentation form for a
-public entry point. Put an attribute on its own line before the declaration.
-Write new tests only in a requested test-writing task.
+- Construct structs with named fields.
+- Keep fields in declaration order unless evaluation order requires
+  otherwise.
+- Prefer a named intermediate value over a deeply nested call.
+
+### Errors
+
+- Reject invalid input at the boundary with a location and a concrete
+  diagnostic.
+- Do not turn an error into an empty result or a success status.
+- Keep recoverable errors separate from broken compiler invariants.
+
+### Comments, attributes, tests
+
+- Keep comments out of source. Use precise names, small operations, and
+  this guide to record conventions.
+- An `example` declaration is the documentation form for a public entry
+  point.
+- Put an attribute on its own line before the declaration.
+- Write new tests only in a requested test-writing task.
 
 ## Native code and generated snapshots
 
-The generated snapshots are one assembly file per target. They are exempt
-from formatting and line limits. Regenerate them from Mana; never fix
-language behavior in a snapshot.
+Each target has one generated assembly snapshot. Treat it as build
+output, not source.
+
+- They are exempt from formatting and line limits.
+- Regenerate them from Mana.
+- Never fix language behavior in a snapshot.
 
 ## Checks
 
-Run `./mana check-style` before considering a unit complete. It checks source
-width, indentation, whitespace, and file length. It does not replace a review
-of names or structure. `./mana fmt` is the canonical source formatter.
+- Run `./mana check-style` before you consider a unit complete. It
+  checks source width, indentation, whitespace, and file length.
+- `check-style` does not replace a review of names or structure.
+- `./mana fmt` is the canonical source formatter.
+- After a semantic change, rebuild Mana with Mana and run the affected
+  existing checks.
+- Record the checks that actually ran.
+- Do not commit or push without authorization.
 
-The commands, what
-`./mana verify` runs, and the two-step rule for new syntax are in
-[repo-map.md](repo-map.md).
-
-After a semantic change, rebuild Mana with Mana and run the affected existing
-checks. Record the checks that actually ran. Do not commit or push without
-authorization.
+You'll find the commands, what `./mana verify` runs, and the two-step
+rule for new syntax in [repo-map.md](repo-map.md).

@@ -1,12 +1,12 @@
 # Threads
 
-Mana threads are operating system threads. Threads share data through
-types made for sharing: channels, mutexes, and atomics. If a thread
-closure captures a value that is not safe to send to another thread,
-`mana check` reports `E_SEND`.
+Mana threads are operating system threads, and they share data through
+types made for sharing, such as channels, mutexes, and atomics. If a
+thread closure captures a value that isn't safe to send to another
+thread, `mana check` reports `E_SEND`.
 
-This program hands names to three worker threads, collects a checksum
-for each name, and counts the jobs:
+In this chapter you'll write a program that hands names to three worker
+threads, collects a checksum for each name, and counts the jobs:
 
 ```mana
 import sync.{Mutex};
@@ -67,15 +67,17 @@ fn main() {
 ## Spawning
 
 `thread.spawn(own fn() { ... })` starts a thread that runs the closure.
-The closure takes ownership of what it captures, which is why each
-worker gets its own handles from `share()`. `join()` waits for the
-thread to finish. A `Thread` that goes out of scope also joins.
+The closure takes ownership of what it captures. That's why each
+worker gets its own handles from `share()`.
+
+`join()` waits for the thread to finish. A `Thread` that goes out of
+scope also joins.
 
 ## Channels
 
-`Channel[T].new()` creates a queue with no size limit, and
-`Channel[T].bounded(n)` creates one that holds at most `n` values.
-`share()` returns another handle to the same channel.
+- `Channel[T].new()` creates a queue with no size limit.
+- `Channel[T].bounded(n)` creates one that holds at most `n` values.
+- `share()` returns another handle to the same channel.
 
 - `send(value)` moves a value into the channel.
 - `recv()` waits for a value and returns `.Some(value)`, or `.None` once
@@ -84,9 +86,11 @@ thread to finish. A `Thread` that goes out of scope also joins.
 
 ## Mutexes and atomics
 
-`Mutex.new(value)` guards a value. `lock()` waits for the lock and
-returns a guard. `guard.value()` gives write access to the value, and
-the lock is released when the guard goes out of scope.
+`Mutex.new(value)` guards a value.
+
+- `lock()` waits for the lock and returns a guard.
+- `guard.value()` gives write access to the value.
+- The lock is released when the guard goes out of scope.
 
 `AtomicInt` holds an `int` that threads can change without a lock:
 `add`, `load`, `store`, and `compare_exchange`.

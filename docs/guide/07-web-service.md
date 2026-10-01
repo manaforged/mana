@@ -1,7 +1,9 @@
 # A web service
 
-This chapter builds a JSON API for notes. It stores the notes in SQLite,
-serves them over HTTP, and shuts down cleanly on Ctrl+C or `SIGTERM`.
+In this chapter you'll build a JSON API for notes. It stores the notes
+in SQLite, serves them over HTTP, and shuts down cleanly on Ctrl+C or
+`SIGTERM`. Everything it uses comes with the standard library. Here's
+what the service answers:
 
 | Request | Result |
 | --- | --- |
@@ -111,7 +113,7 @@ fn main() {
 }
 ```
 
-Run it and send requests from another terminal:
+Run it, then send it requests from another terminal:
 
 ```text
 $ mana build notes_api.mana -o notes_api
@@ -128,8 +130,8 @@ $ curl -s -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes
 {"error":"json text: missing field"}
 ```
 
-Press Ctrl+C in the server terminal. The server finishes the requests in
-progress and exits:
+Now press Ctrl+C in the server terminal. The server finishes the
+requests in progress and exits:
 
 ```text
 interrupt: shutting down
@@ -137,30 +139,44 @@ interrupt: shutting down
 
 ## The server
 
-`http.listen(host, port)` binds the socket. `server.serve(handler,
-config)` accepts connections until the server shuts down. Each worker
-thread calls the handler, a function from `Request` to `Response`.
+The server takes three calls to set up:
 
-The server keeps connections alive, reads chunked request bodies, and
-compresses responses with gzip when the client accepts it. `ServerConfig`
-sets the worker count, the read timeout, the largest accepted body, and
-`max_requests`, which stops the server after that many requests.
+- `http.listen(host, port)` binds the socket.
+- `server.serve(handler, config)` accepts connections until the server
+  shuts down.
+- Each worker thread calls the handler, a function from `Request` to
+  `Response`.
 
-The server answers a `HEAD` request with the headers of the matching
-`GET` and no body, so a handler can treat `HEAD` like `GET`. To avoid
-reading a large file for `HEAD`, return an empty body and set
-`content-length` yourself.
+The server keeps connections alive and reads chunked request bodies. It
+compresses responses with gzip when the client accepts it.
+
+You tune it with `ServerConfig`, which sets:
+
+- the worker count
+- the read timeout
+- the largest accepted body
+- `max_requests`, which stops the server after that many requests
+
+The server answers `HEAD` with the headers of the matching `GET` and no
+body. Your handler can treat `HEAD` like `GET`. To skip reading a large
+file for `HEAD`, return an empty body and set `content-length` yourself.
 
 `Response.json`, `Response.plain`, and `Response.new` build a response
-from a status and a body. To send a body in parts, pass a channel of
-chunks and the thread that fills it to `Response.stream`.
+from a status and a body. To send a body in parts, pass
+`Response.stream` a channel of chunks and the thread that fills it.
 
 ## Graceful shutdown
 
-`signal.notify([...])` sets up the listed signals so that
-`signals.wait()` returns the next one instead of ending the process. On
-Windows, Ctrl+C and Ctrl+Break arrive as `Interrupt`, closing the console
-as `Hangup`, and logoff or system shutdown as `Terminate`.
+`signal.notify([...])` catches the listed signals. After that,
+`signals.wait()` returns the next one instead of ending the process.
+
+On Windows, console events arrive as these signals:
+
+| Event | Signal |
+| --- | --- |
+| Ctrl+C or Ctrl+Break | `Interrupt` |
+| Closing the console | `Hangup` |
+| Logoff or system shutdown | `Terminate` |
 
 `server.shutdown_handle()` returns a handle that another thread can use.
 `handle.shutdown()` stops `serve` from accepting new connections. `serve`
@@ -168,28 +184,34 @@ then waits for its workers and returns.
 
 ## Logging
 
-`log.info(message, fields)` writes one line to standard error, such as
+`log.info(message, fields)` writes one line to standard error, like
 `INFO request method=GET path=/notes status=200`. `log.debug`,
-`log.warn`, and `log.error` work the same way. The `MANA_LOG`
-environment variable sets the lowest level that is written: `debug`,
-`info` (the default), `warn`, `error`, or `off`. A value with a space,
-`=`, a quote, or a control character is written in quotes with escapes,
-so one request cannot forge another log line. `Field.secret(key, value)`
-writes `***` instead of the value.
+`log.warn`, and `log.error` work the same way.
+
+- `MANA_LOG` sets the lowest level written: `debug`, `info` (the
+  default), `warn`, `error`, or `off`.
+- A value with a space, `=`, a quote, or a control character is quoted
+  and escaped, so one request can't forge another log line.
+- `Field.secret(key, value)` writes `***` instead of the value.
 
 ## HTTPS
 
-To serve HTTPS, use `http.listen_tls(host, port, certificate, key)`
-with PEM files. The server reads both files for each new connection, so
-a renewed certificate takes effect without a restart. Write the new
-files under temporary names and rename them into place, so no handshake
-reads a new certificate with an old key. The client side is `http.get`, `http.post`, and
-`http.send`, which verify server certificates with the operating
+To serve HTTPS, call `http.listen_tls(host, port, certificate, key)`
+with PEM files. Certificate renewal needs no restart:
+
+- The server reads both files for each new connection. A renewed
+  certificate takes effect without a restart.
+- Write new files under temporary names, then rename them into place.
+  That way no handshake reads a new certificate with an old key.
+
+For the client side, you call `http.get`, `http.post`, and
+`http.send`. They verify server certificates with the operating
 system's trust store.
 
 ## A client in Mana
 
-This program sends the same requests as the `curl` commands above:
+You can talk to the service from Mana too. This program sends the same
+requests as the `curl` commands above:
 
 ```mana
 import http;

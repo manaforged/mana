@@ -1,46 +1,35 @@
 # Repository map
 
-Where code lives, which file owns which rule, the commands, and how to read
-a diagnostic. This is the page a coding agent reads before touching source.
-Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
+This page is the maintainer's map of the Mana repository. It tells you
+where code lives, which file owns each rule, which commands you'll run,
+and how to read a diagnostic. Read it before you change source.
+
+Source style is in [style.md](style.md), and process rules are in
+`AGENTS.md`.
 
 ## Layout
 
-- `mana`: POSIX shell launcher for `bootstrap`, `snapshot`, `check-style`,
-  `bench`, and `verify`; every other command forwards to the built
-  compiler.
-- `mana.mana`: compiler entry point; imports every `compiler/` module.
-- `compiler/*.mana`: the compiler, one operation per file, at most 400
-  lines each.
-- `std/*.mana`: bundled library modules, one singular domain name each.
-  `std/prelude.mana` defines the implicit scope.
-- `std/<module>/*.mana`: submodules of `std/<module>.mana`: `json/parse`,
-  `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`,
-  the `compress/` deflate modules, and the `tls/` modules.
-- `std/crypto/*.mana`: the public `crypto` namespace, one primitive per
-  module.
-- `std/os/*.mana`: OS and FFI bindings, one binding per file.
-- `std/os/<variant>/`: per-target files that mirror `std/`, such as
-  `std/os/win/os/path.mana`. `win` is the Windows variant and `mac` the
-  macOS variant. The rule is in [spec.md](spec.md), section 10.
-- `std/rt/*.mana`: the runtime in Mana; OS primitives it calls are in
-  `std/os/{sys,args,thread,platform}.mana` and their `win` and `mac`
-  variants.
-- `apps/<name>/`: application corpus, one `mana.toml` project each;
-  `verify` checks every one.
-- `api/std.md`: every public std item with its signature, one per line,
-  written by `mana doc`. Review its diff with every std change.
-- `bench/*.mana`: the programs `mana bench` builds and runs.
-- `bootstrap/mana-<os>-<arch>.s`: generated assembly snapshot per target.
-  Never edited by hand; exempt from style limits.
-- `examples/*.mana`: runnable programs that `verify` executes.
-- `tests/<kind>/<name>.mana` and `.expect`: test cases; `.expect` pins
-  exit status, stdout, and stderr exactly.
-- `tests/verify.sh`: the full verification chain. `tests/gate.sh`: the
-  merge gate.
-- `.mana/`: build output, caches, and local scripts; disposable except
-  `.mana/ids` once it exists.
-- `docs/`: design pages; the authority table is in `README.md`.
+| Path | Contents |
+| --- | --- |
+| `mana` | POSIX shell launcher for `bootstrap`, `snapshot`, `check-style`, `bench`, and `verify`. Every other command forwards to the built compiler. |
+| `mana.mana` | Compiler entry point. Imports every `compiler/` module. |
+| `compiler/*.mana` | The compiler. One operation per file, at most 400 lines each. |
+| `std/*.mana` | Bundled library modules, one singular domain name each. `std/prelude.mana` defines the implicit scope. |
+| `std/<module>/*.mana` | Submodules of `std/<module>.mana`: `json/parse`, `toml/parse`, `http/wire`, `regex/parse`, `regex/range`, `cli/help`, the `compress/` deflate modules, and the `tls/` modules. |
+| `std/crypto/*.mana` | The public `crypto` namespace, one primitive per module. |
+| `std/os/*.mana` | OS and FFI bindings, one binding per file. |
+| `std/os/<variant>/` | Per-target files that mirror `std/`, such as `std/os/win/os/path.mana`. `win` is the Windows variant and `mac` the macOS variant. The rule is in [spec.md](spec.md), section 10. |
+| `std/rt/*.mana` | The runtime in Mana. The OS primitives it calls are in `std/os/{sys,args,thread,platform}.mana` and their `win` and `mac` variants. |
+| `apps/<name>/` | Application corpus, one `mana.toml` project each. `verify` checks every one. |
+| `api/std.md` | Every public std item with its signature, one per line, written by `mana doc`. Review its diff with every std change. |
+| `bench/*.mana` | The programs `mana bench` builds and runs. |
+| `bootstrap/mana-<os>-<arch>.s` | Generated assembly snapshot per target. Never edited by hand. Exempt from style limits. |
+| `examples/*.mana` | Runnable programs that `verify` executes. |
+| `tests/<kind>/<name>.mana` and `.expect` | Test cases. `.expect` pins exit status, stdout, and stderr exactly. |
+| `tests/verify.sh` | The full verification chain. |
+| `tests/gate.sh` | The merge gate. |
+| `.mana/` | Build output, caches, and local scripts. Disposable, except `.mana/ids` once it exists. |
+| `docs/` | Design pages. The owner of each topic is in section Documentation. |
 
 ## Owners
 
@@ -106,78 +95,91 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Runtime (start, panic, cells, text, floats, pools, sort) | `std/rt/*` except `std/rt/stats.mana` |
 | Runtime allocation statistics | `std/rt/stats.mana` |
 
-New behavior extends the owner. Do not add a second parser, checker, type
-table, or emitter for a tool; the CLI, editor, and agents consume the same
-semantic results.
+When you add behavior, extend its owner. Don't add a second parser,
+checker, type table, or emitter for a tool. The CLI, the editor, and
+agents all read the same semantic results.
 
 ## Commands
 
-This is the full command list.
+These tables list every command the repository has.
 
-- `./mana bootstrap`: assemble and link `bootstrap/mana-<os>-<arch>.s`
-  with `cc` into `.mana/build/mana`.
-- `./mana build mana.mana -o .mana/build/mana`: rebuild the compiler with
-  Mana into the path `snapshot` reads.
-- `./mana init NAME`: create a project with `mana.toml`, `src/`, and
-  `tests/accept/`.
-- `./mana build file.mana -o out`: build a program; with no file, build the
-  nearest `mana.toml` entry. `--target` selects the target.
-- `./mana add GIT_URL [--name NAME] [--rev REV]`: add a Git dependency to
-  `mana.toml` and pin its commit in `mana.lock`. A build clones each
-  dependency into `.mana/deps/NAME`, checks out the locked commit, and adds
-  the dependency's source directory to the module search path; a missing
-  lock entry resolves the branch, tag, or default branch and is written back.
-- `./mana run file.mana [-- args]`: build and run; with no file, run the
-  project entry.
-- `./mana check file.mana [--json]`: diagnostics only; exit 1 on any
-  error.
-- `./mana holes file.mana [--json]`: list `todo` holes.
-- `./mana allocs file.mana`: list the allocation sites in user files.
-- `./mana inspect file.mana --json`: syntax, types, bindings, IR, spans.
-- `./mana emit file.mana -o out`: write the assembly without linking it.
-  `--object` writes a relocatable ELF object `out.o` instead.
-- `./mana fmt file.mana [--check]`: format in place; `--check` only
-  reports.
-- `./mana doc [--check] [-o dir] [--callers path]...`: type-check the
-  `example` declarations in `examples/std/`, write one Markdown page per
-  public std module to `.mana/doc` or `dir`, write `api/std.md`, and
-  print the surface counts and the lints. `--check` writes nothing to
-  `api/` and fails when a public item has no example, an example names no
-  public item, `api/std.md` is stale, or a `deny` lint reports.
-- The lints of `mana doc`: `forwarder` (deny: a public function that only
-  calls another public item with its own parameters), `split-owner` (deny:
-  one type with methods in several modules), `uncalled` (warn: a public
-  function with no caller outside its module and its examples), and the
-  note `same-signature` (items of one owner with one signature). `uncalled`
-  runs only with `--callers`, which names the programs and project
-  directories that count as callers, such as
-  `--callers mana.mana --callers apps/bookmarks`.
-- `./mana bench`: build and run every program in `bench/`.
-- `./mana check-style`: width, indentation, whitespace, and file length
-  over authored files.
-- `./mana snapshot`: regenerate `bootstrap/mana-<os>-<arch>.s` from
-  `.mana/build/mana`.
-- `./mana test [filter...]`: run the test cases, or a project's `tests/`.
-  `--bless` rewrites failing `.expect` files.
-- `./mana test --repeat`: run twice in different orders; a case whose
-  output changes fails as flaky.
-- `./mana test --self`: run `tests/engine/`, known-bad cases the runner
-  must catch for the stated reason.
-- `./mana test --spec`: print the spec sections each case proves and the
-  sections with no case.
-- `./mana test --compare a b`: compare two `.mana/test/digests.txt` files,
-  one per target; any difference fails.
-- `./mana test --prove file:from-to`: swap operators and literals on those
-  lines; each mutant that builds must fail a case.
-- `./mana test --expect-fail --with base`: every selected case must fail
-  with the base compiler.
-- `sh tests/gate.sh <base>`: merge gate: verify, fail-first for `fix`
-  commits, mutation of changed lines, bless audit.
-- `./mana verify`: the gate: style, bootstrap, three stages, snapshot
-  comparison, examples, cases.
+### Build and run
 
-`snapshot` reads whatever binary is at `.mana/build/mana`. Build the new
-compiler to that exact path before running it, or the snapshot is stale.
+| Command | Effect |
+| --- | --- |
+| `./mana bootstrap` | Assemble and link `bootstrap/mana-<os>-<arch>.s` with `cc` into `.mana/build/mana`. |
+| `./mana build mana.mana -o .mana/build/mana` | Rebuild the compiler with Mana into the path `snapshot` reads. |
+| `./mana init NAME` | Create a project with `mana.toml`, `src/`, and `tests/accept/`. |
+| `./mana build file.mana -o out` | Build a program. With no file, build the nearest `mana.toml` entry. `--target` selects the target. |
+| `./mana add GIT_URL [--name NAME] [--rev REV]` | Add a Git dependency to `mana.toml` and pin its commit in `mana.lock`. |
+| `./mana run file.mana [-- args]` | Build and run. With no file, run the project entry. |
+| `./mana emit file.mana -o out` | Write the assembly without linking it. `--object` writes a relocatable ELF object `out.o` instead. |
+| `./mana snapshot` | Regenerate `bootstrap/mana-<os>-<arch>.s` from `.mana/build/mana`. |
+| `./mana bench` | Build and run every program in `bench/`. |
+
+When a project has Git dependencies, a build clones each one into
+`.mana/deps/NAME`, checks out the locked commit, and adds the
+dependency's source directory to the module search path. If the lock has
+no entry for a dependency, the build resolves it from the branch, tag,
+or default branch and writes it back.
+
+`snapshot` reads whatever binary is at `.mana/build/mana`, so build the
+new compiler to that exact path first. Otherwise the snapshot is stale.
+
+### Inspect and format
+
+| Command | Effect |
+| --- | --- |
+| `./mana check file.mana [--json]` | Diagnostics only. Exit 1 on any error. |
+| `./mana holes file.mana [--json]` | List `todo` holes. |
+| `./mana allocs file.mana` | List the allocation sites in user files. |
+| `./mana inspect file.mana --json` | Syntax, types, bindings, IR, spans. |
+| `./mana fmt file.mana [--check]` | Format in place. `--check` only reports. |
+| `./mana check-style` | Width, indentation, whitespace, and file length over authored files. |
+| `./mana doc [--check] [-o dir] [--callers path]...` | Document the public std surface. See below. |
+
+`./mana doc` does four things:
+
+- type-checks the `example` declarations in `examples/std/`.
+- writes one Markdown page per public std module to `.mana/doc` or
+  `dir`.
+- writes `api/std.md`.
+- prints the surface counts and the lints.
+
+With `--check`, nothing is written to `api/`, and the command fails
+when:
+
+- a public item has no example.
+- an example names no public item.
+- `api/std.md` is stale.
+- a `deny` lint reports.
+
+| Lint | Level | Reports |
+| --- | --- | --- |
+| `forwarder` | deny | A public function that only calls another public item with its own parameters. |
+| `split-owner` | deny | One type with methods in several modules. |
+| `uncalled` | warn | A public function with no caller outside its module and its examples. |
+| `same-signature` | note | Items of one owner with one signature. |
+
+`uncalled` runs only when you pass `--callers`, which names the programs
+and project directories that count as callers, such as
+`--callers mana.mana --callers apps/bookmarks`.
+
+### Test and gate
+
+| Command | Effect |
+| --- | --- |
+| `./mana test [filter...]` | Run the test cases, or a project's `tests/`. `--bless` rewrites failing `.expect` files. |
+| `./mana test --repeat` | Run twice in different orders. A case whose output changes fails as flaky. |
+| `./mana test --self` | Run `tests/engine/`, known-bad cases the runner must catch for the stated reason. |
+| `./mana test --spec` | Print the spec sections each case proves and the sections with no case. |
+| `./mana test --compare a b` | Compare two `.mana/test/digests.txt` files, one per target. Any difference fails. |
+| `./mana test --prove file:from-to` | Swap operators and literals on those lines. Each mutant that builds must fail a case. |
+| `./mana test --expect-fail --with base` | Every selected case must fail with the base compiler. |
+| `sh tests/gate.sh <base>` | Merge gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit. |
+| `./mana verify` | The gate: style, bootstrap, three stages, snapshot comparison, examples, cases. |
+
+### What verify runs
 
 `verify` runs these steps in order:
 
@@ -185,46 +187,66 @@ compiler to that exact path before running it, or the snapshot is stale.
 2. Run `bootstrap`.
 3. Run `fmt --check` on every authored file outside `tests/` and
    `bootstrap/`.
-4. Emit the compiler and compare it with `bootstrap/mana-<os>-<arch>.s`.
-5. Build stage 2 with the bootstrap and stage 3 with stage 2, then compare
-   the executables. On Linux, compare the owned assembler's `.text` with
-   `as`.
+4. Emit the compiler and compare it with
+   `bootstrap/mana-<os>-<arch>.s`.
+5. Build stage 2 with the bootstrap and stage 3 with stage 2, then
+   compare the executables. On Linux, compare the owned assembler's
+   `.text` with `as`.
 6. Run the examples.
-7. Check every std module on each target, run `stage2 doc --check`, and
-   run `tests/doc.sh` on a copy of std with a planted item for each lint,
-   and run `tests/inspect.sh`, which fails when `inspect --json` on a
-   program that imports `fs` takes more than 30 seconds, and
-   `tests/tls12.sh`, which completes TLS 1.2 handshakes with
-   `openssl s_server` when OpenSSL is installed, and `tests/memory.sh`,
-   which runs memory-sensitive cases under Guard Malloc on macOS.
+7. Check every std module on each target, then run the std checks
+   below.
 8. Check the apps.
 9. Add a Git dependency and check that `mana.lock` pins it.
 10. Run `stage2 test`.
+
+Step 7 runs:
+
+- `stage2 doc --check`.
+- `tests/doc.sh` on a copy of std with a planted item for each lint.
+- `tests/inspect.sh`. It fails when `inspect --json` on a program that
+  imports `fs` takes more than 30 seconds.
+- `tests/tls12.sh`. It completes TLS 1.2 handshakes with
+  `openssl s_server` when OpenSSL is installed.
+- `tests/memory.sh`. It runs memory-sensitive cases under Guard Malloc
+  on macOS.
 
 A pass prints `verification passed`.
 
 ## Environment
 
-The compiler finds `std/` in `MANA_HOME` when it is set. Otherwise it
-looks next to its own executable and in the two directories above it, so an
-unpacked release archive runs from any directory. The root `mana`
-script sets `MANA_HOME` to the checkout.
+### Finding std
 
-`MANA_STATS=1` makes a Mana program print `mana stats: allocs=N frees=N
-live=N` to stderr at exit. `MANA_STATS=live` prints only
-`mana stats: live=N`, which is the same on every OS
-(`std/rt/stats.mana`).
+The compiler looks for `std/` in `MANA_HOME` when it's set. Otherwise
+it looks next to its own executable and in the two directories above
+it, so an unpacked release archive runs from any directory. The root
+`mana` script sets `MANA_HOME` to the checkout.
 
-The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS) and
-x86-64 (Linux) assembly with typed layouts: scalars in frame slots, records
-and enums inline, strings, lists, and closure environments as refcounted
-heap buffers. `tgen_isa.mana`, `tgen_asm.mana`, and `tgen_entry.mana` hold the
-per-target instructions.
+### Allocation statistics
+
+Set `MANA_STATS` to get allocation counts when a program exits.
+`std/rt/stats.mana` owns these.
+
+| Setting | Output to stderr at exit |
+| --- | --- |
+| `MANA_STATS=1` | `mana stats: allocs=N frees=N live=N` |
+| `MANA_STATS=live` | `mana stats: live=N`, the same on every OS |
+
+### Backend
+
+The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS)
+and x86-64 (Linux) assembly with typed layouts.
+
+- Scalars live in frame slots.
+- Records and enums are inline.
+- Strings, lists, and closure environments are refcounted heap buffers.
+- `tgen_isa.mana`, `tgen_asm.mana`, and `tgen_entry.mana` hold the
+  per-target instructions.
 
 ## New syntax lands in two steps
 
-The checked-in bootstrap must parse `compiler/*.mana` and `std/**/*.mana`.
-Each new form takes two snapshots and two commits:
+The checked-in bootstrap has to parse `compiler/*.mana` and
+`std/**/*.mana`, so the compiler can't use a new form until a snapshot
+understands it. Each new form takes two snapshots and two commits.
 
 1. Implement the new form in old syntax.
 2. Run `./mana verify`, run `./mana snapshot`, and commit.
@@ -233,10 +255,11 @@ Each new form takes two snapshots and two commits:
 
 ## Diagnostics
 
-Human form: `file:line:column: CODE: message`. JSON form: an array of
+Every diagnostic has a stable code. In human form it reads
+`file:line:column: CODE: message`. In JSON form you get an array of
 `{code, severity, file, source, start, end, line, column, message, related,
-fix}`. `start` and `end` are byte offsets in the file. `W_` codes are
-warnings and do not fail `check`.
+fix}`, where `start` and `end` are byte offsets in the file. `W_` codes
+are warnings and don't fail `check`.
 
 | Code | Meaning | Owner |
 | --- | --- | --- |
@@ -282,7 +305,8 @@ warnings and do not fail `check`.
 
 ## Adding a case
 
-Put the program in `tests/<kind>/<name>.mana` and write `<name>.expect`:
+A case is a program plus a file that pins its result. Put the program
+in `tests/<kind>/<name>.mana` and write `<name>.expect` next to it:
 
 ```text
 case: run
@@ -293,28 +317,69 @@ exact expected output
 --- stderr
 ```
 
-`case` is `run` (build and execute), `fail` (build, execute, nonzero exit),
-`reject` (`check` fails), `diag` (`check --json`), or `holes`. Every section
-is compared byte for byte after the checkout path is removed; a missing
-section must be empty. A section ending without a newline is written
-`--- stdout -n`. Modules a case imports are named `*_support.mana`; any other
-`.mana` file without an `.expect` fails the run. Write the expectation from
-the spec. `--bless` copies actual output into failing `.expect` files for
-review, never as proof.
+### Case kinds
 
-`spec:` names a `##` heading anchor in `spec.md`, `surface.md`, or
-`regions.md` that the case proves (`compiler/test_spec.mana` builds the
-anchors); `internal` is allowed only for `compiler/` and `tests/engine/`
-cases. Renaming one of those headings breaks every case that cites it.
-`limit:` sets the run time limit in seconds (default 10). `tests/engine/`
-cases also carry `engine:`, the failure reason the runner must report.
-`env: NAME=value` sets one environment variable for the program run of a
-`run` or `fail` case; repeat the line for more variables.
-`target: linux`, `macos`, or `windows` runs the case only when `mana test`
-was built for that target; repeat the line to allow more targets. On any
-other host the case counts as skipped, never as passed.
+- `run`: build and execute.
+- `fail`: build, execute, nonzero exit.
+- `reject`: `check` fails.
+- `diag`: `check --json`.
+- `holes`: `holes --json`.
 
-A commit that changes an `.expect` file together with `compiler/` or `std/`
-carries a `Bless: <reason>` line. A mutant that no case can kill because it
-behaves the same as the original carries a `Survivor: <file>:<line>` line in
-the commit that lands it; `tests/gate.sh` rejects any other survivor.
+### Comparison
+
+- Every section is compared byte for byte after the checkout path is
+  removed.
+- A missing section must be empty.
+- A section that ends without a newline is written `--- stdout -n`.
+- Modules a case imports are named `*_support.mana`.
+- Any other `.mana` file without an `.expect` fails the run.
+- Write the expectation from the spec.
+- `--bless` copies actual output into failing `.expect` files for
+  review, never as proof.
+
+### Header fields
+
+| Field | Meaning |
+| --- | --- |
+| `spec:` | A `##` heading anchor in `spec.md`, `surface.md`, or `regions.md` that the case proves. `compiler/test_spec.mana` builds the anchors. `internal` is allowed only for `compiler/` and `tests/engine/` cases. |
+| `limit:` | Run time limit in seconds. Default 10. |
+| `engine:` | `tests/engine/` cases only. The failure reason the runner must report. |
+| `env: NAME=value` | Sets one environment variable for the program run of a `run` or `fail` case. Repeat the line for more variables. |
+| `target:` | `linux`, `macos`, or `windows`. Runs the case only when `mana test` was built for that target. Repeat the line to allow more targets. On any other host the case counts as skipped, never as passed. |
+
+Renaming a heading that `spec:` cites breaks every case that cites it.
+
+### Commit trailers
+
+- A commit that changes an `.expect` file together with `compiler/` or
+  `std/` carries a `Bless: <reason>` line.
+- A mutant that no case can kill, because it behaves the same as the
+  original, carries a `Survivor: <file>:<line>` line in the commit that
+  lands it.
+- `tests/gate.sh` rejects any other survivor.
+
+## Documentation
+
+Each topic has one owning page. If two pages disagree, the owner is
+right and the other page is wrong.
+
+| Topic | Owner |
+| --- | --- |
+| Learning Mana by building programs | [guide/README.md](guide/README.md) |
+| The design and the state of this release | [whitepaper.md](whitepaper.md) |
+| Work after this release, in order | [roadmap.md](roadmap.md) |
+| Goals and design rule | [vision.md](vision.md) |
+| Invariants and design rules | [pillars.md](pillars.md) |
+| Spelling of everyday code | [surface.md](surface.md) |
+| Language rules, one statement each | [spec.md](spec.md) |
+| Views, regions, loans | [regions.md](regions.md) |
+| Agent queries, identity, transactions (design) | [agents.md](agents.md) |
+| Standard library API shape | [api-contract.md](api-contract.md) |
+| Versions and compatibility | [versioning.md](versioning.md) |
+| Compiler representation | [compiler-model.md](compiler-model.md) |
+| Layout, owners, commands, cases | this page |
+| Source style | [style.md](style.md) |
+
+To learn the design, read the whitepaper, vision, pillars, surface,
+spec, and regions, in that order. Before you change source, read this
+page and the style guide.

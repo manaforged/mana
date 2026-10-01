@@ -1,8 +1,9 @@
 # Errors
 
-Mana has no exceptions. A function that can fail says so in its
-signature, and the caller must handle the failure or pass it on. This
-chapter builds a loader for a small settings file:
+In Mana, a function that can fail says so in its signature, and the
+caller handles the failure or passes it on. There are no exceptions, so
+you can see every way a call can go wrong by reading its signature. In
+this chapter you'll build a loader for a small settings file:
 
 ```text
 # limits
@@ -83,10 +84,16 @@ missing.conf: not found: missing.conf
 ## Error sets
 
 `-> Setting ! ConfigError` means the function returns a `Setting` or
-fails with a `ConfigError`. An error type is an enum that can display
-itself. Either put `@display` on each variant, with the variant's fields
-in braces, or write `@derive(Display)` on the enum to print the variant
-and its fields as they are. `f"{error}"` uses that text.
+fails with a `ConfigError`.
+
+An error type is an enum that can display itself. You give it text in
+one of two ways:
+
+- Put `@display` on each variant, with the variant's fields in braces.
+- Write `@derive(Display)` on the enum to print the variant and its
+  fields as they are.
+
+`f"{error}"` uses that text.
 
 A function can fail in more than one way. `load` lists both sets:
 `! IOError | ConfigError`.
@@ -96,22 +103,23 @@ value directly.
 
 ## Passing errors on with `?`
 
-`fs.read_str(path)?` returns the text, or returns the error from `load`
-at once. `?` works when the caller's error set includes the callee's
+`fs.read_str(path)?` gives you the text, or returns the error from
+`load` right away. `?` works when the caller's error set includes the callee's
 error, as `IOError | ConfigError` includes `IOError`.
 
 ## Handling errors with `match`
 
-The caller of a failing function gets a `Result`. `match` on `.Ok` and
-`.Err` handles both cases. `main` prints the error and exits with status
-1.
+When you call a failing function, you get a `Result`. A `match` on
+`.Ok` and `.Err` handles both cases. Here `main` prints the error and
+exits with status 1.
 
 ## Defaults with `??`
 
 `args.at(1)` returns an `Option[ref str]`: `.Some(value)` or `.None`.
 `args.at(1) ?? "limits.conf"` gives the value, or the fallback when it
-is `.None`. `??` also works on a `Result`, and the fallback can stop the
-program:
+is `.None`.
+
+`??` also works on a `Result`. The fallback can stop the program:
 
 ```mana
 fn main() {
@@ -136,7 +144,8 @@ the function, loop, or block.
 ## Panics
 
 `panic("message")` stops the program with the message, its location, and
-a backtrace. Use it for bugs, not for input that can be wrong. Indexing
+a backtrace. Use it for bugs, and use errors for input that can be
+wrong. Indexing
 past the end of a list and dividing by zero also panic.
 
 Next: [A command-line tool](04-cli.md).
