@@ -32,7 +32,7 @@ On macOS use `mana-v0.1.0-macos-arm64.tar.gz`. On Windows, unpack
 
 | Target | Bootstrap | Builds the compiler | System tools for builds |
 | --- | --- | --- | --- |
-| Linux x86-64 | yes | yes | none |
+| Linux x86-64 (glibc) | yes | yes | none |
 | macOS arm64 | yes | yes | none |
 | Windows x86-64 | no | yes | none |
 

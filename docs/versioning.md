@@ -1,8 +1,6 @@
 # Versioning and stability
 
-Status: policy, 2026-09-20.
-
-Mana is pre-1.0. These rules hold until M14 names a 1.0.
+Mana is pre-1.0. These rules hold until a 1.0 release.
 
 ## What a version is
 
@@ -14,7 +12,7 @@ archive for each of the three targets from the tagged commit, and
 
 Before 1.0, a minor release may change syntax, diagnostics, and the
 standard library; a patch release only fixes defects. Between releases,
-every commit on `main` passes the same gate.
+every commit on `main` passes `./mana verify` before it is pushed.
 
 The checked-in `bootstrap/mana-<os>-<arch>.s` files are the toolchain
 pin: they build every commit they are checked into, so a checkout always
@@ -28,8 +26,7 @@ two steps, keeps every commit buildable by its own bootstrap.
 
 What does not change casually: the locked surface (`docs/surface.md`),
 the region rules (`docs/regions.md`), and the pillars. Those pages
-change only through a named documentation unit, and the change is
-recorded on the page itself.
+change only in a commit that states the change on the page itself.
 
 ## Compatibility promises
 
@@ -41,13 +38,15 @@ recorded on the page itself.
 
 ## Deprecations
 
-`@renamed(from = "old")` is the deprecation mechanism: a call through a
-renamed name compiles with `W_RENAMED` and a machine-applicable fix.
-Aliases expire by workspace policy, not by silence.
+Before 1.0 a rename or removal breaks callers in the next release, and
+the changelog names each one. A deprecation attribute that keeps the old
+name working with a warning is planned.
 
 ## Platform support
 
-Supported: Linux x86-64, macOS ARM64, and Windows x86-64. Linux and
-macOS bootstrap from the checked-in snapshots. Windows has no snapshot:
-`tests/verify.ps1` starts from a released or cross-built `mana.exe` and
-runs the same checks natively. Other targets are not supported.
+Supported: Linux x86-64 with glibc, macOS ARM64, and Windows x86-64.
+Linux and macOS bootstrap from the checked-in snapshots. Windows has no
+snapshot: `tests/verify.ps1` starts from a released or cross-built
+`mana.exe` and runs the compiler fixpoint, the examples, the apps, the
+guide programs, and the test cases natively. The style, format, and
+snapshot checks run on Linux and macOS. Other targets are not supported.

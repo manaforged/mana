@@ -2,11 +2,13 @@
 
 ## Status of the TLS and cryptography code
 
-Mana implements TLS 1.2 and 1.3, X.509 path checks, and the hashes,
-ciphers, key exchanges, and signatures they use, in Mana, in `std/tls`
-and `std/crypto`. The `crypto_*`, `tls*`, and `x509_*` cases in
-`tests/accept` check it against known-answer vectors from the
-specifications and against handshakes with a local peer.
+Mana implements a TLS 1.3 client and server, a TLS 1.2 client, X.509
+path checks, and the hashes, ciphers, key exchanges, and signatures they
+use, in Mana, in `std/tls` and `std/crypto`. The `crypto_*`, `tls*`,
+and `x509_*` cases in `tests/accept` check the hashes, ciphers, X25519,
+and P-256 against known-answer vectors from the specifications, and TLS
+1.3 with handshakes between Mana's own client and server. The TLS 1.2
+client, RSA, and P-384 have no case in the test suite yet.
 
 This code has not had an external security audit. Do not rely on it to
 protect data whose exposure would cause harm until an audit is

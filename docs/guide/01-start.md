@@ -16,7 +16,7 @@ live anywhere. It needs no C compiler, linker, or other system tools to
 build programs.
 
 To build from source instead, follow the steps in the repository
-`README.md`, section Build.
+`README.md`, section Build from source.
 
 ## Run a program
 
