@@ -4,7 +4,7 @@ import model.{Compiler, diagnostic, node_token};
 import names.{resolve_name};
 import option.{Option};
 import symbols.{spelling};
-import syntax.{Range, child};
+import syntax.{Range, Syntax, SyntaxNode, child};
 
 @derive(Eq, Hash)
 pub enum LangItem {
@@ -28,6 +28,7 @@ pub enum LangItem {
     Iterator;
     Iterable;
     Index;
+    IndexSet;
     List;
     Result;
     Array;
@@ -71,6 +72,7 @@ fn items() -> List[(str, LangItem)] {
         ("iterator", .Iterator),
         ("iterable", .Iterable),
         ("index", .Index),
+        ("index_set", .IndexSet),
         ("list", .List),
         ("result", .Result),
         ("array", .Array),
@@ -234,6 +236,10 @@ pub fn lang_variant_count(compiler: Compiler, item: LangItem) -> Option[int] {
 }
 
 fn derived_target(compiler: Compiler, declaration: int, value: int) -> int ! FrontendError {
+    match list_get(compiler.tree.nodes, value).kind {
+        .Direct(declaration = target, arguments = _) => return target,
+        _ => {},
+    }
     let symbol = name_symbol(compiler, value);
     let token = node_token(compiler, value);
     if symbol < 0 {
@@ -241,6 +247,40 @@ fn derived_target(compiler: Compiler, declaration: int, value: int) -> int ! Fro
     }
     let scope = list_get(compiler.declarations, declaration).scope;
     return resolve_name(compiler, scope, symbol, token)?;
+}
+
+fn derivable_named(compiler: Compiler, symbol: int) -> int {
+    for item in derivable() {
+        let candidate = lang_decl(compiler, item);
+        if candidate >= 0 && list_get(compiler.declarations, candidate).name == symbol {
+            return candidate;
+        }
+    }
+    return -1;
+}
+
+pub fn pin_derives(compiler: write Compiler) {
+    var declaration = 0;
+    while declaration < list_len(compiler.declarations) {
+        for value in attribute_values(compiler, declaration, Attribute.Derive) {
+            let symbol = name_symbol(compiler, value);
+            let scope = list_get(compiler.declarations, declaration).scope;
+            let token = node_token(compiler, value);
+            let resolved = resolve_name(compiler, scope, symbol, token);
+            let candidate = derivable_named(compiler, symbol);
+            if symbol >= 0 && resolved.is_err() && candidate >= 0 {
+                let item = list_get(compiler.tree.nodes, value);
+                let none = Range(start = 0, count = 0);
+                let kind = Syntax.Direct(declaration = candidate, arguments = none);
+                list_set(
+                    compiler.tree.nodes,
+                    value,
+                    SyntaxNode(kind = kind, span = item.span, token = item.token),
+                );
+            }
+        }
+        declaration += 1;
+    }
 }
 
 pub fn derive_node(compiler: Compiler, declaration: int, item: LangItem) -> int {

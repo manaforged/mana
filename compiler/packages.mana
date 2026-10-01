@@ -227,6 +227,19 @@ pub fn dependency_sources(root: str) -> List[str] ! IOError {
     return sources;
 }
 
+fn package_name(dir: str) -> str {
+    let manifest = path_join(dir, MANIFEST);
+    if !is_file(manifest) {
+        return "";
+    }
+    if let .Ok(tree) = document(manifest) {
+        if let .Some(package) = tree.at("package") {
+            return text_at(package, "name");
+        }
+    }
+    return "";
+}
+
 fn guess_name(url: str) -> str {
     var trimmed = copy(url);
     while trimmed.ends_with("/") {
@@ -255,19 +268,32 @@ pub fn add_dependency(root: str, arguments: List[str]) ! IOError {
         return .Err(failure("usage: mana add GIT_URL [--name NAME] [--rev REV]"));
     }
     let url = copy(arguments[2]);
-    var name = option_value(arguments, "--name");
+    let named = option_value(arguments, "--name");
+    var name = copy(named);
     if name == "" {
         name = guess_name(url);
     }
     let rev = option_value(arguments, "--rev");
+    let dependency = Dependency(name = copy(name), git = copy(url), rev = copy(rev));
+    let dir = fetch(root, dependency)?;
+    let commit = resolve_commit(dir, rev)?;
+    if named == "" {
+        checkout(dir, commit)?;
+        let declared = package_name(dir);
+        if declared != "" && declared != name {
+            let target = dependency_dir(root, declared);
+            if is_dir(target) {
+                fs.remove_all(target)?;
+            }
+            fs.rename(dir, target)?;
+            name = declared;
+        }
+    }
     for existing in manifest_dependencies(root)? {
         if existing.name == name {
             return .Err(failure("dependency " + name + " is already in " + MANIFEST));
         }
     }
-    let dependency = Dependency(name = copy(name), git = copy(url), rev = copy(rev));
-    let dir = fetch(root, dependency)?;
-    let commit = resolve_commit(dir, rev)?;
     var manifest = fs_read(path_join(root, MANIFEST))?;
     if !manifest.contains("[dependencies]") {
         if !manifest.ends_with("\n") {

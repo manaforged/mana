@@ -1,0 +1,182 @@
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, diagnostic, need};
+import parser.{list_end, node, symbol};
+import symbols.{intern, spelling};
+import syntax.{Authority, Range, Syntax, SyntaxNode, child, children};
+import synth;
+
+pub fn tuple_pattern(compiler: write Compiler) -> int ! FrontendError {
+    let token = compiler.position;
+    need(write compiler, "(")?;
+    var names = List[int]();
+    var done = false;
+    while !done {
+        let item = compiler.position;
+        let name_id = symbol(write compiler)?;
+        names.push(node(write compiler, Syntax.Name(symbol = name_id), item));
+        done = list_end(write compiler, ")")?;
+    }
+    if names.len() != 2 {
+        let at = list_get(compiler.tokens, token);
+        diagnostic(Code.Parse, at, "a tuple pattern binds two names")?;
+    }
+    let range = children(write compiler.tree, names);
+    return node(write compiler, Syntax.TupleBinding(names = range, value = -1), token);
+}
+
+pub fn has_tuples(compiler: Compiler, fields: Range) -> bool {
+    var index = 0;
+    while index < fields.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, fields, index)).kind {
+            .Pattern(field = _, binding = _, nested) => {
+                if nested >= 0 && nested_tuples(compiler, nested) {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+        index += 1;
+    }
+    return false;
+}
+
+fn nested_tuples(compiler: Compiler, nested: int) -> bool {
+    match list_get(compiler.tree.nodes, nested).kind {
+        .TupleBinding(names = _, value = _) => return true,
+        .PatternValue(type_name = _, variant = _, fields) => return has_tuples(compiler, fields),
+        _ => return false,
+    }
+}
+
+pub fn bind_tuples(compiler: write Compiler, fields: Range, body: int, token: int) -> int {
+    var statements = List[int]();
+    collect(write compiler, fields, write statements);
+    if statements.is_empty() {
+        return body;
+    }
+    return prefixed_body(write compiler, body, statements, token);
+}
+
+fn collect(compiler: write Compiler, fields: Range, statements: write List[int]) {
+    var index = 0;
+    while index < fields.count {
+        let id = child(compiler.tree, fields, index);
+        let item = list_get(compiler.tree.nodes, id);
+        match item.kind {
+            .Pattern(field, binding = _, nested) => {
+                if nested >= 0 {
+                    rewrite(write compiler, id, field, nested, item, write statements);
+                }
+            },
+            _ => {},
+        }
+        index += 1;
+    }
+}
+
+fn rewrite(
+    compiler: write Compiler,
+    id: int,
+    field: int,
+    nested: int,
+    item: SyntaxNode,
+    statements: write List[int],
+) {
+    let inner = list_get(compiler.tree.nodes, nested);
+    match inner.kind {
+        .TupleBinding(names, value = _) => {
+            let hidden = synth.hidden(write compiler, "tuple", id.to_str());
+            let pattern = Syntax.Pattern(field = field, binding = hidden, nested = -1);
+            list_set(
+                compiler.tree.nodes,
+                id,
+                SyntaxNode(kind = pattern, span = item.span, token = item.token),
+            );
+            field_bindings(write compiler, names, hidden, inner.token, write statements);
+        },
+        .PatternValue(type_name = _, variant = _, fields) => {
+            collect(write compiler, fields, write statements);
+        },
+        _ => {},
+    }
+}
+
+fn field_bindings(
+    compiler: write Compiler,
+    names: Range,
+    hidden: int,
+    token: int,
+    statements: write List[int],
+) {
+    var index = 0;
+    while index < names.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, names, index)).kind {
+            .Name(name_id) => {
+                if spelling(compiler.symbols, name_id) != "_" {
+                    let source = node(write compiler, Syntax.Name(symbol = hidden), token);
+                    let member = intern(write compiler.symbols, index.to_str());
+                    let read = Syntax.TupleField(value = source, name = member);
+                    let value = node(write compiler, read, token);
+                    let binding = Syntax.Binding(
+                        name = name_id,
+                        mutable = false,
+                        hint = -1,
+                        value = value,
+                    );
+                    statements.push(node(write compiler, binding, token));
+                }
+            },
+            _ => {},
+        }
+        index += 1;
+    }
+}
+
+pub fn tuple_match(
+    compiler: write Compiler,
+    value: int,
+    mode: Authority,
+    pattern: int,
+    body: int,
+    token: int,
+) -> int ! FrontendError {
+    if mode != Authority.Own && place(compiler, value) {
+        let message = "a tuple match consumes the pair; write 'match own' or read .0 and .1";
+        diagnostic(Code.Match, list_get(compiler.tokens, token), message)?;
+    }
+    let hidden = synth.hidden(write compiler, "tuple", pattern.to_str());
+    let binding = Syntax.Binding(name = hidden, mutable = false, hint = -1, value = value);
+    var statements = [node(write compiler, binding, token)];
+    match list_get(compiler.tree.nodes, pattern).kind {
+        .TupleBinding(names, value = _) => {
+            field_bindings(write compiler, names, hidden, token, write statements);
+        },
+        _ => {},
+    }
+    return prefixed_body(write compiler, body, statements, token);
+}
+
+fn place(compiler: Compiler, value: int) -> bool {
+    match list_get(compiler.tree.nodes, value).kind {
+        .Name(_) => return true,
+        .Field(value = inner, name = _) => return place(compiler, inner),
+        .TupleField(value = inner, name = _) => return place(compiler, inner),
+        _ => return false,
+    }
+}
+
+pub fn prefixed_body(compiler: write Compiler, body: int, prefix: List[int], token: int) -> int {
+    var statements = copy(prefix);
+    match list_get(compiler.tree.nodes, body).kind {
+        .Block(inner) => {
+            var index = 0;
+            while index < inner.count {
+                statements.push(child(compiler.tree, inner, index));
+                index += 1;
+            }
+        },
+        _ => statements.push(body),
+    }
+    let range = children(write compiler.tree, statements);
+    return node(write compiler, Syntax.Block(statements = range), token);
+}
