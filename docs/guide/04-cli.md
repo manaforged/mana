@@ -1,7 +1,8 @@
 # A command-line tool
 
-This chapter builds `wordfreq`, which counts the words in files and
-prints the most common ones:
+In this chapter you'll build `wordfreq`, a tool that counts the words in
+files and prints the most common ones. It's a real command-line program,
+with options, help text, and color when it writes to a terminal:
 
 ```text
 $ wordfreq --top 3 --ignore-case story.txt
@@ -89,7 +90,8 @@ fn main() {
 
 ## Arguments
 
-`@derive(Command)` turns a struct into a command-line parser:
+`@derive(Command)` turns a struct into a command-line parser. You
+describe the options as fields, and Mana builds the parser:
 
 - An `int` or `str` field becomes an option that takes a value:
   `--top 3`. The field default is the option default.
@@ -97,8 +99,8 @@ fn main() {
   field name become dashes.
 - A `List[str]` field collects the positional arguments.
 
-`Args.parse()` reads `process.args()`. It prints help for `--help` and
-exits with an error message for an unknown option:
+`Args.parse()` reads `process.args()`. You get help for `--help` and an
+error message for an unknown option without writing either:
 
 ```text
 $ wordfreq --help
@@ -110,34 +112,38 @@ options:
   -h, --help                show this help
 ```
 
-For subcommands or repeated options, build a `cli.Cli` spec by hand and
-call `cli.parse`.
+When you need subcommands or repeated options, build a `cli.Cli` spec by
+hand and call `cli.parse`.
 
 ## Maps
 
-`Map[str, int]` maps each word to its count. `counts.at(word)` returns
-an `Option`, so `?? 0` gives the count or zero. `counts.insert(own word,
-...)` gives the map ownership of the key. `counts.keys()` iterates over
-the keys.
+`wordfreq` keeps its counts in a `Map[str, int]` that maps each word to
+its count.
+
+- `counts.at(word)` returns an `Option`, so `?? 0` gives the count or
+  zero.
+- `counts.insert(own word, ...)` gives the map ownership of the key.
+- `counts.keys()` iterates over the keys.
 
 ## Sorting
 
 `sort_by` takes a closure that compares two elements and returns an
-`Ordering`. `b.total.cmp(a.total)` sorts from high to low, and the word
-breaks ties so the output does not depend on map order.
+`Ordering`. `b.total.cmp(a.total)` sorts from high to low. The word
+breaks ties, so the output doesn't depend on map order.
 
 ## Unicode text
 
-`split_whitespace` splits on every Unicode white-space character, and
-`lower` maps every letter with a simple lowercase form, so `Élan` and
-`élan` count as one word with `--ignore-case`.
+- `split_whitespace` splits on every Unicode white-space character.
+- `lower` maps every letter that has a simple lowercase form.
+
+So with `--ignore-case`, `Élan` and `élan` count as one word.
 
 ## Terminal color
 
 `term.colors_enabled(Stream.Stdout)` is true only when standard output
 is a terminal and `NO_COLOR` is not set. On Windows it also turns on
-ANSI color in the console. When output goes to a file or a pipe,
-`wordfreq` prints plain text.
+ANSI color in the console. When you send the output to a file or a
+pipe, `wordfreq` prints plain text.
 
 ## Exit status
 

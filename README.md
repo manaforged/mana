@@ -1,32 +1,36 @@
 # Mana
 
-Mana is an experimental systems programming language. Programs compile
-ahead of time to native executables with no garbage collector, and
-outside `unsafe` blocks the compiler checks memory safety and thread
-safety. The language is small: types are inferred inside a function
-body, `if` and `match` are expressions, strings are `f"..."`, and there
-are no macros, compiler plugins, or build scripts. The standard library
-covers HTTP, TLS, JSON, SQLite, and threads.
+Mana is a systems programming language for software that people and
+coding agents write together.
 
-Mana is built for code that people and coding agents write together. A
-function marks each parameter it changes `write` and each one it takes
-`own`, and a call that changes or takes a named value repeats the word:
-`finish(write task)`, `archive(own task)`. A reader sees what a call
-does without opening the function. Every compiler error has a stable
-code, and `mana check --json` reports it with, where one exists, a fix
-a tool can apply.
+Mana compiles to native executables and checks memory safety and thread
+safety at compile time, without a garbage collector. It's meant to be
+as easy to read and write as a scripting language: types are inferred
+inside functions, there are no lifetime variables, and the standard
+library comes with HTTP, TLS, JSON, SQLite, and threads.
 
-Version 0.1.0 is the first release. Expect breaking changes before 1.0.
+Every function says which arguments it changes and which it takes
+ownership of, and the call says so too:
 
-[docs/whitepaper.md](docs/whitepaper.md) explains the design and what
-version 0.1.0 implements.
+```mana
+finish(write task);
+archive(own note);
+```
+
+You can tell what a call does to your data without opening the
+function, and so can an agent. Compiler errors have stable codes, and
+`mana check --json` returns them with fixes that tools can apply.
+
+Mana is experimental. 0.1.0 is the first release, and the language will
+change before 1.0. The [whitepaper](docs/whitepaper.md) covers the
+design and what this release implements.
 
 ## Install
 
-Download the archive for your platform from the
+Grab the archive for your platform from the
 [releases page](https://github.com/manaforged/mana/releases), unpack it,
-and put the `mana` executable on your `PATH`. Keep the `std/` directory
-next to the executable. On Linux:
+and put the folder on your `PATH`. The `mana` executable looks for
+`std/` next to itself, so keep the folder together. On Linux:
 
 ```sh
 curl -LO https://github.com/manaforged/mana/releases/download/v0.1.0/mana-v0.1.0-linux-x86_64.tar.gz
@@ -35,32 +39,37 @@ export PATH="$PWD/mana-v0.1.0-linux-x86_64:$PATH"
 mana --version
 ```
 
-On macOS use `mana-v0.1.0-macos-arm64.tar.gz`. On Windows, unpack
-`mana-v0.1.0-windows-x86_64.zip`. Each archive also holds the guide.
+The `export` only lasts for the current shell, so add it to your shell
+profile to keep it.
+
+- macOS on Apple silicon: the same steps with
+  `mana-v0.1.0-macos-arm64.tar.gz`. Intel Macs are not supported.
+- Windows x86-64: unpack `mana-v0.1.0-windows-x86_64.zip`, add the
+  unpacked folder to your `PATH`, and run `mana --version`.
+
+Each archive also includes the guide.
 
 ## Platforms
 
-| Target | Bootstrap | Builds the compiler | System tools for builds |
-| --- | --- | --- | --- |
-| Linux x86-64 (glibc) | yes | yes | none |
-| macOS arm64 | yes | yes | none |
-| Windows x86-64 | no | yes | none |
+| Target | Release archive | Build the compiler from source |
+| --- | --- | --- |
+| Linux x86-64 (glibc) | yes | yes |
+| macOS arm64 | yes | yes |
+| Windows x86-64 | yes | cross build from Linux or macOS with `--target windows` |
 
-Windows has no bootstrap snapshot. To get a Windows compiler, build it from
-Linux or macOS with `--target windows`.
+To build programs you only need `mana` and `std/`. No C compiler,
+assembler, or linker is involved. Projects with Git dependencies also
+need `git`, and programs that use `sqlite` link the system SQLite
+library.
 
 ## Build from source
 
-Requirements:
+`./mana` at the repository root is a shell script. Its first step uses
+`cc` to assemble the compiler snapshot in `bootstrap/`, so you need
+Linux x86-64 or macOS arm64 with `cc` on your `PATH`. Windows has no
+snapshot, so use the release archive or a cross build there.
 
-- Linux x86-64 or macOS arm64 to bootstrap. Windows needs a compiler built
-  on one of those, or the release archive.
-- `cc` on `PATH`. The bootstrap step uses it to assemble and link the
-  snapshot.
-
-Steps:
-
-1. Build the first compiler from the snapshot in `bootstrap/`:
+1. Build the first compiler from the snapshot:
 
    ```sh
    ./mana bootstrap
@@ -123,10 +132,12 @@ Old note
 ```
 
 A function only reads a parameter unless you mark it `write` or `own`.
-A call that passes a named value to that parameter repeats the word. A
-method call does not mark its receiver, so `tasks.push(...)` needs no
-`write`. If you remove `write` from `finish(write tasks[0])`,
-`mana check` reports:
+A call that passes a named value to a `write` or `own` parameter repeats
+the word. A method that changes its receiver needs no mark, so
+`tasks.push(...)` has no `write`.
+
+If you remove `write` from `finish(write tasks[0])`, `mana check`
+reports:
 
 ```text
 tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
@@ -134,72 +145,75 @@ tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
     ^^^^^^
 ```
 
+`mana check --json` reports the same error as data, with the edit that
+fixes it (abridged):
+
+```json
+{
+  "code": "E_AUTHORITY",
+  "message": "argument 'task' needs 'write'",
+  "fix": {"op": "edit", "span": {"line": 22, "column": 12}, "text": "write "}
+}
+```
+
+`own` moves the value. If you add `print(note.title);` after
+`archive(own note)`, `mana check` reports:
+
+```text
+tasks.mana:29:11: E_MOVE: use of moved value: note; to keep using it, pass copy(note) where it moves
+```
+
 To learn the language by building programs, read
 [the guide](docs/guide/README.md). More programs are in `examples/`. To
-start a project with a `mana.toml`, run `mana init NAME`. The full command
-list is in [docs/repo-map.md](docs/repo-map.md), section Commands.
+start a project with a `mana.toml`, run `mana init NAME`.
 
 ## Limits
 
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
+- Strings and lists are reference counted. Compile-time ownership for
+  them is planned before 1.0.
 - Linux executables link glibc, so musl distributions such as Alpine
-  cannot run them.
+  cannot run them. Intel Macs are not supported.
 - The full list is in [CHANGELOG.md](CHANGELOG.md), section Known
-  limitations. The order of the work that removes them is in
-  [docs/roadmap.md](docs/roadmap.md).
+  limitations.
 
 ## Toward 1.0
 
-Version 1.0 is the release where code written for Mana keeps compiling:
-the language and the standard library hold their public signatures
-within a major version. Before then, functions declare their effects the
-way they declare errors today, strings and lists move from reference
-counts to ownership the compiler tracks, builds become incremental, the
-compiler tells an agent which declarations an edit touches, and the
-cryptography code gets an external audit.
+With 1.0, the language and the standard library's public API stop
+changing within a major version. Before then:
+
+- functions declare their effects, as they declare errors today;
+- the compiler tracks ownership of strings and lists in place of
+  reference counts;
+- builds become incremental;
+- the compiler reports which declarations an edit reads, for people and
+  agents;
+- the TLS and cryptography code gets an external audit.
+
 [docs/roadmap.md](docs/roadmap.md) gives the order.
 
 ## Contributing
 
-Mana does not accept external pull requests until its API is more stable.
-To report a bug or request a feature, open an
-[issue](https://github.com/manaforged/mana/issues). The steps below are the
-maintainers' workflow.
-
-- `./mana test` runs the conformance cases in `tests/`.
-- `./mana verify` runs the full gate: the cases, the compiler fixpoint, and
-  the snapshot check. Every change must pass it.
-- `./mana fmt file.mana` formats a file, and `./mana check-style` checks
-  the style limits in [docs/style.md](docs/style.md).
-- New syntax that the compiler or `std` uses lands in two steps, each with a
-  new snapshot: [docs/repo-map.md](docs/repo-map.md), section New syntax
-  lands in two steps. Don't edit `bootstrap/` by hand.
+Mana isn't taking external pull requests until its API settles. If you
+find a bug or want a feature, please open an
+[issue](https://github.com/manaforged/mana/issues). The maintainers'
+commands and the rules for changing source are in
+[docs/repo-map.md](docs/repo-map.md).
 
 ## Documentation
 
-Each topic has one authority page. If two pages disagree, the page in this
-table wins for its topic, and the other page is a defect.
-
-| Topic | Authority |
+| Page | Read it for |
 | --- | --- |
-| Learning Mana by building programs | [docs/guide/README.md](docs/guide/README.md) |
-| The design and the state of this release | [docs/whitepaper.md](docs/whitepaper.md) |
-| Work after this release, in order | [docs/roadmap.md](docs/roadmap.md) |
-| Goals and design rule | [docs/vision.md](docs/vision.md) |
-| Invariants and design rules | [docs/pillars.md](docs/pillars.md) |
-| Spelling of everyday code | [docs/surface.md](docs/surface.md) |
-| Language rules, one statement each | [docs/spec.md](docs/spec.md) |
-| Views, regions, loans | [docs/regions.md](docs/regions.md) |
-| Agent queries, identity, transactions | [docs/agents.md](docs/agents.md) |
-| Standard library API shape | [docs/api-contract.md](docs/api-contract.md) |
-| Versions and compatibility | [docs/versioning.md](docs/versioning.md) |
-| Compiler representation | [docs/compiler-model.md](docs/compiler-model.md) |
-| Layout, owners, commands, cases | [docs/repo-map.md](docs/repo-map.md) |
-| Source style | [docs/style.md](docs/style.md) |
+| [docs/guide/README.md](docs/guide/README.md) | Learning Mana by building programs |
+| [docs/whitepaper.md](docs/whitepaper.md) | The design and what 0.1.0 implements |
+| [docs/spec.md](docs/spec.md) | The language rules |
+| [api/std.md](api/std.md) | Every public standard library item |
+| [docs/roadmap.md](docs/roadmap.md) | The work after 0.1.0, in order |
+| [docs/versioning.md](docs/versioning.md) | What a release promises |
 
-Reading order: whitepaper, vision, pillars, surface, spec, regions.
-Before you change source, read repo-map and style.
+The design pages and the page that owns each topic are listed in
+[docs/repo-map.md](docs/repo-map.md), section Documentation.
 
 ## License
 

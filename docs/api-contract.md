@@ -1,19 +1,19 @@
 # Standard library API contract
 
-The rules every public function, method, and type in `core`, `alloc`,
-`sys`, and the official packages follows. The goal: **a
-person or a model that learns one module can guess the next one.**
+This page is the contract that every public function, method, and type
+in `core`, `alloc`, `sys`, and the official packages follows. Once you've
+learned one module, you can guess how the next one works.
 
-The inventory is the set of `pub` signatures under `std/`. Spelling is in
-[surface.md](surface.md). This page owns the shape of an API: its
-names, its failure behavior, its authority, and what may change between
-versions. A module that breaks a rule here is a defect, even when it
-works.
+- The inventory is the set of `pub` signatures under `std/`.
+- Spelling is in [surface.md](surface.md).
+- This page owns API shape: names, failure behavior, authority, and what
+  may change between versions.
+- A module that breaks a rule here is a defect, even when it works.
 
 ## 1. One word, one meaning
 
-A name means the same thing on every type. A new module uses this table
-before it invents a word.
+A name means the same thing on every type. Before a new module invents
+a word, it checks this table.
 
 | Word | Meaning | Shape |
 | --- | --- | --- |
@@ -36,17 +36,28 @@ before it invents a word.
 | `read`, `write` | Move data across the OS boundary | Fallible, names an error set |
 | `open`, `close` | Acquire and release a resource | `Drop` closes; `close` returns the error |
 
-Names are whole English words in `snake_case`. An abbreviation is legal
-only when at least three of the reference languages (Rust, Python,
-TypeScript, Go, Swift, Kotlin) use it for the same thing: `len`, `fs`,
-`io`, `env`, `args`, `cwd`, `mkdir`, `int`, `str`. Types are `PascalCase`
-nouns. Modules are singular lowercase nouns. A function is a verb, or a
-noun when it only returns a value (`process.args`, `time.now`).
+### Naming
 
-No type-prefixed free functions (`text_len`). No second name for one job.
-No overloads.
+Names are plain English words, and each job has exactly one.
+
+| Item | Form |
+| --- | --- |
+| Names | Whole English words in `snake_case` |
+| Types | `PascalCase` nouns |
+| Modules | Singular lowercase nouns |
+| Functions | A verb, or a noun when it only returns a value (`process.args`, `time.now`) |
+
+- An abbreviation is legal only when it is the common spelling for the
+  same thing across widely used languages: `len`, `fs`, `io`, `env`,
+  `args`, `cwd`, `mkdir`, `int`, `str`.
+- Free functions don't carry a type prefix (`text_len`).
+- One job never gets a second name.
+- Functions aren't overloaded.
 
 ## 2. Three ways to fail, and no others
+
+A call can fail in exactly three ways, and the shape of the signature
+tells you which one applies.
 
 | Situation | Shape | Example |
 | --- | --- | --- |
@@ -54,45 +65,67 @@ No overloads.
 | The thing may not be there | `Option[T]` | `map.at(key)`, `process.env(name)` |
 | The world outside the program refused | `-> T ! ErrorSet` | `fs.read(path)?` |
 
-Never a sentinel: no `-1`, no empty string, no `bool` that means
-"it worked". Never an exception. Never a function that aborts on absent
-data; `at` exists for that. There is no `unwrap`; `expect("why")` states
-the broken invariant.
+- A function never returns a sentinel, such as `-1`, an empty string,
+  or a `bool` that means "it worked".
+- A function never throws an exception.
+- A function never aborts on absent data. `at` exists for that case.
+- The library has no `unwrap`. `expect("why")` states the broken
+  invariant.
 
-An error set is part of the signature. Each module has one error enum
-named for its domain (`IOError`, `JsonError`, `HttpError`). A variant
-carries the data the caller needs to act: the path, the index, the line.
-Every error enum derives `Display` and prints one line a person can read.
-Adding a variant is a breaking change.
+### Error sets
 
-The error type lives in its public module (`json.JsonError`,
-`url.UrlError`). `Display` is the only formatter: one line, lower case,
-`operation path: reason`, then `: ` and the cause when the variant wraps
-one. A parser error leads with its location (`json 3:7: expected ':'`).
-An OS failure is an `Os(operation, code)` variant that renders the system
-text for `code`. The operation is a typed enum of the module
-(`io.Operation`, `net.Operation`, `sqlite.Operation`), so a caller can
-match it. An error from a lower module is a typed variant
-(`HttpError.Net(NetError)`), never a string; the outer set implements
-`From` for it so `?` converts. Errors from several modules combine through
-a union (`fn run() ! IOError | SqliteError`) and `?`.
+An error set is part of the signature, so you can see what can go wrong
+before you call. Each module has one error enum named for its domain
+(`IOError`, `JsonError`, `HttpError`).
+
+- A variant carries the data the caller needs to act: the path, the
+  index, the line.
+- Adding a variant is a breaking change.
+- The error type lives in its public module (`json.JsonError`,
+  `url.UrlError`).
+- An OS failure is an `Os(operation, code)` variant that renders the
+  system text for `code`. The operation is a typed enum of the module
+  (`io.Operation`, `net.Operation`, `sqlite.Operation`), so a caller can
+  match it.
+- An error from a lower module is a typed variant
+  (`HttpError.Net(NetError)`), never a string. The outer set implements
+  `From` for it so `?` converts.
+- Errors from several modules combine through a union
+  (`fn run() ! IOError | SqliteError`) and `?`.
+
+### Display
+
+Every error enum derives `Display`, and that's the only formatter.
+
+- The output is one lower-case line a person can read, shaped as
+  `operation path: reason`.
+- When the variant wraps a cause, `: ` and the cause follow.
+- A parser error leads with its location (`json 3:7: expected ':'`).
 
 ## 3. Authority tells you what a call does
 
+A method's receiver says whether it reads, changes, or consumes the
+value.
+
 - A method that only looks takes `self`.
-- A method that changes the value takes `write self` and returns nothing,
-  or returns what it removed. A mutator never also returns `self`; there
-  are no fluent chains on mutable state.
+- A method that changes the value takes `write self` and returns
+  nothing, or returns what it removed.
+- A mutator never also returns `self`. There are no fluent chains on
+  mutable state.
 - A method that uses the value up takes `own self`: `into_x`, `finish`,
-  `close`, `join`. `take` moves the contents out through `write self`.
+  `close`, `join`.
+- `take` moves the contents out through `write self`.
 - A value that the callee keeps is an `own` parameter: `push(own value)`,
   `insert(own key, own value)`.
 - A returned view derives from `self` unless the signature names another
   source.
 
-So the call site alone says whether a line reads, changes, or consumes.
+You can tell from the call site alone whether a line reads, changes, or
+consumes a value.
 
 ## 4. The return type tells you the cost
+
+You can read the cost of a call from its signature.
 
 - `-> ref T` and `-> Iterator[...]` do not allocate.
 - `-> str`, `-> List[T]`, `-> Map[K, V]` allocate a new value.
@@ -107,8 +140,8 @@ So the call site alone says whether a line reads, changes, or consumes.
 The default case is one import and one call: `fs.read(path)?`,
 `json.parse(text)?`, `http.get(url)?`.
 
-When a job needs options, the module has a second function that takes
-one struct whose fields have defaults:
+When a job needs options, the module adds a second function that takes
+one struct whose fields have defaults.
 
 ```mana
 let response = http.get(url)?;
@@ -117,106 +150,143 @@ let response = http.send(Request(method = .Post, url = url, body = body), config
 let result = process.output(arguments, ProcessConfig(timeout = .Some(Duration.seconds(5))))?;
 ```
 
-A child process reports a typed `ExitStatus`: `Exited(code)`, `Signaled(signal)`,
-or `TimedOut`, the same on every OS. `success()` asks whether it exited with 0,
-and `code()` returns the exit code when there is one.
+- Modules don't use builders.
+- Parameters are never `bool`. A `bool` argument becomes an enum or a
+  named field.
+- A function takes at most three positional parameters.
+- Every field of an options struct is public.
+- An absent option is `.None` in an `Option` field, never an empty
+  string or `0`.
 
-No builders. No boolean parameters: a `bool` argument becomes an enum or
-a field with a name. No more than three positional parameters. Every
-field of an options struct is public. An absent option is `.None` in an
-`Option` field, never an empty string or `0`.
+A child process reports a typed `ExitStatus`, which is `Exited(code)`,
+`Signaled(signal)`, or `TimedOut` on every OS. `success()`
+asks whether it exited with 0. `code()` returns the exit code when there
+is one.
 
 ## 6. Argument order and ranges
 
-The subject comes first, then what to do with it, then details:
-`(path, text)`, `(before, after)`, `(needle, start)`. A range is
-half-open, `start` inclusive and `end` exclusive, everywhere. `str`
-offsets and lengths are bytes, everywhere.
+Arguments, ranges, and time values follow one order and one set of
+types across the library.
 
-No public signature carries a time quantity as `int`. A span is
-`Duration`, a monotonic point is `Instant`, a wall-clock point is
-`SystemTime`, and no limit is `Option[Duration]` `.None`. A parameter
-named `timeout` is relative to the call.
+- The subject comes first, then what to do with it, then details:
+  `(path, text)`, `(before, after)`, `(needle, start)`.
+- A range is half-open everywhere: `start` inclusive, `end` exclusive.
+- `str` offsets and lengths are bytes everywhere.
+
+No public signature carries a time quantity as `int`. Each kind of time
+has its own type.
+
+| Quantity | Type |
+| --- | --- |
+| Span | `Duration` |
+| Monotonic point | `Instant` |
+| Wall-clock point | `SystemTime` |
+| No limit | `Option[Duration]` `.None` |
+
+A parameter named `timeout` is relative to the call.
 
 ## 7. Bytes and text
 
-Bytes are the default; a `_str` suffix marks the UTF-8 form (`fs.read`,
-`fs.read_str`). Binary data is `List[u8]` and is read through
-`Slice[u8]` views; a `str` is always valid UTF-8. A `_str` reader rejects
-bytes that are not UTF-8 with `InvalidInput`. Text from the system
-(arguments, environment, directory names, SQLite text) is decoded lossily
-at the boundary.
+Functions work on bytes unless their name says they work on text.
+
+- Bytes are the default. A `_str` suffix marks the UTF-8 form
+  (`fs.read`, `fs.read_str`).
+- Binary data is `List[u8]`, read through `Slice[u8]` views.
+- A `str` is always valid UTF-8. A `_str` reader rejects other bytes
+  with `InvalidInput`.
+- Text from the system (arguments, environment, directory names, SQLite
+  text) is decoded lossily at the boundary.
 
 ## 8. Handles and traits
 
-A free function acquires a handle (`net.connect`, `sqlite.open`); every
-other operation is a method on the handle. A handle has private fields and
-a `Drop` impl that releases it. `close(own self)` reports the release
-error; after it the handle cannot be used. No public signature carries an
-OS or engine handle.
+A resource is a handle you get from one free function and then use
+through its methods.
 
-A protocol trait (`Iterator`, `Reader`, `Writer`, `Digest`) has one
-required method; the trait provides the rest once. A function over any
-implementation takes a bound: `fn f[R: Reader](source: write R)`.
+- A free function acquires a handle (`net.connect`, `sqlite.open`).
+  Every other operation is a method on the handle.
+- A handle has private fields and a `Drop` impl that releases it.
+- `close(own self)` reports the release error. After it the handle
+  cannot be used.
+- No public signature carries an OS or engine handle.
+- A protocol trait (`Iterator`, `Reader`, `Writer`, `Digest`) has one
+  required method. The trait provides the rest once.
+- A function over any implementation takes a bound:
+  `fn f[R: Reader](source: write R)`.
 
 ## 9. Modules are called qualified
 
-`import fs;` then `fs.read(path)`. A selected import is for types only:
-`import time.{Duration};`. The implicit scope is the list in `spec.md`
-section 12 and nothing else. A method on a built-in type never depends on
-what the file imports.
+You call a module's functions through the module name, so every call
+shows where it comes from.
+
+- `import fs;` then `fs.read(path)`.
+- A selected import is for types only: `import time.{Duration};`.
+- The implicit scope is the list in `spec.md` section 12 and nothing
+  else.
+- A method on a built-in type never depends on what the file imports.
 
 ## 10. The example is the documentation
 
-Every `pub` function, method, and type has an `example` declaration that
-compiles and runs. The example shows the default call and one failure.
-`mana context` returns it with the signature. Prose explains a concept
-once per module; it never restates a signature.
+Each public item is documented by an example that compiles and runs.
 
-## 11. The whole library fits in a model's context
+- Every `pub` function, method, and type has an `example` declaration
+  that compiles and runs.
+- The example shows the default call and one failure.
+- `mana context` returns it with the signature.
+- Prose explains a concept once per module and never restates a
+  signature.
 
-`mana api [module] --json` prints every public signature, its error set,
-its effects, its budgets, and its examples. The output for all of `core`,
-`alloc`, and `sys` stays under 30,000 tokens. That listing is the
-reference a model reads; it is generated from source, so it cannot drift.
-A module that needs more words than its share is too large or too
-irregular.
+## 11. The whole library fits in one listing
+
+The planned `mana api [module] --json` prints every public signature, its
+error set, its effects, its budgets, and its examples.
+
+- The output for all of `core`, `alloc`, and `sys` stays under 30,000
+  tokens.
+- The listing is the reference an agent reads. It's generated from
+  source, so it can't drift.
+- A module that needs more words than its share is too large or too
+  irregular.
 
 ## 12. What may change
 
-Before 1.0 a signature may change, only through a `rename` or a
-signature edit that leaves `@renamed` or a fix in the diagnostic, so old
-code gets a one-step repair. `mana diff` reports every public change
-between two commits; a release lists them.
+These rules say how a signature can change and what counts as breaking.
 
-From 1.0: `core`, `alloc`, and `sys` do not remove or change a public
-signature, an error variant, an effect, or a budget within a major
-version. Adding a function is allowed. Adding an error variant, widening
-an effect row, or dropping `@noalloc` is breaking.
+- Before 1.0 a signature may change only through a `rename` or a
+  signature edit that leaves `@renamed` or a fix in the diagnostic. Old
+  code gets a one-step repair.
+- `mana diff` reports every public change between two commits. A
+  release lists them.
+- From 1.0, `core`, `alloc`, and `sys` do not remove or change a public
+  signature, an error variant, an effect, or a budget within a major
+  version.
+- Adding a function is allowed. Adding an error variant, widening an
+  effect row, or dropping `@noalloc` is breaking.
 
 ## 13. How a module is accepted
 
+A module joins the library once it passes these four checks.
+
 1. It passes the mechanical checks: the name table, no sentinel returns,
    no `bool` parameters, an `example` on every `pub` item, an error enum
-   with `Display`, the token budget. These are compiler lints
-   (`mana api --check`), not review opinions.
+   with `Display`, the token budget. These are compiler lints, planned
+   as `mana api --check`, not review opinions.
 2. **Cold read.** An agent with only the module's `mana api` listing
    writes a working program that uses it.
 3. **Guess test.** An agent that has seen two other modules, and not this
    one, writes calls against it from the task description alone. At least
    nine names in ten are right on the first try. A wrong guess is a
-   defect in the module, not in the agent: either rename, or the guess
-   becomes the name.
+   defect in the module: either rename, or the guess becomes the name.
 4. The example corpus runs on every supported target.
 
-The `core`, `alloc`, and `sys` tiers together cover Python's most used
-modules: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
+Together, `core`, `alloc`, and `sys` cover the modules programs use
+most: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
 `json`, `http`, `regex`, `random`, `hash`, `args`, `log`, `test`,
 `sqlite`, `tls`.
 
 ## Where the library stands against this page
 
-At version 0.1.0:
+The 0.1.0 library doesn't yet meet every rule on this page. These are
+the known gaps.
 
 | Rule | Violation |
 | --- | --- |
@@ -227,6 +297,8 @@ At version 0.1.0:
 | None | `Sha256.portable` and `AesGcm.portable` are public test hooks for the known-answer cases |
 
 ## Open
+
+These questions aren't decided yet.
 
 - Whether `Iterator` adaptors take `fn(ref T)` or `fn(T)` for trivial `T`.
 - Operator traits (`Add`, `Index`) for user types.

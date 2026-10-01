@@ -6,8 +6,8 @@ promises.
 
 ## 0.1.0 - 2026-10-01
 
-The first public release. It targets command-line tools, web services,
-and data processors. Each release archive holds the compiler, `std/`,
+This is the first public release. It's built for command-line tools,
+web services, and data processors. Each release archive holds the compiler, `std/`,
 and the guide.
 
 ### Toolchain
@@ -47,7 +47,7 @@ and the guide.
 - `guard` takes tuple patterns: `guard .Some((name, count)) = entry else
   { ... }` binds both names for the rest of the block.
 - `??` next to a comparison, `&&`, `||`, or another `??` needs
-  parentheses, so a reader never has to know which binds tighter.
+  parentheses, so you never have to remember which binds tighter.
 - `map[key] = value` inserts or replaces through the `IndexSet` trait,
   and `months()[i]` indexes a temporary list by copying the element.
 - `replace(write place, own value)` moves a new value into a binding or

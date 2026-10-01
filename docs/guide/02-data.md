@@ -1,8 +1,8 @@
 # Data and authority
 
-This chapter builds a small task list. It shows structs, enums, lists,
-`match`, and one rule: every function states what it does with each
-parameter.
+In this chapter you'll build a small task list. Along the way you'll
+meet structs, enums, lists, and `match`, plus the rule that shapes the
+rest of Mana: every function states what it does with each parameter.
 
 ```mana
 enum Priority {
@@ -64,7 +64,8 @@ fn main() {
 
 A `struct` groups named fields. A field can have a default, so
 `Task(title = title)` sets `priority` to `.Low` and `done` to `false`.
-Arguments to a constructor always name the field.
+Arguments to a constructor always name the field, so you can read a
+constructor call without looking up the struct.
 
 An `enum` lists variants. A variant can carry fields, as in
 `Circle(radius: f64);`. When the type is known, you can write a variant
@@ -75,17 +76,17 @@ is an expression too, which is how `mark` gets its value.
 
 ## Read, write, own
 
-A parameter without a word is read-only. The function cannot change it,
+A parameter without a word is read-only. The function can't change it,
 and the caller keeps it. `label(task: Task)` only reads its task.
 
 A `write` parameter can be changed, and the change is visible to the
 caller. `add` and `finish` change the list, so their parameter is
 `tasks: write List[Task]`. The caller writes the same word:
-`add(write tasks, ...)`. A reader of `main` sees which calls change
-`tasks` without opening another file.
+`add(write tasks, ...)`. That means you can read `main` and see which
+calls change `tasks` without opening another file.
 
 An `own` parameter takes ownership. The caller gives the value away and
-cannot use it after the call:
+can't use it after the call:
 
 ```mana
 struct Report {
@@ -110,7 +111,8 @@ report.mana:12:11: E_MOVE: use of moved value: report; to keep using it,
 pass copy(report) where it moves
 ```
 
-If you leave out `write` at a call that needs it, the check also stops:
+Leave out `write` at a call that needs it, and the check stops there
+too:
 
 ```text
 tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'write'
@@ -126,8 +128,8 @@ other adapters. A closure is written `fn(task) { ... }`.
 
 ## Memory
 
-Mana has no garbage collector. Each value has one owner, and the value
-is freed when its owner goes out of scope. Strings, lists, and maps free
-their memory the same way. You never call `free`.
+Mana has no garbage collector, and you never call `free`. Each value has
+one owner, and the value is freed when its owner goes out of scope.
+Strings, lists, and maps free their memory the same way.
 
 Next: [Errors](03-errors.md).

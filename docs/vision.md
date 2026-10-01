@@ -1,124 +1,140 @@
 # Mana vision
 
-This page says what Mana is for and what it refuses to be. The rules that
-follow from it are in [pillars.md](pillars.md).
+Mana is a native systems language for code that people and coding agents
+write together. This page explains what it's for and what it won't
+become. The rules that follow from it live in [pillars.md](pillars.md).
 
 ## What Mana is
 
-Mana is a native programming language for the period in which agents write
-most code and people direct and review it.
+Mana gives you three things at once, and none of them is traded away for
+the others.
 
-Its goals:
+| Goal | Meaning |
+| --- | --- |
+| Safe and fast | Memory safety and data-race safety with no garbage collector. Compiled ahead of time to machine code. |
+| Easy | A small set of concepts, fast builds, and syntax a programmer or an agent reads correctly the first time. |
+| Complete | A standard library that covers a whole application. A profiler, formatter, test runner, and package manager ship with the compiler. |
 
-1. **The safety and speed of Rust.** Memory safety and data-race safety
-   with no garbage collector, compiled ahead of time to machine code.
-2. **The ease of Go and Python.** A small set of concepts, fast builds,
-   and syntax that a programmer or an agent reads correctly the first
-   time.
-3. **Everything in the box.** A standard library that covers a complete
-   application, and a profiler, formatter, test runner, and package
-   manager that ship with the compiler.
+Signatures carry most of the weight. A function's signature tells a
+caller its types, which arguments it changes or takes, and the errors it
+can return, so you never need to read the body to use it.
 
-The design rule behind these goals: **every fact about a declaration is
-local to that declaration.**
+## What a signature guarantees
 
-## Local facts
+The compiler learns everything about a function from its body and the
+signatures it calls. It can check, cache, and recheck one function at a
+time, and you never have to chase a type across the program.
 
-An agent that works on Rust, TypeScript, or Python guesses which files
-matter, edits text, and runs everything to learn what it broke. It cannot
-do better, because those languages cannot bound the answer. Macros, build
-scripts, conditional compilation, and inference across function bodies
-make "what does this function depend on" a whole-program question.
+Each rule below has a price, and the table says what you pay and what
+you get back.
 
-Mana keeps that question small. Four rules do it:
+| Rule | Cost | Gain |
+| --- | --- | --- |
+| No macros, compiler plugins, build scripts, or conditional compilation. | A program cannot generate code at compile time; `@derive` covers the common cases. | The set of declarations is a function of the source text. |
+| A signature comes from types, never from a body. | Signatures are written out. | A body edit cannot change another declaration's types. |
+| Every function boundary declares its error set and its effects. | More text in a signature. | A caller reads a signature and knows what the call can do. |
+| A view's region comes from the signature. | `ref(a, b)` where elision does not apply. | Lifetime checks need the body and the signatures it names, nothing else. |
 
-1. **No macros, compiler plugins, build scripts, or conditional
-   compilation.** Cost: no compile-time code generation. Gain: the set of
-   declarations is a function of the source text.
-2. **A signature comes from types, never from a body.** Cost: signatures
-   are written out. Gain: a body edit cannot change another declaration's
-   types.
-3. **Every function boundary declares its error set and its effects.**
-   Cost: more text in a signature. Gain: a caller reads a signature and
-   knows what the call can do.
-4. **A view's region comes from the signature.** Cost: `ref(a, b)` where
-   elision does not apply. Gain: lifetime checks need the body and the
-   signatures it names, nothing else.
+Version 0.1.0 checks declared error sets and `@noalloc`. Declared effect
+sets are still design.
 
-With these rules a fact about a declaration depends on its own body and
-the signatures it names. The compiler can compute the fact, store it,
-invalidate it, and prove it unchanged, one declaration at a time.
-
-A feature that breaks locality needs a boundary annotation at the point
-where it breaks it, or Mana does not take the feature.
+A feature that would make a function depend on code outside its
+signature needs an annotation at that boundary. If it can't have one,
+Mana doesn't take the feature.
 
 ## What a developer gets
 
-- **Safety with no collector.** Authority is READ, WRITE, or OWN.
-  Assignment moves. A copy of a non-trivial value is written `copy(x)`.
-  Resources are destroyed at a point the programmer can name. Only
-  shareable values cross a task boundary, so data races are compile
-  errors.
-- **Ownership that reads in one line.** A call spells every authority
-  above READ: `rename(write user)`, `enqueue(own user)`. Views are
-  invisible inside a function and visible only where they cross a
-  boundary. There are no lifetime variables.
-- **Fast builds.** A body edit rechecks one declaration and the
-  declarations proven to depend on it. Each generic instantiation
-  compiles once per workspace and is cached by content. The budget is
-  Pillar 5 in [pillars.md](pillars.md); Go is the reference.
-- **Familiar syntax.** Where Rust, Python, TypeScript, Go, Swift, and
-  Kotlin agree on a form, Mana uses it. A departure has a written reason.
-  The test is a cold read: an agent with no Mana training writes a
-  correct program from [surface.md](surface.md) alone.
-- **Cost you can see.** Every allocation and copy is a fact the compiler
-  records. `@noalloc` is a signature budget. A runtime allocation
-  counter covers any binary ([repo-map.md](repo-map.md), section
-  Environment). Planned: copy counters in
-  `MANA_STATS` (invariant 6) and a `--profile` flag that prints time and
-  allocation for each function.
-- **A complete standard library.** Collections, text, files, processes,
-  networking, TLS, JSON, SQL, time, and compression, in tiers: `core`,
-  `alloc`, `sys`, and versioned packages. There is one IO surface and no
-  colored functions. As in Go, TLS, crypto, and
-  compression are written in Mana on every target and proven against
-  published test vectors and independent peers; the OS verifies
-  certificate chains where it offers a verifier. Planned: a GUI toolkit.
+### Safety with no collector
+
+- A function holds a value with one of three authorities: READ, WRITE,
+  or OWN.
+- Assignment moves the value. When you want a copy of a non-trivial
+  value, you write `copy(x)`.
+- Every resource is destroyed at a point you can name in the source.
+- Only shareable values can cross a task boundary, so a data race is a
+  compile error.
+
+### Ownership in one line
+
+- When a call passes a named value to a WRITE or OWN parameter, the call
+  says so: `rename(write user)`, `enqueue(own user)`. A method that
+  changes its receiver needs no mark.
+- Views stay invisible inside a function. You only see them where they
+  cross a boundary.
+- You never write a lifetime variable.
+
+### Fast builds
+
+This is design. Version 0.1.0 rebuilds the whole program.
+
+- A body edit rechecks that one declaration and the declarations proven
+  to depend on it.
+- Each generic instantiation compiles once per workspace and is cached
+  by content.
+- The time budget is Pillar 5 in [pillars.md](pillars.md).
+
+### Familiar syntax
+
+Where the widely used languages agree on a form, Mana uses that form,
+and every departure has a written reason. The test is a cold read: an
+agent with no Mana training writes a correct program from
+[surface.md](surface.md) alone.
+
+### Cost you can see
+
+- The compiler records every allocation and every copy as a fact.
+- `@noalloc` puts an allocation budget in the signature.
+- A runtime allocation counter works on any binary
+  ([repo-map.md](repo-map.md), section Environment).
+- Two tools are planned: copy counters in `MANA_STATS` (invariant 6),
+  and a `--profile` flag that prints time and allocation for each
+  function.
+
+### A complete standard library
+
+- It covers collections, text, files, processes, networking, TLS, JSON,
+  SQL, time, and compression.
+- It comes in tiers: `core`, `alloc`, `sys`, and versioned packages.
+- There's one IO surface and no colored functions. This is design and
+  needs the task scheduler.
+- TLS, crypto, and compression are written in Mana on every target, and
+  they're proven against published test vectors and independent peers.
+- Where the OS offers a certificate verifier, the OS verifies the chain.
+- A GUI toolkit is planned.
 
 ## What an agent gets
 
-Local facts make each of these exact. None of them is agent syntax in
-programs; they are compiler commands. Full text: [agents.md](agents.md).
-Version 0.1.0 ships fixes as data and holes; `mana context`, `mana diff`,
-and transactions are design, ordered in [roadmap.md](roadmap.md).
+These are compiler commands. Programs contain no agent syntax. Because a
+function depends only on its body and the signatures it calls, each
+command can give an exact answer. The full text is
+in [agents.md](agents.md), and the order of the design work is in
+[roadmap.md](roadmap.md).
 
-- **`mana context`.** The compiler returns the read set of a declaration:
-  the signatures, types, and examples an edit needs, and nothing else.
-- **`mana diff`.** A change that alters no tracked fact proves the
-  interface is unchanged. Replay of recorded pure calls shows which
-  outputs changed before anyone writes a test.
-- **Fixes as data.** A diagnostic carries its fix as a semantic edit.
-- **Holes.** `todo` compiles, is tracked, and lets one agent land
-  signatures while others fill bodies in parallel.
-- **Transactions.** An agent owns a transaction, never a checkout. One
-  workspace process owns the tree. A commit is a proof that the edit is
-  independent of every edit since its base. No model sits in that proof.
+| Feature | What it does | 0.1.0 |
+| --- | --- | --- |
+| `mana context` | Returns the read set of a declaration: the signatures, types, and examples an edit needs, and nothing else. | design |
+| `mana diff` | Proves the interface unchanged when a change alters no tracked fact. Replays recorded pure calls to show which outputs changed before anyone writes a test. | design |
+| Fixes as data | A diagnostic carries its fix as a semantic edit. | ships |
+| Holes | `todo` compiles and is tracked. One agent lands signatures while others fill bodies. | ships |
+| Transactions | An agent owns a transaction, never a checkout. One workspace process owns the tree. A commit proves the edit independent of every edit since its base. No model sits in that proof. | design |
 
 ## What Mana refuses
 
-Macros, compiler plugins, build scripts, conditional compilation, a
-tracing collector by default, a virtual machine, inheritance, exceptions,
-whole-function inference, and implicit copies. The first four break local
-facts. The rest hide a cost or are the choice Rust, Go, and Swift already
-made.
+Some features would cost you one of the goals above, so Mana leaves them
+out.
+
+| Refused | Reason |
+| --- | --- |
+| Macros, compiler plugins, build scripts, conditional compilation | Let code elsewhere change a function. |
+| A tracing collector by default, a virtual machine, inheritance, exceptions, whole-function inference, implicit copies | Hide a cost. |
 
 ## Open decisions that can change this page
 
 - **Async.** One IO surface with no colored functions needs a scheduler
-  and managed stacks. That must fit "no runtime install" and views that
-  point into a stack.
-- **Effects.** Declared effect sets at every boundary must stay cheap to
-  write. If they do not, the third rule changes.
-- **Generic compile cost.** Mana specializes generics, which is where
-  Rust spends much of its build time. The content cache must be measured
-  against the build budget.
+  and managed stacks. That design has to fit "no runtime install" and
+  views that point into a stack.
+- **Effects.** Declared effect sets at every boundary have to stay cheap
+  to write. If they don't, the third rule in the table under What a signature guarantees
+  changes.
+- **Generic compile cost.** Mana specializes generics, so the content
+  cache has to be measured against the build budget.
