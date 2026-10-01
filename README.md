@@ -1,24 +1,22 @@
 # Mana
 
-Mana is an experimental systems language for programs that people and
-coding agents write together. Its design rule: every fact about a
-declaration is local to that declaration. A function's signature states
-whether it reads, writes, or takes ownership of each parameter, and the
-compiler checks that at every call, so a reader, human or agent, learns
-what a call does from the call and the signature alone.
+Mana is a programming language for code that people and coding agents
+write together. It's experimental: 0.1.0 is the first release, and
+syntax and the standard library will break before 1.0.
 
-Programs compile to native executables with no garbage collector. Mana
-code implements the compiler, runtime, compression, cryptography, TLS,
-the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE linkers.
-For agents, 0.1.0 ships diagnostic codes with machine-applicable fixes,
-`mana check --json`, `mana inspect --json`, and `todo` holes listed by
-`mana holes`. The agent commands in [docs/agents.md](docs/agents.md) are
-design, ordered in [docs/roadmap.md](docs/roadmap.md).
+Every function says whether it reads, changes, or takes ownership of
+each argument, and the caller has to write `write` or `own` at the call
+too. You can tell what a call does without opening the function, and so
+can an agent.
 
-Version 0.1.0 is the first public release. Syntax, diagnostics, and the
-standard library will change before 1.0 without a deprecation period.
-Use it to try the language, not for software you need to keep working
-across upgrades.
+Mana compiles to native executables with no garbage collector. The
+compiler is written in Mana and builds itself, including its own
+assemblers and linkers.
+
+For agents, `mana check --json` reports errors with fixes a tool can
+apply, `mana inspect --json` prints the program's structure, and
+`mana holes` lists the `todo`s left to fill in. More is planned in
+[docs/agents.md](docs/agents.md) and [docs/roadmap.md](docs/roadmap.md).
 
 [docs/whitepaper.md](docs/whitepaper.md) explains the design and what
 version 0.1.0 implements.
