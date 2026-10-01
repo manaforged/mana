@@ -7,7 +7,8 @@ promises.
 ## 0.1.0 - 2026-10-01
 
 The first public release. It targets command-line tools, web services,
-and data processors built from a release archive and the guide.
+and data processors. Each release archive holds the compiler, `std/`,
+and the guide.
 
 ### Toolchain
 
@@ -16,9 +17,6 @@ and data processors built from a release archive and the guide.
   linkers. Building a program needs no C compiler, assembler, or linker.
 - An unpacked release archive finds `std/` next to the `mana`
   executable and runs from any directory.
-- A call whose result is a view of a list element no longer registers
-  that element as a temporary, which released memory the call did not
-  own and corrupted the heap on Windows.
 - Executables carry DWARF line information on Linux and macOS, so
   debuggers stop on source lines. Panics print a backtrace with source
   locations.
@@ -31,7 +29,8 @@ and data processors built from a release archive and the guide.
   `trailing_zeros`, `swap_bytes`, `rotate_left`, `rotate_right`) and
   unaligned little- and big-endian reads.
 - `@derive(Decode, Encode)` for typed JSON and TOML, and
-  `@derive(Command)` for command-line parsing.
+  `@derive(Command)` for command-line parsing. Both need only the module
+  import.
 - `example` declarations document an item with a type-checked program.
 - `??` accepts a fallback that never returns, such as `panic(...)`, and
   moves the value out of a temporary.
@@ -49,12 +48,10 @@ and data processors built from a release archive and the guide.
   { ... }` binds both names for the rest of the block.
 - `??` next to a comparison, `&&`, `||`, or another `??` needs
   parentheses, so a reader never has to know which binds tighter.
-- `map[key] = value` inserts or replaces through the new `IndexSet`
-  trait, and `months()[i]` indexes a temporary list by copying the element.
+- `map[key] = value` inserts or replaces through the `IndexSet` trait,
+  and `months()[i]` indexes a temporary list by copying the element.
 - `replace(write place, own value)` moves a new value into a binding or
   field and returns the old one; `Option.take` uses it.
-- `@derive(Decode, Encode)` and `@derive(Command)` need only the module
-  import, not the trait.
 - The view checker follows views through generic functions and generic
   trait bounds, ends the loans of `if let` bindings with the first
   branch, and rejects a move of a binding that a `defer` reads.
@@ -63,7 +60,8 @@ and data processors built from a release archive and the guide.
 
 - HTTP: keep-alive, chunked request bodies, streamed responses, gzip,
   HTTPS serving with certificate reload, graceful shutdown, HEAD, and
-  HTTP date helpers. `max_requests` counts requests.
+  HTTP date helpers. `ServerConfig.max_requests` stops the server after
+  that many requests.
 - Networking: UDP sockets and Unix domain streams.
 - `signal` waits for interrupt, terminate, and hangup on every OS. On
   Windows, closing the console counts as hangup.
@@ -71,7 +69,7 @@ and data processors built from a release archive and the guide.
 - `codec`, `json.decode`, `json.encode`, and `toml.decode` map
   documents to types and name the failing field.
 - Text: Unicode case mapping, white space, letter and digit classes, and
-  `str.join`. Floats print `30` rather than `3e+01`.
+  `str.join`.
 - `fs.copy_file`, `fs.remove_all`, `fs.temp_dir`, public
   `fs.Metadata` fields, `io.BytesReader`, `process.executable`, and
   `ProcessConfig.dir`.
@@ -84,31 +82,24 @@ and data processors built from a release archive and the guide.
   exchange connect. ECDSA verification picks the curve from the key.
 - `Option.expect` and `Option.unwrap_or` take `own self`, as `Result`
   does, so they return views from an `Option[ref T]`.
-- `compress.decode` reads zlib and gzip data and replaces
-  `deflate_decode` and `gzip_decode`. `char.is_digit` is now
-  `char.is_ascii_digit`. `crypto.sha256.sha256_file`,
-  `crypto.x25519.x25519`, and `RsaPublicKey.size` are no longer public.
+- `compress.decode` reads zlib and gzip data.
 
 ### Tools
 
-- `mana add` adds a Git dependency and pins its commit in `mana.lock`.
+- `mana add URL` adds a Git dependency, names it after the package name
+  in its `mana.toml`, and pins its commit in `mana.lock`.
 - `mana init NAME --lib` creates a library package.
 - `mana doc` writes the std reference and `api/std.md`, the list of
   public std items with their signatures. It prints the surface counts
   and lints for forwarders, types split across modules, and items that
   share one signature. With `--callers PATH` it also lists items that
-  no program calls. `mana doc --check`
-  requires an example for every public item and fails when
+  no program calls. `mana doc --check` requires an example for every
+  public item except trait method declarations, and fails when
   `api/std.md` is stale or std has a forwarder or a split type.
 - `mana test` runs cases from the project root, reports cases without an
   `.expect` file, and `--bless` creates them.
-- `mana add URL` names the dependency after the package name in its
-  `mana.toml`.
 - `api/std.md` lists the prelude traits and the methods every trait
   declares.
-- `mana inspect --json` writes its output in linear time. A program that
-  imports `fs` took more than three minutes and now takes under a
-  second.
 
 ### Documentation
 

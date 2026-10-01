@@ -1,8 +1,8 @@
 # Data and authority
 
 This chapter builds a small task list. It shows structs, enums, lists,
-`match`, and the rule that makes Mana different: every function states
-what it does with each parameter.
+`match`, and one rule: every function states what it does with each
+parameter.
 
 ```mana
 enum Priority {

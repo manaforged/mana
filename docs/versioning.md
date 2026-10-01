@@ -5,7 +5,7 @@ Mana is pre-1.0. These rules hold until a 1.0 release.
 ## What a version is
 
 A release is a Git tag of the form `vMAJOR.MINOR.PATCH` on a commit
-that passes `./mana verify` on Linux x86-64 and macOS ARM64 and
+that passes `./mana verify` on Linux x86-64 and macOS arm64 and
 `tests/verify.ps1` on Windows x86-64. The release workflow builds an
 archive for each of the three targets from the tagged commit, and
 [CHANGELOG.md](../CHANGELOG.md) lists what changed.
@@ -31,7 +31,7 @@ change only in a commit that states the change on the page itself.
 ## Compatibility promises
 
 - The verify gate on all three targets is the only compatibility gate.
-- `.mana/` is disposable; `.mana/ids` is not.
+- `.mana/` holds build output and is safe to delete.
 - Diagnostic codes are stable names: tools may match on `E_*`/`W_*`
   codes. Messages may be reworded; codes are not reused.
 - `bootstrap/mana-*.s` assembles with `cc` on its target, always.
@@ -39,12 +39,11 @@ change only in a commit that states the change on the page itself.
 ## Deprecations
 
 Before 1.0 a rename or removal breaks callers in the next release, and
-the changelog names each one. A deprecation attribute that keeps the old
-name working with a warning is planned.
+the changelog names each one.
 
 ## Platform support
 
-Supported: Linux x86-64 with glibc, macOS ARM64, and Windows x86-64.
+Supported: Linux x86-64 with glibc, macOS arm64, and Windows x86-64.
 Linux and macOS bootstrap from the checked-in snapshots. Windows has no
 snapshot: `tests/verify.ps1` starts from a released or cross-built
 `mana.exe` and runs the compiler fixpoint, the examples, the apps, the

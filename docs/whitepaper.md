@@ -128,7 +128,7 @@ closure that would share a view between threads is a compile error at
 the call (`E_SEND`). Shared state goes through library types:
 `Mutex[T]`, `RwLock[T]`, `Shared[T]`, channels, and `AtomicInt`.
 
-## 6. A toolchain with no outside parts
+## 6. The toolchain
 
 Building a Mana program needs only the `mana` executable and the `std/`
 directory next to it.
@@ -167,17 +167,18 @@ that traits declare:
   certificate reload), `url`, `tls`.
 - Storage: `sqlite`, through the system SQLite library.
 - Cryptography in Mana: SHA-2, HMAC, HKDF, AES-GCM, ChaCha20-Poly1305,
-  X25519, P-256 and P-384 ECDSA, and RSA.
+  X25519, P-256 and P-384 key exchange and ECDSA, and RSA.
 
 `tls` implements TLS 1.3 as client and server and TLS 1.2 as client.
 The test suite checks the hashes, ciphers, X25519, and P-256 against
-known-answer vectors from the specifications, RSA and P-384 signatures
-against vectors from OpenSSL, TLS 1.3 with handshakes between Mana's own
-client and server, and TLS 1.2 with handshakes against OpenSSL. On macOS and Windows the operating system verifies
-certificate chains. No external audit has reviewed this code yet; see
-[SECURITY.md](../SECURITY.md).
+known-answer vectors from the specifications, and RSA signatures and
+P-384 signatures and key exchange against vectors from OpenSSL. TLS 1.3
+runs handshakes between Mana's own client and server, and TLS 1.2 runs
+handshakes against OpenSSL. On macOS and Windows the operating system
+verifies certificate chains. No external audit has reviewed this code
+yet; see [SECURITY.md](../SECURITY.md).
 
-Every public item has an
+Every public std item other than a trait method declaration has an
 `example` declaration that the compiler type-checks, and `mana doc`
 turns the signatures and examples into the reference. `mana doc` also
 writes [api/std.md](../api/std.md), every public item with its signature
