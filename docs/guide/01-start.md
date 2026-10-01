@@ -11,8 +11,8 @@ is one archive, and installing it takes three steps:
 3. Add the unpacked directory to `PATH`.
 
 The compiler finds `std/` next to its executable, so you can put the
-directory anywhere you like. You don't need a C compiler, a linker, or
-any other system tools to build programs.
+directory anywhere you like. You don't need a C compiler or a linker to
+build programs. Projects with Git dependencies also need `git`.
 
 If you'd rather build from source, follow the steps in the repository
 `README.md`, section Build from source.
@@ -53,8 +53,9 @@ mana build hello.mana -o hello
 ./hello
 ```
 
-The executable has no runtime dependencies, so you can copy it to
-another machine and run it there. On Windows, name the output
+The executable links only the system C library (glibc on Linux,
+`libSystem` on macOS), so you can copy it to another machine with the
+same OS and run it there. On Windows, name the output
 `hello.exe`.
 
 Even this small program shows you a few things:
@@ -85,6 +86,7 @@ hello, hello
 
 ```text
 hello/
+  .gitignore
   mana.toml
   src/main.mana
   src/greet.mana

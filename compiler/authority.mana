@@ -175,6 +175,17 @@ pub fn moves_binding(compiler: Compiler, value: Expr) -> bool {
         || action == OwnAction.RefuseTransfer || action == OwnAction.Move;
 }
 
+fn refuse_deferred_move(compiler: Compiler, value: Expr, index: int, token: Token) ! FrontendError {
+    for pending in compiler.flow.defers {
+        if pending.reads.contains(index) {
+            let name = path_name(compiler, value.path);
+            let message = "'" + name + "' moves here, but a defer reads it at scope exit";
+            diagnostic(Code.Move, token, message)?;
+        }
+    }
+    return .Ok;
+}
+
 pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
     let action = own_action(compiler, value);
     match action {
@@ -188,7 +199,10 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
         .RefuseBorrowed => {
             diagnostic(Code.Authority, token, "cannot move a borrowed value; use copy(...)")?;
         },
-        .MoveField => return move_field(write compiler, value, token)?,
+        .MoveField => {
+            refuse_deferred_move(compiler, value, root_local(compiler, value.path), token)?;
+            return move_field(write compiler, value, token)?;
+        },
         _ => {},
     }
     check_access(compiler, value, Authority.Own, token)?;
@@ -204,13 +218,7 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
         },
         _ => {},
     }
-    for pending in compiler.flow.defers {
-        if pending.reads.contains(index) {
-            let name = path_name(compiler, value.path);
-            let message = "'" + name + "' moves here, but a defer reads it at scope exit";
-            diagnostic(Code.Move, token, message)?;
-        }
-    }
+    refuse_deferred_move(compiler, value, index, token)?;
     var local = list_get(compiler.flow.locals, index);
     local.moved = true;
     local.moved_at = token.span;

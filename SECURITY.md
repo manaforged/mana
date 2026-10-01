@@ -25,6 +25,10 @@ the triple handshake attack. Key exchange uses X25519, P-256, or P-384.
 The private scalar multiplication for P-256 and P-384 uses a fixed
 window with constant-time table selection.
 
+The private keys under `tests/` and `apps/bookmarks/tests/fixtures/`
+are throwaway test fixtures. They protect nothing, and nothing should
+trust their certificates.
+
 ## Supported versions
 
 Mana is pre-1.0. Security fixes land on `main` and ship in the next

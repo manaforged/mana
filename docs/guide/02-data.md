@@ -107,8 +107,12 @@ If you use `report` after `archive(own report)`, `mana check` stops the
 build:
 
 ```text
-report.mana:12:11: E_MOVE: use of moved value: report; to keep using it,
-pass copy(report) where it moves
+report.mana:12:11: E_MOVE: use of moved value: report; to keep using it, pass copy(report) where it moves
+    print(report.title);
+          ^^^^^^
+report.mana:11:11: note: moved here
+    print(archive(own report));
+          ^^^^^^^
 ```
 
 Leave out `write` at a call that needs it, and the check stops there
@@ -130,6 +134,7 @@ other adapters. A closure is written `fn(task) { ... }`.
 
 Mana has no garbage collector, and you never call `free`. Each value has
 one owner, and the value is freed when its owner goes out of scope.
-Strings, lists, and maps free their memory the same way.
+String and list storage is reference counted, so it's freed when the
+last value that uses it goes out of scope.
 
 Next: [Errors](03-errors.md).

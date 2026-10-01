@@ -190,8 +190,10 @@ then waits for its workers and returns.
 
 - `MANA_LOG` sets the lowest level written: `debug`, `info` (the
   default), `warn`, `error`, or `off`.
-- A value with a space, `=`, a quote, or a control character is quoted
-  and escaped, so one request can't forge another log line.
+- A field value with a space, `=`, a quote, or a control character is
+  quoted and escaped, so a value from a request can't forge another log
+  line. The message itself is written as is, so don't put request data
+  in it.
 - `Field.secret(key, value)` writes `***` instead of the value.
 
 ## HTTPS

@@ -43,7 +43,10 @@ The `export` only lasts for the current shell, so add it to your shell
 profile to keep it.
 
 - macOS on Apple silicon: the same steps with
-  `mana-v0.1.0-macos-arm64.tar.gz`. Intel Macs are not supported.
+  `mana-v0.1.0-macos-arm64.tar.gz`. If you downloaded it in a browser
+  and macOS refuses to open `mana`, run
+  `xattr -dr com.apple.quarantine mana-v0.1.0-macos-arm64`. Intel Macs
+  are not supported.
 - Windows x86-64: unpack `mana-v0.1.0-windows-x86_64.zip`, add the
   unpacked folder to your `PATH`, and run `mana --version`.
 
@@ -75,10 +78,11 @@ snapshot, so use the release archive or a cross build there.
    ./mana bootstrap
    ```
 
-2. Rebuild the compiler with itself:
+2. Rebuild the compiler with itself, then swap it in:
 
    ```sh
-   ./mana build mana.mana -o .mana/build/mana
+   ./mana build mana.mana -o .mana/build/mana2
+   mv .mana/build/mana2 .mana/build/mana
    ```
 
 Build output goes under `.mana/build/`.
@@ -161,6 +165,11 @@ fixes it (abridged):
 
 ```text
 tasks.mana:29:11: E_MOVE: use of moved value: note; to keep using it, pass copy(note) where it moves
+    print(note.title);
+          ^^^^
+tasks.mana:28:11: note: moved here
+    print(archive(own note));
+          ^^^^^^^
 ```
 
 To learn the language by building programs, read

@@ -21,5 +21,7 @@ compiles.
    test cases.
 9. [Debugging](09-debugging.md): diagnostics, backtraces, and debuggers.
 
-For the standard library, run `mana doc`. It generates the reference,
-and every public std item there comes with a compiled example.
+For the standard library, [api/std.md](../../api/std.md) lists every
+public item with its signature. In a checkout of the repository,
+`mana doc` turns it into a reference with a compiled example for each
+item.
