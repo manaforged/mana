@@ -124,5 +124,4 @@ queries remain unimplemented.
 
 ### Design records
 
-Design decisions are recorded on the pillars and surface pages by a
-separate documentation unit.
+Design decisions are recorded on the pillars and surface pages.
