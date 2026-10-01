@@ -214,20 +214,7 @@ pub fn call(
             )?;
         }
         operation = Operation.Copy(value = list_get(arguments, 0).id);
-        let may_allocate = !trivial_type(compiler, result_id);
-        let function = compiler.flow.function;
-        list_push(
-            compiler.copies,
-            CopyFact(
-                function = function,
-                type_id = result_id,
-                token = token,
-                may_allocate = may_allocate,
-            ),
-        );
-        if may_allocate {
-            note_alloc(write compiler, token, AllocKind.Copy(type_id = result_id))?;
-        }
+        record_copy(write compiler, result_id, token)?;
     }
     let result_type_id = result_type(write compiler, result_id, error_id, token)?;
     var result = checked(write compiler, operation, result_type_id, token);
@@ -235,12 +222,24 @@ pub fn call(
     if named && borrowed == Borrow.Element && !trivial_type(compiler, result_id) {
         let path = list_get(arguments, 0).path;
         if path < 0 {
-            let message = " needs a named list for a non-trivial element";
-            diagnostic(Code.Call, token, intrinsic_text(kind) + message)?;
+            if holds_drop(write compiler, result_id) || holds_own_fn(compiler, result_id) {
+                let message = " on a temporary cannot copy the element; bind the list first";
+                diagnostic(Code.Call, token, intrinsic_text(kind) + message)?;
+            }
+            record_copy(write compiler, result_id, token)?;
+            return checked(
+                write compiler,
+                Operation.Copy(value = result.id),
+                result_type_id,
+                token,
+            );
         }
         let root = list_get(compiler.places, path).root;
         result.path = place(write compiler, root, path, UNKNOWN_FIELD);
         result.borrowed = true;
+    }
+    if result.path < 0 && source < 0 && generic_view(compiler, function_id, result_type_id) {
+        result.path = argument_source(write compiler, arguments, modes, result_type_id, token);
     }
     if result.path < 0 && source >= 0 && holds_view(compiler, result_type_id) {
         result.path = source;
@@ -250,6 +249,73 @@ pub fn call(
         result.borrowed = true;
     }
     return result;
+}
+
+pub fn result_source(
+    compiler: write Compiler,
+    function_id: int,
+    arguments: List[Expr],
+    modes: List[Authority],
+    result_type_id: int,
+    token: Token,
+) -> int {
+    let source = view_source(compiler, function_id, arguments);
+    result_loans(write compiler, function_id, arguments, source, token);
+    if !holds_view(compiler, result_type_id) {
+        return -1;
+    }
+    if source < 0 && generic_view(compiler, function_id, result_type_id) {
+        return argument_source(write compiler, arguments, modes, result_type_id, token);
+    }
+    return source;
+}
+
+fn generic_view(compiler: Compiler, function_id: int, result_type_id: int) -> bool {
+    if function_id < 0 || !holds_view(compiler, result_type_id) {
+        return false;
+    }
+    return list_get(compiler.types.functions, function_id).region < 0;
+}
+
+fn argument_source(
+    compiler: write Compiler,
+    arguments: List[Expr],
+    modes: List[Authority],
+    result_type_id: int,
+    token: Token,
+) -> int {
+    let mode = loan_mode(compiler, result_type_id);
+    var source = -1;
+    var index = 0;
+    while index < list_len(arguments) && index < list_len(modes) {
+        let value = list_get(arguments, index);
+        let candidate = region_source(compiler, list_get(modes, index), value.type_id)
+            || holds_view(compiler, value.type_id);
+        if value.path >= 0 && candidate && source < 0 {
+            source = value.path;
+        } else if value.path >= 0 && candidate {
+            push_loan(
+                write compiler,
+                Loan(path = value.path, mode = mode, span = token.span, holder = -1),
+            );
+        }
+        index += 1;
+    }
+    return source;
+}
+
+fn record_copy(compiler: write Compiler, type_id: int, token: Token) ! FrontendError {
+    let may_allocate = !trivial_type(compiler, type_id);
+    let fact = CopyFact(
+        function = compiler.flow.function,
+        type_id = type_id,
+        token = token,
+        may_allocate = may_allocate,
+    );
+    list_push(compiler.copies, fact);
+    if may_allocate {
+        note_alloc(write compiler, token, AllocKind.Copy(type_id = type_id))?;
+    }
 }
 
 fn view_source(compiler: Compiler, function_id: int, arguments: List[Expr]) -> int {

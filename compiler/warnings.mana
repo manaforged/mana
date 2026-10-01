@@ -1,3 +1,4 @@
+import attributes.{Attribute, attribute_values};
 import model.{Compiler, Token, warn};
 import path.{join as path_join, strip_prefix as path_strip_prefix};
 import names.{implicit_name, import_index, visible_declaration};
@@ -50,6 +51,25 @@ fn tokens_by_source(compiler: Compiler) -> List[List[int]] {
     return groups;
 }
 
+fn derived_modules(compiler: Compiler, scope: int) -> List[int] {
+    var found = List[int]();
+    var declaration = 0;
+    while declaration < list_len(compiler.declarations) {
+        if list_get(compiler.declarations, declaration).scope == scope {
+            for value in attribute_values(compiler, declaration, Attribute.Derive) {
+                match list_get(compiler.tree.nodes, value).kind {
+                    .Direct(declaration = target, arguments = _) => {
+                        found.push(list_get(compiler.declarations, target).scope);
+                    },
+                    _ => {},
+                }
+            }
+        }
+        declaration += 1;
+    }
+    return found;
+}
+
 pub fn unused_imports(compiler: write Compiler) {
     let groups = tokens_by_source(compiler);
     var scope = 0;
@@ -58,8 +78,11 @@ pub fn unused_imports(compiler: write Compiler) {
         if list_len(imports) > 0 && user_source(compiler, list_get(imports, 0).span.source) {
             let source = list_get(imports, 0).span.source;
             let counts = name_counts(compiler, list_get(groups, source));
+            let derived = derived_modules(compiler, scope);
             for imported in imports {
-                if !quiet_name(compiler, imported.name) && list_get(counts, imported.name) == 0 {
+                let quiet = quiet_name(compiler, imported.name)
+                    || imported.symbol < 0 && derived.contains(imported.target);
+                if !quiet && list_get(counts, imported.name) == 0 {
                     let token = Token(symbol = imported.name, span = imported.span);
                     let name = copy(spelling(compiler.symbols, imported.name));
                     warn(write compiler, Code.UnusedImport, token, "unused import: " + name);

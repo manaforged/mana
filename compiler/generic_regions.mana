@@ -1,0 +1,85 @@
+import model.{Compiler};
+import syntax.{Range, child};
+import type_model.{Parameter};
+
+fn type_parameter(compiler: Compiler, declaration: int, syntax: int) -> int {
+    if syntax < 0 {
+        return -1;
+    }
+    match list_get(compiler.tree.nodes, syntax).kind {
+        .Name(symbol) => {
+            let parameters = list_get(compiler.declarations, declaration).parameters;
+            var index = 0;
+            while index < parameters.count {
+                if child(compiler.tree, parameters, index) == symbol {
+                    return symbol;
+                }
+                index += 1;
+            }
+            return -1;
+        },
+        _ => return -1,
+    }
+}
+
+fn mentions(compiler: Compiler, syntax: int, symbol: int) -> bool {
+    if syntax < 0 {
+        return false;
+    }
+    match list_get(compiler.tree.nodes, syntax).kind {
+        .Name(found) => return found == symbol,
+        .Apply(value, arguments) => {
+            return mentions(compiler, value, symbol) || any_mentions(compiler, arguments, symbol);
+        },
+        .Argument(name = _, value, mode = _) => return mentions(compiler, value, symbol),
+        .RefType(value, regions = _, writable = _) => return mentions(compiler, value, symbol),
+        .TupleType(elements) => return any_mentions(compiler, elements, symbol),
+        .FunctionType(parameters, result, authority = _) => {
+            return any_mentions(compiler, parameters, symbol) || mentions(compiler, result, symbol);
+        },
+        .ErrorUnion(members) => return any_mentions(compiler, members, symbol),
+        _ => return false,
+    }
+}
+
+fn any_mentions(compiler: Compiler, items: Range, symbol: int) -> bool {
+    var index = 0;
+    while index < items.count {
+        if mentions(compiler, child(compiler.tree, items, index), symbol) {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}
+
+pub fn generic_result(compiler: Compiler, declaration: int, result_syntax: int) -> bool {
+    return type_parameter(compiler, declaration, result_syntax) >= 0;
+}
+
+pub fn region_parameters(
+    compiler: Compiler,
+    declaration: int,
+    result_syntax: int,
+    syntax: Range,
+    params: List[Parameter],
+) -> List[Parameter] {
+    let symbol = type_parameter(compiler, declaration, result_syntax);
+    if symbol < 0 || syntax.count != params.len() {
+        return copy(params);
+    }
+    var kept = List[Parameter]();
+    var index = 0;
+    while index < syntax.count {
+        match list_get(compiler.tree.nodes, child(compiler.tree, syntax, index)).kind {
+            .Parameter(name = _, type_name, mode = _, receiver = _) => {
+                if type_name < 0 || mentions(compiler, type_name, symbol) {
+                    kept.push(copy(params[index]));
+                }
+            },
+            _ => {},
+        }
+        index += 1;
+    }
+    return kept;
+}

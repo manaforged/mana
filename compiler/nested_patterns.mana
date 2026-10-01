@@ -4,6 +4,7 @@ import parser.{node};
 import symbols.{spelling};
 import syntax.{Authority, Range, Syntax, child, children};
 import synth;
+import tuple_patterns.{prefixed_body};
 
 struct ArmParts {
     type_name: int;
@@ -70,6 +71,46 @@ fn plain_binding(compiler: Compiler, fields: Range) -> int {
         _ => {},
     }
     return -1;
+}
+
+fn binds_name(compiler: Compiler, nested: int, name: int) -> bool {
+    match list_get(compiler.tree.nodes, nested).kind {
+        .PatternValue(type_name = _, variant = _, fields) => {
+            var index = 0;
+            while index < fields.count {
+                match list_get(compiler.tree.nodes, child(compiler.tree, fields, index)).kind {
+                    .Pattern(field = _, binding, nested = inner) => {
+                        if binding == name || inner >= 0 && binds_name(compiler, inner, name) {
+                            return true;
+                        }
+                    },
+                    _ => {},
+                }
+                index += 1;
+            }
+            return false;
+        },
+        _ => return false,
+    }
+}
+
+fn rebound_body(compiler: write Compiler, body: int, name: int, temp: int, token: int) -> int {
+    let source = node(write compiler, Syntax.Name(symbol = temp), token);
+    let binding = node(
+        write compiler,
+        Syntax.Binding(name = name, mutable = false, hint = -1, value = source),
+        token,
+    );
+    return prefixed_body(write compiler, body, [binding], token);
+}
+
+fn shadowed(compiler: Compiler, nested: List[int], name: int) -> bool {
+    for pattern in nested {
+        if binds_name(compiler, pattern, name) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn same_variant(left: ArmParts, right: ArmParts) -> bool {
@@ -163,6 +204,8 @@ fn merged_arm(
         _ => {},
     }
     var temp = synth.hidden(write compiler, "nested", first.to_str());
+    let hidden = temp;
+    var nested_seen = List[int]();
     var inner = List[int]();
     var closed = false;
     var index = first;
@@ -172,13 +215,17 @@ fn merged_arm(
             list_set(handled, index, true);
             let nested = nested_of(compiler, part.fields);
             if nested >= 0 {
+                list_push(nested_seen, nested);
                 list_push(inner, inner_arm(write compiler, nested, part.body, part.token));
             } else {
                 let binding = plain_binding(compiler, part.fields);
-                if binding >= 0 {
+                var body = part.body;
+                if binding >= 0 && shadowed(compiler, nested_seen, binding) {
+                    body = rebound_body(write compiler, body, binding, hidden, part.token);
+                } else if binding >= 0 {
                     temp = binding;
                 }
-                list_push(inner, wildcard_arm(write compiler, part.body, part.token));
+                list_push(inner, wildcard_arm(write compiler, body, part.token));
                 closed = true;
             }
         } else if part.variant < 0 {

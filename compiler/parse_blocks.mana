@@ -6,7 +6,8 @@ import parse_branches.{match_body};
 import parse_patterns.{pattern_value};
 import parse_types.{parse_type};
 import parser.{list_end, authority_prefix, node, parse_expression, symbol};
-import syntax.{Syntax, children};
+import syntax.{Range, Syntax, children};
+import tuple_patterns.{bind_tuples, has_tuples};
 import operator_kind.{BinOp};
 import option.{Option};
 
@@ -98,7 +99,8 @@ fn if_let(compiler: write Compiler, token: int) -> int ! FrontendError {
     let pattern = pattern_value(write compiler, token)?;
     need(write compiler, "=")?;
     let value = parse_expression(write compiler, 0)?;
-    let yes = parse_block(write compiler)?;
+    let written = parse_block(write compiler)?;
+    let yes = bind_tuples(write compiler, pattern_fields_of(compiler, pattern), written, token);
     var no = -1;
     if eat_keyword(write compiler, .Else) {
         if eat_keyword(write compiler, .If) {
@@ -119,7 +121,8 @@ fn while_let(compiler: write Compiler, token: int) -> int ! FrontendError {
     let pattern = pattern_value(write compiler, token)?;
     need(write compiler, "=")?;
     let value = parse_expression(write compiler, 0)?;
-    let body = parse_block(write compiler)?;
+    let written = parse_block(write compiler)?;
+    let body = bind_tuples(write compiler, pattern_fields_of(compiler, pattern), written, token);
     let stop = node(write compiler, Syntax.Break, token);
     let stop_range = children(write compiler.tree, [stop]);
     let no = node(write compiler, Syntax.Block(statements = stop_range), token);
@@ -131,8 +134,20 @@ fn while_let(compiler: write Compiler, token: int) -> int ! FrontendError {
     return node(write compiler, Syntax.While(condition = always, body = repeat), token);
 }
 
+fn pattern_fields_of(compiler: Compiler, pattern: int) -> Range {
+    match list_get(compiler.tree.nodes, pattern).kind {
+        .PatternValue(type_name = _, variant = _, fields) => return fields,
+        _ => return Range(start = 0, count = 0),
+    }
+}
+
 fn guard_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
     let pattern = pattern_value(write compiler, token)?;
+    if has_tuples(compiler, pattern_fields_of(compiler, pattern)) {
+        let message = "a tuple pattern works in match and if let; in guard, bind the pair and "
+            + "write 'let (a, b) = pair;'";
+        diagnostic(Code.Parse, list_get(compiler.tokens, token), message)?;
+    }
     need(write compiler, "=")?;
     let value = parse_expression(write compiler, 0)?;
     need_keyword(write compiler, .Else)?;
@@ -171,7 +186,7 @@ fn for_statement(compiler: write Compiler, token: int) -> int ! FrontendError {
     );
 }
 
-fn compound(compiler: Compiler) -> Option[BinOp] {
+pub fn compound(compiler: Compiler) -> Option[BinOp] {
     let text = token_text(compiler.symbols, peek(compiler));
     match text {
         "+=" => return .Some(.Add),

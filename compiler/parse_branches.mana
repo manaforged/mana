@@ -2,12 +2,13 @@ import diagnostics.{Code, FrontendError};
 import model.{token_text, Compiler, diagnostic, eat, need, peek, take};
 import keywords.{Keyword, eat_keyword, is_keyword, keyword_at};
 import option.{Option};
-import parse_blocks.{parse_block};
+import parse_blocks.{compound, parse_block};
 import parse_literals.{LiteralArm, literal_head, literal_match, literal_patterns};
 import parse_patterns.{pattern_head};
 import parser.{authority_prefix, node, parse_expression};
 import symbols.{spelling};
 import syntax.{PatternHead, Syntax, child, children};
+import tuple_patterns.{bind_tuples, tuple_match, tuple_pattern};
 
 fn jump_keyword(found: Option[Keyword]) -> bool {
     guard .Some(keyword) = found else {
@@ -90,8 +91,33 @@ pub fn arm_body(compiler: write Compiler, valued: bool) -> int ! FrontendError {
         return jump_block(write compiler, ",")?;
     }
     let value = parse_expression(write compiler, 0)?;
+    if !valued {
+        let assignment = arm_assignment(write compiler, value, token)?;
+        if assignment >= 0 {
+            arm_end(write compiler)?;
+            let range = children(write compiler.tree, [assignment]);
+            return node(write compiler, Syntax.Block(statements = range), token);
+        }
+    }
     arm_end(write compiler)?;
     return node(write compiler, Syntax.Branch(value = value), token);
+}
+
+fn arm_assignment(compiler: write Compiler, target: int, token: int) -> int ! FrontendError {
+    if eat(write compiler, "=") {
+        let value = parse_expression(write compiler, 0)?;
+        return node(write compiler, Syntax.Assign(target = target, value = value), token);
+    }
+    if let .Some(operator) = compound(compiler) {
+        take(write compiler)?;
+        let value = parse_expression(write compiler, 0)?;
+        return node(
+            write compiler,
+            Syntax.CompoundAssign(target = target, operator = operator, value = value),
+            token,
+        );
+    }
+    return -1;
 }
 
 fn arm_end(compiler: write Compiler) ! FrontendError {
@@ -151,6 +177,14 @@ pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! F
     let mode = authority_prefix(write compiler);
     let value = parse_expression(write compiler, 0)?;
     need(write compiler, "{")?;
+    if token_text(compiler.symbols, peek(compiler)) == "(" {
+        let pattern = tuple_pattern(write compiler)?;
+        need(write compiler, "=>")?;
+        let body = arm_body(write compiler, valued)?;
+        eat(write compiler, ",");
+        need(write compiler, "}")?;
+        return tuple_match(write compiler, value, mode, pattern, body, token)?;
+    }
     var arms = List[int]();
     var literals = List[LiteralArm]();
     var variant_arm = -1;
@@ -169,7 +203,8 @@ pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! F
             while index < heads.len() {
                 compiler.position = body_token;
                 let head = heads[index];
-                let body = arm_body(write compiler, valued)?;
+                let written = arm_body(write compiler, valued)?;
+                let body = bind_tuples(write compiler, head.fields, written, body_token);
                 if head.variant < 0 && head.fields.count == 0 {
                     list_push(literals, LiteralArm(patterns = [], body = body, token = arm_token));
                 } else if variant_arm < 0 {
