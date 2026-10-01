@@ -5,6 +5,11 @@ invariants and a summary of each; this page is the authority for how agents
 read, edit, prove, and share a Mana tree. Nothing here is agent syntax in
 programs. Everything here is the compiler and one workspace process.
 
+Version 0.1.0 implements diagnostic codes with machine-applicable fixes,
+`mana check --json`, `mana inspect --json`, and `todo` holes with
+`mana holes`. The rest of this page is design; [roadmap.md](roadmap.md)
+gives its order.
+
 ## Pillar 7: The compiler is the semantic authority
 
 The query and edit surface, the transaction protocol, and the workspace
@@ -13,7 +18,7 @@ sound here and unsound on Rust or TypeScript: no macros, plugins, build
 scripts, or conditional compilation, so the entity set is a function of
 source; no whole-function inference, so a body edit cannot move a signature;
 declared error and effect sets at every boundary; and regions from types.
-Those four are the contribution. Every feature below is derived from them.
+Every feature below is derived from them.
 
 ### Queries and edits
 
@@ -85,7 +90,7 @@ in the `fix` field of `mana check --json`: add `write` before argument 2,
 add `?` to this call, add `@derive(Display)` to this enum, add `own` to this
 argument, change this literal to `i64(x)`. `apply_fix` applies it through
 the workspace so identity is kept. A diagnostic without a fix says why in
-one sentence. This is a rule for every new diagnostic, not a tool pass.
+one sentence. This is a rule for every new diagnostic.
 
 ### Renames that do not break stale agents
 

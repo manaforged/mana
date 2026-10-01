@@ -7,7 +7,6 @@ with no garbage collector. Mana code implements the runtime, compression,
 cryptography, TLS, the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE
 linkers.
 
-Mana is pre-1.0. Syntax and the standard library change between releases.
 [docs/whitepaper.md](docs/whitepaper.md) explains the design and what
 version 0.1.0 implements.
 
@@ -123,9 +122,21 @@ tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
 ```
 
 To learn the language by building programs, read
-[the guide](docs/guide/README.md). More programs are in `examples/`. To start a project with a `mana.toml`,
-run `mana init NAME`. The full command list is in
-[docs/repo-map.md](docs/repo-map.md), section Commands.
+[the guide](docs/guide/README.md). More programs are in `examples/`. To
+start a project with a `mana.toml`, run `mana init NAME`. The full command
+list is in [docs/repo-map.md](docs/repo-map.md), section Commands.
+
+## Limits
+
+- Mana is pre-1.0. Syntax and the standard library change between
+  releases.
+- The TLS and cryptography code has not had an external audit. See
+  [SECURITY.md](SECURITY.md).
+- Linux executables link glibc, so musl distributions such as Alpine
+  cannot run them.
+- The full list is in [CHANGELOG.md](CHANGELOG.md), section Known
+  limitations. The order of the work that removes them is in
+  [docs/roadmap.md](docs/roadmap.md).
 
 ## Contributing
 

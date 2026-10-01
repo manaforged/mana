@@ -1,7 +1,7 @@
 # Mana vision
 
-Date: 2026-09-20. This page says what Mana is for and what it refuses to
-be. The rules that follow from it are in [pillars.md](pillars.md).
+This page says what Mana is for and what it refuses to be. The rules that
+follow from it are in [pillars.md](pillars.md).
 
 ## What Mana is
 
@@ -89,6 +89,8 @@ where it breaks it, or Mana does not take the feature.
 
 Local facts make each of these exact. None of them is agent syntax in
 programs; they are compiler commands. Full text: [agents.md](agents.md).
+Version 0.1.0 ships fixes as data and holes; `mana context`, `mana diff`,
+and transactions are design, ordered in [roadmap.md](roadmap.md).
 
 - **`mana context`.** The compiler returns the read set of a declaration:
   the signatures, types, and examples an edit needs, and nothing else.

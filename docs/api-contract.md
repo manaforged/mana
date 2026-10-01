@@ -1,7 +1,7 @@
 # Standard library API contract
 
 The rules every public function, method, and type in `core`, `alloc`,
-`sys`, and the official packages follows. The goal is one sentence: **a
+`sys`, and the official packages follows. The goal: **a
 person or a model that learns one module can guess the next one.**
 
 The inventory is the set of `pub` signatures under `std/`. Spelling is in
@@ -216,15 +216,14 @@ modules: `str`, `List`, `Map`, `Set`, `fs`, `path`, `process`, `time`,
 
 ## Where the library stands against this page
 
-As of 2026-09-27:
+At version 0.1.0:
 
 | Rule | Violation |
 | --- | --- |
 | 2 | `compress` inflater and `CliDeclare` keep an internal `-1` or `""` sentinel behind the public `Option` |
 | 8 | `SignatureHash` exposes TLS dispatch methods (`expand_label`, `extract`, `hmac`) next to the `hkdf` and `hmac` owners; methods cannot be `pub(std)` |
-| 10 | No `pub` function in `std/` has an `example` |
-| 11 | `mana api` does not exist |
-| 13 | No lint, no guess test |
+| 11 | `mana api` does not exist. `mana doc` writes [api/std.md](../api/std.md), every public signature, but no error sets, effects, budgets, or token count |
+| 13 | `mana doc --check` requires an example for every public item except trait method declarations and rejects forwarders and types split across modules; the other mechanical checks and the guess test do not exist |
 | None | `Sha256.portable` and `AesGcm.portable` are public test hooks for the known-answer cases |
 
 ## Open

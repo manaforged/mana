@@ -2,7 +2,8 @@
 
 What Mana is for, and the rule every pillar serves, is
 [vision.md](vision.md). This page holds the rules of the target design. It
-does not claim that every pillar is implemented.
+does not claim that every pillar is implemented; [whitepaper.md](whitepaper.md),
+section 9, lists what version 0.1.0 implements.
 
 The compiler's representation is [compiler-model.md](compiler-model.md).
 
@@ -59,8 +60,7 @@ Authority is field sensitive. `READ user.name` and `WRITE user.active`
 coexist. `READ user.profile.name` and `WRITE user.profile` conflict. Two
 paths conflict when one is a prefix of the other. A view's extent is a
 flow fact: it ends at its last use on every path, computed by liveness,
-not by text order. Flow-based liveness is the first unit of M2; it must
-land before the library corpus exists.
+not by text order.
 
 OWN is whole value at a call. A direct field may move out of a value the
 scope owns; the value is then partially moved and cannot be used whole
