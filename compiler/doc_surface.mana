@@ -1,0 +1,111 @@
+import doc_items.{Item, ItemKind};
+import doc_pages.{declaration_text};
+import map.{Map, Set};
+import model.{Compiler};
+
+struct Counts {
+    types: int;
+    functions: int;
+    methods: int;
+}
+
+fn signature_line(compiler: Compiler, item: Item) -> str {
+    let text = declaration_text(compiler, item.declaration, item.kind == ItemKind.Type);
+    var joined = "";
+    for line in text.lines() {
+        let part = line.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined = joined + " ";
+        }
+        joined = joined + part;
+    }
+    let signature = joined.replace("( ", "(").replace(", )", ")");
+    return "- `" + item.key + "`: `" + signature + "`";
+}
+
+pub fn spine(compiler: Compiler, all: List[Item], modules: List[str]) -> str {
+    var text = "# Standard library API\n\nEvery public std item with its signature. `mana doc` "
+        + "writes this file, and `mana doc --check` fails when it is stale.\n";
+    for module in modules {
+        var lines = List[str]();
+        for item in all {
+            if item.module == module {
+                lines.push(signature_line(compiler, item));
+            }
+        }
+        if lines.is_empty() {
+            continue;
+        }
+        lines.sort();
+        text = text + "\n## " + module + "\n\n";
+        for line in lines {
+            text = text + line + "\n";
+        }
+    }
+    return text;
+}
+
+pub fn spine_changes(committed: str, current: str) -> List[str] {
+    var before = Set[str]();
+    for line in committed.lines() {
+        before.insert(copy(line));
+    }
+    var after = Set[str]();
+    for line in current.lines() {
+        after.insert(copy(line));
+    }
+    var found = List[str]();
+    for line in committed.lines() {
+        if !after.contains(line) {
+            found.push("- " + line);
+        }
+    }
+    for line in current.lines() {
+        if !before.contains(line) {
+            found.push("+ " + line);
+        }
+    }
+    return found;
+}
+
+fn counted(counts: Counts, kind: ItemKind) -> Counts {
+    var next = copy(counts);
+    match kind {
+        .Type => {
+            next.types += 1;
+        },
+        .Function => {
+            next.functions += 1;
+        },
+        .Method => {
+            next.methods += 1;
+        },
+    }
+    return next;
+}
+
+fn count_line(label: str, counts: Counts) -> str {
+    let total = counts.types + counts.functions + counts.methods;
+    return f"{label}: {total} items ({counts.types} types, {counts.functions} functions, "
+        + f"{counts.methods} methods)";
+}
+
+pub fn surface_report(all: List[Item], modules: List[str]) -> List[str] {
+    var total = Counts(types = 0, functions = 0, methods = 0);
+    var by_module: Map[str, Counts] = Map();
+    for item in all {
+        total = counted(total, item.kind);
+        let before = by_module.at(item.module) ?? Counts(types = 0, functions = 0, methods = 0);
+        by_module.insert(copy(item.module), counted(before, item.kind));
+    }
+    var lines = [count_line(f"surface: {by_module.len()} modules", total)];
+    for module in modules {
+        if let .Some(counts) = by_module.at(module) {
+            lines.push(count_line("  " + module, counts));
+        }
+    }
+    return lines;
+}

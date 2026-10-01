@@ -1,0 +1,159 @@
+import map.{Map};
+import model.{Compiler};
+import option.{Option};
+import owners.{Owner};
+import path.{join as path_join, strip_prefix, to_slash};
+import symbols.{spelling};
+import type_display.{type_name};
+
+@derive(Eq)
+pub enum ItemKind {
+    Type;
+    Function;
+    Method;
+}
+
+pub struct Item {
+    pub key: str;
+    pub module: str;
+    pub owner: str;
+    pub kind: ItemKind;
+    pub declaration: int;
+    pub function: int;
+}
+
+pub fn documented(relative: str) -> bool {
+    return !relative.starts_with("os/") && !relative.starts_with("rt/")
+        && relative != "prelude.mana";
+}
+
+pub fn std_relative(root: str, file: str) -> str {
+    match strip_prefix(file, path_join(root, "std")) {
+        .Some(relative) => return to_slash(relative),
+        .None => return "",
+    }
+}
+
+pub fn module_name(relative: str) -> str {
+    return relative.slice(0, relative.len() - 5).replace("/", ".");
+}
+
+pub fn relative_module(compiler: Compiler, root: str, scope: int) -> str {
+    let file = list_get(compiler.modules, scope).file;
+    let relative = std_relative(root, file);
+    if relative == "" || !documented(relative) {
+        return "";
+    }
+    return module_name(relative);
+}
+
+fn method_declarations(compiler: Compiler) -> Map[int, int] {
+    var found: Map[int, int] = Map();
+    for method in compiler.methods {
+        let declaration = list_get(compiler.types.functions, method.function).declaration;
+        found.insert(declaration, method.trait_declaration);
+    }
+    return found;
+}
+
+fn function_ids(compiler: Compiler) -> Map[int, int] {
+    var found: Map[int, int] = Map();
+    var index = 0;
+    while index < list_len(compiler.types.functions) {
+        let declaration = list_get(compiler.types.functions, index).declaration;
+        if !found.contains(declaration) {
+            found.insert(declaration, index);
+        }
+        index += 1;
+    }
+    return found;
+}
+
+fn owner_key(compiler: Compiler, root: str, owner: Owner) -> str {
+    match owner {
+        .Declaration(id) => {
+            let module = relative_module(compiler, root, list_get(compiler.declarations, id).scope);
+            let name = spelling(compiler.symbols, list_get(compiler.declarations, id).name);
+            return module + "." + name;
+        },
+        .List => return "List",
+        .Str => return "str",
+        .Char => return "char",
+        .Result => return "Result",
+        .Array => return "Array",
+        .Slice => return "Slice",
+        .Scalar(id) => return type_name(compiler, id),
+        .Other => return "",
+    }
+}
+
+fn public(compiler: Compiler, declaration: int) -> bool {
+    let item = list_get(compiler.declarations, declaration);
+    return item.exported && !item.std_only && item.name >= 0;
+}
+
+fn top_kind(compiler: Compiler, declaration: int) -> Option[ItemKind] {
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return .Some(.Function),
+        .Record(_) => return .Some(.Type),
+        .Enumeration(_) => return .Some(.Type),
+        .TraitBody(_) => return .Some(.Type),
+        _ => return .None,
+    }
+}
+
+pub fn items(compiler: Compiler, root: str) -> List[Item] {
+    var found = List[Item]();
+    var seen: Map[str, bool] = Map();
+    let methods = method_declarations(compiler);
+    let functions = function_ids(compiler);
+    var index = 0;
+    while index < list_len(compiler.declarations) {
+        let item = list_get(compiler.declarations, index);
+        let module = relative_module(compiler, root, item.scope);
+        var kind: Option[ItemKind] = .None;
+        if !methods.contains(index) {
+            kind = top_kind(compiler, index);
+        }
+        if let .Some(chosen) = kind {
+            let key = module + "." + spelling(compiler.symbols, item.name);
+            if module != "" && public(compiler, index) && !seen.contains(key) {
+                seen.insert(copy(key), true);
+                found.push(Item(
+                    key = key,
+                    module = copy(module),
+                    owner = copy(module),
+                    kind = chosen,
+                    declaration = index,
+                    function = functions.at(index) ?? -1,
+                ));
+            }
+        }
+        index += 1;
+    }
+    for method in compiler.methods {
+        let declaration = list_get(compiler.types.functions, method.function).declaration;
+        let item = list_get(compiler.declarations, declaration);
+        let module = relative_module(compiler, root, item.scope);
+        if method.trait_declaration < 0 && module != "" && public(compiler, declaration) {
+            let owner = owner_key(compiler, root, method.owner);
+            let key = owner + "." + spelling(compiler.symbols, method.name);
+            let listed = match method.owner {
+                .Declaration(_) => seen.contains(owner),
+                _ => owner != "",
+            };
+            if listed && !seen.contains(key) {
+                seen.insert(copy(key), true);
+                found.push(Item(
+                    key = key,
+                    module = module,
+                    owner = owner,
+                    kind = .Method,
+                    declaration = declaration,
+                    function = method.function,
+                ));
+            }
+        }
+    }
+    return found;
+}

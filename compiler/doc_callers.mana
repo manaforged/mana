@@ -1,0 +1,79 @@
+import diagnostics.{Code, is_warning, render};
+import doc_items.{Item, items, module_name, std_relative};
+import fs.{is_dir};
+import io.{IOError};
+import map.{Map, Set};
+import model.{Compiler};
+import path.{absolute as path_absolute, strip_prefix};
+import program.{checked_program};
+import project.{Target, resolve_target, target_from};
+
+fn caller_module(compiler: Compiler, root: str, source: int) -> str {
+    let relative = std_relative(root, list_get(compiler.sources, source).path);
+    if relative == "" {
+        return "";
+    }
+    return module_name(relative);
+}
+
+fn own_module(caller: str, module: str) -> bool {
+    return caller == module || caller.starts_with(module + ".");
+}
+
+pub fn called_keys(
+    compiler: Compiler,
+    root: str,
+    all: List[Item],
+    skip: str,
+    found: write Set[str],
+) {
+    var by_declaration: Map[int, int] = Map();
+    var index = 0;
+    for item in all {
+        by_declaration.insert(item.declaration, index);
+        index += 1;
+    }
+    for node in compiler.checked.nodes {
+        match node.kind {
+            .Call(function, arguments = _) => {
+                let declaration = list_get(compiler.types.functions, function).declaration;
+                let position = by_declaration.at(declaration) ?? -1;
+                if position >= 0 {
+                    let item = all[position];
+                    let file = list_get(compiler.sources, node.span.source).path;
+                    let caller = caller_module(compiler, root, node.span.source);
+                    let skipped = skip != "" && strip_prefix(file, skip).is_some();
+                    if !skipped && !own_module(caller, item.module) {
+                        found.insert(copy(item.key));
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn caller_target(path: str) -> Target ! IOError {
+    if is_dir(path) {
+        return target_from(path, "", false, "")?;
+    }
+    return resolve_target(path, true, "")?;
+}
+
+pub fn caller_keys(root: str, paths: List[str], variant: str, found: write Set[str]) ! IOError {
+    for path in paths {
+        let target = caller_target(path_absolute(path)?)?;
+        let compiler = checked_program(target.source, root, target.search, variant, false);
+        var failed = false;
+        for diagnostic in compiler.diagnostics {
+            if !is_warning(diagnostic.code) && diagnostic.code != Code.MissingEntry {
+                failed = true;
+            }
+        }
+        if failed {
+            render(compiler.diagnostics, compiler.sources, false);
+            return .Err(IOError.InvalidInput(message = "caller does not check: " + path));
+        }
+        called_keys(compiler, root, items(compiler, root), "", write found);
+    }
+}

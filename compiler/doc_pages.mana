@@ -1,0 +1,142 @@
+import doc_items.{Item, ItemKind};
+import map.{Map};
+import model.{Compiler};
+import path.{strip_prefix};
+import symbols.{spelling};
+
+fn target_key(compiler: Compiler, node: int) -> str {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol) => return spelling(compiler.symbols, symbol),
+        .Field(value, name) => return target_key(compiler, value) + "."
+            + spelling(compiler.symbols, name),
+        .Apply(value, arguments = _) => return target_key(compiler, value),
+        _ => return "",
+    }
+}
+
+fn line_start(text: str, at: int) -> int {
+    var start = at;
+    while start > 0 && text.byte(start - 1) != u8(10) {
+        start -= 1;
+    }
+    return start;
+}
+
+fn block_end(text: str, from: int) -> int {
+    var at = from;
+    var depth = 0;
+    var opened = false;
+    while at < text.len() {
+        let byte = text.byte(at);
+        if byte == u8(123) {
+            depth += 1;
+            opened = true;
+        } else if byte == u8(125) {
+            depth -= 1;
+            if opened && depth == 0 {
+                return at + 1;
+            }
+        }
+        at += 1;
+    }
+    return text.len();
+}
+
+pub fn declaration_text(compiler: Compiler, declaration: int, whole: bool) -> str {
+    let item = list_get(compiler.declarations, declaration);
+    let span = list_get(compiler.tree.nodes, item.value).span;
+    let text = list_get(compiler.sources, span.source).text;
+    let start = line_start(text, span.start);
+    let indent = span.start - start;
+    if whole {
+        return shown(
+            text.slice(start, block_end(text, start)).to_str(),
+            indent,
+            record(compiler, declaration),
+        );
+    }
+    let open = text.find_from("{", start) ?? text.len();
+    return shown(text.slice(start, open).trim_end().to_str(), indent, false);
+}
+
+fn record(compiler: Compiler, declaration: int) -> bool {
+    match list_get(compiler.tree.nodes, list_get(compiler.declarations, declaration).value).kind {
+        .Record(_) => return true,
+        _ => return false,
+    }
+}
+
+fn shown(block: str, indent: int, public_fields: bool) -> str {
+    var text = "";
+    var first = true;
+    for line in block.lines() {
+        let body = if line.len() >= indent {
+            line.slice(indent, line.len())
+        } else { line.trim() };
+        let field = !first && body.starts_with(" ") && !body.trim().starts_with("pub ");
+        if public_fields && field {
+            continue;
+        }
+        if !first {
+            text = text + "\n";
+        }
+        text = text + body;
+        first = false;
+    }
+    return text;
+}
+
+pub fn example_texts(compiler: Compiler, directory: str) -> Map[str, List[str]] {
+    var found: Map[str, List[str]] = Map();
+    var index = 0;
+    while index < list_len(compiler.declarations) {
+        let item = list_get(compiler.declarations, index);
+        let file = list_get(compiler.modules, item.scope).file;
+        if strip_prefix(file, directory).is_some() {
+            match list_get(compiler.tree.nodes, item.value).kind {
+                .Example(target, error = _, body = _) => {
+                    let key = target_key(compiler, target);
+                    let text = declaration_text(compiler, index, true);
+                    var list = found.at(key) ?? List[str]();
+                    list.push(copy(text));
+                    found.insert(copy(key), list);
+                },
+                _ => {},
+            }
+        }
+        index += 1;
+    }
+    return found;
+}
+
+pub fn page(
+    compiler: Compiler,
+    module: str,
+    all: List[Item],
+    examples: Map[str, List[str]],
+) -> str {
+    var text = "# " + module + "\n";
+    for item in all {
+        if item.module != module {
+            continue;
+        }
+        let whole = item.kind == ItemKind.Type;
+        text = text + "\n## " + item.key + "\n\n```mana\n";
+        text = text + declaration_text(compiler, item.declaration, whole) + "\n```\n";
+        if let .Some(list) = examples.at(item.key) {
+            for sample in list {
+                text = text + "\n```mana\n" + sample + "\n```\n";
+            }
+        }
+    }
+    return text;
+}
+
+pub fn has_items(all: List[Item], module: str) -> bool {
+    for item in all {
+        if item.module == module {
+            return true;
+        }
+    }
+    return false;
+}

@@ -28,6 +28,8 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
   variants.
 - `apps/<name>/`: application corpus, one `mana.toml` project each;
   `verify` checks every one.
+- `api/std.md`: every public std item with its signature, one per line,
+  written by `mana doc`. Review its diff with every std change.
 - `bench/*.mana`: the programs `mana bench` builds and runs.
 - `bootstrap/mana-<os>-<arch>.s`: generated assembly snapshot per target.
   Never edited by hand; exempt from style limits.
@@ -136,10 +138,20 @@ This is the full command list.
   `--object` writes a relocatable ELF object `out.o` instead.
 - `./mana fmt file.mana [--check]`: format in place; `--check` only
   reports.
-- `./mana doc [--check] [-o dir]`: type-check the `example` declarations
-  in `examples/std/` and write one Markdown page per public std module to
-  `.mana/doc` or `dir`. `--check` fails when a public item has no example
-  or an example names no public item.
+- `./mana doc [--check] [-o dir] [--callers path]...`: type-check the
+  `example` declarations in `examples/std/`, write one Markdown page per
+  public std module to `.mana/doc` or `dir`, write `api/std.md`, and
+  print the surface counts and the lints. `--check` writes nothing to
+  `api/` and fails when a public item has no example, an example names no
+  public item, or `api/std.md` is stale.
+- The lints of `mana doc`: `forwarder` (a public function that only calls
+  another public item with its own parameters), `split-owner` (one type
+  with methods in several modules), `uncalled` (a public function with no
+  caller outside its module and its examples), and the note
+  `same-signature` (items of one owner with one signature). `uncalled`
+  runs only with `--callers`, which names the programs and project
+  directories that count as callers, such as
+  `--callers mana.mana --callers apps/bookmarks`.
 - `./mana bench`: build and run every program in `bench/`.
 - `./mana check-style`: width, indentation, whitespace, and file length
   over authored files.
@@ -178,7 +190,8 @@ compiler to that exact path before running it, or the snapshot is stale.
    the executables. On Linux, compare the owned assembler's `.text` with
    `as`.
 6. Run the examples.
-7. Check every std module on each target, and run `stage2 doc --check`.
+7. Check every std module on each target, run `stage2 doc --check`, and
+   run `tests/doc.sh` on a copy of std with a planted item for each lint.
 8. Check the apps.
 9. Add a Git dependency and check that `mana.lock` pins it.
 10. Run `stage2 test`.

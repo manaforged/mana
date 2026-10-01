@@ -59,8 +59,12 @@ and data processors built from a release archive and the guide.
 
 - `mana add` adds a Git dependency and pins its commit in `mana.lock`.
 - `mana init NAME --lib` creates a library package.
-- `mana doc` writes the std reference, and `mana doc --check` requires an
-  example for every public item.
+- `mana doc` writes the std reference and `api/std.md`, the list of
+  public std items with their signatures. It prints the surface counts
+  and lints for forwarders, types split across modules, items without
+  callers, and items that share one signature. `mana doc --check`
+  requires an example for every public item and fails when
+  `api/std.md` is stale.
 - `mana test` runs cases from the project root, reports cases without an
   `.expect` file, and `--bless` creates them.
 
