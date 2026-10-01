@@ -4,7 +4,7 @@ Mana is pre-1.0. Each release lists what changed since the previous one.
 [docs/versioning.md](docs/versioning.md) explains what a release
 promises.
 
-## 0.1.0 - 2026-09-30
+## 0.1.0 - 2026-10-01
 
 The first public release. It targets command-line tools, web services,
 and data processors built from a release archive and the guide.
@@ -81,8 +81,8 @@ and data processors built from a release archive and the guide.
 - A guide in [docs/guide](docs/guide/README.md) teaches the language by
   building programs.
 - Reference apps in `apps/`: a JSON web service, a static file server,
-  and a command-line tool that depends on
-  [textkit](https://github.com/manaforged/textkit) by Git URL.
+  a parallel log scanner, a notes server on SQLite, and a word-count
+  command-line tool.
 - [docs/whitepaper.md](docs/whitepaper.md) states the problem Mana
   addresses, its design rule, and what this release implements.
 
