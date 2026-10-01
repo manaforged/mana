@@ -224,7 +224,8 @@ version 0.1.0.
 | Concurrency | Threads, `Send`, locks, channels | A task scheduler with one IO surface |
 
 The [changelog](../CHANGELOG.md) lists the known gaps in the language
-surface for this release.
+surface for this release, and the [roadmap](roadmap.md) gives the order of
+the work in the right column.
 
 The rules behind each section are on these pages:
 
