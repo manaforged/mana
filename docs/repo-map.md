@@ -90,7 +90,7 @@ Style is in [style.md](style.md). Process rules are in `AGENTS.md`.
 | Diagnostics and warnings | `diagnostics.mana`, `warnings.mana` |
 | Inspection output | `inspection.mana`, `inspect_*.mana` |
 | Repeatable proof | `test_*.mana`, `type_intern_test.mana`, `tests/verify.sh` |
-| Prelude and core types | `std/prelude.mana`, `std/option.mana`, `std/result.mana`, `std/cmp.mana`, `std/hash.mana`, `std/iter.mana`, `std/int.mana`, `std/char.mana` |
+| Prelude and core types | `std/prelude.mana`, `std/option.mana`, `std/result.mana`, `std/cmp.mana`, `std/hash.mana`, `std/iter.mana`, `std/int.mana`, `std/uint.mana`, `std/char.mana` |
 | Collections, slices, text | `std/list.mana`, `std/map.mana`, `std/slice.mana`, `std/str.mana`, `std/utf8.mana`, `std/encoding.mana` |
 | Files, paths, processes, time, logging | `std/fs.mana`, `std/path.mana`, `std/io.mana`, `std/process.mana`, `std/time.mana`, `std/log.mana` |
 | Threads and synchronization | `std/thread.mana`, `std/sync.mana` |
@@ -143,12 +143,12 @@ This is the full command list.
   public std module to `.mana/doc` or `dir`, write `api/std.md`, and
   print the surface counts and the lints. `--check` writes nothing to
   `api/` and fails when a public item has no example, an example names no
-  public item, or `api/std.md` is stale.
-- The lints of `mana doc`: `forwarder` (a public function that only calls
-  another public item with its own parameters), `split-owner` (one type
-  with methods in several modules), `uncalled` (a public function with no
-  caller outside its module and its examples), and the note
-  `same-signature` (items of one owner with one signature). `uncalled`
+  public item, `api/std.md` is stale, or a `deny` lint reports.
+- The lints of `mana doc`: `forwarder` (deny: a public function that only
+  calls another public item with its own parameters), `split-owner` (deny:
+  one type with methods in several modules), `uncalled` (warn: a public
+  function with no caller outside its module and its examples), and the
+  note `same-signature` (items of one owner with one signature). `uncalled`
   runs only with `--callers`, which names the programs and project
   directories that count as callers, such as
   `--callers mana.mana --callers apps/bookmarks`.

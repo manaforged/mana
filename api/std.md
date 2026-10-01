@@ -17,31 +17,13 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `binary.read_u64_be`: `@noalloc pub fn read_u64_be(data: Slice[u8], at: int) -> u64`
 - `binary.read_u64_le`: `@noalloc pub fn read_u64_le(data: Slice[u8], at: int) -> u64`
 
-## bits
-
-- `u16.count_ones`: `@noalloc pub fn count_ones(self) -> int`
-- `u16.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
-- `u16.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u16`
-- `u16.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
-- `u32.count_ones`: `@noalloc pub fn count_ones(self) -> int`
-- `u32.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
-- `u32.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u32`
-- `u32.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
-- `u64.count_ones`: `@noalloc pub fn count_ones(self) -> int`
-- `u64.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
-- `u64.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u64`
-- `u64.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
-- `u8.count_ones`: `@noalloc pub fn count_ones(self) -> int`
-- `u8.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
-- `u8.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
-
 ## char
 
 - `bool.to_str`: `pub fn to_str(self) -> str`
 - `char.code`: `@noalloc pub fn code(self) -> int`
 - `char.is_alpha`: `@noalloc pub fn is_alpha(self) -> bool`
 - `char.is_alphanumeric`: `@noalloc pub fn is_alphanumeric(self) -> bool`
-- `char.is_digit`: `@noalloc pub fn is_digit(self) -> bool`
+- `char.is_ascii_digit`: `@noalloc pub fn is_ascii_digit(self) -> bool`
 - `char.is_lower`: `@noalloc pub fn is_lower(self) -> bool`
 - `char.is_numeric`: `@noalloc pub fn is_numeric(self) -> bool`
 - `char.is_upper`: `@noalloc pub fn is_upper(self) -> bool`
@@ -93,9 +75,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `compress.Decompressor.new`: `pub fn new(max_bytes: Option[int]) -> Decompressor`
 - `compress.Decompressor`: `pub struct Decompressor { }`
 - `compress.Stop`: `@derive(Eq) pub enum Stop { @display("truncated input") Need; @display("corrupt data") Corrupt; @display("output limit") Limit; @display("preset dictionary required") Dictionary; }`
-- `compress.deflate_decode`: `pub fn deflate_decode(data: Slice[u8], max_bytes: Option[int]) -> List[u8] ! CompressError`
+- `compress.decode`: `pub fn decode(data: Slice[u8], max_bytes: Option[int]) -> List[u8] ! CompressError`
 - `compress.deflate_encode`: `pub fn deflate_encode(data: Slice[u8]) -> List[u8] ! CompressError`
-- `compress.gzip_decode`: `pub fn gzip_decode(data: Slice[u8], max_bytes: Option[int]) -> List[u8] ! CompressError`
 - `compress.gzip_encode`: `pub fn gzip_encode(data: Slice[u8]) -> List[u8] ! CompressError`
 
 ## crypto.aead
@@ -183,7 +164,6 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `crypto.rsa.RsaPublicKey.bits`: `pub fn bits(self) -> int`
 - `crypto.rsa.RsaPublicKey.from_spki`: `pub fn from_spki(data: Slice[u8]) -> RsaPublicKey ! KeyError`
 - `crypto.rsa.RsaPublicKey.new`: `pub fn new(modulus: Slice[u8], exponent: Slice[u8]) -> RsaPublicKey ! KeyError`
-- `crypto.rsa.RsaPublicKey.size`: `pub fn size(self) -> int`
 - `crypto.rsa.RsaPublicKey.verify_pkcs1v15`: `pub fn verify_pkcs1v15(self, hash: SignatureHash, digest: Slice[u8], signature: Slice[u8]) ! SignatureError`
 - `crypto.rsa.RsaPublicKey.verify_pss`: `pub fn verify_pss(self, hash: SignatureHash, digest: Slice[u8], signature: Slice[u8], salt_length: int) ! SignatureError`
 - `crypto.rsa.RsaPublicKey`: `pub struct RsaPublicKey { }`
@@ -193,7 +173,6 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `crypto.sha256.Sha256.new`: `pub fn new() -> Sha256`
 - `crypto.sha256.Sha256.portable`: `pub fn portable() -> Sha256`
 - `crypto.sha256.Sha256`: `pub struct Sha256 { }`
-- `crypto.sha256.sha256_file`: `pub fn sha256_file(path: str) -> List[u8] ! IOError`
 
 ## crypto.sha512
 
@@ -224,7 +203,6 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `crypto.x25519.X25519PrivateKey.shared_secret`: `pub fn shared_secret(self, peer: Slice[u8]) -> List[u8] ! KeyError`
 - `crypto.x25519.X25519PrivateKey.to_bytes`: `pub fn to_bytes(self) -> List[u8]`
 - `crypto.x25519.X25519PrivateKey`: `pub struct X25519PrivateKey { }`
-- `crypto.x25519.x25519`: `pub fn x25519(scalar: Slice[u8], point: Slice[u8]) -> List[u8] ! KeyError`
 
 ## encoding
 
@@ -324,26 +302,6 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `int.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: int) -> int`
 - `int.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: int) -> int`
 - `int.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: int) -> int`
-- `u16.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u16) -> u16`
-- `u16.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u16) -> u16`
-- `u16.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u16) -> u16`
-- `u32.rotate_left`: `@noalloc pub fn rotate_left(self, count: int) -> u32`
-- `u32.rotate_right`: `@noalloc pub fn rotate_right(self, count: int) -> u32`
-- `u32.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u32) -> u32`
-- `u32.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u32) -> u32`
-- `u32.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u32) -> u32`
-- `u64.rotate_left`: `@noalloc pub fn rotate_left(self, count: int) -> u64`
-- `u64.rotate_right`: `@noalloc pub fn rotate_right(self, count: int) -> u64`
-- `u64.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u64) -> u64`
-- `u64.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u64) -> u64`
-- `u64.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u64) -> u64`
-- `u8.hex_value`: `@noalloc pub fn hex_value(self) -> Option[int]`
-- `u8.is_ascii_alphanumeric`: `@noalloc pub fn is_ascii_alphanumeric(self) -> bool`
-- `u8.is_ascii_digit`: `@noalloc pub fn is_ascii_digit(self) -> bool`
-- `u8.is_ascii_whitespace`: `@noalloc pub fn is_ascii_whitespace(self) -> bool`
-- `u8.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u8) -> u8`
-- `u8.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u8) -> u8`
-- `u8.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u8) -> u8`
 
 ## io
 
@@ -717,6 +675,44 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `toml.Toml`: `pub enum Toml { String(value: str); Integer(value: int); Float(value: f64); Boolean(value: bool); Array(items: List[Toml]); Table(fields: Map[str, Toml]); }`
 - `toml.decode`: `pub fn decode[T: Decode](text: str) -> T ! TomlError`
 - `toml.parse`: `pub fn parse(text: str) -> Toml ! TomlError`
+
+## uint
+
+- `u16.count_ones`: `@noalloc pub fn count_ones(self) -> int`
+- `u16.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
+- `u16.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u16`
+- `u16.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
+- `u16.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u16) -> u16`
+- `u16.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u16) -> u16`
+- `u16.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u16) -> u16`
+- `u32.count_ones`: `@noalloc pub fn count_ones(self) -> int`
+- `u32.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
+- `u32.rotate_left`: `@noalloc pub fn rotate_left(self, count: int) -> u32`
+- `u32.rotate_right`: `@noalloc pub fn rotate_right(self, count: int) -> u32`
+- `u32.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u32`
+- `u32.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
+- `u32.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u32) -> u32`
+- `u32.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u32) -> u32`
+- `u32.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u32) -> u32`
+- `u64.count_ones`: `@noalloc pub fn count_ones(self) -> int`
+- `u64.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
+- `u64.rotate_left`: `@noalloc pub fn rotate_left(self, count: int) -> u64`
+- `u64.rotate_right`: `@noalloc pub fn rotate_right(self, count: int) -> u64`
+- `u64.swap_bytes`: `@noalloc pub fn swap_bytes(self) -> u64`
+- `u64.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
+- `u64.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u64) -> u64`
+- `u64.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u64) -> u64`
+- `u64.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u64) -> u64`
+- `u8.count_ones`: `@noalloc pub fn count_ones(self) -> int`
+- `u8.hex_value`: `@noalloc pub fn hex_value(self) -> Option[int]`
+- `u8.is_ascii_alphanumeric`: `@noalloc pub fn is_ascii_alphanumeric(self) -> bool`
+- `u8.is_ascii_digit`: `@noalloc pub fn is_ascii_digit(self) -> bool`
+- `u8.is_ascii_whitespace`: `@noalloc pub fn is_ascii_whitespace(self) -> bool`
+- `u8.leading_zeros`: `@noalloc pub fn leading_zeros(self) -> int`
+- `u8.trailing_zeros`: `@noalloc pub fn trailing_zeros(self) -> int`
+- `u8.wrapping_add`: `@noalloc pub fn wrapping_add(self, other: u8) -> u8`
+- `u8.wrapping_mul`: `@noalloc pub fn wrapping_mul(self, other: u8) -> u8`
+- `u8.wrapping_sub`: `@noalloc pub fn wrapping_sub(self, other: u8) -> u8`
 
 ## url
 
