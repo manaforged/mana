@@ -191,7 +191,9 @@ compiler to that exact path before running it, or the snapshot is stale.
    `as`.
 6. Run the examples.
 7. Check every std module on each target, run `stage2 doc --check`, and
-   run `tests/doc.sh` on a copy of std with a planted item for each lint.
+   run `tests/doc.sh` on a copy of std with a planted item for each lint,
+   and run `tests/inspect.sh`, which fails when `inspect --json` on a
+   program that imports `fs` takes more than 30 seconds.
 8. Check the apps.
 9. Add a Git dependency and check that `mana.lock` pins it.
 10. Run `stage2 test`.

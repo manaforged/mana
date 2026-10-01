@@ -93,6 +93,7 @@ echo "pass: std modules"
     || { cat "$mana_output/doc.log"; exit 1; }
 echo "pass: std reference examples"
 sh tests/doc.sh "$mana_output/stage2" "$mana_output/docfix"
+sh tests/inspect.sh "$mana_output/stage2" "$mana_output/inspect"
 sh tests/guide.sh "$mana_output/stage2" "$mana_output/guide"
 eval "$(sh tests/textkit.sh "$mana_output/textkit" | sed 's/^/export /')"
 for mana_app in apps/*/mana.toml; do

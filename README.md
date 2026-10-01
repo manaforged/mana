@@ -7,7 +7,26 @@ with no garbage collector. Mana code implements the runtime, compression,
 cryptography, TLS, the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE
 linkers.
 
-Mana is pre-1.0. Syntax and the standard library change between commits.
+Mana is pre-1.0. Syntax and the standard library change between releases.
+[docs/whitepaper.md](docs/whitepaper.md) explains the design and what
+version 0.1.0 implements.
+
+## Install
+
+Download the archive for your platform from the
+[releases page](https://github.com/manaforged/mana/releases), unpack it,
+and put the `mana` executable on your `PATH`. Keep the `std/` directory
+next to the executable. On Linux:
+
+```sh
+curl -LO https://github.com/manaforged/mana/releases/download/v0.1.0/mana-v0.1.0-linux-x86_64.tar.gz
+tar -xzf mana-v0.1.0-linux-x86_64.tar.gz
+export PATH="$PWD/mana-v0.1.0-linux-x86_64:$PATH"
+mana --version
+```
+
+On macOS use `mana-v0.1.0-macos-arm64.tar.gz`. On Windows, unpack
+`mana-v0.1.0-windows-x86_64.zip`. Each archive also holds the guide.
 
 ## Platforms
 
@@ -20,14 +39,16 @@ Mana is pre-1.0. Syntax and the standard library change between commits.
 Windows has no bootstrap snapshot. To get a Windows compiler, build it from
 Linux or macOS with `--target windows`.
 
-## Requirements
+## Build from source
+
+Requirements:
 
 - Linux x86-64 or macOS arm64 to bootstrap. Windows needs a compiler built
-  on one of those.
+  on one of those, or the release archive.
 - `cc` on `PATH`. The bootstrap step uses it to assemble and link the
   snapshot.
 
-## Build
+Steps:
 
 1. Build the first compiler from the snapshot in `bootstrap/`:
 
@@ -82,7 +103,7 @@ fn main() {
 Run it:
 
 ```sh
-./mana run tasks.mana
+mana run tasks.mana
 ```
 
 ```text
@@ -93,7 +114,7 @@ Old note
 
 A function only reads a parameter unless you mark it `write` or `own`.
 The caller writes the same word. If you remove `write` from
-`finish(write tasks[0])`, `./mana check` stops the build:
+`finish(write tasks[0])`, `mana check` stops the build:
 
 ```text
 tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
@@ -103,7 +124,7 @@ tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
 
 To learn the language by building programs, read
 [the guide](docs/guide/README.md). More programs are in `examples/`. To start a project with a `mana.toml`,
-run `./mana init NAME`. The full command list is in
+run `mana init NAME`. The full command list is in
 [docs/repo-map.md](docs/repo-map.md), section Commands.
 
 ## Contributing
@@ -125,6 +146,7 @@ table wins for its topic, and the other page is a defect.
 | Topic | Authority |
 | --- | --- |
 | Learning Mana by building programs | [docs/guide/README.md](docs/guide/README.md) |
+| The design and the state of this release | [docs/whitepaper.md](docs/whitepaper.md) |
 | Goals and design rule | [docs/vision.md](docs/vision.md) |
 | Invariants and design rules | [docs/pillars.md](docs/pillars.md) |
 | Spelling of everyday code | [docs/surface.md](docs/surface.md) |
@@ -137,7 +159,7 @@ table wins for its topic, and the other page is a defect.
 | Layout, owners, commands, cases | [docs/repo-map.md](docs/repo-map.md) |
 | Source style | [docs/style.md](docs/style.md) |
 
-Reading order: vision, pillars, surface, spec, regions.
+Reading order: whitepaper, vision, pillars, surface, spec, regions.
 Before you change source, read repo-map and style.
 
 ## License

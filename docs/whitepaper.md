@@ -1,0 +1,250 @@
+# Mana: a native language built on local facts
+
+Version 0.1.0, 2026-09-30.
+
+## Summary
+
+Mana is a compiled language for programs that people and coding agents
+write together. It compiles ahead of time to native executables for Linux
+x86-64, macOS arm64, and Windows x86-64, with no garbage collector and no
+runtime to install. The compiler, the runtime, the assemblers, the linkers,
+and the TLS stack are Mana code, and the compiler rebuilds itself to an
+identical executable on all three targets.
+
+One rule shapes the design: every fact about a declaration is local to that
+declaration. A function's types, the authority it takes over each
+parameter, its errors, and its allocations follow from its own body and
+the signatures it names. Section 9 lists what version 0.1.0 implements
+and links the design pages that hold the full rules.
+
+## 1. The problem
+
+A change to a program raises one question first: what else does this
+affect? In most languages the answer needs the whole program. A macro can
+expand differently after an edit. A build script can generate code. A
+conditional compilation flag can remove a declaration. Type inference
+across function bodies lets a body edit change the type of a caller.
+
+A person works around this with experience and a test suite. A coding
+agent starts each task without the experience. It guesses which files
+matter, edits text, and runs everything to find out what broke.
+
+A language can make the question small instead. If no fact about a
+declaration can depend on text outside its body and the signatures it
+names, the compiler can answer "what does this affect" exactly, and so
+can a reader.
+
+## 2. The design rule
+
+Mana keeps facts local with four rules. Each rule has a cost, and the
+cost is stated next to it.
+
+1. **No macros, compiler plugins, build scripts, or conditional
+   compilation.** The set of declarations is a function of the source
+   text. Cost: no code generation at compile time. `@derive` covers the
+   common cases (equality, ordering, hashing, display, JSON and TOML codecs,
+   command-line parsing) as compiler-known traits.
+2. **A signature comes from types, never from a body.** A body edit
+   cannot change another declaration's types. Cost: return types and
+   parameter types are written out.
+3. **A fallible function declares its error set.** `fn load(path: str)
+   -> Config ! IOError | ParseError` says what can fail. `?` propagates
+   an error that the caller's set covers. Cost: more text in a
+   signature. The design extends this rule to effects (file system,
+   network, allocation, and others); version 0.1.0 checks error sets and
+   the allocation budget only.
+4. **A view's region comes from the signature.** A function that
+   returns a view of an argument says which argument it views. Cost:
+   `ref(a, b)` where elision does not apply. Gain: lifetime checks need
+   the body and the signatures it names, nothing else.
+
+The test for any new feature follows from the rule: a feature that breaks
+locality needs an annotation at the boundary where it breaks it, or Mana
+does not take it.
+
+## 3. Ownership in one line
+
+Every parameter has an authority: READ, WRITE, or OWN. READ is the
+default. The caller writes the same word as the callee, so the next line
+of a program shows what a call may do:
+
+```mana
+fn finish(task: write Task) {
+    task.done = true;
+}
+
+fn archive(task: own Task) -> str {
+    return task.title;
+}
+
+fn main() {
+    var task = Task(title = "Ship the release");
+    finish(write task);
+    print(archive(own task));
+}
+```
+
+- Assignment moves. Using a value after a move is a compile error. A copy
+  of a non-trivial value is written `copy(x)`.
+- Integers, floats, `bool`, `char`, and structs made only of those copy
+  silently.
+- A resource is destroyed at a point the programmer can name: the end of
+  its scope, or the call that takes it by OWN. `defer` runs a block at
+  scope exit. There are no finalizers.
+- Inside a function, the compiler decides whether a `str` or a list is
+  stored inline, owned, or viewed. A view appears in a type only where it
+  can outlive the expression that made it: `-> ref str`, or a struct
+  field of type `ref T`. There are no lifetime variables.
+- Authority is field sensitive. `user.name` can be read while
+  `user.active` is written.
+
+## 4. Errors and cost
+
+Errors are values. `T ! E` is `Result[T, E]`. `?` returns early with the
+error, and the drops for every live value at that point are part of the
+checked program. `panic` is for broken invariants. There are no
+exceptions.
+
+Cost is a fact the compiler records. Every allocation and every copy has
+a site. `mana allocs` lists the allocation sites in a program. `@noalloc`
+on a signature is a budget: a function that carries it cannot allocate
+or call a function that can. `MANA_STATS=1` makes any Mana executable
+print its allocation and free counts at exit.
+
+## 5. Concurrency
+
+A thread takes OWN of everything it keeps:
+
+```mana
+let worker = thread.spawn(own fn() {
+    print(total(own numbers));
+});
+own worker.join();
+```
+
+A value crosses a thread boundary only when its type is `Send`. A view is
+not `Send`, and a closure is `Send` only when it captures no views. A
+closure that would share a view between threads is a compile error at
+the call (`E_SEND`). Shared state goes through library types:
+`Mutex[T]`, `RwLock[T]`, `Shared[T]`, channels, and `AtomicInt`.
+
+## 6. A toolchain with no outside parts
+
+Building a Mana program needs only the `mana` executable and the `std/`
+directory next to it.
+
+| Part | Implementation |
+| --- | --- |
+| Compiler | Mana, 242 files under `compiler/` |
+| Runtime | Mana, under `std/rt/` |
+| Machine code | Own encoders for x86-64 and arm64 |
+| Linux executables | Own ELF writer, linked against the system C library |
+| macOS executables | Own Mach-O writer with an ad hoc code signature, linked against `libSystem` |
+| Windows executables | Own PE writer, no C runtime |
+| Debug information | DWARF line tables on Linux and macOS, COFF symbols on Windows |
+
+The repository carries the compiler as generated assembly for Linux and
+macOS in `bootstrap/`. `./mana bootstrap` assembles that file with `cc`,
+which is the only step that uses an outside tool. The bootstrap compiler
+then builds the compiler from source, that compiler builds it again, and
+`./mana verify` checks that the two executables are identical and that
+the regenerated snapshot matches the checked-in one. Windows builds its
+compiler from a Linux or macOS cross build and runs the same check
+natively.
+
+## 7. The standard library
+
+The standard library ships with the compiler and is versioned with it. Version 0.1.0 has 570 public items in 53 modules:
+
+- Text and data: `str` with Unicode case mapping and classes, `regex`,
+  `json` and `toml` with typed decoding, `encoding`, `compress` (deflate,
+  zlib, gzip), `time`, `log`.
+- System: `fs`, `path`, `process`, `signal`, `term`, `thread`, `sync`.
+- Network: `net` (TCP, UDP, Unix domain sockets), `http` (client and
+  server with keep-alive, chunked and streamed bodies, gzip, HTTPS, and
+  certificate reload), `url`, `tls`.
+- Storage: `sqlite`, through the system SQLite library.
+- Cryptography in Mana: SHA-2, HMAC, HKDF, AES-GCM, ChaCha20-Poly1305,
+  X25519, P-256 and P-384 ECDSA, and RSA.
+
+`tls` implements TLS 1.3 as client and server and TLS 1.2 as client.
+The test suite checks the cryptography against known-answer vectors from
+the specifications, and the TLS code with handshakes between Mana's own
+client and server. On macOS and Windows the operating system verifies
+certificate chains. No external audit has reviewed this code yet; see
+[SECURITY.md](../SECURITY.md).
+
+Every public item has an
+`example` declaration that the compiler type-checks, and `mana doc`
+turns the signatures and examples into the reference. `mana doc` also
+writes [api/std.md](../api/std.md), every public item with its signature
+on one line, so a change to the public API is a visible diff. It fails
+when that file is stale, when a public function only forwards to another
+public item, or when one type's methods are spread across several
+modules.
+
+## 8. Programs that agents write
+
+The audience for Mana includes coding agents, and the design treats that
+audience as a requirement. Three choices in version 0.1.0 follow from it.
+
+- **Familiar spelling.** Where Rust, Python, TypeScript, Go, Swift, and
+  Kotlin agree on a form, Mana uses that form: `let`, `if` and `match` as
+  expressions, method calls, `f"..."` strings, `for` over iterators. Each
+  departure has a written reason in [pillars.md](pillars.md), Pillar 10.
+- **Diagnostics as data.** Every diagnostic has a stable code such as
+  `E_AUTHORITY`. `mana check --json` reports each one with its span and,
+  where one exists, a machine-applicable fix. `mana inspect --json`
+  prints the syntax, types, bindings, and checked program.
+- **Holes.** `todo` compiles, and `mana holes` lists every open hole, so
+  one change can land signatures while the bodies are written later.
+
+The design goes further. Because facts are local, the compiler can
+return the exact set of declarations an edit needs to read, prove that
+an edit leaves an interface unchanged, and let many agents edit one
+tree as transactions, each checked for independence from the others.
+[agents.md](agents.md) describes that surface. None of it is in
+version 0.1.0.
+
+## 9. State at 0.1.0
+
+| Area | In 0.1.0 | Not yet |
+| --- | --- | --- |
+| Targets | Linux x86-64, macOS arm64, Windows x86-64 | Other targets; Linux without the C library |
+| Toolchain | Self-hosting compiler, own assemblers and linkers | Windows bootstrap snapshot; PDB debug files |
+| Ownership | READ, WRITE, OWN; moves; views with regions; field-sensitive loans | View extent from data flow; extent is lexical today |
+| Memory | Deterministic destruction; list and string storage carry an atomic reference count | Ownership from data flow in place of the count |
+| Boundaries | Declared error sets; `@noalloc` | Declared effect sets |
+| Builds | Full rebuild of the program | Incremental builds; a cache of generic instances |
+| Packages | `mana.toml`, Git dependencies, `mana.lock` | A registry |
+| Agent tools | Diagnostic codes and fixes, `inspect`, `holes`, `allocs` | `mana context`, `mana diff`, transactions |
+| Concurrency | Threads, `Send`, locks, channels | A task scheduler with one IO surface |
+
+The [changelog](../CHANGELOG.md) lists the known gaps in the language
+surface for this release.
+
+The rules behind each section are on these pages:
+
+| Topic | Page |
+| --- | --- |
+| Goals and the design rule | [vision.md](vision.md) |
+| Invariants and pillars | [pillars.md](pillars.md) |
+| Spelling of everyday code | [surface.md](surface.md) |
+| Language rules | [spec.md](spec.md) |
+| Views and regions | [regions.md](regions.md) |
+| Agent queries and transactions | [agents.md](agents.md) |
+| Standard library shape | [api-contract.md](api-contract.md) |
+
+## 10. Check the claims
+
+Every number on this page comes from the repository at the release tag.
+
+```sh
+./mana bootstrap
+./mana verify          # fixpoint, snapshot, examples, apps, and every case
+./mana doc --check     # the public API, its examples, and its lints
+./mana test            # the conformance cases in tests/
+```
+
+On Windows, put a cross-built `mana.exe` at `.mana\build\mana.exe` and
+run `tests\verify.ps1`.
