@@ -1,11 +1,22 @@
 # Mana
 
-Mana is a compiled systems language that builds itself. Every parameter
-states whether the function reads, writes, or takes ownership of it, and the
-compiler checks that at every call. Programs compile to native executables
-with no garbage collector. Mana code implements the runtime, compression,
-cryptography, TLS, the x86-64 and arm64 assemblers, and the ELF, Mach-O, and PE
-linkers.
+Mana is an experimental systems programming language. Programs compile
+ahead of time to native executables with no garbage collector, and
+outside `unsafe` blocks the compiler checks memory safety and thread
+safety. The language is small: types are inferred inside a function
+body, `if` and `match` are expressions, strings are `f"..."`, and there
+are no macros, compiler plugins, or build scripts. The standard library
+covers HTTP, TLS, JSON, SQLite, and threads.
+
+Mana is built for code that people and coding agents write together. A
+function marks each parameter it changes `write` and each one it takes
+`own`, and a call that changes or takes a named value repeats the word:
+`finish(write task)`, `archive(own task)`. A reader sees what a call
+does without opening the function. Every compiler error has a stable
+code, and `mana check --json` reports it with, where one exists, a fix
+a tool can apply.
+
+Version 0.1.0 is the first release. Expect breaking changes before 1.0.
 
 [docs/whitepaper.md](docs/whitepaper.md) explains the design and what
 version 0.1.0 implements.
@@ -112,8 +123,10 @@ Old note
 ```
 
 A function only reads a parameter unless you mark it `write` or `own`.
-The caller writes the same word. If you remove `write` from
-`finish(write tasks[0])`, `mana check` stops the build:
+A call that passes a named value to that parameter repeats the word. A
+method call does not mark its receiver, so `tasks.push(...)` needs no
+`write`. If you remove `write` from `finish(write tasks[0])`,
+`mana check` reports:
 
 ```text
 tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
@@ -128,8 +141,6 @@ list is in [docs/repo-map.md](docs/repo-map.md), section Commands.
 
 ## Limits
 
-- Mana is pre-1.0. Syntax and the standard library change between
-  releases.
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
 - Linux executables link glibc, so musl distributions such as Alpine
@@ -137,6 +148,17 @@ list is in [docs/repo-map.md](docs/repo-map.md), section Commands.
 - The full list is in [CHANGELOG.md](CHANGELOG.md), section Known
   limitations. The order of the work that removes them is in
   [docs/roadmap.md](docs/roadmap.md).
+
+## Toward 1.0
+
+Version 1.0 is the release where code written for Mana keeps compiling:
+the language and the standard library hold their public signatures
+within a major version. Before then, functions declare their effects the
+way they declare errors today, strings and lists move from reference
+counts to ownership the compiler tracks, builds become incremental, the
+compiler tells an agent which declarations an edit touches, and the
+cryptography code gets an external audit.
+[docs/roadmap.md](docs/roadmap.md) gives the order.
 
 ## Contributing
 
