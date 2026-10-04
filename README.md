@@ -1,31 +1,62 @@
 # Mana
 
-Mana is a systems programming language for software that people and
-coding agents write together.
+Mana is a systems programming language that checks memory safety and
+thread safety at compile time, with no garbage collector and no
+lifetime variables.
 
-Mana compiles to native executables and checks memory safety and thread
-safety at compile time, without a garbage collector. It's meant to be
-as easy to read and write as a scripting language: types are inferred
-inside functions, there are no lifetime variables, and the standard
-library comes with HTTP, TLS, JSON, SQLite, and threads.
-
-Every function says which arguments it changes (`write`) and which it
-takes ownership of (`own`). A call that changes your value says so too,
-and a call that takes it needs no mark, because the compiler stops you
-from using the value afterwards:
+It compiles to native executables for Linux, macOS, and Windows. Types
+are inferred inside functions, and the standard library includes HTTP,
+TLS, JSON, SQLite, and threads. Save this as `tasks.mana`:
 
 ```mana
-finish(write task);
-archive(note);
+struct Task {
+    title: str;
+    done: bool = false;
+}
+
+fn finish(task: mut Task) {
+    task.done = true;
+}
+
+fn main() {
+    var tasks: List[Task] = [];
+    tasks.push(Task(title = "Write the parser"));
+    tasks.push(Task(title = "Ship the release"));
+    finish(mut tasks[0]);
+    for task in tasks {
+        let mark = if task.done { "[x]" } else { "[ ]" };
+        print(f"{mark} {task.title}");
+    }
+}
 ```
 
-You can see which calls change your data without opening the function,
-and so can an agent. Compiler errors have stable codes, and
-`mana check --json` returns them with fixes that tools can apply.
+```sh
+mana run tasks.mana
+```
+
+```text
+[x] Write the parser
+[ ] Ship the release
+```
+
+Parameters are read-only unless the function marks them `mut`. When you
+pass a value of your own to a `mut` parameter, you write `mut` at the
+call too, so `finish(mut tasks[0])` shows that `tasks` changes without
+you opening `finish`. Leave it out and `mana check` stops:
+
+```text
+tasks.mana:14:5: E_AUTHORITY: argument 'task' needs 'mut'
+    finish(tasks[0]);
+    ^^^^^^
+```
+
+Values move instead of being copied. After `tasks.push(task)`, using
+`task` again is a compile error. Every error has a stable code, and
+`mana check --json` returns it with the edit that fixes it, so editors
+and coding agents can apply the fix directly.
 
 Mana is experimental. 0.1.0 is the first release, and the language will
-change before 1.0. The [whitepaper](docs/whitepaper.md) covers the
-design and what this release implements.
+change before 1.0.
 
 ## Install
 
@@ -89,95 +120,12 @@ snapshot, so use the release archive or a cross build there.
 
 Build output goes under `.mana/build/`.
 
-## Usage
+## Next steps
 
-Save this as `tasks.mana`:
-
-```mana
-struct Task {
-    title: str;
-    done: bool = false;
-}
-
-fn add(tasks: write List[Task], title: str) {
-    tasks.push(Task(title = title));
-}
-
-fn finish(task: write Task) {
-    task.done = true;
-}
-
-fn archive(task: own Task) -> str {
-    return task.title;
-}
-
-fn main() {
-    var tasks: List[Task] = [];
-    add(write tasks, "Write the parser");
-    add(write tasks, "Ship the release");
-    finish(write tasks[0]);
-    for task in tasks {
-        let mark = if task.done { "[x]" } else { "[ ]" };
-        print(f"{mark} {task.title}");
-    }
-    let note = Task(title = "Old note");
-    print(archive(note));
-}
-```
-
-Run it:
-
-```sh
-mana run tasks.mana
-```
-
-```text
-[x] Write the parser
-[ ] Ship the release
-Old note
-```
-
-A function only reads a parameter unless you mark it `write` or `own`.
-A call that passes a named value to a `write` parameter repeats the
-word. A value passed to an `own` parameter moves without a mark, and a
-method that changes its receiver needs no mark either, so
-`tasks.push(...)` has no `write`.
-
-If you remove `write` from `finish(write tasks[0])`, `mana check`
-reports:
-
-```text
-tasks.mana:22:5: E_AUTHORITY: argument 'task' needs 'write'
-    finish(tasks[0]);
-    ^^^^^^
-```
-
-`mana check --json` reports the same error as data, with the edit that
-fixes it (abridged):
-
-```json
-{
-  "code": "E_AUTHORITY",
-  "message": "argument 'task' needs 'write'",
-  "fix": {"op": "edit", "span": {"line": 22, "column": 12}, "text": "write "}
-}
-```
-
-`own` moves the value. If you add `print(note.title);` after
-`archive(note)`, `mana check` reports:
-
-```text
-tasks.mana:29:11: E_MOVE: use of moved value: note; to keep using it, pass copy(note) where it moves
-    print(note.title);
-          ^^^^
-tasks.mana:28:11: note: moved here
-    print(archive(note));
-          ^^^^^^^
-```
-
-To learn the language by building programs, read
-[the guide](docs/guide/README.md). More programs are in `examples/`. To
-start a project with a `mana.toml`, run `mana init NAME`.
+- [The guide](docs/guide/README.md) teaches the language by building a
+  command-line tool, a web service, and a threaded program.
+- `examples/` has more programs.
+- `mana init NAME` starts a project with a `mana.toml`.
 
 ## Limits
 

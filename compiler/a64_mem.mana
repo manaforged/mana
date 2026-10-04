@@ -81,9 +81,9 @@ fn post_amount(ins: Ins, index: int) -> int {
     return 0;
 }
 
-fn single(g: write Asm, ins: Ins, i: int) -> int {
+fn single(g: mut Asm, ins: Ins, i: int) -> int {
     if ins.args.len() < 2 || !is_reg(ins, 0) || ins.args[1].kind != ArgKind.Mem {
-        return fail(write g, ins);
+        return fail(g, ins);
     }
     let found = access(ins.op, ins.args[0].reg);
     let base = access_base(found) | (reg_num(ins.args[1]) << RN_SHIFT) | reg_num(ins.args[0]);
@@ -91,7 +91,7 @@ fn single(g: write Asm, ins: Ins, i: int) -> int {
     if is_imm(ins, 2) {
         let amount = post_amount(ins, 2);
         if !fits_signed(amount, 9) {
-            return fail(write g, ins);
+            return fail(g, ins);
         }
         return base | ((amount & 0x1ff) << 12) | POST_INDEX;
     }
@@ -99,13 +99,13 @@ fn single(g: write Asm, ins: Ins, i: int) -> int {
         return base | REGISTER_OFFSET | (reg_num_of(address.index) << 16);
     }
     if address.offset == Offset.Sym && address.reloc == Reloc.PageOff {
-        rel(write g, i, 0, RelocKind.PageOff12, address.name, 0);
+        rel(g, i, 0, RelocKind.PageOff12, address.name, 0);
         return base | UNSIGNED_OFFSET;
     }
     let offset = if address.offset == Offset.Disp { address.disp } else { 0 };
     if address.writeback {
         if !fits_signed(offset, 9) {
-            return fail(write g, ins);
+            return fail(g, ins);
         }
         return base | ((offset & 0x1ff) << 12) | PRE_INDEX;
     }
@@ -116,7 +116,7 @@ fn single(g: write Asm, ins: Ins, i: int) -> int {
     if fits_signed(offset, 9) {
         return base | ((offset & 0x1ff) << 12);
     }
-    return fail(write g, ins);
+    return fail(g, ins);
 }
 
 fn reg_num_of(loc: Loc) -> int {
@@ -140,9 +140,9 @@ fn pair_access(reg: Loc) -> Access {
     return Access(size = 0, vector = false, opc = 0, scale = 2);
 }
 
-fn pair(g: write Asm, ins: Ins) -> int {
+fn pair(g: mut Asm, ins: Ins) -> int {
     if ins.args.len() < 3 || !is_reg(ins, 0) || !is_reg(ins, 1) || ins.args[2].kind != ArgKind.Mem {
-        return fail(write g, ins);
+        return fail(g, ins);
     }
     let found = pair_access(ins.args[0].reg);
     let vector = if found.vector { VECTOR } else { 0 };
@@ -158,17 +158,17 @@ fn pair(g: write Asm, ins: Ins) -> int {
     }
     let unit = 1 << found.scale;
     if offset % unit != 0 || !fits_signed(offset / unit, 7) {
-        return fail(write g, ins);
+        return fail(g, ins);
     }
     let fields = (((offset / unit) & 0x7f) << 15) | (reg_num(ins.args[1]) << 10);
     let registers = (reg_num(address) << RN_SHIFT) | reg_num(ins.args[0]);
     return (found.size << 30) | PAIR | vector | mode | load | fields | registers;
 }
 
-fn atomic(g: write Asm, ins: Ins) -> int {
+fn atomic(g: mut Asm, ins: Ins) -> int {
     let last = ins.args.len() - 1;
     if last < 1 || ins.args[last].kind != ArgKind.Mem || !is_reg(ins, 0) {
-        return fail(write g, ins);
+        return fail(g, ins);
     }
     let n = reg_num(ins.args[last]) << RN_SHIFT;
     let size = if wide(ins.args[0]) { 0x40000000 } else { 0 };
@@ -195,9 +195,9 @@ fn lane_size(loc: Loc) -> int {
     }
 }
 
-fn load_structure(g: write Asm, ins: Ins) -> int {
+fn load_structure(g: mut Asm, ins: Ins) -> int {
     if ins.args.len() != 3 || ins.args[0].kind != ArgKind.Regs || !is_imm(ins, 2) {
-        return fail(write g, ins);
+        return fail(g, ins);
     }
     let list = copy(ins.args[0]);
     let opcode = match list.disp {
@@ -211,11 +211,11 @@ fn load_structure(g: write Asm, ins: Ins) -> int {
     return 0x0cdf0000 | quad | (opcode << 12) | (lane_size(list.reg) << 10) | n | list.reg.num;
 }
 
-pub fn encode_memory(g: write Asm, ins: Ins, i: int) -> int {
+pub fn encode_memory(g: mut Asm, ins: Ins, i: int) -> int {
     match ins.op {
-        .Ldp | .Stp => return pair(write g, ins),
-        .Ldar | .Stlr | .Ldaddal | .Swpal | .Casal => return atomic(write g, ins),
-        .Ld1 => return load_structure(write g, ins),
-        _ => return single(write g, ins, i),
+        .Ldp | .Stp => return pair(g, ins),
+        .Ldar | .Stlr | .Ldaddal | .Swpal | .Casal => return atomic(g, ins),
+        .Ld1 => return load_structure(g, ins),
+        _ => return single(g, ins, i),
     }
 }

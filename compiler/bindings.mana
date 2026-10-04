@@ -27,7 +27,7 @@ import places.{list_view, path_name, root_local};
 import loans.{assign_holder, end_loans, hold_path};
 
 pub fn declaration(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     binding: int,
     mutable: bool,
     hint: int,
@@ -37,12 +37,12 @@ pub fn declaration(
     var type_id = -1;
     var failed = false;
     if hint >= 0 {
-        match current_type(write compiler, hint) {
+        match current_type(compiler, hint) {
             .Ok(declared) => {
                 type_id = declared;
             },
             .Err(error) => {
-                record(write compiler.diagnostics, error);
+                record(compiler.diagnostics, error);
                 failed = true;
             },
         }
@@ -51,12 +51,12 @@ pub fn declaration(
     let base = list_len(compiler.flow.loans);
     var value = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
     if !failed {
-        match expression(write compiler, initializer) {
+        match expression(compiler, initializer) {
             .Ok(checked_value) => {
                 value = checked_value;
             },
             .Err(error) => {
-                record(write compiler.diagnostics, error);
+                record(compiler.diagnostics, error);
                 failed = true;
             },
         }
@@ -78,7 +78,7 @@ pub fn declaration(
         let want = type_name(compiler, type_id);
         let got = type_name(compiler, value.type_id);
         fail(
-            write compiler,
+            compiler,
             Code.Type,
             node_token(compiler, initializer),
             named + " is declared " + want + " but the value is " + got
@@ -87,55 +87,50 @@ pub fn declaration(
         failed = true;
     }
     if failed {
-        return failed_binding(write compiler, binding, type_id, mutable, token);
+        return failed_binding(compiler, binding, type_id, mutable, token);
     }
     if !mutable && hint < 0 && projection(compiler, value) {
-        let view = intern_view(write compiler, value.type_id, false, List[int](), token)?;
-        borrow(write compiler, value, Authority.Read, token)?;
-        let viewer = bind(write compiler, binding, view, false, Authority.Read, token);
-        set_origin(write compiler, viewer, Origin.Let);
-        hold_path(write compiler, viewer, value.path, token.span);
+        let view = intern_view(compiler, value.type_id, false, List[int](), token)?;
+        borrow(compiler, value, Authority.Read, token)?;
+        let viewer = bind(compiler, binding, view, false, Authority.Read, token);
+        set_origin(compiler, viewer, Origin.Let);
+        hold_path(compiler, viewer, value.path, token.span);
         let binding_node = Operation.Bind(name = viewer, value = value.id);
-        let bound = append(write compiler, binding_node, view, token);
+        let bound = append(compiler, binding_node, view, token);
         return Block(id = bound, returns = false);
     }
     var stored = value.id;
     if !view_type(compiler, type_id) || !view_type(compiler, value.type_id) {
-        match own_value(write compiler, value, token) {
+        match own_value(compiler, value, token) {
             .Ok(owned) => {
                 stored = owned;
             },
             .Err(error) => {
-                record(write compiler.diagnostics, error);
-                return failed_binding(write compiler, binding, type_id, mutable, token);
+                record(compiler.diagnostics, error);
+                return failed_binding(compiler, binding, type_id, mutable, token);
             },
         }
     }
     if materializes {
-        end_loans(write compiler, base);
+        end_loans(compiler, base);
     }
     var binding_mode = Authority.Own;
     if view_writable(compiler, type_id) {
         binding_mode = Authority.Write;
     }
     let writable = mutable || view_writable(compiler, type_id);
-    let name_id = bind(write compiler, binding, type_id, writable, binding_mode, token);
-    set_origin(write compiler, name_id, Origin.Let);
-    hold_view_loans(write compiler, name_id, base);
+    let name_id = bind(compiler, binding, type_id, writable, binding_mode, token);
+    set_origin(compiler, name_id, Origin.Let);
+    hold_view_loans(compiler, name_id, base);
     if !materializes {
-        hold_path(write compiler, name_id, value.path, token.span);
+        hold_path(compiler, name_id, value.path, token.span);
     }
-    let id = append(
-        write compiler,
-        Operation.Bind(name = name_id, value = stored),
-        value.type_id,
-        token,
-    );
+    let id = append(compiler, Operation.Bind(name = name_id, value = stored), value.type_id, token);
     return Block(id = id, returns = false);
 }
 
 fn failed_binding(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     binding: int,
     type_id: int,
     mutable: bool,
@@ -145,13 +140,13 @@ fn failed_binding(
     if bound_type <= 0 {
         bound_type = never_id();
     }
-    let failed_id = bind(write compiler, binding, bound_type, mutable, Authority.Own, token);
-    set_origin(write compiler, failed_id, Origin.Let);
+    let failed_id = bind(compiler, binding, bound_type, mutable, Authority.Own, token);
+    set_origin(compiler, failed_id, Origin.Let);
     return Block(id = -1, returns = false);
 }
 
 pub fn assignment_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     target: Expr,
     token: Token,
     value: Expr,
@@ -172,7 +167,7 @@ pub fn assignment_value(
         moved_value(compiler, index, spelling(compiler.symbols, local.name), token)?;
     }
     check_access(compiler, target, Authority.Write, token)?;
-    mark_written(write compiler, target.path);
+    mark_written(compiler, target.path);
     var slot = target.type_id;
     if view_type(compiler, slot) {
         slot = view_inner(compiler, slot);
@@ -187,14 +182,14 @@ pub fn assignment_value(
                 + type_name(compiler, value.type_id),
         )?;
     }
-    check_view_store(write compiler, target, value, token)?;
-    let stored = own_value(write compiler, value, token)?;
+    check_view_store(compiler, target, value, token)?;
+    let stored = own_value(compiler, value, token)?;
     var after = list_get(compiler.flow.locals, index);
     var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
         let owned = !after.moved && local.mode == Authority.Own;
-        if owned && holds_drop(write compiler, target.type_id) {
-            released = release_owned(write compiler, after, token)?;
+        if owned && holds_drop(compiler, target.type_id) {
+            released = release_owned(compiler, after, token)?;
         }
         after.moved = false;
         after.moved_fields = 0;
@@ -206,10 +201,10 @@ pub fn assignment_value(
             "assignment target was moved during evaluation: " + path_name(compiler, target.path),
         )?;
     } else {
-        check_noalloc_drop(write compiler, target.type_id, token)?;
+        check_noalloc_drop(compiler, target.type_id, token)?;
     }
     let id = append(
-        write compiler,
+        compiler,
         Operation.Assign(target = target.id, value = stored, release = released),
         0,
         token,
@@ -218,34 +213,34 @@ pub fn assignment_value(
 }
 
 pub fn assignment(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     target: Expr,
     token: Token,
     initializer: int,
 ) -> Block ! FrontendError {
     compiler.expected = Expected.from_type(target.type_id);
     let base = list_len(compiler.flow.loans);
-    let value = expression(write compiler, initializer)?;
+    let value = expression(compiler, initializer)?;
     compiler.expected = Expected.None;
     if is_str(target.type_id) && view_type(compiler, value.type_id)
         && is_str(view_inner(compiler, value.type_id)) {
-        end_loans(write compiler, base);
+        end_loans(compiler, base);
     }
-    let assigned = assignment_value(write compiler, target, token, value)?;
+    let assigned = assignment_value(compiler, target, token, value)?;
     if list_get(compiler.places, target.path).parent < 0 {
         let index = root_local(compiler, target.path);
         var local = list_get(compiler.flow.locals, index);
         local.loans_from = token.span.start;
         list_set(compiler.flow.locals, index, local);
-        hold_view_loans(write compiler, local.binding, base);
-        hold_path(write compiler, local.binding, value.path, token.span);
+        hold_view_loans(compiler, local.binding, base);
+        hold_path(compiler, local.binding, value.path, token.span);
     }
     return assigned;
 }
 
-fn hold_view_loans(compiler: write Compiler, binding: int, base: int) {
+fn hold_view_loans(compiler: mut Compiler, binding: int, base: int) {
     if holds_view(compiler, list_get(compiler.bindings, binding).type_id) {
-        assign_holder(write compiler, base, binding);
+        assign_holder(compiler, base, binding);
     }
 }
 
@@ -253,7 +248,7 @@ fn within(outer: Span, inner: Span) -> bool {
     return inner.source == outer.source && inner.start >= outer.start && inner.end <= outer.end;
 }
 
-fn gather_names(compiler: Compiler, range: Range, declared: write List[int]) {
+fn gather_names(compiler: Compiler, range: Range, declared: mut List[int]) {
     var index = 0;
     while index < range.count {
         list_push(declared, child(compiler.tree, range, index));
@@ -261,12 +256,12 @@ fn gather_names(compiler: Compiler, range: Range, declared: write List[int]) {
     }
 }
 
-pub fn collect_uses(compiler: write Compiler, body: int) {
+pub fn collect_uses(compiler: mut Compiler, body: int) {
     let body_span = list_get(compiler.tree.nodes, body).span;
     compiler.flow.uses = List[NameUse]();
     var deferred = List[Span]();
     var declared = List[int]();
-    let candidates = nodes_within(write compiler.tree, body_span);
+    let candidates = nodes_within(compiler.tree, body_span);
     for index in candidates {
         let node = list_get(compiler.tree.nodes, index);
         if within(body_span, node.span) {
@@ -283,13 +278,13 @@ pub fn collect_uses(compiler: write Compiler, body: int) {
                         compiler.flow.uses,
                         NameUse(name = -1, at = inner_span.start, end = inner_span.end),
                     );
-                    gather_names(compiler, names, write declared);
+                    gather_names(compiler, names, mut declared);
                 },
                 .Closure(parameters = _, result = _, authority = _, body = inner, moves = _) => {
                     list_push(deferred, list_get(compiler.tree.nodes, inner).span);
                 },
                 .Defer(inner) => list_push(deferred, list_get(compiler.tree.nodes, inner).span),
-                .TupleBinding(names, value = _) => gather_names(compiler, names, write declared),
+                .TupleBinding(names, value = _) => gather_names(compiler, names, mut declared),
                 _ => {},
             }
         }

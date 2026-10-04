@@ -76,8 +76,8 @@ fn read_key_exchange(
         return .Err(failure(.IllegalParameter, "signature scheme does not match the suite"));
     }
     var content = client_random.to_list();
-    append(write content, hello.random);
-    append(write content, params);
+    append(mut content, hello.random);
+    append(mut content, params);
     let certificate = parse_certificate(leaf)?;
     verify_signature(.FromKey, algorithm, certificate.spki, content, signature)?;
     return (curve, public_key);
@@ -92,7 +92,7 @@ fn skip_certificate_request(message: Slice[u8]) ! TlsFailure {
 }
 
 pub(std) fn start_tls12(
-    session: write Session,
+    session: mut Session,
     hello: Tls12Hello,
     client_random: Slice[u8],
     transcript: own Transcript,
@@ -146,41 +146,37 @@ fn traffic_keys(
     return (client, server);
 }
 
-fn send_logged(
-    session: write Session,
-    transcript: write Transcript,
-    message: Slice[u8],
-) ! TlsFailure {
+fn send_logged(session: mut Session, transcript: mut Transcript, message: Slice[u8]) ! TlsFailure {
     session.send_handshake(message)?;
     transcript.add(message);
 }
 
-pub(std) fn finish_tls12(session: write Session, pending: own Tls12Pending) ! TlsFailure {
+pub(std) fn finish_tls12(session: mut Session, pending: own Tls12Pending) ! TlsFailure {
     var transcript = pending.transcript;
     let suite = copy(pending.suite);
     let hash = suite_hash(suite);
     if pending.certificate_requested {
         let empty: List[u8] = [];
         var body: List[u8] = [];
-        put_vector(write body, empty, 3);
-        send_logged(write session, write transcript, handshake_message(.Certificate, body))?;
+        put_vector(mut body, empty, 3);
+        send_logged(session, mut transcript, handshake_message(.Certificate, body))?;
     }
     var body: List[u8] = [];
-    put_vector(write body, pending.exchange.public_key(), 1);
-    send_logged(write session, write transcript, handshake_message(.ClientKeyExchange, body))?;
+    put_vector(mut body, pending.exchange.public_key(), 1);
+    send_logged(session, mut transcript, handshake_message(.ClientKeyExchange, body))?;
     let premaster = pending.exchange.shared_secret(pending.peer_key)?;
     let session_hash = transcript.current();
     let label = "extended master secret";
     let master = tls12_prf(copy(hash), premaster, label, session_hash, MASTER_SECRET_SIZE);
     var seed = copy(pending.server_random);
-    append(write seed, pending.client_random);
+    append(mut seed, pending.client_random);
     let keys = traffic_keys(suite, master, seed)?;
     session.send_record(.ChangeCipherSpec, [u8(1)])?;
     session.set_write_key(copy(keys.0));
     let label_client = "client finished";
     let client_hash = transcript.current();
     let verify = tls12_prf(copy(hash), master, label_client, client_hash, VERIFY_DATA_SIZE);
-    send_logged(write session, write transcript, handshake_message(.Finished, verify))?;
+    send_logged(session, mut transcript, handshake_message(.Finished, verify))?;
     if session.pending_messages() {
         return .Err(failure(.UnexpectedMessage, "handshake data crosses a key change"));
     }

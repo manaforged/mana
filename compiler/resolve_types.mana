@@ -14,7 +14,7 @@ import sequence_types.{resolve_array};
 import scalars.{scalar_type};
 
 pub fn type_arguments(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     nodes: Range,
     owner: int,
     bindings: Range,
@@ -23,15 +23,15 @@ pub fn type_arguments(
     var index = 0;
     while index < nodes.count {
         let node = child(compiler.tree, nodes, index);
-        let value = resolve_type(write compiler, node, owner, bindings)?;
+        let value = resolve_type(compiler, node, owner, bindings)?;
         list_push(values, value);
         index = index + 1;
     }
-    return arguments(write compiler.types, values);
+    return arguments(compiler.types, values);
 }
 
 pub fn resolve_type(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     id: int,
     owner: int,
     bindings: Range,
@@ -48,9 +48,9 @@ pub fn resolve_type(
         .Apply(value, arguments = nodes) => {
             base = value;
             if names_builtin(compiler, declaration.scope, value, .Array) {
-                return resolve_array(write compiler, nodes, owner, bindings, token)?;
+                return resolve_array(compiler, nodes, owner, bindings, token)?;
             }
-            values = type_arguments(write compiler, nodes, owner, bindings)?;
+            values = type_arguments(compiler, nodes, owner, bindings)?;
         },
         _ => {},
     }
@@ -60,22 +60,15 @@ pub fn resolve_type(
             if values.count > 0 {
                 diagnostic(Code.Type, token, "a function type takes no type arguments")?;
             }
-            return function_type(write compiler, base, owner, bindings, token)?;
+            return function_type(compiler, base, owner, bindings, token)?;
         },
         .ForeignFunctionType(parameters, result) => {
-            return foreign_function_type(
-                write compiler,
-                parameters,
-                result,
-                owner,
-                bindings,
-                token,
-            )?;
+            return foreign_function_type(compiler, parameters, result, owner, bindings, token)?;
         },
-        .DirectType(target) => return named_type(write compiler, target, values, token)?,
+        .DirectType(target) => return named_type(compiler, target, values, token)?,
         .SelfType => {
             if declaration.self_impl >= 0 {
-                return impl_self(write compiler, declaration.self_impl, bindings)?;
+                return impl_self(compiler, declaration.self_impl, bindings)?;
             }
             if !trait_body(compiler, declaration.value)
                 || bindings.count <= declaration.parameters.count {
@@ -93,7 +86,7 @@ pub fn resolve_type(
             if values.count > 0 {
                 diagnostic(Code.Type, token, "ref takes no type arguments")?;
             }
-            let inner_type = resolve_type(write compiler, inner, owner, bindings)?;
+            let inner_type = resolve_type(compiler, inner, owner, bindings)?;
             var sources = List[int]();
             var index = 0;
             while index < regions.count {
@@ -104,7 +97,7 @@ pub fn resolve_type(
                 }
                 index = index + 1;
             }
-            return intern_view(write compiler, inner_type, writable, sources, token)?;
+            return intern_view(compiler, inner_type, writable, sources, token)?;
         },
         .TupleType(elements) => {
             if values.count > 0 {
@@ -114,11 +107,11 @@ pub fn resolve_type(
             var index = 0;
             while index < elements.count {
                 let item = child(compiler.tree, elements, index);
-                let member = resolve_type(write compiler, item, owner, bindings)?;
+                let member = resolve_type(compiler, item, owner, bindings)?;
                 list_push(resolved, member);
                 index = index + 1;
             }
-            return intern_tuple(write compiler, resolved, token)?;
+            return intern_tuple(compiler, resolved, token)?;
         },
         .ErrorUnion(members) => {
             if values.count > 0 {
@@ -128,18 +121,18 @@ pub fn resolve_type(
             var index = 0;
             while index < members.count {
                 let item = child(compiler.tree, members, index);
-                let member = resolve_type(write compiler, item, owner, bindings)?;
+                let member = resolve_type(compiler, item, owner, bindings)?;
                 list_push(resolved, member);
                 index = index + 1;
             }
-            return union_type(write compiler, resolved, token)?;
+            return union_type(compiler, resolved, token)?;
         },
         .Number(symbol) => {
             let count = spelling(compiler.symbols, symbol).to_int() ?? -1;
             if count < 0 || values.count > 0 {
                 diagnostic(Code.Type, token, "a const argument is a non-negative integer")?;
             }
-            return const_type(write compiler, count, token)?;
+            return const_type(compiler, count, token)?;
         },
         .Name(name) => {
             let slot = parameter_slot(compiler, owner, name);
@@ -155,7 +148,7 @@ pub fn resolve_type(
                 }
                 return primitive;
             }
-            let builtin = builtin_type(write compiler, declaration.scope, base, values, token)?;
+            let builtin = builtin_type(compiler, declaration.scope, base, values, token)?;
             if builtin >= 0 {
                 return builtin;
             }
@@ -165,9 +158,9 @@ pub fn resolve_type(
     let target = resolve_symbol(compiler, declaration.scope, base)?;
     let count = constant_count(compiler, target);
     if count >= 0 && values.count == 0 {
-        return const_type(write compiler, count, token)?;
+        return const_type(compiler, count, token)?;
     }
-    return named_type(write compiler, target, values, token)?;
+    return named_type(compiler, target, values, token)?;
 }
 
 fn trait_body(compiler: Compiler, value: int) -> bool {
@@ -177,9 +170,9 @@ fn trait_body(compiler: Compiler, value: int) -> bool {
     }
 }
 
-pub fn current_type(compiler: write Compiler, id: int) -> int ! FrontendError {
+pub fn current_type(compiler: mut Compiler, id: int) -> int ! FrontendError {
     let function = list_get(compiler.types.functions, compiler.flow.function);
-    return resolve_type(write compiler, id, function.declaration, function.arguments)?;
+    return resolve_type(compiler, id, function.declaration, function.arguments)?;
 }
 
 pub fn type_binding(compiler: Compiler, name: int) -> int {
@@ -203,12 +196,12 @@ fn parameter_slot(compiler: Compiler, declaration: int, name: int) -> int {
     return -1;
 }
 
-fn impl_self(compiler: write Compiler, impl_id: int, bindings: Range) -> int ! FrontendError {
+fn impl_self(compiler: mut Compiler, impl_id: int, bindings: Range) -> int ! FrontendError {
     let item = list_get(compiler.declarations, impl_id);
     let prefix = Range(start = bindings.start, count = item.parameters.count);
     match list_get(compiler.tree.nodes, item.value).kind {
         .Impl(target, trait_name = _, methods = _) => {
-            return resolve_type(write compiler, target, impl_id, prefix)?;
+            return resolve_type(compiler, target, impl_id, prefix)?;
         },
         _ => {},
     }

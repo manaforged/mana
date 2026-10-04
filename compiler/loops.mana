@@ -13,91 +13,81 @@ import syntax.{Authority, Range, child};
 import scalars.{is_scalar, scalar_id};
 
 fn range_for(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     name: int,
     start_id: int,
     end_id: int,
     body_id: int,
     token: Token,
 ) -> Block ! FrontendError {
-    let start = expression(write compiler, start_id)?;
-    let finish = expression(write compiler, end_id)?;
+    let start = expression(compiler, start_id)?;
+    let finish = expression(compiler, end_id)?;
     if !is_scalar(start.type_id, .Int) || !is_scalar(finish.type_id, .Int) {
         diagnostic(Code.Type, token, "range bounds must be int")?;
     }
-    let one = intern(write compiler.checked.literals, "1");
+    let one = intern(compiler.checked.literals, "1");
     let mark = list_len(compiler.flow.locals);
     let before = copy(compiler.flow.locals);
     let int_type = scalar_id(.Int);
-    let index_binding = bind(write compiler, name, int_type, true, Authority.Own, token);
-    let end_name = synth.hidden(write compiler, "range", "end");
-    let end_binding = bind(write compiler, end_name, int_type, false, Authority.Own, token);
+    let index_binding = bind(compiler, name, int_type, true, Authority.Own, token);
+    let end_name = synth.hidden(compiler, "range", "end");
+    let end_binding = bind(compiler, end_name, int_type, false, Authority.Own, token);
     let init = append(
-        write compiler,
+        compiler,
         Operation.Bind(name = index_binding, value = start.id),
         int_type,
         token,
     );
     let init_end = append(
-        write compiler,
+        compiler,
         Operation.Bind(name = end_binding, value = finish.id),
         int_type,
         token,
     );
-    let index_local = append(
-        write compiler,
-        Operation.Local(name = index_binding),
-        int_type,
-        token,
-    );
-    let end_local = append(write compiler, Operation.Local(name = end_binding), int_type, token);
+    let index_local = append(compiler, Operation.Local(name = index_binding), int_type, token);
+    let end_local = append(compiler, Operation.Local(name = end_binding), int_type, token);
     let condition = append(
-        write compiler,
+        compiler,
         Operation.Binary(operator = BinOp.Lt, left = index_local, right = end_local),
         scalar_id(.Bool),
         token,
     );
-    let body = loop_body(write compiler, body_id, mark, token)?;
+    let body = loop_body(compiler, body_id, mark, token)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
     }
     loop_moves(compiler, before, token)?;
-    let one_id = append(
-        write compiler,
-        Operation.Number(value = one, integer = 1),
-        int_type,
-        token,
-    );
+    let one_id = append(compiler, Operation.Number(value = one, integer = 1), int_type, token);
     let next = append(
-        write compiler,
+        compiler,
         Operation.Binary(operator = BinOp.Add, left = index_local, right = one_id),
         int_type,
         token,
     );
     let step = append(
-        write compiler,
+        compiler,
         Operation.Assign(target = index_local, value = next, release = -1),
         0,
         token,
     );
     let loop_id = append(
-        write compiler,
+        compiler,
         Operation.While(condition = condition, body = body.id, step = step),
         0,
         token,
     );
-    let outer = edges(write compiler, [init, init_end, loop_id]);
-    let id = append(write compiler, Operation.Block(statements = outer), 0, token);
+    let outer = edges(compiler, [init, init_end, loop_id]);
+    let id = append(compiler, Operation.Block(statements = outer), 0, token);
     return Block(id = id, returns = false);
 }
 
-pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block ! FrontendError {
+pub fn extra_statement(compiler: mut Compiler, id: int, token: Token) -> Block ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
-        .Defer(body) => return defer_statement(write compiler, body, token)?,
-        .Block(_) => return block(write compiler, id)?,
-        .Break => return break_statement(write compiler, token)?,
-        .Continue => return continue_statement(write compiler, token)?,
+        .Defer(body) => return defer_statement(compiler, body, token)?,
+        .Block(_) => return block(compiler, id)?,
+        .Break => return break_statement(compiler, token)?,
+        .Continue => return continue_statement(compiler, token)?,
         .For(bindings, mode, value, body) => {
             match list_get(compiler.tree.nodes, value).kind {
                 .Bounds(start, end) => {
@@ -105,20 +95,20 @@ pub fn extra_statement(compiler: write Compiler, id: int, token: Token) -> Block
                         diagnostic(Code.Type, token, "a range iterates one value")?;
                     }
                     let name = binding_name(compiler, bindings, 0, token)?;
-                    return range_for(write compiler, name, start, end, body, token)?;
+                    return range_for(compiler, name, start, end, body, token)?;
                 },
                 _ => {},
             }
-            return for_loop(write compiler, bindings, mode, value, body, token)?;
+            return for_loop(compiler, bindings, mode, value, body, token)?;
         },
         _ => diagnostic(Code.Type, token, "invalid statement")?,
     }
     return Block(id = -1, returns = false);
 }
 
-fn defer_statement(compiler: write Compiler, body: int, token: Token) -> Block ! FrontendError {
+fn defer_statement(compiler: mut Compiler, body: int, token: Token) -> Block ! FrontendError {
     let before = copy(compiler.flow.locals);
-    let inner = block(write compiler, body)?;
+    let inner = block(compiler, body)?;
     if compiler.flow.loop_base >= 0 {
         var outer = copy(before);
         while list_len(outer) > compiler.flow.loop_base {
@@ -126,16 +116,16 @@ fn defer_statement(compiler: write Compiler, body: int, token: Token) -> Block !
         }
         loop_moves(compiler, outer, token)?;
     }
-    let moves = deferred_moves(write compiler, before);
+    let moves = deferred_moves(compiler, before);
     let reads = deferred_reads(compiler, body, list_len(before));
-    let id = append(write compiler, Operation.Defer(body = inner.id), 0, token);
-    push_defer(write compiler, inner.id, moves, reads);
+    let id = append(compiler, Operation.Defer(body = inner.id), 0, token);
+    push_defer(compiler, inner.id, moves, reads);
     return Block(id = id, returns = false);
 }
 
 fn deferred_reads(compiler: Compiler, body: int, outer: int) -> List[int] {
     var names = List[int]();
-    capture_names(compiler, body, write names);
+    capture_names(compiler, body, mut names);
     var reads = List[int]();
     for name in names {
         let at = local_index(compiler, name);
@@ -146,36 +136,36 @@ fn deferred_reads(compiler: Compiler, body: int, outer: int) -> List[int] {
     return reads;
 }
 
-fn break_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
-    let id = append(write compiler, Operation.Break, 0, token);
-    return leave_loop(write compiler, id, token)?;
+fn break_statement(compiler: mut Compiler, token: Token) -> Block ! FrontendError {
+    let id = append(compiler, Operation.Break, 0, token);
+    return leave_loop(compiler, id, token)?;
 }
 
-fn continue_statement(compiler: write Compiler, token: Token) -> Block ! FrontendError {
-    let id = append(write compiler, Operation.Continue, 0, token);
-    return leave_loop(write compiler, id, token)?;
+fn continue_statement(compiler: mut Compiler, token: Token) -> Block ! FrontendError {
+    let id = append(compiler, Operation.Continue, 0, token);
+    return leave_loop(compiler, id, token)?;
 }
 
-fn leave_loop(compiler: write Compiler, jump: int, token: Token) -> Block ! FrontendError {
+fn leave_loop(compiler: mut Compiler, jump: int, token: Token) -> Block ! FrontendError {
     if compiler.flow.loop_base < 0 {
         return Block(id = jump, returns = true);
     }
     let base = compiler.flow.loop_base;
     let defers = compiler.flow.loop_defers;
-    let drops = drops_from(write compiler, token, base, defers, -1)?;
-    return Block(id = with_drops(write compiler, drops, jump, token), returns = true);
+    let drops = drops_from(compiler, token, base, defers, -1)?;
+    return Block(id = with_drops(compiler, drops, jump, token), returns = true);
 }
 
-fn with_drops(compiler: write Compiler, drops: int, last: int, token: Token) -> int {
+fn with_drops(compiler: mut Compiler, drops: int, last: int, token: Token) -> int {
     if drops < 0 {
         return last;
     }
-    let range = edges(write compiler, [drops, last]);
-    return append(write compiler, Operation.Block(statements = range), 0, token);
+    let range = edges(compiler, [drops, last]);
+    return append(compiler, Operation.Block(statements = range), 0, token);
 }
 
 pub fn loop_body(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     body_id: int,
     base: int,
     token: Token,
@@ -185,18 +175,18 @@ pub fn loop_body(
     let defers = list_len(compiler.flow.defers);
     compiler.flow.loop_base = base;
     compiler.flow.loop_defers = defers;
-    let body = block(write compiler, body_id)?;
+    let body = block(compiler, body_id)?;
     compiler.flow.loop_base = saved;
     compiler.flow.loop_defers = saved_defers;
     if body.returns {
         return body;
     }
-    let drops = drops_from(write compiler, token, base, defers, -1)?;
+    let drops = drops_from(compiler, token, base, defers, -1)?;
     if drops < 0 {
         return body;
     }
-    let range = edges(write compiler, [body.id, drops]);
-    let id = append(write compiler, Operation.Block(statements = range), 0, token);
+    let range = edges(compiler, [body.id, drops]);
+    let id = append(compiler, Operation.Block(statements = range), 0, token);
     return Block(id = id, returns = false);
 }
 

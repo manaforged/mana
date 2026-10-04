@@ -63,7 +63,7 @@ how that value is stored and passed.
 | Spelling | Authority | Allows |
 | --- | --- | --- |
 | `user: User` | READ | observe |
-| `user: write User` | WRITE | observe, mutate |
+| `user: mut User` | WRITE | observe, mutate |
 | `user: own User` | OWN | observe, mutate, retain, transfer, destroy |
 
 OWN reduces to WRITE, and WRITE reduces to READ. Authority never goes
@@ -73,7 +73,7 @@ the other way.
 
 - Bindings own what they create.
 - `var` on a binding means it may be assigned and may grant WRITE.
-- A `write` or `own` parameter is a `var` binding.
+- A `mut` or `own` parameter is a `var` binding.
 - A read-only binding still owns its value and may grant OWN.
 
 ### Paths
@@ -95,12 +95,13 @@ the other way.
 
 ### Call-site spelling
 
-A call names WRITE when it passes a named value to a WRITE parameter,
-as in `rename(write user)`. A move needs no mark: the signature says
-the parameter is OWN, and `E_MOVE` names the call if the value is used
-again. This is a readability decision, not an invariant, and it lets
-you see which of your values a call changes without opening the
-function.
+A call names WRITE when it lends a value it owns to a WRITE parameter,
+as in `rename(mut user)`. Passing on a value the function already holds
+as WRITE needs no mark: its own signature says the value can change. A
+move needs no mark either: the signature says the parameter is OWN, and
+`E_MOVE` names the call if the value is used again. This is a
+readability decision, not an invariant, and it lets you see which of
+your values a call changes without opening the function.
 
 - Passing a named binding to an OWN parameter ends its life at that
   call.
@@ -114,10 +115,11 @@ function.
   `user`.
 - A method that takes `own self` moves its receiver with no mark:
   `keep(bag.take())`.
-- Before a closure, `own` makes an `own fn`:
-  `thread.spawn(own fn() { ... })`.
-- The compiler rejects `own` before an argument or a receiver, and its
-  fix removes it.
+- Before a closure, `once` makes a `once fn`:
+  `thread.spawn(once fn() { ... })`.
+- The compiler rejects `own` before an argument or a receiver, and
+  `mut` before an argument that already holds WRITE. Each fix removes
+  the word.
 
 ### Interior mutability
 
@@ -209,7 +211,7 @@ acceptance gate for the library method tables.
   `List[ref str]`, is not owned storage.
 - The region of a `ref` comes from the signature by elision or by name.
   It never comes from a body, an OWN parameter, or a local.
-- `write ref T` is a view with WRITE authority. `List.at_mut` and
+- `mut ref T` is a view with WRITE authority. `List.at_mut` and
   `Map.at_mut` use it.
 - A temporary of view type carries the access path of its source.
 
@@ -245,8 +247,8 @@ Each capture is READ, WRITE, or OWN, by the same rules as a parameter.
 | Function type | Highest capture |
 | --- | --- |
 | `fn(T) -> U` | READ |
-| `write fn(T) -> U` | WRITE |
-| `own fn(T) -> U` | OWN, callable once |
+| `mut fn(T) -> U` | WRITE |
+| `once fn(T) -> U` | OWN, callable once |
 
 - The function type also records an effect row.
 - The row is inferred for a closure literal in the calling body, so it
@@ -405,8 +407,8 @@ The test is a cold read. An agent with no Mana training gets
 
 | Departure | Reason |
 | --- | --- |
-| `write` at the call site | Readability. The next line's changes are visible without a query. |
-| `;` after fields and variants, `[T]` for type arguments, `@derive`, leading-dot variants, `write` as a parameter keyword | Grammar simplicity. Each was read correctly in cold reads. |
+| `mut` at the call site | Readability. The next line's changes to your own values are visible without a query. |
+| `;` after fields and variants, `[T]` for type arguments, `@derive`, leading-dot variants, `mut` as a parameter keyword | Grammar simplicity. Each was read correctly in cold reads. |
 | `! E` in a signature as sugar for `Result[T, E]` | Cold reads used it correctly. |
 
 ### Semantic choices
@@ -435,7 +437,7 @@ grammar invariants.
 - Braces, mandatory semicolons, no significant whitespace.
 - Explicit `return` from a function. `if` and `match` are expressions.
 - Keywords: `fn`, `struct`, `enum`, `trait`, `impl`, `let`, `var`,
-  `write`, `own`, `ref`, `pub`, `unsafe`, `defer`.
+  `mut`, `own`, `once`, `ref`, `pub`, `unsafe`, `defer`.
 - No wildcard imports. Each file is a module. Imports do not share one
   namespace.
 - Method form is canonical in stored source.

@@ -32,7 +32,7 @@ fn main() {
         let out = results.share();
         let count = processed.share();
         let lines = log.share();
-        workers.push(thread.spawn(own fn() {
+        workers.push(thread.spawn(once fn() {
             while let .Some(name) = queue.recv() {
                 out.send((copy(name), checksum(name)));
                 count.add(1);
@@ -66,7 +66,7 @@ fn main() {
 
 ## Spawning
 
-`thread.spawn(own fn() { ... })` starts a thread that runs the closure.
+`thread.spawn(once fn() { ... })` starts a thread that runs the closure.
 The closure takes ownership of what it captures. That's why each
 worker gets its own handles from `share()`.
 

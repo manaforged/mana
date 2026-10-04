@@ -79,10 +79,10 @@ fn import_target(g: Asm, sections: List[MachSection], slots: Map[str, int], symb
 pub fn apply_one(
     g: Asm,
     segments: List[MachSegment],
-    sections: write List[MachSection],
+    sections: mut List[MachSection],
     placed: List[int],
     slots: Map[str, int],
-    fixups: write Fixups,
+    fixups: mut Fixups,
     index: int,
 ) {
     let reloc = copy(g.relocs[index]);
@@ -110,7 +110,7 @@ pub fn apply_one(
         return;
     }
     let value = target + reloc.addend;
-    if !patch(g, write sections[at].bytes, reloc, value, site, writable) {
+    if !patch(g, sections[at].bytes, reloc, value, site, writable) {
         fixups.errors.push("cannot relocate reference to " + sym.name);
         return;
     }
@@ -121,7 +121,7 @@ pub fn apply_one(
 
 fn patch(
     g: Asm,
-    bytes: write List[u8],
+    bytes: mut List[u8],
     reloc: AsmReloc,
     value: int,
     site: int,
@@ -133,32 +133,32 @@ fn patch(
             if !g.secs[reloc.section].kind.debug() && !writable {
                 return false;
             }
-            set64(write bytes, at, value);
+            set64(bytes, at, value);
         },
         .Abs32 => {
             let sym = g.syms[reloc.symbol];
             if !g.secs[sym.section].kind.debug() {
                 return false;
             }
-            set32(write bytes, at, sym.offset + reloc.addend);
+            set32(bytes, at, sym.offset + reloc.addend);
         },
         .Rel32 | .Plt32 | .Iat32 => {
             let relative = value - site;
             if relative < -INT32_LIMIT || relative >= INT32_LIMIT {
                 return false;
             }
-            set32(write bytes, at, relative);
+            set32(bytes, at, relative);
         },
-        _ => return a64_patch(write bytes, at, reloc.kind, value, site),
+        _ => return a64_patch(bytes, at, reloc.kind, value, site),
     }
     return true;
 }
 
 pub fn fill_stubs(
     segments: List[MachSegment],
-    sections: write List[MachSection],
+    sections: mut List[MachSection],
     imports: List[str],
-    fixups: write Fixups,
+    fixups: mut Fixups,
 ) {
     let stubs = find_part(sections, .Stubs);
     let got = find_part(sections, .Got);
@@ -169,13 +169,13 @@ pub fn fill_stubs(
         let slot = got_addr + index * GOT_SLOT;
         let stub = stub_addr + index * STUB_SIZE;
         var code = List[u8]();
-        put32(write code, STUB_ADRP);
-        put32(write code, STUB_LDR);
-        put32(write code, STUB_BR);
-        a64_patch(write code, 0, .Page21, slot, stub);
-        a64_patch(write code, 4, .PageOff12, slot, stub + 4);
-        put_bytes(write sections[stubs].bytes, code);
-        put64(write sections[got].bytes, 0);
+        put32(mut code, STUB_ADRP);
+        put32(mut code, STUB_LDR);
+        put32(mut code, STUB_BR);
+        a64_patch(mut code, 0, .Page21, slot, stub);
+        a64_patch(mut code, 4, .PageOff12, slot, stub + 4);
+        put_bytes(sections[stubs].bytes, code);
+        put64(sections[got].bytes, 0);
         let offset = data_offset(segments, slot);
         fixups.binds.push(Bind(offset = offset, name = copy(imports[index]), addend = 0));
         index = index + 1;
@@ -187,14 +187,14 @@ pub fn rebase_opcodes(rebases: List[int]) -> List[u8] {
     if rebases.is_empty() {
         return out;
     }
-    put(write out, REBASE_TYPE_POINTER);
+    put(mut out, REBASE_TYPE_POINTER);
     for offset in rebases {
-        put(write out, REBASE_SEGMENT | DATA_SEGMENT);
-        put_uleb(write out, offset);
-        put(write out, REBASE_DO_ONCE);
+        put(mut out, REBASE_SEGMENT | DATA_SEGMENT);
+        put_uleb(mut out, offset);
+        put(mut out, REBASE_DO_ONCE);
     }
-    put(write out, OPCODE_DONE);
-    pad_to(write out, TABLE_ALIGN);
+    put(mut out, OPCODE_DONE);
+    pad_to(mut out, TABLE_ALIGN);
     return out;
 }
 
@@ -203,21 +203,21 @@ pub fn bind_opcodes(binds: List[Bind]) -> List[u8] {
     if binds.is_empty() {
         return out;
     }
-    put(write out, BIND_FLAT_LOOKUP);
-    put(write out, BIND_TYPE_POINTER);
+    put(mut out, BIND_FLAT_LOOKUP);
+    put(mut out, BIND_TYPE_POINTER);
     for bind in binds {
-        put(write out, BIND_SYMBOL);
-        put_text(write out, bind.name);
-        put(write out, 0);
+        put(mut out, BIND_SYMBOL);
+        put_text(mut out, bind.name);
+        put(mut out, 0);
         if bind.addend != 0 {
-            put(write out, BIND_ADDEND);
-            put_sleb(write out, bind.addend);
+            put(mut out, BIND_ADDEND);
+            put_sleb(mut out, bind.addend);
         }
-        put(write out, BIND_SEGMENT | DATA_SEGMENT);
-        put_uleb(write out, bind.offset);
-        put(write out, BIND_DO);
+        put(mut out, BIND_SEGMENT | DATA_SEGMENT);
+        put_uleb(mut out, bind.offset);
+        put(mut out, BIND_DO);
     }
-    put(write out, OPCODE_DONE);
-    pad_to(write out, TABLE_ALIGN);
+    put(mut out, OPCODE_DONE);
+    pad_to(mut out, TABLE_ALIGN);
     return out;
 }

@@ -5,23 +5,23 @@ import symbols.{intern, spelling};
 import syntax.{Authority, Range, Syntax, SyntaxNode, child, children};
 import synth;
 
-pub fn tuple_pattern(compiler: write Compiler) -> int ! FrontendError {
+pub fn tuple_pattern(compiler: mut Compiler) -> int ! FrontendError {
     let token = compiler.position;
-    need(write compiler, "(")?;
+    need(compiler, "(")?;
     var names = List[int]();
     var done = false;
     while !done {
         let item = compiler.position;
-        let name_id = symbol(write compiler)?;
-        names.push(node(write compiler, Syntax.Name(symbol = name_id), item));
-        done = list_end(write compiler, ")")?;
+        let name_id = symbol(compiler)?;
+        names.push(node(compiler, Syntax.Name(symbol = name_id), item));
+        done = list_end(compiler, ")")?;
     }
     if names.len() != 2 {
         let at = list_get(compiler.tokens, token);
         diagnostic(Code.Parse, at, "a tuple pattern binds two names")?;
     }
-    let range = children(write compiler.tree, names);
-    return node(write compiler, Syntax.TupleBinding(names = range, value = -1), token);
+    let range = children(compiler.tree, names);
+    return node(compiler, Syntax.TupleBinding(names = range, value = -1), token);
 }
 
 pub fn has_tuples(compiler: Compiler, fields: Range) -> bool {
@@ -48,22 +48,22 @@ fn nested_tuples(compiler: Compiler, nested: int) -> bool {
     }
 }
 
-pub fn tuple_bindings(compiler: write Compiler, fields: Range) -> List[int] {
+pub fn tuple_bindings(compiler: mut Compiler, fields: Range) -> List[int] {
     var statements = List[int]();
-    collect(write compiler, fields, write statements);
+    collect(compiler, fields, mut statements);
     return statements;
 }
 
-pub fn bind_tuples(compiler: write Compiler, fields: Range, body: int, token: int) -> int {
+pub fn bind_tuples(compiler: mut Compiler, fields: Range, body: int, token: int) -> int {
     var statements = List[int]();
-    collect(write compiler, fields, write statements);
+    collect(compiler, fields, mut statements);
     if statements.is_empty() {
         return body;
     }
-    return prefixed_body(write compiler, body, statements, token);
+    return prefixed_body(compiler, body, statements, token);
 }
 
-fn collect(compiler: write Compiler, fields: Range, statements: write List[int]) {
+fn collect(compiler: mut Compiler, fields: Range, statements: mut List[int]) {
     var index = 0;
     while index < fields.count {
         let id = child(compiler.tree, fields, index);
@@ -71,7 +71,7 @@ fn collect(compiler: write Compiler, fields: Range, statements: write List[int])
         match item.kind {
             .Pattern(field, binding = _, nested) => {
                 if nested >= 0 {
-                    rewrite(write compiler, id, field, nested, item, write statements);
+                    rewrite(compiler, id, field, nested, item, statements);
                 }
             },
             _ => {},
@@ -81,55 +81,53 @@ fn collect(compiler: write Compiler, fields: Range, statements: write List[int])
 }
 
 fn rewrite(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     id: int,
     field: int,
     nested: int,
     item: SyntaxNode,
-    statements: write List[int],
+    statements: mut List[int],
 ) {
     let inner = list_get(compiler.tree.nodes, nested);
     match inner.kind {
         .TupleBinding(names, value = _) => {
-            let hidden = synth.hidden(write compiler, "tuple", id.to_str());
+            let hidden = synth.hidden(compiler, "tuple", id.to_str());
             let pattern = Syntax.Pattern(field = field, binding = hidden, nested = -1);
             list_set(
                 compiler.tree.nodes,
                 id,
                 SyntaxNode(kind = pattern, span = item.span, token = item.token),
             );
-            field_bindings(write compiler, names, hidden, inner.token, write statements);
+            field_bindings(compiler, names, hidden, inner.token, statements);
         },
-        .PatternValue(type_name = _, variant = _, fields) => {
-            collect(write compiler, fields, write statements);
-        },
+        .PatternValue(type_name = _, variant = _, fields) => collect(compiler, fields, statements),
         _ => {},
     }
 }
 
 fn field_bindings(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     names: Range,
     hidden: int,
     token: int,
-    statements: write List[int],
+    statements: mut List[int],
 ) {
     var index = 0;
     while index < names.count {
         match list_get(compiler.tree.nodes, child(compiler.tree, names, index)).kind {
             .Name(name_id) => {
                 if spelling(compiler.symbols, name_id) != "_" {
-                    let source = node(write compiler, Syntax.Name(symbol = hidden), token);
-                    let member = intern(write compiler.symbols, index.to_str());
+                    let source = node(compiler, Syntax.Name(symbol = hidden), token);
+                    let member = intern(compiler.symbols, index.to_str());
                     let read = Syntax.TupleField(value = source, name = member);
-                    let value = node(write compiler, read, token);
+                    let value = node(compiler, read, token);
                     let binding = Syntax.Binding(
                         name = name_id,
                         mutable = false,
                         hint = -1,
                         value = value,
                     );
-                    statements.push(node(write compiler, binding, token));
+                    statements.push(node(compiler, binding, token));
                 }
             },
             _ => {},
@@ -139,7 +137,7 @@ fn field_bindings(
 }
 
 pub fn tuple_match(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     value: int,
     mode: Authority,
     pattern: int,
@@ -150,16 +148,16 @@ pub fn tuple_match(
         let message = "a tuple match consumes the pair; write 'match own' or read .0 and .1";
         diagnostic(Code.Match, list_get(compiler.tokens, token), message)?;
     }
-    let hidden = synth.hidden(write compiler, "tuple", pattern.to_str());
+    let hidden = synth.hidden(compiler, "tuple", pattern.to_str());
     let binding = Syntax.Binding(name = hidden, mutable = false, hint = -1, value = value);
-    var statements = [node(write compiler, binding, token)];
+    var statements = [node(compiler, binding, token)];
     match list_get(compiler.tree.nodes, pattern).kind {
         .TupleBinding(names, value = _) => {
-            field_bindings(write compiler, names, hidden, token, write statements);
+            field_bindings(compiler, names, hidden, token, mut statements);
         },
         _ => {},
     }
-    return prefixed_body(write compiler, body, statements, token);
+    return prefixed_body(compiler, body, statements, token);
 }
 
 fn place(compiler: Compiler, value: int) -> bool {
@@ -171,7 +169,7 @@ fn place(compiler: Compiler, value: int) -> bool {
     }
 }
 
-pub fn prefixed_body(compiler: write Compiler, body: int, prefix: List[int], token: int) -> int {
+pub fn prefixed_body(compiler: mut Compiler, body: int, prefix: List[int], token: int) -> int {
     var statements = copy(prefix);
     match list_get(compiler.tree.nodes, body).kind {
         .Block(inner) => {
@@ -183,6 +181,6 @@ pub fn prefixed_body(compiler: write Compiler, body: int, prefix: List[int], tok
         },
         _ => statements.push(body),
     }
-    let range = children(write compiler.tree, statements);
-    return node(write compiler, Syntax.Block(statements = range), token);
+    let range = children(compiler.tree, statements);
+    return node(compiler, Syntax.Block(statements = range), token);
 }

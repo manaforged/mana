@@ -16,35 +16,35 @@ import types.{variant_index};
 import tgen_cond.{Cond};
 import tgen_reg.{Reg};
 
-fn subject_addr(compiler: Compiler, g: write Tgen, v: int, at: int, placed: bool) {
+fn subject_addr(compiler: Compiler, g: mut Tgen, v: int, at: int, placed: bool) {
     if placed {
-        place_addr(compiler, write g, v, Reg.X10);
+        place_addr(compiler, g, v, Reg.X10);
     } else {
-        isa.addr(write g, Reg.X10, at);
+        isa.addr(g, Reg.X10, at);
     }
 }
 
-fn subject(compiler: Compiler, g: write Tgen, v: int, at: int, base: int) -> bool {
+fn subject(compiler: Compiler, g: mut Tgen, v: int, at: int, base: int) -> bool {
     if is_place(compiler, v) {
         return true;
     }
-    value(compiler, write g, v, at, base);
+    value(compiler, g, v, at, base);
     return false;
 }
 
-fn release(compiler: Compiler, g: write Tgen, v: int, at: int, placed: bool) {
+fn release(compiler: Compiler, g: mut Tgen, v: int, at: int, placed: bool) {
     if !placed {
-        drop_at(compiler, write g, at, value_ty(compiler, ty_of(compiler, v)));
+        drop_at(compiler, g, at, value_ty(compiler, ty_of(compiler, v)));
     }
 }
 
-fn branch_tag(g: write Tgen, tag: int, cond: Cond, target: str) {
-    isa.branch_tag(write g, Reg.X10, tag, cond, target);
+fn branch_tag(g: mut Tgen, tag: int, cond: Cond, target: str) {
+    isa.branch_tag(g, Reg.X10, tag, cond, target);
 }
 
-fn add_x10(g: write Tgen, off: int) {
+fn add_x10(g: mut Tgen, off: int) {
     if off > 0 {
-        isa.add_imm(write g, Reg.X10, off);
+        isa.add_imm(g, Reg.X10, off);
     }
 }
 
@@ -66,7 +66,7 @@ fn moved_field(compiler: Compiler, binds: Range, field: int) -> bool {
 
 fn release_arm(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     at: int,
     placed: bool,
@@ -78,7 +78,7 @@ fn release_arm(
     }
     let ty = value_ty(compiler, ty_of(compiler, v));
     if variant < 0 {
-        drop_at(compiler, write g, at, ty);
+        drop_at(compiler, g, at, ty);
         return;
     }
     let fields = list_get(
@@ -94,7 +94,7 @@ fn release_arm(
         i = i + 1;
     }
     if !moving {
-        drop_at(compiler, write g, at, ty);
+        drop_at(compiler, g, at, ty);
         return;
     }
     i = 0;
@@ -103,68 +103,68 @@ fn release_arm(
         if !moved_field(compiler, binds, field) {
             let field_ty = list_get(compiler.types.fields, field).type_id;
             let offset = at + field_offset(g.lay, field);
-            drop_at(compiler, write g, offset, field_ty);
+            drop_at(compiler, g, offset, field_ty);
         }
         i = i + 1;
     }
 }
 
-fn bind_one(compiler: Compiler, g: write Tgen, pid: int, v: int, at: int, placed: bool) {
+fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, v: int, at: int, placed: bool) {
     match list_get(compiler.checked.nodes, pid).kind {
         .Pattern(name = name, field = field, mode = mode) => {
-            let slot = bslot(compiler, write g, name);
+            let slot = bslot(compiler, g, name);
             let off = slot_off(g, slot);
             let fo = field_offset(g.lay, field);
             let ty = list_get(compiler.bindings, name).type_id;
             if view_ptr(compiler, ty) || slot_address(g, slot) {
-                subject_addr(compiler, write g, v, at, placed);
-                add_x10(write g, fo);
+                subject_addr(compiler, g, v, at, placed);
+                add_x10(g, fo);
                 if view_ptr(compiler, ty) {
-                    isa.deref(write g, Reg.X10);
+                    isa.deref(g, Reg.X10);
                 }
-                isa.store(write g, off, Reg.X10, scalar_id(.Int));
+                isa.store(g, off, Reg.X10, scalar_id(.Int));
                 return;
             }
             if !holds(compiler, ty) {
-                drop_at(compiler, write g, off, ty);
+                drop_at(compiler, g, off, ty);
             }
-            subject_addr(compiler, write g, v, at, placed);
-            add_x10(write g, fo);
+            subject_addr(compiler, g, v, at, placed);
+            add_x10(g, fo);
             if !placed && rank(mode) == 2 {
                 let size = size_of(g.lay, ty);
-                isa.copy_in(write g, off, size);
+                isa.copy_in(g, off, size);
             } else {
-                copy_in(compiler, write g, off, ty);
+                copy_in(compiler, g, off, ty);
             }
         },
         _ => {},
     }
 }
 
-fn bind_all(compiler: Compiler, g: write Tgen, binds: Range, v: int, at: int, placed: bool) {
+fn bind_all(compiler: Compiler, g: mut Tgen, binds: Range, v: int, at: int, placed: bool) {
     var i = 0;
     while i < binds.count {
-        bind_one(compiler, write g, edge(compiler, binds, i), v, at, placed);
+        bind_one(compiler, g, edge(compiler, binds, i), v, at, placed);
         i = i + 1;
     }
 }
 
-pub fn emit_match(compiler: Compiler, g: write Tgen, v: int, arms: Range, dst: int, base: int) {
+pub fn emit_match(compiler: Compiler, g: mut Tgen, v: int, arms: Range, dst: int, base: int) {
     let at = toff(g, base);
-    let placed = subject(compiler, write g, v, at, base + 1);
-    let done = tfresh(write g);
+    let placed = subject(compiler, g, v, at, base + 1);
+    let done = tfresh(g);
     var labels = List[str]();
     var wild = -1;
-    subject_addr(compiler, write g, v, at, placed);
+    subject_addr(compiler, g, v, at, placed);
     var i = 0;
     while i < arms.count {
-        let lab = tfresh(write g);
+        let lab = tfresh(g);
         match list_get(compiler.checked.nodes, edge(compiler, arms, i)).kind {
             .Arm(variant = variant, bindings = _, body = _, valued = _) => {
                 if variant < 0 {
                     wild = i;
                 } else {
-                    branch_tag(write g, variant, Cond.Eq, lab);
+                    branch_tag(g, variant, Cond.Eq, lab);
                 }
             },
             _ => {},
@@ -173,36 +173,36 @@ pub fn emit_match(compiler: Compiler, g: write Tgen, v: int, arms: Range, dst: i
         i = i + 1;
     }
     if wild >= 0 {
-        tjump(write g, list_get(labels, wild));
+        tjump(g, list_get(labels, wild));
     } else {
-        tdiestr(write g, "non-exhaustive match");
+        tdiestr(g, "non-exhaustive match");
     }
     i = 0;
     while i < arms.count {
         match list_get(compiler.checked.nodes, edge(compiler, arms, i)).kind {
             .Arm(variant = variant, bindings = binds, body = body, valued = valued) => {
-                tlabel(write g, list_get(labels, i));
-                bind_all(compiler, write g, binds, v, at, placed);
-                release_arm(compiler, write g, v, at, placed, variant, binds);
+                tlabel(g, list_get(labels, i));
+                bind_all(compiler, g, binds, v, at, placed);
+                release_arm(compiler, g, v, at, placed, variant, binds);
                 if valued && dst < 0 {
-                    tunimpl(write g, "valued match arm in a statement");
+                    tunimpl(g, "valued match arm in a statement");
                 } else if valued {
-                    value(compiler, write g, body, dst, base + 1);
+                    value(compiler, g, body, dst, base + 1);
                 } else {
-                    stmt(compiler, write g, body, base + 1);
+                    stmt(compiler, g, body, base + 1);
                 }
-                tjump(write g, done);
+                tjump(g, done);
             },
             _ => {},
         }
         i = i + 1;
     }
-    tlabel(write g, done);
+    tlabel(g, done);
 }
 
 pub fn emit_guard(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     variant: int,
     binds: Range,
@@ -210,20 +210,20 @@ pub fn emit_guard(
     base: int,
 ) {
     let at = toff(g, base);
-    let placed = subject(compiler, write g, v, at, base + 1);
-    let bind = tfresh(write g);
-    subject_addr(compiler, write g, v, at, placed);
-    branch_tag(write g, variant, Cond.Eq, bind);
-    release(compiler, write g, v, at, placed);
-    stmt(compiler, write g, fallback, base + 1);
-    tlabel(write g, bind);
-    bind_all(compiler, write g, binds, v, at, placed);
-    release_arm(compiler, write g, v, at, placed, variant, binds);
+    let placed = subject(compiler, g, v, at, base + 1);
+    let bind = tfresh(g);
+    subject_addr(compiler, g, v, at, placed);
+    branch_tag(g, variant, Cond.Eq, bind);
+    release(compiler, g, v, at, placed);
+    stmt(compiler, g, fallback, base + 1);
+    tlabel(g, bind);
+    bind_all(compiler, g, binds, v, at, placed);
+    release_arm(compiler, g, v, at, placed, variant, binds);
 }
 
 pub fn emit_coalesce(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     fallback: int,
     variant: int,
@@ -233,23 +233,23 @@ pub fn emit_coalesce(
     base: int,
 ) {
     let at = toff(g, base);
-    let placed = subject(compiler, write g, v, at, base + 1);
-    let other = tfresh(write g);
-    let done = tfresh(write g);
-    subject_addr(compiler, write g, v, at, placed);
-    branch_tag(write g, variant, Cond.Ne, other);
+    let placed = subject(compiler, g, v, at, base + 1);
+    let other = tfresh(g);
+    let done = tfresh(g);
+    subject_addr(compiler, g, v, at, placed);
+    branch_tag(g, variant, Cond.Ne, other);
     let fo = field_offset(g.lay, field);
-    add_x10(write g, fo);
+    add_x10(g, fo);
     if placed {
-        copy_in(compiler, write g, dst, ty);
+        copy_in(compiler, g, dst, ty);
     } else {
-        isa.copy_in(write g, dst, size_of(g.lay, ty));
+        isa.copy_in(g, dst, size_of(g.lay, ty));
     }
-    tjump(write g, done);
-    tlabel(write g, other);
-    release(compiler, write g, v, at, placed);
-    value(compiler, write g, fallback, dst, base + 1);
-    tlabel(write g, done);
+    tjump(g, done);
+    tlabel(g, other);
+    release(compiler, g, v, at, placed);
+    value(compiler, g, fallback, dst, base + 1);
+    tlabel(g, done);
 }
 
 fn variant_field(compiler: Compiler, ty: int, variant: int) -> int {
@@ -257,65 +257,58 @@ fn variant_field(compiler: Compiler, ty: int, variant: int) -> int {
     return list_get(compiler.types.variants, info.variants.start + variant).fields.start;
 }
 
-fn store_tag(g: write Tgen, off: int, tag: int) {
-    isa.li(write g, Reg.X9, tag);
-    isa.pstore(write g, Reg.X21, off, Reg.X9, 9);
+fn store_tag(g: mut Tgen, off: int, tag: int) {
+    isa.li(g, Reg.X9, tag);
+    isa.pstore(g, Reg.X21, off, Reg.X9, 9);
 }
 
-fn to_out(g: write Tgen, off: int, src: int, size: int) {
-    isa.lea(write g, Reg.X10, Reg.X21, off);
-    isa.copy_out(write g, src, size);
+fn to_out(g: mut Tgen, off: int, src: int, size: int) {
+    isa.lea(g, Reg.X10, Reg.X21, off);
+    isa.copy_out(g, src, size);
 }
 
-fn fail_out(compiler: Compiler, g: write Tgen, src: int, error: int, variant: int) {
+fn fail_out(compiler: Compiler, g: mut Tgen, src: int, error: int, variant: int) {
     let efield = variant_field(compiler, g.out_ty, 1);
     let eoff = field_offset(g.lay, efield);
     let size = size_of(g.lay, error);
-    store_tag(write g, 0, 1);
+    store_tag(g, 0, 1);
     if variant < 0 {
-        to_out(write g, eoff, src, size);
+        to_out(g, eoff, src, size);
         return;
     }
     let declared = list_get(compiler.types.fields, efield).type_id;
     let moff = field_offset(g.lay, variant_field(compiler, declared, variant));
-    store_tag(write g, eoff, variant);
-    to_out(write g, eoff + moff, src, size);
+    store_tag(g, eoff, variant);
+    to_out(g, eoff + moff, src, size);
 }
 
-pub fn emit_ok(compiler: Compiler, g: write Tgen, v: int, src: int) {
+pub fn emit_ok(compiler: Compiler, g: mut Tgen, v: int, src: int) {
     if v >= 0 && value_ty(compiler, ty_of(compiler, v)) == g.out_ty {
         let size = size_of(g.lay, g.out_ty);
-        to_out(write g, 0, src, size);
+        to_out(g, 0, src, size);
         return;
     }
-    store_tag(write g, 0, 0);
+    store_tag(g, 0, 0);
     if v >= 0 && !is_scalar(g.ok_ty, .Void) {
         let ooff = field_offset(g.lay, variant_field(compiler, g.out_ty, 0));
         let size = size_of(g.lay, g.ok_ty);
-        to_out(write g, ooff, src, size);
+        to_out(g, ooff, src, size);
     }
 }
 
-pub fn emit_failure(
-    compiler: Compiler,
-    g: write Tgen,
-    v: int,
-    variant: int,
-    drops: int,
-    base: int,
-) {
+pub fn emit_failure(compiler: Compiler, g: mut Tgen, v: int, variant: int, drops: int, base: int) {
     let tmp = toff(g, base);
-    value(compiler, write g, v, tmp, base + 1);
-    stmt(compiler, write g, drops, base + 1);
+    value(compiler, g, v, tmp, base + 1);
+    stmt(compiler, g, drops, base + 1);
     let error = value_ty(compiler, ty_of(compiler, v));
-    fail_out(compiler, write g, tmp, error, variant);
+    fail_out(compiler, g, tmp, error, variant);
     let ep = teplabel(g);
-    tjump(write g, ep);
+    tjump(g, ep);
 }
 
 pub fn emit_propagate(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     variant: int,
     drops: int,
@@ -325,30 +318,30 @@ pub fn emit_propagate(
 ) {
     let at = toff(g, base);
     let vty = value_ty(compiler, ty_of(compiler, v));
-    value(compiler, write g, v, at, base + 3);
+    value(compiler, g, v, at, base + 3);
     var ok = 0;
     if variant == -2 {
         ok = variant_index(compiler, vty, find(compiler.symbols, "Some"));
     }
-    let pass = tfresh(write g);
-    isa.addr(write g, Reg.X10, at);
-    branch_tag(write g, ok, Cond.Eq, pass);
-    stmt(compiler, write g, drops, base + 3);
+    let pass = tfresh(g);
+    isa.addr(g, Reg.X10, at);
+    branch_tag(g, ok, Cond.Eq, pass);
+    stmt(compiler, g, drops, base + 3);
     if variant == -2 {
         let none = variant_index(compiler, g.out_ty, find(compiler.symbols, "None"));
-        store_tag(write g, 0, none);
+        store_tag(g, 0, none);
     } else {
         let efield = variant_field(compiler, vty, 1);
         let src = at + field_offset(g.lay, efield);
         let error = list_get(compiler.types.fields, efield).type_id;
-        fail_out(compiler, write g, src, error, variant);
+        fail_out(compiler, g, src, error, variant);
     }
     let ep = teplabel(g);
-    tjump(write g, ep);
-    tlabel(write g, pass);
+    tjump(g, ep);
+    tlabel(g, pass);
     if !is_scalar(ty, .Void) {
         let src = at + field_offset(g.lay, variant_field(compiler, vty, ok));
         let size = size_of(g.lay, ty);
-        isa.frame_copy(write g, dst, src, size);
+        isa.frame_copy(g, dst, src, size);
     }
 }

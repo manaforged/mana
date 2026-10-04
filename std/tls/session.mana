@@ -25,7 +25,7 @@ pub(std) fn new_session(conn: own Conn, peer: str) -> Session {
     return Session(conn = conn, peer = peer);
 }
 
-fn take_prefix(data: write List[u8], count: int) -> List[u8] {
+fn take_prefix(data: mut List[u8], count: int) -> List[u8] {
     let head = data.slice(0, count).to_list();
     data = data.slice(count, data.len()).to_list();
     return head;
@@ -40,15 +40,15 @@ impl Session {
         return copy(self.version);
     }
 
-    pub fn set_version(write self, version: ProtocolVersion) {
+    pub fn set_version(mut self, version: ProtocolVersion) {
         self.version = version;
     }
 
-    pub fn set_read_key(write self, key: own TrafficKey) {
+    pub fn set_read_key(mut self, key: own TrafficKey) {
         self.read_key = .Some(key);
     }
 
-    pub fn set_pending_read_key(write self, key: own TrafficKey) {
+    pub fn set_pending_read_key(mut self, key: own TrafficKey) {
         self.pending_read_key = .Some(key);
     }
 
@@ -56,7 +56,7 @@ impl Session {
         return self.read_key.is_some();
     }
 
-    fn change_cipher_spec(write self) ! TlsFailure {
+    fn change_cipher_spec(mut self) ! TlsFailure {
         if self.version != ProtocolVersion.Tls12 {
             return .Ok;
         }
@@ -67,11 +67,11 @@ impl Session {
         self.pending_read_key = .None;
     }
 
-    pub fn set_write_key(write self, key: own TrafficKey) {
+    pub fn set_write_key(mut self, key: own TrafficKey) {
         self.write_key = .Some(key);
     }
 
-    pub fn update_read_key(write self) ! TlsFailure {
+    pub fn update_read_key(mut self) ! TlsFailure {
         let next = match self.read_key {
             .Some(key) => key.next()?,
             .None => return .Err(failure(.InternalError, "no read key")),
@@ -79,7 +79,7 @@ impl Session {
         self.read_key = .Some(next);
     }
 
-    pub fn update_write_key(write self) ! TlsFailure {
+    pub fn update_write_key(mut self) ! TlsFailure {
         let next = match self.write_key {
             .Some(key) => key.next()?,
             .None => return .Err(failure(.InternalError, "no write key")),
@@ -95,7 +95,7 @@ impl Session {
         return self.sent_close;
     }
 
-    pub fn fail(write self, value: own TlsFailure, operation: Operation) -> NetError {
+    pub fn fail(mut self, value: own TlsFailure, operation: Operation) -> NetError {
         match value {
             .Local(alert = alert, message = message) => self.send_alert(copy(alert)),
             _ => {},
@@ -103,9 +103,9 @@ impl Session {
         return net_error(value, operation);
     }
 
-    fn fill(write self, count: int) ! TlsFailure {
+    fn fill(mut self, count: int) ! TlsFailure {
         while self.incoming.len() < count {
-            let got = net.receive(self.conn, write self.incoming, 16645)?;
+            let got = net.receive(self.conn, self.incoming, 16645)?;
             if got == 0 {
                 return .Err(self.closed());
             }
@@ -113,17 +113,17 @@ impl Session {
     }
 
     fn decrypt(
-        write self,
+        mut self,
         header: Slice[u8],
         body: Slice[u8],
     ) -> (ContentType, List[u8]) ! TlsFailure {
-        match write self.read_key {
+        match mut self.read_key {
             .Some(key) => return key.open(header, body)?,
             .None => return .Err(failure(.InternalError, "no read key")),
         }
     }
 
-    pub fn read_record(write self) -> (ContentType, List[u8]) ! TlsFailure {
+    pub fn read_record(mut self) -> (ContentType, List[u8]) ! TlsFailure {
         while true {
             self.fill(5)?;
             let length = int(self.incoming[3]) * 256 + int(self.incoming[4]);
@@ -131,7 +131,7 @@ impl Session {
                 return .Err(failure(.RecordOverflow, "record exceeds maximum length"));
             }
             self.fill(5 + length)?;
-            let raw = take_prefix(write self.incoming, 5 + length);
+            let raw = take_prefix(self.incoming, 5 + length);
             let found: Option[ContentType] = value_of(content_types(), int(raw[0]));
             guard .Some(outer) = found else {
                 return .Err(failure(.UnexpectedMessage, "unknown record content type"));
@@ -159,18 +159,18 @@ impl Session {
         return .Err(failure(.InternalError, "record loop ended"));
     }
 
-    fn encode(write self, content: ContentType, data: Slice[u8]) -> List[u8] ! TlsFailure {
-        match write self.write_key {
+    fn encode(mut self, content: ContentType, data: Slice[u8]) -> List[u8] ! TlsFailure {
+        match mut self.write_key {
             .Some(key) => return key.seal(content, data)?,
             .None => {
                 var out = record_header(content, data.len());
-                append(write out, data);
+                append(mut out, data);
                 return out;
             },
         }
     }
 
-    pub fn send_record(write self, content: ContentType, data: Slice[u8]) ! TlsFailure {
+    pub fn send_record(mut self, content: ContentType, data: Slice[u8]) ! TlsFailure {
         var at = 0;
         while at < data.len() || (at == 0 && data.len() == 0) {
             var end = at + MAX_PLAINTEXT;
@@ -189,7 +189,7 @@ impl Session {
         }
     }
 
-    pub fn send_alert(write self, alert: AlertDescription) {
+    pub fn send_alert(mut self, alert: AlertDescription) {
         var level = 2;
         if alert == AlertDescription.CloseNotify {
             level = 1;
@@ -204,7 +204,7 @@ impl Session {
         }
     }
 
-    pub fn alert_received(write self, body: Slice[u8]) -> Option[TlsFailure] {
+    pub fn alert_received(mut self, body: Slice[u8]) -> Option[TlsFailure] {
         self.peer_closed = true;
         if body.len() != 2 {
             return .Some(failure(.DecodeError, "malformed alert"));
@@ -233,17 +233,17 @@ impl Session {
         return self.messages.len() > 0;
     }
 
-    pub fn add_messages(write self, data: Slice[u8]) {
-        append(write self.messages, data);
+    pub fn add_messages(mut self, data: Slice[u8]) {
+        append(self.messages, data);
     }
 
-    pub fn take_message(write self) -> List[u8] {
+    pub fn take_message(mut self) -> List[u8] {
         let length = int(self.messages[1]) * 65536 + int(self.messages[2]) * 256
             + int(self.messages[3]);
-        return take_prefix(write self.messages, 4 + length);
+        return take_prefix(self.messages, 4 + length);
     }
 
-    pub fn next_handshake(write self) -> List[u8] ! TlsFailure {
+    pub fn next_handshake(mut self) -> List[u8] ! TlsFailure {
         while !self.has_message() {
             let incoming = self.read_record()?;
             let content = copy(incoming.0);
@@ -259,7 +259,7 @@ impl Session {
         return self.take_message();
     }
 
-    pub fn send_handshake(write self, message: Slice[u8]) ! TlsFailure {
+    pub fn send_handshake(mut self, message: Slice[u8]) ! TlsFailure {
         self.send_record(.Handshake, message)?;
     }
 }

@@ -38,7 +38,7 @@ import view_types.{holds_view};
 import scalars.{is_numeric, scalar_id, scalar_type};
 import places.{place, ROOT_FIELD};
 fn invocation(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     arguments: Range,
     token: Token,
@@ -46,16 +46,16 @@ fn invocation(
     let node = list_get(compiler.tree.nodes, receiver);
     match node.kind {
         .Field(value = base, name = field) => {
-            return call_field(write compiler, base, field, arguments, token, node.token)?;
+            return call_field(compiler, base, field, arguments, token, node.token)?;
         },
         .Name(name) => {
             let text = spelling(compiler.symbols, name);
             if local_callable(compiler, name) {
-                return call_local(write compiler, name, arguments, token)?;
+                return call_local(compiler, name, arguments, token)?;
             }
             let intrinsic = intrinsic_of(compiler.intrinsics, text);
             if intrinsic.is_some() && visible_declaration(compiler, compiler.flow.scope, name) < 0 {
-                return plain_intrinsic(write compiler, intrinsic, token, arguments)?;
+                return plain_intrinsic(compiler, intrinsic, token, arguments)?;
             }
             let bound = type_binding(compiler, name);
             var scalar = bound;
@@ -76,7 +76,7 @@ fn invocation(
                                 "numeric conversion requires a bare argument",
                             )?;
                         }
-                        return number_cast(write compiler, scalar, token, value)?;
+                        return number_cast(compiler, scalar, token, value)?;
                     },
                     _ => diagnostic(Code.Type, token, "invalid numeric argument")?,
                 }
@@ -84,11 +84,11 @@ fn invocation(
             if bound >= 0 {
                 if record_type(compiler, bound) {
                     let fields = list_get(compiler.types.values, bound).fields;
-                    return construct(write compiler, bound, fields, -1, token, arguments)?;
+                    return construct(compiler, bound, fields, -1, token, arguments)?;
                 }
                 if list_type(compiler, bound) && arguments.count == 0 {
                     return checked(
-                        write compiler,
+                        compiler,
                         Operation.Construct(variant = -1, arguments = arguments),
                         bound,
                         token,
@@ -99,39 +99,34 @@ fn invocation(
         },
         .Apply(value = _, arguments = _) => {},
         _ => {
-            let callee = expression(write compiler, receiver)?;
-            return call_value(write compiler, callee, arguments, token)?;
+            let callee = expression(compiler, receiver)?;
+            return call_value(compiler, callee, arguments, token)?;
         },
     }
     var base = receiver;
     var values = Range(start = 0, count = 0);
     match node.kind {
         .Apply(value, arguments = nodes) => {
-            let special = typed_intrinsic(write compiler, value, nodes, arguments, token)?;
+            let special = typed_intrinsic(compiler, value, nodes, arguments, token)?;
             if let .Some(result) = special {
                 return result;
             }
             base = value;
             let function = list_get(compiler.types.functions, compiler.flow.function);
-            values = type_arguments(
-                write compiler,
-                nodes,
-                function.declaration,
-                function.arguments,
-            )?;
+            values = type_arguments(compiler, nodes, function.declaration, function.arguments)?;
             if method_head(compiler, value) {
-                return typed_method(write compiler, value, values, arguments, token)?;
+                return typed_method(compiler, value, values, arguments, token)?;
             }
         },
         _ => {},
     }
     if names_builtin(compiler, compiler.flow.scope, base, .List) {
-        let type_id = current_type(write compiler, receiver)?;
+        let type_id = current_type(compiler, receiver)?;
         if arguments.count != 0 {
             diagnostic(Code.Type, token, "list constructor takes no values")?;
         }
         return checked(
-            write compiler,
+            compiler,
             Operation.Construct(variant = -1, arguments = arguments),
             type_id,
             token,
@@ -144,16 +139,16 @@ fn invocation(
         .Record(_) => {
             var type_id = expected_record(compiler, target);
             if type_id < 0 && values.count == 0 && declaration.parameters.count > 0 {
-                return infer_record(write compiler, target, token, arguments)?;
+                return infer_record(compiler, target, token, arguments)?;
             }
             if type_id < 0 {
-                type_id = current_type(write compiler, receiver)?;
+                type_id = current_type(compiler, receiver)?;
             }
             let fields = list_get(compiler.types.values, type_id).fields;
-            return construct(write compiler, type_id, fields, -1, token, arguments)?;
+            return construct(compiler, type_id, fields, -1, token, arguments)?;
         },
         .Function(parameters = _, result = _, error = _, body = _) => {
-            return call_decl(write compiler, target, values, token, arguments)?;
+            return call_decl(compiler, target, values, token, arguments)?;
         },
         _ => diagnostic(Code.Type, token, "enum constructor requires a variant")?,
     }
@@ -161,7 +156,7 @@ fn invocation(
 }
 
 pub fn field_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     field: int,
     token: Token,
@@ -186,10 +181,10 @@ pub fn field_value(
     match kind {
         .Name(name) => {
             if local_index(compiler, name) < 0 {
-                let type_id = current_type(write compiler, receiver)?;
+                let type_id = current_type(compiler, receiver)?;
                 if enum_type(compiler, type_id) {
                     return enum_value(
-                        write compiler,
+                        compiler,
                         type_id,
                         field,
                         Range(start = 0, count = 0),
@@ -200,7 +195,7 @@ pub fn field_value(
         },
         _ => {},
     }
-    let value = field_base(write compiler, receiver)?;
+    let value = field_base(compiler, receiver)?;
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = value.path, borrowed = false);
     }
@@ -208,7 +203,7 @@ pub fn field_value(
     if view_type(compiler, record) {
         record = view_inner(compiler, record);
     }
-    check_temporary_drop(write compiler, value, token)?;
+    check_temporary_drop(compiler, value, token)?;
     if !record_type(compiler, record) {
         diagnostic(Code.Type, token, "type has no fields: " + type_name(compiler, value.type_id))?;
     }
@@ -220,16 +215,16 @@ pub fn field_value(
     let member = list_get(compiler.types.fields, member_id);
     var path = -1;
     if value.path >= 0 {
-        path = field_place(write compiler, value.path, member_id, token)?;
+        path = field_place(compiler, value.path, member_id, token)?;
     }
     var field_type = member.type_id;
     if view_type(compiler, value.type_id) && !holds_view(compiler, field_type)
         && !trivial_type(compiler, field_type) {
         var sources = List[int]();
-        field_type = intern_view(write compiler, field_type, false, sources, token)?;
+        field_type = intern_view(compiler, field_type, false, sources, token)?;
     }
     var result = checked(
-        write compiler,
+        compiler,
         Operation.Field(
             value = value.id,
             name = member_id,
@@ -244,7 +239,7 @@ pub fn field_value(
 }
 
 pub fn local_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     name: int,
     token: Token,
     assignment: bool,
@@ -258,20 +253,15 @@ pub fn local_value(
     if local.moved && !assignment {
         moved_value(compiler, index, spelling(compiler.symbols, name), token)?;
     }
-    var result = checked(
-        write compiler,
-        Operation.Local(name = local.binding),
-        binding.type_id,
-        token,
-    );
-    result.path = place(write compiler, local.binding, -1, ROOT_FIELD);
+    var result = checked(compiler, Operation.Local(name = local.binding), binding.type_id, token);
+    result.path = place(compiler, local.binding, -1, ROOT_FIELD);
     result.borrowed = binding.mode != Authority.Own;
     return result;
 }
 
-pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
+pub fn expression(compiler: mut Compiler, id: int) -> Expr ! FrontendError {
     let mark = list_len(compiler.flow.loans);
-    var value = expression_value(write compiler, id)?;
+    var value = expression_value(compiler, id)?;
     if value.loans_from < 0 && list_len(compiler.flow.loans) > mark
         && view_type(compiler, value.type_id) {
         value.loans_from = mark;
@@ -280,105 +270,105 @@ pub fn expression(compiler: write Compiler, id: int) -> Expr ! FrontendError {
     return value;
 }
 
-fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
-    settle_apply(write compiler, id);
+fn expression_value(compiler: mut Compiler, id: int) -> Expr ! FrontendError {
+    settle_apply(compiler, id);
     let node = list_get(compiler.tree.nodes, id);
     let token = list_get(compiler.tokens, node.token);
     match node.kind {
         .Name(symbol) => {
             let index = constant_index(compiler, symbol);
             if index >= 0 {
-                let item = constant_value(write compiler, index)?;
+                let item = constant_value(compiler, index)?;
                 return Expr(id = item.value, type_id = item.type_id, path = -1, borrowed = false);
             }
             if local_index(compiler, symbol) < 0 {
-                let bound = const_use(write compiler, symbol, token)?;
+                let bound = const_use(compiler, symbol, token)?;
                 if bound.id >= 0 {
                     return bound;
                 }
                 let declaration = function_named(compiler, symbol);
                 if declaration >= 0 {
-                    return function_value(write compiler, declaration, symbol, token, node.token)?;
+                    return function_value(compiler, declaration, symbol, token, node.token)?;
                 }
             }
-            return whole_local(write compiler, symbol, token)?;
+            return whole_local(compiler, symbol, token)?;
         },
         .Number(symbol) => {
             let raw = spelling(compiler.symbols, symbol);
-            return number_literal(write compiler, raw, token, false)?;
+            return number_literal(compiler, raw, token, false)?;
         },
         .String(symbol) => {
             let value = string_value(spelling(compiler.symbols, symbol));
-            let name_id = intern(write compiler.checked.literals, value);
+            let name_id = intern(compiler.checked.literals, value);
             let kind = Operation.String(value = name_id);
-            return checked(write compiler, kind, scalar_id(.Str), token);
+            return checked(compiler, kind, scalar_id(.Str), token);
         },
         .Boolean(value) => {
             let kind = Operation.Boolean(value = value);
-            return checked(write compiler, kind, scalar_id(.Bool), token);
+            return checked(compiler, kind, scalar_id(.Bool), token);
         },
-        .Unary(operator, value) => return unary(write compiler, operator, value, token)?,
+        .Unary(operator, value) => return unary(compiler, operator, value, token)?,
         .Binary(operator, left, right) => {
-            return binary(write compiler, left, right, operator, token, node.token)?;
+            return binary(compiler, left, right, operator, token, node.token)?;
         },
-        .Coalesce(left, right) => return coalesce(write compiler, left, right, token)?,
+        .Coalesce(left, right) => return coalesce(compiler, left, right, token)?,
         .Field(value = receiver, name = field) => {
-            return member_value(write compiler, receiver, field, token)?;
+            return member_value(compiler, receiver, field, token)?;
         },
         .Call(value = receiver, arguments) => {
-            return invocation(write compiler, receiver, arguments, token)?;
+            return invocation(compiler, receiver, arguments, token)?;
         },
         .Propagate(value) => {
-            let operand = expression(write compiler, value)?;
-            return propagate(write compiler, operand, token, node.token)?;
+            let operand = expression(compiler, value)?;
+            return propagate(compiler, operand, token, node.token)?;
         },
         .Lowered(value, type_id, path, borrowed) => {
             return Expr(id = value, type_id = type_id, path = path, borrowed = borrowed);
         },
         .Direct(declaration, arguments) => {
             let none = Range(start = 0, count = 0);
-            return call_decl(write compiler, declaration, none, token, arguments)?;
+            return call_decl(compiler, declaration, none, token, arguments)?;
         },
         .TraitCall(trait_id, target = type_syntax, arguments) => {
-            return trait_call(write compiler, trait_id, type_syntax, arguments, token)?;
+            return trait_call(compiler, trait_id, type_syntax, arguments, token)?;
         },
-        .ListLiteral(elements) => return list_value(write compiler, token, elements)?,
-        .Repeat(value, count) => return repeat_value(write compiler, token, value, count)?,
-        .TupleValue(elements) => return tuple_value(write compiler, token, elements)?,
+        .ListLiteral(elements) => return list_value(compiler, token, elements)?,
+        .Repeat(value, count) => return repeat_value(compiler, token, value, count)?,
+        .TupleValue(elements) => return tuple_value(compiler, token, elements)?,
         .TupleField(value = receiver, name = field) => {
-            return field_value(write compiler, receiver, field, token)?;
+            return field_value(compiler, receiver, field, token)?;
         },
         .Index(value = receiver, index) => {
-            return index_value(write compiler, receiver, index, token, node.token)?;
+            return index_value(compiler, receiver, index, token, node.token)?;
         },
-        .FString(parts) => return format_value(write compiler, parts, token)?,
-        .Character(symbol) => return character_value(write compiler, symbol, token)?,
+        .FString(parts) => return format_value(compiler, parts, token)?,
+        .Character(symbol) => return character_value(compiler, symbol, token)?,
         .Todo => {
             if compiler.expected.id() < 0 {
                 diagnostic(Code.Type, token, "todo needs an expected type")?;
             }
             let expected = compiler.expected.id();
             let where = location(compiler.sources, compiler.sysroot, token.span);
-            let literal = intern(write compiler.checked.literals, where);
+            let literal = intern(compiler.checked.literals, where);
             list_push(compiler.holes, token);
-            return checked(write compiler, Operation.Todo(value = literal), expected, token);
+            return checked(compiler, Operation.Todo(value = literal), expected, token);
         },
         .If(condition = condition_id, yes = yes_id, no = no_id) => {
-            return conditional_value(write compiler, token, condition_id, yes_id, no_id)?;
+            return conditional_value(compiler, token, condition_id, yes_id, no_id)?;
         },
-        .Block(_) => return valued_block(write compiler, token, id)?,
+        .Block(_) => return valued_block(compiler, token, id)?,
         .Match(value = value_id, mode, arms) => {
-            return match_value(write compiler, token, value_id, mode, arms)?;
+            return match_value(compiler, token, value_id, mode, arms)?;
         },
-        .Prefixed(mode = _, value = inner) => return expression(write compiler, inner)?,
+        .Prefixed(mode = _, value = inner) => return expression(compiler, inner)?,
         .Unsafe(inner) => {
             compiler.flow.unsafe = compiler.flow.unsafe + 1;
-            let result = expression(write compiler, inner)?;
+            let result = expression(compiler, inner)?;
             compiler.flow.unsafe = compiler.flow.unsafe -1;
             return result;
         },
         .Closure(parameters = _, result = _, authority = _, body = _, moves = _) => {
-            return closure_value(write compiler, id, token)?;
+            return closure_value(compiler, id, token)?;
         },
         .Shorthand(name = name_id, arguments) => {
             if compiler.expected.id() < 0 {
@@ -392,7 +382,7 @@ fn expression_value(compiler: write Compiler, id: int) -> Expr ! FrontendError {
                     "expected type is not an enum: " + type_name(compiler, expected),
                 )?;
             }
-            return enum_value(write compiler, expected, name_id, arguments, token)?;
+            return enum_value(compiler, expected, name_id, arguments, token)?;
         },
         _ => diagnostic(Code.Type, token, "expected a value expression")?,
     }

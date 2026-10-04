@@ -118,15 +118,15 @@ fn option_payload(compiler: Compiler, type_id: int) -> int {
 }
 
 fn operands(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     lhs: int,
     rhs: int,
     operator: Token,
     coalesce: bool,
 ) -> (Expr, Expr) ! FrontendError {
-    let left = expression(write compiler, lhs)?;
+    let left = expression(compiler, lhs)?;
     let base = list_len(compiler.flow.loans);
-    borrow(write compiler, left, Authority.Read, operator)?;
+    borrow(compiler, left, Authority.Read, operator)?;
     let saved = compiler.expected;
     compiler.expected = Expected.None;
     if is_numeric(view_inner(compiler, left.type_id)) {
@@ -135,10 +135,10 @@ fn operands(
     if coalesce {
         compiler.expected = Expected.from_type(option_payload(compiler, left.type_id));
     }
-    let right = expression(write compiler, rhs)?;
+    let right = expression(compiler, rhs)?;
     compiler.expected = saved;
-    borrow(write compiler, right, Authority.Read, operator)?;
-    end_loans(write compiler, base);
+    borrow(compiler, right, Authority.Read, operator)?;
+    end_loans(compiler, base);
     return (left, right);
 }
 
@@ -151,12 +151,12 @@ fn never(left: Expr) -> Expr {
 }
 
 pub fn coalesce(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     lhs: int,
     rhs: int,
     operator: Token,
 ) -> Expr ! FrontendError {
-    let pair = operands(write compiler, lhs, rhs, operator, true)?;
+    let pair = operands(compiler, lhs, rhs, operator, true)?;
     let (left, right) = pair;
     if left.type_id == never_id() {
         return never(left);
@@ -177,9 +177,9 @@ pub fn coalesce(
     if !fallback_diverges && view_inner(compiler, field.type_id) != right_ty {
         diagnostic(Code.Type, operator, "?? needs a matching fallback")?;
     }
-    check_temporary_drop(write compiler, left, operator)?;
+    check_temporary_drop(compiler, left, operator)?;
     return checked(
-        write compiler,
+        compiler,
         Operation.Coalesce(
             value = left.id,
             fallback = right.id,
@@ -196,14 +196,14 @@ fn scalar(type_id: int) -> bool {
 }
 
 pub fn binary(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     lhs: int,
     rhs: int,
     op: BinOp,
     operator: Token,
     at: int,
 ) -> Expr ! FrontendError {
-    let pair = operands(write compiler, lhs, rhs, operator, false)?;
+    let pair = operands(compiler, lhs, rhs, operator, false)?;
     let (left, right) = pair;
     if diverges(left, right) {
         return never(left);
@@ -218,7 +218,7 @@ pub fn binary(
         }
     } else if op.equality() {
         if !scalar(left_ty) && left_ty == right_ty {
-            let dispatched = trait_compare(write compiler, left, right, LangItem.Eq, op, at)?;
+            let dispatched = trait_compare(compiler, left, right, LangItem.Eq, op, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
@@ -233,7 +233,7 @@ pub fn binary(
     } else if op.ordering() {
         if !scalar(left_ty) && left_ty == right_ty {
             let ordered = LangItem.Ord;
-            let dispatched = trait_compare(write compiler, left, right, ordered, op, at)?;
+            let dispatched = trait_compare(compiler, left, right, ordered, op, at)?;
             if dispatched.id >= 0 {
                 return dispatched;
             }
@@ -249,10 +249,10 @@ pub fn binary(
         type_id = left_ty;
         if op.shift() && is_integer(left_ty) && is_integer(right_ty) && left_ty != right_ty {
             let widened = Operation.ShiftCount(value = right.id);
-            count = checked(write compiler, widened, left_ty, operator).id;
+            count = checked(compiler, widened, left_ty, operator).id;
         } else if op == BinOp.Add && is_str(left_ty) && is_str(right_ty) {
             type_id = scalar_id(.Str);
-            note_alloc(write compiler, operator, .StringConcatenation)?;
+            note_alloc(compiler, operator, .StringConcatenation)?;
         } else if !is_numeric(left_ty) || left_ty != right_ty {
             var hint = conversion_hint(compiler, left_ty, right_ty);
             if hint == "" {
@@ -270,7 +270,7 @@ pub fn binary(
         }
     }
     let result = checked(
-        write compiler,
+        compiler,
         Operation.Binary(operator = op, left = left.id, right = count),
         type_id,
         operator,
@@ -280,7 +280,7 @@ pub fn binary(
 }
 
 pub fn unary(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     op: UnaryOp,
     value: int,
     token: Token,
@@ -291,16 +291,16 @@ pub fn unary(
             .Number(symbol) => {
                 let location = list_get(compiler.tokens, literal.token);
                 let raw = spelling(compiler.symbols, symbol);
-                return number_literal(write compiler, raw, location, true)?;
+                return number_literal(compiler, raw, location, true)?;
             },
             _ => {},
         }
     }
-    let operand = expression(write compiler, value)?;
+    let operand = expression(compiler, value)?;
     if operand.type_id == never_id() {
         return never(operand);
     }
-    own_value(write compiler, operand, token)?;
+    own_value(compiler, operand, token)?;
     match op {
         .Not => {
             if !is_bool(operand.type_id) {
@@ -319,7 +319,7 @@ pub fn unary(
         },
     }
     return checked(
-        write compiler,
+        compiler,
         Operation.Unary(operator = op, value = operand.id),
         operand.type_id,
         token,

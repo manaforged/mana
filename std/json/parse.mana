@@ -31,7 +31,7 @@ fn syntax(text: str, pos: int, message: str) -> JsonError {
     return .Syntax(line = place.0, column = place.1, message = message);
 }
 
-fn skip_space(text: str, reader: write Reader) {
+fn skip_space(text: str, reader: mut Reader) {
     var byte = reader.at.peek(text);
     while byte == 32 || byte == 9 || byte == 10 || byte == 13 {
         reader.at.pos += 1;
@@ -39,14 +39,14 @@ fn skip_space(text: str, reader: write Reader) {
     }
 }
 
-fn require_digit(text: str, reader: write Reader) ! JsonError {
+fn require_digit(text: str, reader: mut Reader) ! JsonError {
     if !reader.at.peek(text).is_ascii_digit() {
         return .Err(syntax(text, reader.at.pos, "expected digit"));
     }
     reader.at.skip_digits(text);
 }
 
-fn keyword(text: str, reader: write Reader, word: str) ! JsonError {
+fn keyword(text: str, reader: mut Reader, word: str) ! JsonError {
     var i = 0;
     while i < word.len() {
         if reader.at.peek_ahead(text, i) != int(word.byte(i)) {
@@ -57,7 +57,7 @@ fn keyword(text: str, reader: write Reader, word: str) ! JsonError {
     reader.at.pos += word.len();
 }
 
-fn number(text: str, reader: write Reader) -> Json ! JsonError {
+fn number(text: str, reader: mut Reader) -> Json ! JsonError {
     let start = reader.at.pos;
     if reader.at.peek(text) == 45 {
         reader.at.pos += 1;
@@ -65,11 +65,11 @@ fn number(text: str, reader: write Reader) -> Json ! JsonError {
     if reader.at.peek(text) == 48 {
         reader.at.pos += 1;
     } else {
-        require_digit(text, write reader)?;
+        require_digit(text, reader)?;
     }
     if reader.at.peek(text) == 46 {
         reader.at.pos += 1;
-        require_digit(text, write reader)?;
+        require_digit(text, reader)?;
     }
     let exponent = reader.at.peek(text);
     if exponent == 101 || exponent == 69 {
@@ -78,12 +78,12 @@ fn number(text: str, reader: write Reader) -> Json ! JsonError {
         if sign == 43 || sign == 45 {
             reader.at.pos += 1;
         }
-        require_digit(text, write reader)?;
+        require_digit(text, reader)?;
     }
     return .Number(copy(text.slice(start, reader.at.pos)));
 }
 
-fn hex4(text: str, reader: write Reader) -> int ! JsonError {
+fn hex4(text: str, reader: mut Reader) -> int ! JsonError {
     var code = 0;
     var i = 0;
     while i < 4 {
@@ -98,9 +98,9 @@ fn hex4(text: str, reader: write Reader) -> int ! JsonError {
     return code;
 }
 
-fn unicode(text: str, reader: write Reader, out: write str) ! JsonError {
+fn unicode(text: str, reader: mut Reader, out: mut str) ! JsonError {
     let start = reader.at.pos - 2;
-    var code = hex4(text, write reader)?;
+    var code = hex4(text, reader)?;
     if code >= 0xdc00 && code < 0xe000 {
         return .Err(syntax(text, start, "unpaired surrogate"));
     }
@@ -109,7 +109,7 @@ fn unicode(text: str, reader: write Reader, out: write str) ! JsonError {
             return .Err(syntax(text, start, "unpaired surrogate"));
         }
         reader.at.pos += 2;
-        let low = hex4(text, write reader)?;
+        let low = hex4(text, reader)?;
         if low < 0xdc00 || low >= 0xe000 {
             return .Err(syntax(text, start, "unpaired surrogate"));
         }
@@ -133,11 +133,11 @@ fn simple_escape(byte: int) -> int {
     };
 }
 
-fn escape(text: str, reader: write Reader, out: write str) ! JsonError {
+fn escape(text: str, reader: mut Reader, out: mut str) ! JsonError {
     let byte = reader.at.peek_ahead(text, 1);
     reader.at.pos += 2;
     if byte == 117 {
-        unicode(text, write reader, write out)?;
+        unicode(text, reader, out)?;
         return .Ok;
     }
     let decoded = simple_escape(byte);
@@ -147,7 +147,7 @@ fn escape(text: str, reader: write Reader, out: write str) ! JsonError {
     out.append(text_char(decoded));
 }
 
-fn string(text: str, reader: write Reader) -> str ! JsonError {
+fn string(text: str, reader: mut Reader) -> str ! JsonError {
     let open = reader.at.pos;
     let n = text.len();
     var out = "";
@@ -168,7 +168,7 @@ fn string(text: str, reader: write Reader) -> str ! JsonError {
         } else if byte == 92 {
             out.append(text.slice(start, pos));
             reader.at.pos = pos;
-            escape(text, write reader, write out)?;
+            escape(text, reader, mut out)?;
             pos = reader.at.pos;
             start = pos;
         } else if byte < 32 {
@@ -184,7 +184,7 @@ fn string(text: str, reader: write Reader) -> str ! JsonError {
     return out;
 }
 
-fn enter(text: str, reader: write Reader) ! JsonError {
+fn enter(text: str, reader: mut Reader) ! JsonError {
     if reader.depth >= reader.limit {
         let place = location(text, reader.at.pos);
         return .Err(.Depth(line = place.0, column = place.1, limit = reader.limit));
@@ -193,7 +193,7 @@ fn enter(text: str, reader: write Reader) ! JsonError {
     reader.at.pos += 1;
 }
 
-fn close(text: str, reader: write Reader, byte: int, message: str) ! JsonError {
+fn close(text: str, reader: mut Reader, byte: int, message: str) ! JsonError {
     if reader.at.peek(text) != byte {
         return .Err(syntax(text, reader.at.pos, message));
     }
@@ -201,8 +201,8 @@ fn close(text: str, reader: write Reader, byte: int, message: str) ! JsonError {
     reader.at.pos += 1;
 }
 
-fn more_items(text: str, reader: write Reader) -> bool {
-    skip_space(text, write reader);
+fn more_items(text: str, reader: mut Reader) -> bool {
+    skip_space(text, reader);
     if reader.at.peek(text) != 44 {
         return false;
     }
@@ -210,75 +210,75 @@ fn more_items(text: str, reader: write Reader) -> bool {
     return true;
 }
 
-fn array(text: str, reader: write Reader) -> Json ! JsonError {
-    enter(text, write reader)?;
+fn array(text: str, reader: mut Reader) -> Json ! JsonError {
+    enter(text, reader)?;
     var items: List[Json] = [];
-    skip_space(text, write reader);
+    skip_space(text, reader);
     if reader.at.peek(text) != 93 {
         var more = true;
         while more {
-            let item = value(text, write reader)?;
+            let item = value(text, reader)?;
             items.push(item);
-            more = more_items(text, write reader);
+            more = more_items(text, reader);
         }
     }
-    close(text, write reader, 93, "expected ',' or ']'")?;
+    close(text, reader, 93, "expected ',' or ']'")?;
     return .Array(items);
 }
 
-fn object(text: str, reader: write Reader) -> Json ! JsonError {
-    enter(text, write reader)?;
+fn object(text: str, reader: mut Reader) -> Json ! JsonError {
+    enter(text, reader)?;
     var fields: Map[str, Json] = Map();
-    skip_space(text, write reader);
+    skip_space(text, reader);
     if reader.at.peek(text) != 125 {
         var more = true;
         while more {
-            skip_space(text, write reader);
+            skip_space(text, reader);
             if reader.at.peek(text) != 34 {
                 return .Err(syntax(text, reader.at.pos, "expected string key"));
             }
-            let key = string(text, write reader)?;
-            skip_space(text, write reader);
+            let key = string(text, reader)?;
+            skip_space(text, reader);
             if reader.at.peek(text) != 58 {
                 return .Err(syntax(text, reader.at.pos, "expected ':'"));
             }
             reader.at.pos += 1;
-            let item = value(text, write reader)?;
+            let item = value(text, reader)?;
             fields.insert(key, item);
-            more = more_items(text, write reader);
+            more = more_items(text, reader);
         }
     }
-    close(text, write reader, 125, "expected ',' or '}'")?;
+    close(text, reader, 125, "expected ',' or '}'")?;
     return .Object(fields);
 }
 
-fn value(text: str, reader: write Reader) -> Json ! JsonError {
-    skip_space(text, write reader);
+fn value(text: str, reader: mut Reader) -> Json ! JsonError {
+    skip_space(text, reader);
     let byte = reader.at.peek(text);
     if byte == 123 {
-        return object(text, write reader)?;
+        return object(text, reader)?;
     }
     if byte == 91 {
-        return array(text, write reader)?;
+        return array(text, reader)?;
     }
     if byte == 34 {
-        let decoded = string(text, write reader)?;
+        let decoded = string(text, reader)?;
         return .String(decoded);
     }
     if byte == 116 {
-        keyword(text, write reader, "true")?;
+        keyword(text, reader, "true")?;
         return .Bool(true);
     }
     if byte == 102 {
-        keyword(text, write reader, "false")?;
+        keyword(text, reader, "false")?;
         return .Bool(false);
     }
     if byte == 110 {
-        keyword(text, write reader, "null")?;
+        keyword(text, reader, "null")?;
         return .Null;
     }
     if byte == 45 || byte.is_ascii_digit() {
-        return number(text, write reader)?;
+        return number(text, reader)?;
     }
     if byte < 0 {
         return .Err(syntax(text, reader.at.pos, "unexpected end of input"));
@@ -291,8 +291,8 @@ pub(std) fn parse_document(text: str, limits: JsonLimits) -> Json ! JsonError {
         return .Err(.Size(limit = limits.bytes, size = text.len()));
     }
     var reader = Reader(at = Cursor(), depth = 0, limit = limits.depth);
-    let result = value(text, write reader)?;
-    skip_space(text, write reader);
+    let result = value(text, mut reader)?;
+    skip_space(text, mut reader);
     if reader.at.pos < text.len() {
         return .Err(syntax(text, reader.at.pos, "trailing characters"));
     }

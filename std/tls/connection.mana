@@ -8,7 +8,7 @@ import wire.{handshake_message};
 const UPDATE_NOT_REQUESTED: int = 0;
 const UPDATE_REQUESTED: int = 1;
 
-fn key_update(session: write Session, message: Slice[u8]) ! TlsFailure {
+fn key_update(session: mut Session, message: Slice[u8]) ! TlsFailure {
     var reader = message_body(message, .KeyUpdate)?;
     let request = reader.number(1)?;
     reader.finish()?;
@@ -20,11 +20,11 @@ fn key_update(session: write Session, message: Slice[u8]) ! TlsFailure {
     }
     session.update_read_key()?;
     if request == UPDATE_REQUESTED {
-        send_key_update(write session, false)?;
+        send_key_update(session, false)?;
     }
 }
 
-pub(std) fn send_key_update(session: write Session, request_peer: bool) ! TlsFailure {
+pub(std) fn send_key_update(session: mut Session, request_peer: bool) ! TlsFailure {
     var request = UPDATE_NOT_REQUESTED;
     if request_peer {
         request = UPDATE_REQUESTED;
@@ -33,7 +33,7 @@ pub(std) fn send_key_update(session: write Session, request_peer: bool) ! TlsFai
     session.update_write_key()?;
 }
 
-fn post_handshake(session: write Session, message: Slice[u8]) ! TlsFailure {
+fn post_handshake(session: mut Session, message: Slice[u8]) ! TlsFailure {
     if session.version() == ProtocolVersion.Tls12 {
         if is_message(message, .HelloRequest) {
             return .Err(failure(.NoRenegotiation, "renegotiation refused"));
@@ -44,20 +44,20 @@ fn post_handshake(session: write Session, message: Slice[u8]) ! TlsFailure {
         return .Ok;
     }
     if is_message(message, .KeyUpdate) {
-        key_update(write session, message)?;
+        key_update(session, message)?;
         return .Ok;
     }
     return .Err(failure(.UnexpectedMessage, "unexpected post-handshake message"));
 }
 
-pub(std) fn read_data(session: write Session, plaintext: write List[u8]) -> bool ! TlsFailure {
+pub(std) fn read_data(session: mut Session, plaintext: mut List[u8]) -> bool ! TlsFailure {
     while !session.is_peer_closed() {
         let record = session.read_record()?;
         let content = copy(record.0);
         match content {
             .ApplicationData => {
                 if record.1.len() > 0 {
-                    append(write plaintext, record.1);
+                    append(plaintext, record.1);
                     return true;
                 }
             },
@@ -65,7 +65,7 @@ pub(std) fn read_data(session: write Session, plaintext: write List[u8]) -> bool
                 session.add_messages(record.1);
                 while session.has_message() {
                     let message = session.take_message();
-                    post_handshake(write session, message)?;
+                    post_handshake(session, message)?;
                 }
             },
             .Alert => {

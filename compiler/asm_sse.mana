@@ -8,8 +8,8 @@ import tgen_operand.{ArgKind, Operand};
 import asm_bytes.{put};
 
 fn sse_op(
-    g: write Asm,
-    out: write List[u8],
+    g: mut Asm,
+    out: mut List[u8],
     i: int,
     pre: int,
     mid: int,
@@ -19,15 +19,15 @@ fn sse_op(
     w: bool,
 ) {
     if pre != 0 {
-        put(write out, pre);
+        put(out, pre);
     }
-    rex_reg(write out, w, reg, rm);
-    put(write out, 15);
+    rex_reg(out, w, reg, rm);
+    put(out, 15);
     if mid != 0 {
-        put(write out, mid);
+        put(out, mid);
     }
-    put(write out, code);
-    emit_rm(write g, write out, i, rm, reg_code(reg));
+    put(out, code);
+    emit_rm(g, out, i, rm, reg_code(reg));
 }
 
 struct SseForm {
@@ -82,21 +82,21 @@ fn sse_forms() -> List[SseForm] {
     ];
 }
 
-fn enc_form(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+fn enc_form(g: mut Asm, out: mut List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
     for found in sse_forms() {
         if found.op != op {
             continue;
         }
         let arity = if found.imm { 3 } else { 2 };
         if list_len(ops) != arity {
-            asm_error(write g, "arity: " + mnemonic(op));
+            asm_error(g, "arity: " + mnemonic(op));
             return true;
         }
         let reg = copy(list_get(ops, 0));
         let rm = copy(list_get(ops, 1));
-        sse_op(write g, write out, i, found.pre, found.mid, found.code, reg, rm, false);
+        sse_op(g, out, i, found.pre, found.mid, found.code, reg, rm, false);
         if found.imm {
-            put(write out, value(copy(list_get(ops, 2))));
+            put(out, value(copy(list_get(ops, 2))));
         }
         return true;
     }
@@ -115,13 +115,13 @@ fn convert_form(op: Op) -> Option[(int, int)] {
     }
 }
 
-fn enc_convert(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+fn enc_convert(g: mut Asm, out: mut List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
     match convert_form(op) {
         .Some(found) => {
             let a = copy(list_get(ops, 0));
             let b = copy(list_get(ops, 1));
             let code = found.1;
-            sse_op(write g, write out, i, found.0, 0, code, a, b, width(a) == 8 && code != 90);
+            sse_op(g, out, i, found.0, 0, code, a, b, width(a) == 8 && code != 90);
             return true;
         },
         .None => return false,
@@ -138,41 +138,31 @@ fn shift_form(op: Op) -> Option[(int, int)] {
     }
 }
 
-fn enc_shift(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+fn enc_shift(g: mut Asm, out: mut List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
     match shift_form(op) {
         .Some(found) => {
             let rm = copy(list_get(ops, 0));
-            put(write out, 102);
-            rex_rm(write out, false, found.1, rm);
-            put(write out, 15);
-            put(write out, found.0);
-            emit_rm(write g, write out, i, rm, found.1);
-            put(write out, value(copy(list_get(ops, 1))));
+            put(out, 102);
+            rex_rm(out, false, found.1, rm);
+            put(out, 15);
+            put(out, found.0);
+            emit_rm(g, out, i, rm, found.1);
+            put(out, value(copy(list_get(ops, 1))));
             return true;
         },
         .None => return false,
     }
 }
 
-pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
-    if enc_form(write g, write out, i, op, ops) || enc_convert(write g, write out, i, op, ops)
-        || enc_shift(write g, write out, i, op, ops) {
+pub fn enc_sse(g: mut Asm, out: mut List[u8], i: int, op: Op, ops: List[Operand]) -> bool {
+    if enc_form(g, out, i, op, ops) || enc_convert(g, out, i, op, ops)
+        || enc_shift(g, out, i, op, ops) {
         return true;
     }
     if op == Op.Cvtsi2ss || op == Op.Cvtsi2sd {
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
-        sse_op(
-            write g,
-            write out,
-            i,
-            if op == Op.Cvtsi2sd { 242 } else { 243 },
-            0,
-            42,
-            a,
-            b,
-            width(b) == 8,
-        );
+        sse_op(g, out, i, if op == Op.Cvtsi2sd { 242 } else { 243 }, 0, 42, a, b, width(b) == 8);
         return true;
     }
     if op == Op.Movsd || op == Op.Movss {
@@ -181,9 +171,9 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Oper
         let pre = if op == Op.Movsd { 242 } else { 243 };
         if b.kind == ArgKind.Mem || b.kind == ArgKind.Reg {
             if a.kind == ArgKind.Mem {
-                sse_op(write g, write out, i, pre, 0, 17, b, a, false);
+                sse_op(g, out, i, pre, 0, 17, b, a, false);
             } else {
-                sse_op(write g, write out, i, pre, 0, 16, a, b, false);
+                sse_op(g, out, i, pre, 0, 16, a, b, false);
             }
         }
         return true;
@@ -193,9 +183,9 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Oper
         let b = copy(list_get(ops, 1));
         let pre = if op == Op.Movdqa { 102 } else { 243 };
         if a.kind == ArgKind.Mem {
-            sse_op(write g, write out, i, pre, 0, 127, b, a, false);
+            sse_op(g, out, i, pre, 0, 127, b, a, false);
         } else {
-            sse_op(write g, write out, i, pre, 0, 111, a, b, false);
+            sse_op(g, out, i, pre, 0, 111, a, b, false);
         }
         return true;
     }
@@ -203,9 +193,9 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Oper
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
         if is_vec(a) {
-            sse_op(write g, write out, i, 102, 0, 110, a, b, width(b) == 8);
+            sse_op(g, out, i, 102, 0, 110, a, b, width(b) == 8);
         } else {
-            sse_op(write g, write out, i, 102, 0, 126, b, a, width(a) == 8);
+            sse_op(g, out, i, 102, 0, 126, b, a, width(a) == 8);
         }
         return true;
     }
@@ -213,9 +203,9 @@ pub fn enc_sse(g: write Asm, out: write List[u8], i: int, op: Op, ops: List[Oper
         let a = copy(list_get(ops, 0));
         let b = copy(list_get(ops, 1));
         if is_vec(a) {
-            sse_op(write g, write out, i, 102, 0, 110, a, b, false);
+            sse_op(g, out, i, 102, 0, 110, a, b, false);
         } else {
-            sse_op(write g, write out, i, 102, 0, 126, b, a, false);
+            sse_op(g, out, i, 102, 0, 126, b, a, false);
         }
         return true;
     }

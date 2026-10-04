@@ -22,7 +22,7 @@ import type_model.{argument, never_id};
 import types.{concrete};
 import scalars.{is_scalar};
 
-fn function_body(compiler: write Compiler, index: int) ! FrontendError {
+fn function_body(compiler: mut Compiler, index: int) ! FrontendError {
     let function = list_get(compiler.types.functions, index);
     if function.external {
         return;
@@ -42,7 +42,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
     compiler.flow.frame = 0;
     compiler.flow.locals = List[Local]();
     compiler.flow.loans = List[Loan]();
-    end_defers(write compiler, 0);
+    end_defers(compiler, 0);
     let parameters = Range(start = list_len(compiler.bindings), count = function.params.count);
     let first_diagnostic = list_len(compiler.diagnostics);
     let first_binding = list_len(compiler.bindings);
@@ -54,7 +54,7 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
         );
         let parameter_token = Token(symbol = parameter.name, span = parameter.span);
         bind(
-            write compiler,
+            compiler,
             parameter.name,
             parameter.type_id,
             parameter.mode != Authority.Read,
@@ -63,8 +63,8 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
         );
         parameter_index = parameter_index + 1;
     }
-    let checked_body = block(write compiler, function.body)?;
-    let body = fall_off_drops(write compiler, checked_body, token)?;
+    let checked_body = block(compiler, function.body)?;
+    let body = fall_off_drops(compiler, checked_body, token)?;
     let open_path = !body.returns && !error_since(compiler, first_diagnostic);
     if function.result == never_id() && open_path {
         diagnostic(
@@ -90,13 +90,13 @@ fn function_body(compiler: write Compiler, index: int) ! FrontendError {
         ),
     );
     if !error_since(compiler, first_diagnostic) {
-        unused_var(write compiler, function.params.count);
-        unused_lets(write compiler, first_binding);
-        shadowed_names(write compiler, first_binding);
+        unused_var(compiler, function.params.count);
+        unused_lets(compiler, first_binding);
+        shadowed_names(compiler, first_binding);
     }
 }
 
-fn unused_var(compiler: write Compiler, parameters: int) {
+fn unused_var(compiler: mut Compiler, parameters: int) {
     var index = parameters;
     while index < list_len(compiler.flow.locals) {
         let local = list_get(compiler.flow.locals, index);
@@ -105,7 +105,7 @@ fn unused_var(compiler: write Compiler, parameters: int) {
             let name = copy(spelling(compiler.symbols, binding.name));
             let location = binding.token;
             warn(
-                write compiler,
+                compiler,
                 Code.UnusedVar,
                 location,
                 "var binding is never assigned or written: " + name,
@@ -128,7 +128,7 @@ fn unsupported_name(compiler: Compiler, kind: Syntax) -> str {
         .TupleField(value = _, name = _) => return "",
         .Prefixed(mode, value = _) => {
             if mode == Authority.Write {
-                return "write receiver";
+                return "mut receiver";
             }
             return "";
         },
@@ -190,7 +190,7 @@ fn unsupported_name(compiler: Compiler, kind: Syntax) -> str {
     }
 }
 
-fn unsupported(compiler: write Compiler) {
+fn unsupported(compiler: mut Compiler) {
     var index = 0;
     while index < list_len(compiler.tree.nodes) {
         let item = list_get(compiler.tree.nodes, index);
@@ -222,61 +222,61 @@ fn blocking(compiler: Compiler) -> bool {
     return false;
 }
 
-pub fn check(compiler: write Compiler) {
-    parse_declarations(write compiler);
+pub fn check(compiler: mut Compiler) {
+    parse_declarations(compiler);
     if list_len(compiler.diagnostics) > 0 {
         return;
     }
-    match collect_lang_items(write compiler) {
+    match collect_lang_items(compiler) {
         .Ok => {},
         .Err(error) => {
-            record(write compiler.diagnostics, error);
+            record(compiler.diagnostics, error);
             return;
         },
     }
-    unsupported(write compiler);
+    unsupported(compiler);
     if list_len(compiler.diagnostics) > 0 {
         return;
     }
-    declarations(write compiler);
-    check_layout_attributes(write compiler);
-    check_exports(write compiler);
+    declarations(compiler);
+    check_layout_attributes(compiler);
+    check_exports(compiler);
     if blocking(compiler) {
         return;
     }
     var index = 0;
     let token = list_get(compiler.tokens, 0);
     while true {
-        match resolve_drops(write compiler, token) {
+        match resolve_drops(compiler, token) {
             .Ok => {},
-            .Err(error) => record(write compiler.diagnostics, error),
+            .Err(error) => record(compiler.diagnostics, error),
         }
-        match resolve_displays(write compiler, token) {
+        match resolve_displays(compiler, token) {
             .Ok => {},
-            .Err(error) => record(write compiler.diagnostics, error),
+            .Err(error) => record(compiler.diagnostics, error),
         }
         if index >= list_len(compiler.types.functions) {
             break;
         }
-        match function_body(write compiler, index) {
+        match function_body(compiler, index) {
             .Ok => {},
-            .Err(error) => record(write compiler.diagnostics, error),
+            .Err(error) => record(compiler.diagnostics, error),
         }
         index = index + 1;
     }
-    unused_imports(write compiler);
+    unused_imports(compiler);
     if error_since(compiler, 0) {
         return;
     }
     var type_id = 0;
     while type_id < list_len(compiler.types.values) {
-        holds_drop(write compiler, type_id);
+        holds_drop(compiler, type_id);
         type_id = type_id + 1;
     }
     match layout_order(compiler) {
         .Ok(order) => {
             compiler.layout = order;
         },
-        .Err(error) => record(write compiler.diagnostics, error),
+        .Err(error) => record(compiler.diagnostics, error),
     }
 }

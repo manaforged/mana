@@ -8,8 +8,8 @@ compiles.
 
 1. [Get started](01-start.md): install Mana, run a program, and create a
    project.
-2. [Data and authority](02-data.md): structs, enums, lists, `match`, and
-   the `write` and `own` words.
+2. [Data](02-data.md): structs, enums, lists, `match`, and functions
+   that change their arguments.
 3. [Errors](03-errors.md): error enums, `!`, `?`, and `??`.
 4. [A command-line tool](04-cli.md): arguments, files, maps, sorting, and
    terminal color.

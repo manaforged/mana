@@ -58,7 +58,7 @@ fn imm_args(ins: Ins, count: int) -> bool {
     return true;
 }
 
-fn frame_row(g: write Asm, kind: CfiKind, ins: Ins, at: int) {
+fn frame_row(g: mut Asm, kind: CfiKind, ins: Ins, at: int) {
     var register = 0;
     var offset = 0;
     if imm_args(ins, 2) {
@@ -68,7 +68,7 @@ fn frame_row(g: write Asm, kind: CfiKind, ins: Ins, at: int) {
     g.debug.frames.push(CfiRow(at = at, kind = kind, register = register, offset = offset));
 }
 
-fn file_entry(g: write Asm, ins: Ins) {
+fn file_entry(g: mut Asm, ins: Ins) {
     if ins.args.len() != 2 || !imm_args(ins, 1) || ins.args[1].kind != ArgKind.Str {
         return;
     }
@@ -79,10 +79,10 @@ fn file_entry(g: write Asm, ins: Ins) {
     g.debug.files[number - 1] = copy(ins.args[1].name);
 }
 
-pub fn record_debug(g: write Asm, ins: Ins) {
+pub fn record_debug(g: mut Asm, ins: Ins) {
     let at = list_len(g.lines);
     match ins.dir {
-        .File => file_entry(write g, ins),
+        .File => file_entry(g, ins),
         .Loc => {
             if imm_args(ins, 3) {
                 let file = ins.args[0].disp;
@@ -91,10 +91,10 @@ pub fn record_debug(g: write Asm, ins: Ins) {
                 g.debug.rows.push(row);
             }
         },
-        .CfiStartproc => frame_row(write g, .StartProc, ins, at),
-        .CfiEndproc => frame_row(write g, .EndProc, ins, at),
-        .CfiDefCfa => frame_row(write g, .DefCfa, ins, at),
-        .CfiOffset => frame_row(write g, .Offset, ins, at),
+        .CfiStartproc => frame_row(g, .StartProc, ins, at),
+        .CfiEndproc => frame_row(g, .EndProc, ins, at),
+        .CfiDefCfa => frame_row(g, .DefCfa, ins, at),
+        .CfiOffset => frame_row(g, .Offset, ins, at),
         _ => {},
     }
 }
@@ -110,15 +110,15 @@ fn text_section(g: Asm) -> int {
     return -1;
 }
 
-fn anchor(g: write Asm, name: str, section: int) -> int {
-    let index = sym_index(write g, name);
+fn anchor(g: mut Asm, name: str, section: int) -> int {
+    let index = sym_index(g, name);
     g.syms[index].section = section;
     g.syms[index].offset = 0;
     g.syms[index].line = 0;
     return index;
 }
 
-fn relocate(g: write Asm, section: int, at: int, kind: RelocKind, symbol: int, addend: int) {
+fn relocate(g: mut Asm, section: int, at: int, kind: RelocKind, symbol: int, addend: int) {
     let base = g.secs[section].bytes.len();
     let reloc = AsmReloc(
         section = section,
@@ -130,42 +130,42 @@ fn relocate(g: write Asm, section: int, at: int, kind: RelocKind, symbol: int, a
     g.relocs.push(reloc);
 }
 
-fn append(g: write Asm, section: int, bytes: List[u8]) {
-    put_bytes(write g.secs[section].bytes, bytes);
+fn append(g: mut Asm, section: int, bytes: List[u8]) {
+    put_bytes(g.secs[section].bytes, bytes);
     g.secs[section].size = g.secs[section].bytes.len();
 }
 
-fn line_header(g: Asm, out: write List[u8]) {
-    put32(write out, 0);
-    put16(write out, LINE_VERSION);
-    put32(write out, 0);
-    put(write out, MIN_INSTRUCTION_LENGTH);
-    put(write out, MAX_OPS_PER_INSTRUCTION);
-    put(write out, DEFAULT_IS_STMT);
-    put(write out, LINE_BASE);
-    put(write out, LINE_RANGE);
-    put(write out, OPCODE_BASE);
+fn line_header(g: Asm, out: mut List[u8]) {
+    put32(out, 0);
+    put16(out, LINE_VERSION);
+    put32(out, 0);
+    put(out, MIN_INSTRUCTION_LENGTH);
+    put(out, MAX_OPS_PER_INSTRUCTION);
+    put(out, DEFAULT_IS_STMT);
+    put(out, LINE_BASE);
+    put(out, LINE_RANGE);
+    put(out, OPCODE_BASE);
     let standard_opcode_lengths = [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
     for length in standard_opcode_lengths {
-        put(write out, length);
+        put(out, length);
     }
-    put(write out, 0);
+    put(out, 0);
     for file in g.debug.files {
-        put_bytes(write out, text_bytes(file));
-        put(write out, 0);
-        put_uleb(write out, 0);
-        put_uleb(write out, 0);
-        put_uleb(write out, 0);
+        put_bytes(out, text_bytes(file));
+        put(out, 0);
+        put_uleb(out, 0);
+        put_uleb(out, 0);
+        put_uleb(out, 0);
     }
-    put(write out, 0);
-    set32(write out, UNIT_LENGTH_BYTES + 2, out.len() - HEADER_FIXED_BYTES);
+    put(out, 0);
+    set32(out, UNIT_LENGTH_BYTES + 2, out.len() - HEADER_FIXED_BYTES);
 }
 
-fn line_program(g: write Asm, text: int) {
-    let section = section_named(write g, SecKind.DebugLine.name());
-    let symbol = anchor(write g, TEXT_ANCHOR, text);
+fn line_program(g: mut Asm, text: int) {
+    let section = section_named(g, SecKind.DebugLine.name());
+    let symbol = anchor(g, TEXT_ANCHOR, text);
     var out = List[u8]();
-    line_header(g, write out);
+    line_header(g, mut out);
     var started = false;
     var last = 0;
     var file = 1;
@@ -176,94 +176,94 @@ fn line_program(g: write Asm, text: int) {
         }
         let off = g.lines[row.at].off;
         if !started {
-            put(write out, EXTENDED_OPCODE);
-            put_uleb(write out, SET_ADDRESS_LENGTH);
-            put(write out, DW_LNE_SET_ADDRESS);
-            relocate(write g, section, out.len(), RelocKind.Abs64, symbol, off);
-            put64(write out, 0);
+            put(mut out, EXTENDED_OPCODE);
+            put_uleb(mut out, SET_ADDRESS_LENGTH);
+            put(mut out, DW_LNE_SET_ADDRESS);
+            relocate(g, section, out.len(), RelocKind.Abs64, symbol, off);
+            put64(mut out, 0);
             started = true;
             last = off;
         } else if off > last {
-            put(write out, DW_LNS_ADVANCE_PC);
-            put_uleb(write out, off - last);
+            put(mut out, DW_LNS_ADVANCE_PC);
+            put_uleb(mut out, off - last);
             last = off;
         }
         if row.file != file {
-            put(write out, DW_LNS_SET_FILE);
-            put_uleb(write out, row.file);
+            put(mut out, DW_LNS_SET_FILE);
+            put_uleb(mut out, row.file);
             file = row.file;
         }
         if row.line != line {
-            put(write out, DW_LNS_ADVANCE_LINE);
-            put_sleb(write out, row.line - line);
+            put(mut out, DW_LNS_ADVANCE_LINE);
+            put_sleb(mut out, row.line - line);
             line = row.line;
         }
-        put(write out, DW_LNS_SET_COLUMN);
-        put_uleb(write out, row.column);
-        put(write out, DW_LNS_COPY);
+        put(mut out, DW_LNS_SET_COLUMN);
+        put_uleb(mut out, row.column);
+        put(mut out, DW_LNS_COPY);
     }
     if !started {
         return;
     }
     if g.secs[text].size > last {
-        put(write out, DW_LNS_ADVANCE_PC);
-        put_uleb(write out, g.secs[text].size - last);
+        put(mut out, DW_LNS_ADVANCE_PC);
+        put_uleb(mut out, g.secs[text].size - last);
     }
-    put(write out, EXTENDED_OPCODE);
-    put_uleb(write out, END_SEQUENCE_LENGTH);
-    put(write out, DW_LNE_END_SEQUENCE);
-    set32(write out, 0, out.len() - UNIT_LENGTH_BYTES);
-    append(write g, section, out);
+    put(mut out, EXTENDED_OPCODE);
+    put_uleb(mut out, END_SEQUENCE_LENGTH);
+    put(mut out, DW_LNE_END_SEQUENCE);
+    set32(mut out, 0, out.len() - UNIT_LENGTH_BYTES);
+    append(g, section, out);
 }
 
-fn close_entry(out: write List[u8], start: int) {
+fn close_entry(out: mut List[u8], start: int) {
     while (out.len() - start) % ENTRY_ALIGN != 0 {
-        put(write out, DW_CFA_NOP);
+        put(out, DW_CFA_NOP);
     }
-    set32(write out, start, out.len() - start - UNIT_LENGTH_BYTES);
+    set32(out, start, out.len() - start - UNIT_LENGTH_BYTES);
 }
 
-fn common_entry(out: write List[u8], isa: Isa) {
+fn common_entry(out: mut List[u8], isa: Isa) {
     let arm = isa == Isa.Arm64;
     let return_address = if arm { DW_REG_A64_LR } else { DW_REG_RA };
-    put32(write out, 0);
-    put32(write out, CIE_ID);
-    put(write out, CIE_VERSION);
-    put(write out, 0);
-    put_uleb(write out, CODE_ALIGN);
-    put_sleb(write out, DATA_ALIGN);
-    put(write out, return_address);
-    put(write out, DW_CFA_DEF_CFA);
-    put_uleb(write out, if arm { DW_REG_A64_SP } else { DW_REG_RSP });
-    put_uleb(write out, if arm { 0 } else { CALL_FRAME_SIZE });
+    put32(out, 0);
+    put32(out, CIE_ID);
+    put(out, CIE_VERSION);
+    put(out, 0);
+    put_uleb(out, CODE_ALIGN);
+    put_sleb(out, DATA_ALIGN);
+    put(out, return_address);
+    put(out, DW_CFA_DEF_CFA);
+    put_uleb(out, if arm { DW_REG_A64_SP } else { DW_REG_RSP });
+    put_uleb(out, if arm { 0 } else { CALL_FRAME_SIZE });
     if !arm {
-        put(write out, DW_CFA_OFFSET | DW_REG_RA);
-        put_uleb(write out, CALL_FRAME_SIZE / -DATA_ALIGN);
+        put(out, DW_CFA_OFFSET | DW_REG_RA);
+        put_uleb(out, CALL_FRAME_SIZE / -DATA_ALIGN);
     }
-    close_entry(write out, 0);
+    close_entry(out, 0);
 }
 
-fn frame_rule(out: write List[u8], row: CfiRow) {
+fn frame_rule(out: mut List[u8], row: CfiRow) {
     if row.kind == CfiKind.DefCfa {
-        put(write out, DW_CFA_DEF_CFA);
-        put_uleb(write out, row.register);
-        put_uleb(write out, row.offset);
+        put(out, DW_CFA_DEF_CFA);
+        put_uleb(out, row.register);
+        put_uleb(out, row.offset);
     } else if row.kind == CfiKind.Offset {
-        put(write out, DW_CFA_OFFSET | row.register);
-        put_uleb(write out, row.offset / DATA_ALIGN);
+        put(out, DW_CFA_OFFSET | row.register);
+        put_uleb(out, row.offset / DATA_ALIGN);
     }
 }
 
-fn frame_table(g: write Asm, text: int) {
+fn frame_table(g: mut Asm, text: int) {
     let rows = copy(g.debug.frames);
     if rows.is_empty() {
         return;
     }
-    let section = section_named(write g, SecKind.DebugFrame.name());
-    let code = anchor(write g, TEXT_ANCHOR, text);
-    let table = anchor(write g, FRAME_ANCHOR, section);
+    let section = section_named(g, SecKind.DebugFrame.name());
+    let code = anchor(g, TEXT_ANCHOR, text);
+    let table = anchor(g, FRAME_ANCHOR, section);
     var out = List[u8]();
-    common_entry(write out, g.isa);
+    common_entry(mut out, g.isa);
     var begin = -1;
     var index = 0;
     while index < rows.len() {
@@ -273,39 +273,39 @@ fn frame_table(g: write Asm, text: int) {
         } else if row.kind == CfiKind.EndProc && begin >= 0 {
             let first = g.lines[rows[begin].at].off;
             let start = out.len();
-            put32(write out, 0);
-            relocate(write g, section, out.len(), RelocKind.Abs32, table, 0);
-            put32(write out, 0);
-            relocate(write g, section, out.len(), RelocKind.Abs64, code, first);
-            put64(write out, 0);
-            put64(write out, g.lines[row.at].off - first);
+            put32(mut out, 0);
+            relocate(g, section, out.len(), RelocKind.Abs32, table, 0);
+            put32(mut out, 0);
+            relocate(g, section, out.len(), RelocKind.Abs64, code, first);
+            put64(mut out, 0);
+            put64(mut out, g.lines[row.at].off - first);
             var last = first;
             var rule = begin + 1;
             while rule < index {
                 let off = g.lines[rows[rule].at].off;
                 if off > last {
-                    put(write out, DW_CFA_ADVANCE_LOC4);
-                    put32(write out, off - last);
+                    put(mut out, DW_CFA_ADVANCE_LOC4);
+                    put32(mut out, off - last);
                     last = off;
                 }
-                frame_rule(write out, rows[rule]);
+                frame_rule(mut out, rows[rule]);
                 rule += 1;
             }
-            close_entry(write out, start);
+            close_entry(mut out, start);
             begin = -1;
         }
         index += 1;
     }
-    append(write g, section, out);
+    append(g, section, out);
 }
 
-pub fn debug_sections(g: write Asm) {
+pub fn debug_sections(g: mut Asm) {
     let text = text_section(g);
     if text < 0 {
         return;
     }
     if !g.debug.rows.is_empty() {
-        line_program(write g, text);
+        line_program(g, text);
     }
-    frame_table(write g, text);
+    frame_table(g, text);
 }

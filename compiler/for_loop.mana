@@ -23,41 +23,36 @@ import scalars.{scalar_id};
 import receivers.{owned_expression};
 
 fn push_bind(
-    compiler: write Compiler,
-    nodes: write List[int],
+    compiler: mut Compiler,
+    nodes: mut List[int],
     binding: int,
     value: int,
     type_id: int,
     token: Token,
 ) {
-    let bind_node = append(
-        write compiler,
-        Operation.Bind(name = binding, value = value),
-        type_id,
-        token,
-    );
+    let bind_node = append(compiler, Operation.Bind(name = binding, value = value), type_id, token);
     list_push(nodes, bind_node);
 }
 
 fn iter_call(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     name: int,
     method: int,
     token_id: int,
     token: Token,
 ) -> Expr ! FrontendError {
-    let target = node(write compiler, Syntax.Name(symbol = name), token_id);
-    let member = node(write compiler, Syntax.Field(value = target, name = method), token_id);
+    let target = node(compiler, Syntax.Name(symbol = name), token_id);
+    let member = node(compiler, Syntax.Field(value = target, name = method), token_id);
     let call_id = node(
-        write compiler,
+        compiler,
         Syntax.Call(value = member, arguments = Range(start = 0, count = 0)),
         token_id,
     );
-    return expression(write compiler, call_id)?;
+    return expression(compiler, call_id)?;
 }
 
 fn iter_for(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     name: int,
     second: int,
     mode: Authority,
@@ -77,7 +72,7 @@ fn iter_for(
     var stored = container.id;
     var iter_type = container.type_id;
     let loans = list_len(compiler.flow.loans);
-    borrow(write compiler, container, mode, token)?;
+    borrow(compiler, container, mode, token)?;
     let mark = list_len(compiler.flow.locals);
     let before = copy(compiler.flow.locals);
     var prelude = List[int]();
@@ -86,17 +81,10 @@ fn iter_for(
         if iter_name < 0 {
             diagnostic(Code.Type, token, "for needs a list, an Iterable, or an Iterator")?;
         }
-        let for_name = synth.hidden(write compiler, "for", "value");
-        let for_binding = bind(
-            write compiler,
-            for_name,
-            container.type_id,
-            false,
-            Authority.Own,
-            token,
-        );
-        push_bind(write compiler, write prelude, for_binding, stored, container.type_id, token);
-        let item = iter_call(write compiler, for_name, iter_name, token_id, token)?;
+        let for_name = synth.hidden(compiler, "for", "value");
+        let for_binding = bind(compiler, for_name, container.type_id, false, Authority.Own, token);
+        push_bind(compiler, mut prelude, for_binding, stored, container.type_id, token);
+        let item = iter_call(compiler, for_name, iter_name, token_id, token)?;
         iter_type = item.type_id;
         stored = item.id;
         let iterator = view_inner(compiler, iter_type);
@@ -105,10 +93,10 @@ fn iter_for(
             diagnostic(Code.Type, token, "iter() must return an Iterator")?;
         }
     }
-    let it_name = synth.hidden(write compiler, "for", "iterator");
-    let it_binding = bind(write compiler, it_name, iter_type, true, Authority.Own, token);
-    push_bind(write compiler, write prelude, it_binding, stored, iter_type, token);
-    let step = iter_call(write compiler, it_name, next_name, token_id, token)?;
+    let it_name = synth.hidden(compiler, "for", "iterator");
+    let it_binding = bind(compiler, it_name, iter_type, true, Authority.Own, token);
+    push_bind(compiler, mut prelude, it_binding, stored, iter_type, token);
+    let step = iter_call(compiler, it_name, next_name, token_id, token)?;
     var step_type = step.type_id;
     if view_type(compiler, step_type) {
         step_type = view_inner(compiler, step_type);
@@ -127,52 +115,45 @@ fn iter_for(
     let item_base = list_len(compiler.flow.locals);
     var pattern_target = -1;
     if second < 0 {
-        pattern_target = bind(write compiler, name, payload_type, false, Authority.Read, token);
+        pattern_target = bind(compiler, name, payload_type, false, Authority.Read, token);
     } else {
-        let pair_name = synth.hidden(write compiler, "for", "pair");
-        pattern_target = bind(
-            write compiler,
-            pair_name,
-            payload_type,
-            false,
-            Authority.Read,
-            token,
-        );
+        let pair_name = synth.hidden(compiler, "for", "pair");
+        pattern_target = bind(compiler, pair_name, payload_type, false, Authority.Read, token);
     }
     var destructure = -1;
     if second >= 0 {
         var pair_names = List[int]();
-        list_push(pair_names, node(write compiler, Syntax.Name(symbol = name), token_id));
-        list_push(pair_names, node(write compiler, Syntax.Name(symbol = second), token_id));
+        list_push(pair_names, node(compiler, Syntax.Name(symbol = name), token_id));
+        list_push(pair_names, node(compiler, Syntax.Name(symbol = second), token_id));
         let pair_local = append(
-            write compiler,
+            compiler,
             Operation.Local(name = pattern_target),
             payload_type,
             token,
         );
         let pair = Expr(id = pair_local, type_id = payload_type, path = -1, borrowed = false);
-        let name_nodes = children(write compiler.tree, pair_names);
-        let split = tuple_bind(write compiler, name_nodes, pair, token)?;
+        let name_nodes = children(compiler.tree, pair_names);
+        let split = tuple_bind(compiler, name_nodes, pair, token)?;
         destructure = split.id;
     }
-    let body = loop_body(write compiler, body_id, item_base, token)?;
+    let body = loop_body(compiler, body_id, item_base, token)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
     }
     loop_moves(compiler, before, token)?;
-    end_loans(write compiler, loans);
+    end_loans(compiler, loans);
     let pattern = append(
-        write compiler,
+        compiler,
         Operation.Pattern(name = pattern_target, field = payload_field, mode = Authority.Read),
         payload_type,
         token,
     );
-    let break_id = append(write compiler, Operation.Break, 0, token);
-    let break_block = edges(write compiler, [break_id]);
-    let fallback = append(write compiler, Operation.Block(statements = break_block), 0, token);
-    let patterns = edges(write compiler, [pattern]);
+    let break_id = append(compiler, Operation.Break, 0, token);
+    let break_block = edges(compiler, [break_id]);
+    let fallback = append(compiler, Operation.Block(statements = break_block), 0, token);
+    let patterns = edges(compiler, [pattern]);
     let bound = append(
-        write compiler,
+        compiler,
         Operation.Guard(
             value = step.id,
             variant = some_variant,
@@ -188,23 +169,23 @@ fn iter_for(
         list_push(inner_nodes, destructure);
     }
     list_push(inner_nodes, body.id);
-    let inner = edges(write compiler, inner_nodes);
-    let inner_block = append(write compiler, Operation.Block(statements = inner), 0, token);
-    let forever = append(write compiler, Operation.Boolean(value = true), scalar_id(.Bool), token);
+    let inner = edges(compiler, inner_nodes);
+    let inner_block = append(compiler, Operation.Block(statements = inner), 0, token);
+    let forever = append(compiler, Operation.Boolean(value = true), scalar_id(.Bool), token);
     let loop_id = append(
-        write compiler,
+        compiler,
         Operation.While(condition = forever, body = inner_block, step = -1),
         0,
         token,
     );
     list_push(prelude, loop_id);
-    let outer = edges(write compiler, prelude);
-    let id = append(write compiler, Operation.Block(statements = outer), 0, token);
+    let outer = edges(compiler, prelude);
+    let id = append(compiler, Operation.Block(statements = outer), 0, token);
     return Block(id = id, returns = false);
 }
 
 pub fn for_loop(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     bindings: Range,
     requested: Authority,
     value_id: int,
@@ -220,11 +201,11 @@ pub fn for_loop(
         second = binding_name(compiler, bindings, 1, token)?;
     }
     var mode = requested;
-    let container = owned_expression(write compiler, value_id, write mode)?;
+    let container = owned_expression(compiler, value_id, mut mode)?;
     if container.type_id == never_id() {
         let mark = list_len(compiler.flow.locals);
-        bind(write compiler, name, never_id(), false, Authority.Own, token);
-        block(write compiler, body_id)?;
+        bind(compiler, name, never_id(), false, Authority.Own, token);
+        block(compiler, body_id)?;
         while list_len(compiler.flow.locals) > mark {
             list_pop(compiler.flow.locals);
         }
@@ -236,20 +217,20 @@ pub fn for_loop(
     }
     if !sequence_type(compiler, base) {
         let token_id = list_get(compiler.tree.nodes, value_id).token;
-        return iter_for(write compiler, name, second, mode, container, body_id, token, token_id)?;
+        return iter_for(compiler, name, second, mode, container, body_id, token, token_id)?;
     }
     if mode == Authority.Own {
         check_spelled_scrutinee(compiler, value_id, container, token)?;
     }
     let loans = list_len(compiler.flow.loans);
-    let stored = pass_value(write compiler, container, mode, token)?;
+    let stored = pass_value(compiler, container, mode, token)?;
     if stored < 0 {
         diagnostic(Code.Type, token, "for own needs a movable list")?;
     }
     var element = element_type(compiler, base);
     if mode == Authority.Write || (mode == Authority.Read && !trivial_type(compiler, element)) {
         var sources = List[int]();
-        element = intern_view(write compiler, element, mode == Authority.Write, sources, token)?;
+        element = intern_view(compiler, element, mode == Authority.Write, sources, token)?;
     }
     let mark = list_len(compiler.flow.locals);
     let before = copy(compiler.flow.locals);
@@ -257,125 +238,110 @@ pub fn for_loop(
     if mode == Authority.Write {
         list_mode = Authority.Write;
     }
-    let for_name = synth.hidden(write compiler, "for", "value");
-    let list_binding = bind(write compiler, for_name, container.type_id, false, list_mode, token);
+    let for_name = synth.hidden(compiler, "for", "value");
+    let list_binding = bind(compiler, for_name, container.type_id, false, list_mode, token);
     var prelude = List[int]();
-    push_bind(write compiler, write prelude, list_binding, stored, container.type_id, token);
+    push_bind(compiler, mut prelude, list_binding, stored, container.type_id, token);
     let list_local = append(
-        write compiler,
+        compiler,
         Operation.Local(name = list_binding),
         container.type_id,
         token,
     );
-    let zero = intern(write compiler.checked.literals, "0");
-    let one = intern(write compiler.checked.literals, "1");
-    let index_name = synth.hidden(write compiler, "for", "index");
+    let zero = intern(compiler.checked.literals, "0");
+    let one = intern(compiler.checked.literals, "1");
+    let index_name = synth.hidden(compiler, "for", "index");
     let int_type = scalar_id(.Int);
-    let index_binding = bind(write compiler, index_name, int_type, false, Authority.Own, token);
-    let zero_id = append(
-        write compiler,
-        Operation.Number(value = zero, integer = 0),
-        int_type,
-        token,
-    );
-    push_bind(write compiler, write prelude, index_binding, zero_id, int_type, token);
-    let index_local = append(
-        write compiler,
-        Operation.Local(name = index_binding),
-        int_type,
-        token,
-    );
+    let index_binding = bind(compiler, index_name, int_type, false, Authority.Own, token);
+    let zero_id = append(compiler, Operation.Number(value = zero, integer = 0), int_type, token);
+    push_bind(compiler, mut prelude, index_binding, zero_id, int_type, token);
+    let index_local = append(compiler, Operation.Local(name = index_binding), int_type, token);
     let len_arg = append(
-        write compiler,
+        compiler,
         Operation.Argument(value = list_local, mode = Authority.Read, field = 0),
         container.type_id,
         token,
     );
-    let len_range = edges(write compiler, [len_arg]);
+    let len_range = edges(compiler, [len_arg]);
     let length = append(
-        write compiler,
+        compiler,
         Operation.Intrinsic(kind = Intrinsic.ListLen, arguments = len_range),
         int_type,
         token,
     );
     let condition = append(
-        write compiler,
+        compiler,
         Operation.Binary(operator = BinOp.Lt, left = index_local, right = length),
         scalar_id(.Bool),
         token,
     );
     let get_list = append(
-        write compiler,
+        compiler,
         Operation.Argument(value = list_local, mode = mode, field = 0),
         container.type_id,
         token,
     );
     let get_idx = append(
-        write compiler,
+        compiler,
         Operation.Argument(value = index_local, mode = Authority.Read, field = 1),
         int_type,
         token,
     );
-    let get_range = edges(write compiler, [get_list, get_idx]);
+    let get_range = edges(compiler, [get_list, get_idx]);
     let item = append(
-        write compiler,
+        compiler,
         Operation.Intrinsic(kind = Intrinsic.ListGet, arguments = get_range),
         element,
         token,
     );
     var item_name = name;
     if second >= 0 {
-        item_name = synth.hidden(write compiler, "for", "pair");
+        item_name = synth.hidden(compiler, "for", "pair");
     }
     let item_base = list_len(compiler.flow.locals);
     let mutable = mode != Authority.Read;
-    let item_binding = bind(write compiler, item_name, element, mutable, mode, token);
+    let item_binding = bind(compiler, item_name, element, mutable, mode, token);
     var inner_nodes = List[int]();
     list_push(
         inner_nodes,
-        append(write compiler, Operation.Bind(name = item_binding, value = item), element, token),
+        append(compiler, Operation.Bind(name = item_binding, value = item), element, token),
     );
     if second >= 0 {
         let names = [name, second];
-        let pairs = pair_bindings(write compiler, item_binding, element, names, mode, token)?;
+        let pairs = pair_bindings(compiler, item_binding, element, names, mode, token)?;
         list_push(inner_nodes, list_get(pairs, 0));
         list_push(inner_nodes, list_get(pairs, 1));
     }
-    let body = loop_body(write compiler, body_id, item_base, token)?;
+    let body = loop_body(compiler, body_id, item_base, token)?;
     while list_len(compiler.flow.locals) > mark {
         list_pop(compiler.flow.locals);
     }
     loop_moves(compiler, before, token)?;
-    end_loans(write compiler, loans);
-    let one_id = append(
-        write compiler,
-        Operation.Number(value = one, integer = 1),
-        int_type,
-        token,
-    );
+    end_loans(compiler, loans);
+    let one_id = append(compiler, Operation.Number(value = one, integer = 1), int_type, token);
     let next = append(
-        write compiler,
+        compiler,
         Operation.Binary(operator = BinOp.Add, left = index_local, right = one_id),
         int_type,
         token,
     );
     let step = append(
-        write compiler,
+        compiler,
         Operation.Assign(target = index_local, value = next, release = -1),
         0,
         token,
     );
     list_push(inner_nodes, body.id);
-    let inner = edges(write compiler, inner_nodes);
-    let inner_block = append(write compiler, Operation.Block(statements = inner), 0, token);
+    let inner = edges(compiler, inner_nodes);
+    let inner_block = append(compiler, Operation.Block(statements = inner), 0, token);
     let loop_id = append(
-        write compiler,
+        compiler,
         Operation.While(condition = condition, body = inner_block, step = step),
         0,
         token,
     );
     list_push(prelude, loop_id);
-    let outer = edges(write compiler, prelude);
-    let id = append(write compiler, Operation.Block(statements = outer), 0, token);
+    let outer = edges(compiler, prelude);
+    let id = append(compiler, Operation.Block(statements = outer), 0, token);
     return Block(id = id, returns = false);
 }

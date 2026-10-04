@@ -41,8 +41,8 @@ fn parse_method(text: str) -> Option[Method] {
     return .None;
 }
 
-fn fill[S: Reader](stream: write S, data: write List[u8]) -> int ! Reject {
-    return stream.read(write data, READ_SIZE).map_err(fn(e) reject(400))?;
+fn fill[S: Reader](stream: mut S, data: mut List[u8]) -> int ! Reject {
+    return stream.read(data, READ_SIZE).map_err(fn(e) reject(400))?;
 }
 
 fn keep_alive(version: str, headers: Map[str, str]) -> bool {
@@ -54,8 +54,8 @@ fn keep_alive(version: str, headers: Map[str, str]) -> bool {
 }
 
 fn chunked_body[S: Reader](
-    stream: write S,
-    data: write List[u8],
+    stream: mut S,
+    data: mut List[u8],
     end: int,
     max_body: int,
 ) -> (List[u8], int) ! Reject {
@@ -67,7 +67,7 @@ fn chunked_body[S: Reader](
                 if data.len() - end > max_body + MAX_HEAD {
                     return .Err(reject(413));
                 }
-                if fill(write stream, write data)? == 0 {
+                if fill(stream, data)? == 0 {
                     return .Err(reject(400));
                 }
             },
@@ -77,13 +77,13 @@ fn chunked_body[S: Reader](
 }
 
 fn sized_body[S: Reader](
-    stream: write S,
-    data: write List[u8],
+    stream: mut S,
+    data: mut List[u8],
     end: int,
     length: int,
 ) -> (List[u8], int) ! Reject {
     while data.len() < end + length {
-        if fill(write stream, write data)? == 0 {
+        if fill(stream, data)? == 0 {
             return .Err(reject(400));
         }
     }
@@ -91,13 +91,13 @@ fn sized_body[S: Reader](
 }
 
 fn read_request[S: Reader](
-    stream: write S,
-    data: write List[u8],
+    stream: mut S,
+    data: mut List[u8],
     max_body: int,
 ) -> Option[Incoming] ! Reject {
     var end = head_end(data);
     while end < 0 {
-        if fill(write stream, write data)? == 0 {
+        if fill(stream, data)? == 0 {
             if data.is_empty() {
                 return .None;
             }
@@ -127,7 +127,7 @@ fn read_request[S: Reader](
     }
     var body: (List[u8], int) = (List[u8](), end);
     if chunked(head.headers) {
-        body = chunked_body(write stream, write data, end, max_body)?;
+        body = chunked_body(stream, data, end, max_body)?;
     } else {
         let length = content_length(head.headers);
         if length < -1 {
@@ -137,7 +137,7 @@ fn read_request[S: Reader](
             return .Err(reject(413));
         }
         if length > 0 {
-            body = sized_body(write stream, write data, end, length)?;
+            body = sized_body(stream, data, end, length)?;
         }
     }
     let request = Request(
@@ -159,7 +159,7 @@ fn compressible(content_type: str) -> bool {
         || kind.contains("xml") || kind.contains("svg");
 }
 
-fn compress(request: Request, reply: write Response, settings: ServerConfig) {
+fn compress(request: Request, reply: mut Response, settings: ServerConfig) {
     if !settings.compress || reply.headers.contains("content-encoding") {
         return;
     }
@@ -177,7 +177,7 @@ fn compress(request: Request, reply: write Response, settings: ServerConfig) {
     }
 }
 
-fn send_stream[S: Writer](stream: write S, first: str, reply: write Response, keep: bool) -> bool {
+fn send_stream[S: Writer](stream: mut S, first: str, reply: mut Response, keep: bool) -> bool {
     if stream.write_all(write_head(first, reply.headers, keep)).is_err() {
         return false;
     }
@@ -191,18 +191,18 @@ fn send_stream[S: Writer](stream: write S, first: str, reply: write Response, ke
     return stream.write_all("0\r\n\r\n".bytes()).is_ok();
 }
 
-fn respond[S: Writer](stream: write S, reply: write Response, keep: bool, head: bool) -> bool {
+fn respond[S: Writer](stream: mut S, reply: mut Response, keep: bool, head: bool) -> bool {
     let first = f"HTTP/1.1 {reply.status.code} {reply.status.reason()}";
     if head {
-        return send_head(write stream, first, write reply, keep);
+        return send_head(stream, first, reply, keep);
     }
     if reply.chunks.is_some() {
-        return send_stream(write stream, first, write reply, keep);
+        return send_stream(stream, first, reply, keep);
     }
     return stream.write_all(write_message(first, reply.headers, reply.body, keep)).is_ok();
 }
 
-fn send_head[S: Writer](stream: write S, first: str, reply: write Response, keep: bool) -> bool {
+fn send_head[S: Writer](stream: mut S, first: str, reply: mut Response, keep: bool) -> bool {
     if let .Some(chunks) = reply.chunks {
         while let .Some(_) = chunks.recv() {}
         return stream.write_all(write_head(first, reply.headers, keep)).is_ok();
@@ -240,7 +240,7 @@ fn handle[S: Reader + Writer](
     var data: List[u8] = [];
     var served = 0;
     while true {
-        let incoming = match read_request(write connection, write data, settings.max_body) {
+        let incoming = match read_request(mut connection, mut data, settings.max_body) {
             .Ok(found) => found,
             .Err(rejected) => {
                 if !claim(control, budget) {
@@ -252,7 +252,7 @@ fn handle[S: Reader + Writer](
                             Status(code = code),
                             Status(code = code).reason(),
                         );
-                        respond(write connection, write failed, false, false);
+                        respond(mut connection, mut failed, false, false);
                     },
                 }
                 return;
@@ -266,10 +266,10 @@ fn handle[S: Reader + Writer](
         }
         let head = next.request.method == Method.Head;
         var reply = handler(next.request);
-        compress(next.request, write reply, settings);
+        compress(next.request, mut reply, settings);
         served += 1;
         let keep = next.keep && served < settings.max_per_connection && !stopped(control);
-        if !respond(write connection, write reply, keep, head) || !keep {
+        if !respond(mut connection, mut reply, keep, head) || !keep {
             return;
         }
     }

@@ -35,52 +35,52 @@ pub fn through(compiler: Compiler, g: Tgen, name: int, slot: int) -> bool {
     return slot_address(g, slot) || view_ptr(compiler, list_get(compiler.bindings, name).type_id);
 }
 
-pub fn local_load(compiler: Compiler, g: write Tgen, name: int, ty: int) {
-    let slot = bslot(compiler, write g, name);
+pub fn local_load(compiler: Compiler, g: mut Tgen, name: int, ty: int) {
+    let slot = bslot(compiler, g, name);
     let off = slot_off(g, slot);
     if through(compiler, g, name, slot) && !view_type(compiler, ty) {
-        isa.load(write g, Reg.X10, off, scalar_id(.Int));
-        taval(write g, ty);
+        isa.load(g, Reg.X10, off, scalar_id(.Int));
+        taval(g, ty);
         return;
     }
-    tfval(write g, off, ty);
+    tfval(g, off, ty);
 }
 
-pub fn local_store(compiler: Compiler, g: write Tgen, name: int, ty: int) {
-    let slot = bslot(compiler, write g, name);
+pub fn local_store(compiler: Compiler, g: mut Tgen, name: int, ty: int) {
+    let slot = bslot(compiler, g, name);
     let off = slot_off(g, slot);
     if slot_address(g, slot) {
-        isa.load(write g, Reg.X10, off, scalar_id(.Int));
-        isa.pstore(write g, Reg.X10, 0, Reg.X9, ty);
+        isa.load(g, Reg.X10, off, scalar_id(.Int));
+        isa.pstore(g, Reg.X10, 0, Reg.X9, ty);
         return;
     }
-    tfst(write g, off, ty);
+    tfst(g, off, ty);
 }
 
-pub fn place_addr(compiler: Compiler, g: write Tgen, id: int, reg: Reg) -> bool {
+pub fn place_addr(compiler: Compiler, g: mut Tgen, id: int, reg: Reg) -> bool {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
         .Local(name) => {
-            let slot = bslot(compiler, write g, name);
+            let slot = bslot(compiler, g, name);
             let off = slot_off(g, slot);
             if through(compiler, g, name, slot) {
-                isa.load(write g, reg, off, scalar_id(.Int));
+                isa.load(g, reg, off, scalar_id(.Int));
             } else {
-                isa.addr(write g, reg, off);
+                isa.addr(g, reg, off);
             }
             return true;
         },
-        .Argument(value = v, mode = _, field = _) => return place_addr(compiler, write g, v, reg),
+        .Argument(value = v, mode = _, field = _) => return place_addr(compiler, g, v, reg),
         .Field(value = v, name = field, owned = _) => {
-            if !place_addr(compiler, write g, v, reg) {
+            if !place_addr(compiler, g, v, reg) {
                 return false;
             }
             let off = field_offset(g.lay, field);
             if off > 0 {
-                isa.add_imm(write g, reg, off);
+                isa.add_imm(g, reg, off);
             }
             if view_ptr(compiler, list_get(compiler.types.fields, field).type_id) {
-                isa.deref(write g, reg);
+                isa.deref(g, reg);
             }
             return true;
         },
@@ -88,102 +88,102 @@ pub fn place_addr(compiler: Compiler, g: write Tgen, id: int, reg: Reg) -> bool 
     }
 }
 
-pub fn operand(compiler: Compiler, g: write Tgen, id: int, tmp: int, base: int) {
+pub fn operand(compiler: Compiler, g: mut Tgen, id: int, tmp: int, base: int) {
     let element = element_view(compiler, id);
     if element >= 0 {
-        element_read(compiler, write g, element, base);
-        isa.store(write g, tmp, Reg.X10, scalar_id(.Int));
+        element_read(compiler, g, element, base);
+        isa.store(g, tmp, Reg.X10, scalar_id(.Int));
     } else if !is_place(compiler, id) {
-        value(compiler, write g, id, tmp, base);
+        value(compiler, g, id, tmp, base);
     }
 }
 
-pub fn operand_addr(compiler: Compiler, g: write Tgen, id: int, tmp: int, reg: Reg) {
-    if place_addr(compiler, write g, id, reg) {
+pub fn operand_addr(compiler: Compiler, g: mut Tgen, id: int, tmp: int, reg: Reg) {
+    if place_addr(compiler, g, id, reg) {
         return;
     }
     if element_view(compiler, id) >= 0
         || view_ptr(compiler, list_get(compiler.checked.nodes, id).type_id) {
-        isa.load(write g, reg, tmp, scalar_id(.Int));
+        isa.load(g, reg, tmp, scalar_id(.Int));
     } else {
-        isa.addr(write g, reg, tmp);
+        isa.addr(g, reg, tmp);
     }
 }
 
-pub fn rvalue(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
+pub fn rvalue(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
     let ty = list_get(compiler.checked.nodes, id).type_id;
     if !view_type(compiler, ty) {
-        value(compiler, write g, id, dst, base);
+        value(compiler, g, id, dst, base);
         return;
     }
     let inner = value_ty(compiler, ty);
     if !view_ptr(compiler, ty) {
-        value(compiler, write g, id, dst, base);
+        value(compiler, g, id, dst, base);
         return;
     }
-    if !place_addr(compiler, write g, id, Reg.X10) {
-        value(compiler, write g, id, dst, base);
-        isa.load(write g, Reg.X10, dst, scalar_id(.Int));
+    if !place_addr(compiler, g, id, Reg.X10) {
+        value(compiler, g, id, dst, base);
+        isa.load(g, Reg.X10, dst, scalar_id(.Int));
     }
-    copy_in(compiler, write g, dst, inner);
+    copy_in(compiler, g, dst, inner);
 }
 
-pub fn view_of(compiler: Compiler, g: write Tgen, id: int, vty: int, dst: int, base: int) {
+pub fn view_of(compiler: Compiler, g: mut Tgen, id: int, vty: int, dst: int, base: int) {
     if view_type(compiler, list_get(compiler.checked.nodes, id).type_id) {
-        value(compiler, write g, id, dst, base);
+        value(compiler, g, id, dst, base);
         return;
     }
     if !view_ptr(compiler, vty) {
-        rvalue(compiler, write g, id, dst, base);
+        rvalue(compiler, g, id, dst, base);
         return;
     }
-    if !place_addr(compiler, write g, id, Reg.X10) {
-        if !write_address(compiler, write g, id, dst, base) {
-            tunimpl(write g, "view of a temporary");
+    if !place_addr(compiler, g, id, Reg.X10) {
+        if !write_address(compiler, g, id, dst, base) {
+            tunimpl(g, "view of a temporary");
         }
         return;
     }
-    isa.store(write g, dst, Reg.X10, scalar_id(.Int));
+    isa.store(g, dst, Reg.X10, scalar_id(.Int));
 }
 
-pub fn operand_done(compiler: Compiler, g: write Tgen, id: int, tmp: int) {
+pub fn operand_done(compiler: Compiler, g: mut Tgen, id: int, tmp: int) {
     if !is_place(compiler, id) && element_view(compiler, id) < 0 {
         let ty = list_get(compiler.checked.nodes, id).type_id;
-        drop_at(compiler, write g, tmp, ty);
+        drop_at(compiler, g, tmp, ty);
     }
 }
 
-pub fn copy_in(compiler: Compiler, g: write Tgen, dst: int, ty: int) {
+pub fn copy_in(compiler: Compiler, g: mut Tgen, dst: int, ty: int) {
     let size = size_of(g.lay, ty);
-    isa.copy_in(write g, dst, size);
-    share_at(compiler, write g, dst, ty);
+    isa.copy_in(g, dst, size);
+    share_at(compiler, g, dst, ty);
 }
 
-fn read_local(compiler: Compiler, g: write Tgen, id: int, ty: int, dst: int, moving: bool) {
-    place_addr(compiler, write g, id, Reg.X10);
+fn read_local(compiler: Compiler, g: mut Tgen, id: int, ty: int, dst: int, moving: bool) {
+    place_addr(compiler, g, id, Reg.X10);
     if !moving {
-        copy_in(compiler, write g, dst, ty);
+        copy_in(compiler, g, dst, ty);
         return;
     }
     let size = size_of(g.lay, ty);
-    isa.copy_in(write g, dst, size);
-    let off = frame_place(compiler, write g, id);
+    isa.copy_in(g, dst, size);
+    let off = frame_place(compiler, g, id);
     if off >= 0 {
-        zero_bytes(write g, off, size);
+        zero_bytes(g, off, size);
     }
 }
 
-fn frame_place(compiler: Compiler, g: write Tgen, id: int) -> int {
+fn frame_place(compiler: Compiler, g: mut Tgen, id: int) -> int {
     match list_get(compiler.checked.nodes, id).kind {
         .Local(name) => {
-            let slot = bslot(compiler, write g, name);
+            let slot = bslot(compiler, g, name);
             if through(compiler, g, name, slot) {
                 return -1;
             }
             return slot_off(g, slot);
         },
         .Field(value = v, name = field, owned = _) => {
-            let base = frame_place(compiler, write g, v);
+            let base = frame_place(compiler, g, v);
             if base < 0 || view_ptr(compiler, list_get(compiler.types.fields, field).type_id) {
                 return -1;
             }
@@ -193,54 +193,54 @@ fn frame_place(compiler: Compiler, g: write Tgen, id: int) -> int {
     }
 }
 
-fn number(compiler: Compiler, g: write Tgen, value: int, integer: int, ty: int, dst: int) {
+fn number(compiler: Compiler, g: mut Tgen, value: int, integer: int, ty: int, dst: int) {
     let text = spelling(compiler.checked.literals, value);
     if is_scalar(ty, .F64) {
-        let lab = intern_f64(write g, text);
-        isa.float_lit(write g, lab, ty);
+        let lab = intern_f64(g, text);
+        isa.float_lit(g, lab, ty);
     } else if is_scalar(ty, .F32) {
-        let lab = intern_f32(write g, text);
-        isa.float_lit(write g, lab, ty);
+        let lab = intern_f32(g, text);
+        isa.float_lit(g, lab, ty);
     } else {
-        tlit(write g, integer, ty);
+        tlit(g, integer, ty);
     }
-    tfst(write g, dst, ty);
+    tfst(g, dst, ty);
 }
 
-fn logic(compiler: Compiler, g: write Tgen, op: BinOp, l: int, r: int, dst: int, base: int) {
-    let done = tfresh(write g);
-    rvalue(compiler, write g, l, dst, base + 2);
-    tfval(write g, dst, 1);
-    isa.branch_bool(write g, done, op == BinOp.OrElse);
-    rvalue(compiler, write g, r, dst, base + 2);
-    tlabel(write g, done);
+fn logic(compiler: Compiler, g: mut Tgen, op: BinOp, l: int, r: int, dst: int, base: int) {
+    let done = tfresh(g);
+    rvalue(compiler, g, l, dst, base + 2);
+    tfval(g, dst, 1);
+    isa.branch_bool(g, done, op == BinOp.OrElse);
+    rvalue(compiler, g, r, dst, base + 2);
+    tlabel(g, done);
 }
 
-fn binary(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
+fn binary(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
         .Binary(operator = op, left = l, right = r) => {
             if op.short_circuit() {
-                logic(compiler, write g, op, l, r, dst, base);
+                logic(compiler, g, op, l, r, dst, base);
                 return;
             }
             let ty = value_ty(compiler, list_get(compiler.checked.nodes, l).type_id);
             if is_str(ty) {
-                text_binary(compiler, write g, op, l, r, dst, base);
+                text_binary(compiler, g, op, l, r, dst, base);
                 return;
             }
             if !scalar_ty(compiler, ty) {
-                tunimpl(write g, "binary " + op.text() + " on non-scalar");
+                tunimpl(g, "binary " + op.text() + " on non-scalar");
                 return;
             }
             let trusted = literal_shift(compiler, op, r, ty);
-            emit_binary(compiler, write g, op, (l, r), ty, dst, base, trusted, node.span);
+            emit_binary(compiler, g, op, (l, r), ty, dst, base, trusted, node.span);
         },
         _ => {},
     }
 }
 
-pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
+pub fn value(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
     if id < 0 {
         return;
     }
@@ -248,114 +248,112 @@ pub fn value(compiler: Compiler, g: write Tgen, id: int, dst: int, base: int) {
     g.at = copy(node.span);
     let ty = repr_ty(compiler, node.type_id);
     match node.kind {
-        .Number(value = v, integer = integer) => number(compiler, write g, v, integer, ty, dst),
-        .String(v) => literal(compiler, write g, v, dst),
+        .Number(value = v, integer = integer) => number(compiler, g, v, integer, ty, dst),
+        .String(v) => literal(compiler, g, v, dst),
         .Boolean(v) => {
             var b = 0;
             if v {
                 b = 1;
             }
-            tli(write g, b);
-            tfst(write g, dst, 1);
+            tli(g, b);
+            tfst(g, dst, 1);
         },
         .Local(name) => {
             if scalar_ty(compiler, ty) {
-                local_load(compiler, write g, name, ty);
-                tfst(write g, dst, ty);
+                local_load(compiler, g, name, ty);
+                tfst(g, dst, ty);
             } else {
-                read_local(compiler, write g, id, ty, dst, false);
+                read_local(compiler, g, id, ty, dst, false);
             }
         },
-        .Argument(value = v, mode = _, field = _) => value(compiler, write g, v, dst, base),
+        .Argument(value = v, mode = _, field = _) => value(compiler, g, v, dst, base),
         .Move(v) => {
             if is_place(compiler, v) && owning(compiler, ty) {
-                read_local(compiler, write g, v, ty, dst, true);
+                read_local(compiler, g, v, ty, dst, true);
             } else {
-                value(compiler, write g, v, dst, base);
+                value(compiler, g, v, dst, base);
             }
         },
-        .Copy(v) => rvalue(compiler, write g, v, dst, base),
-        .Binary(operator = _, left = _, right = _) => binary(compiler, write g, id, dst, base),
+        .Copy(v) => rvalue(compiler, g, v, dst, base),
+        .Binary(operator = _, left = _, right = _) => binary(compiler, g, id, dst, base),
         .Unary(operator = operator, value = v) => {
             let src = toff(g, base);
-            rvalue(compiler, write g, v, src, base + 1);
+            rvalue(compiler, g, v, src, base + 1);
             if operator != UnaryOp.Neg {
-                invert(write g, ty, src, dst);
+                invert(g, ty, src, dst);
             } else {
-                emit_where(compiler, write g, node.span);
-                negate(write g, ty, src, dst);
+                emit_where(compiler, g, node.span);
+                negate(g, ty, src, dst);
             }
         },
         .Cast(v) => {
             let from = value_ty(compiler, list_get(compiler.checked.nodes, v).type_id);
             let src = toff(g, base);
-            rvalue(compiler, write g, v, src, base + 1);
-            emit_where(compiler, write g, node.span);
-            cast(write g, from, ty, src, dst);
+            rvalue(compiler, g, v, src, base + 1);
+            emit_where(compiler, g, node.span);
+            cast(g, from, ty, src, dst);
         },
         .ShiftCount(v) => {
             let from = value_ty(compiler, list_get(compiler.checked.nodes, v).type_id);
             let src = toff(g, base);
-            rvalue(compiler, write g, v, src, base + 1);
-            emit_where(compiler, write g, node.span);
-            shift_count(write g, from, ty, src, dst);
+            rvalue(compiler, g, v, src, base + 1);
+            emit_where(compiler, g, node.span);
+            shift_count(g, from, ty, src, dst);
         },
         .Sequence(statements = s, value = v, drops = d) => {
             var i = 0;
             while i < s.count {
-                stmt(compiler, write g, edge(compiler, s, i), base);
+                stmt(compiler, g, edge(compiler, s, i), base);
                 i += 1;
             }
-            value(compiler, write g, v, dst, base);
+            value(compiler, g, v, dst, base);
             if d >= 0 {
-                stmt(compiler, write g, d, base);
+                stmt(compiler, g, d, base);
             }
         },
         .Conditional(condition = c, yes = y, no = n) => {
             let flag = toff(g, base);
-            let other = tfresh(write g);
-            let done = tfresh(write g);
-            value(compiler, write g, c, flag, base + 1);
-            tbrz(write g, flag, other);
-            value(compiler, write g, y, dst, base + 1);
-            tjump(write g, done);
-            tlabel(write g, other);
-            value(compiler, write g, n, dst, base + 1);
-            tlabel(write g, done);
+            let other = tfresh(g);
+            let done = tfresh(g);
+            value(compiler, g, c, flag, base + 1);
+            tbrz(g, flag, other);
+            value(compiler, g, y, dst, base + 1);
+            tjump(g, done);
+            tlabel(g, other);
+            value(compiler, g, n, dst, base + 1);
+            tlabel(g, done);
         },
         .Field(value = v, name = name, owned = _) => {
-            field_value(compiler, write g, v, name, ty, dst, base);
+            field_value(compiler, g, v, name, ty, dst, base);
         },
         .Call(function = fid, arguments = args) => {
-            call(compiler, write g, fid, args, dst, base, node.span);
+            call(compiler, g, fid, args, dst, base, node.span);
         },
         .Intrinsic(kind = kind, arguments = args) => {
-            intrinsic(compiler, write g, kind, args, ty, dst, base, node.span);
+            intrinsic(compiler, g, kind, args, ty, dst, base, node.span);
         },
         .Construct(variant = variant, arguments = args) => {
-            construct(compiler, write g, variant, args, ty, dst, base);
+            construct(compiler, g, variant, args, ty, dst, base);
         },
-        .Match(value = v, mode = _, arms = arms) => {
-            emit_match(compiler, write g, v, arms, dst, base);
-        },
+        .Match(value = v, mode = _, arms = arms) => emit_match(compiler, g, v, arms, dst, base),
         .Closure(body = _, captures = _, params = _, moves = _) => {
-            closure_value(compiler, write g, id, dst, base);
+            closure_value(compiler, g, id, dst, base);
         },
         .Invoke(value = v, arguments = args) => {
-            invoke(compiler, write g, v, args, node.type_id, dst, base);
+            invoke(compiler, g, v, args, node.type_id, dst, base);
         },
         .Propagate(value = v, variant = variant, drops = drops) => {
-            emit_propagate(compiler, write g, v, variant, drops, ty, dst, base);
+            emit_propagate(compiler, g, v, variant, drops, ty, dst, base);
         },
         .Coalesce(value = v, fallback = fb, variant = variant, field = field) => {
-            emit_coalesce(compiler, write g, v, fb, variant, field, ty, dst, base);
+            emit_coalesce(compiler, g, v, fb, variant, field, ty, dst, base);
         },
         .Todo(_) => {
-            emit_where(compiler, write g, node.span);
-            tdiestr(write g, "todo reached");
+            emit_where(compiler, g, node.span);
+            tdiestr(g, "todo reached");
         },
-        .Block(_) => stmt(compiler, write g, id, base),
-        _ => tunimpl(write g, "expression outside T3"),
+        .Block(_) => stmt(compiler, g, id, base),
+        _ => tunimpl(g, "expression outside T3"),
     }
 }
 

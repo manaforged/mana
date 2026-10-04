@@ -28,10 +28,10 @@ pub fn unify(
     compiler: Compiler,
     pattern: int,
     got: int,
-    slots: write List[int],
+    slots: mut List[int],
     token: Token,
 ) ! FrontendError {
-    if !unify_types(compiler, pattern, got, write slots, false) {
+    if !unify_types(compiler, pattern, got, slots, false) {
         diagnostic(Code.Infer, token, "conflicting type argument")?;
     }
 }
@@ -40,7 +40,7 @@ fn unify_all(
     compiler: Compiler,
     left: Range,
     right: Range,
-    slots: write List[int],
+    slots: mut List[int],
     exact: bool,
 ) -> bool {
     if exact && left.count != right.count {
@@ -50,7 +50,7 @@ fn unify_all(
     while index < left.count && index < right.count {
         let left_id = argument(compiler.types, left, index);
         let right_id = argument(compiler.types, right, index);
-        if !unify_types(compiler, left_id, right_id, write slots, exact) {
+        if !unify_types(compiler, left_id, right_id, slots, exact) {
             return false;
         }
         index = index + 1;
@@ -62,7 +62,7 @@ pub fn unify_types(
     compiler: Compiler,
     pattern: int,
     got: int,
-    slots: write List[int],
+    slots: mut List[int],
     exact: bool,
 ) -> bool {
     if pattern == got {
@@ -84,59 +84,59 @@ pub fn unify_types(
         .List(element) => {
             if list_type(compiler, got) {
                 let inner = element_type(compiler, got);
-                return unify_types(compiler, element, inner, write slots, exact);
+                return unify_types(compiler, element, inner, slots, exact);
             }
         },
         .Slice(element) => {
             let inner = element_type(compiler, view_inner(compiler, got));
             if !exact && inner >= 0 {
-                return unify_types(compiler, element, inner, write slots, exact);
+                return unify_types(compiler, element, inner, slots, exact);
             }
         },
         .GenericArray(element, count_type = _) => {
             let inner = element_type(compiler, view_inner(compiler, got));
             if !exact && inner >= 0 {
-                return unify_types(compiler, element, inner, write slots, exact);
+                return unify_types(compiler, element, inner, slots, exact);
             }
         },
         .Array(element, count = _) => {
             let inner = element_type(compiler, view_inner(compiler, got));
             if !exact && inner >= 0 {
-                return unify_types(compiler, element, inner, write slots, exact);
+                return unify_types(compiler, element, inner, slots, exact);
             }
         },
         .Pointer(element) => {
             let inner = pointer_element(compiler.types, got);
             if inner >= 0 {
-                return unify_types(compiler, element, inner, write slots, exact);
+                return unify_types(compiler, element, inner, slots, exact);
             }
         },
         .View(inner, writable, sources = _) => {
             if !exact || view_type(compiler, got) && view_writable(compiler, got) == writable {
-                return unify_types(compiler, inner, view_inner(compiler, got), write slots, exact);
+                return unify_types(compiler, inner, view_inner(compiler, got), slots, exact);
             }
         },
         .Tuple(left) => {
             if let .Tuple(right) = shape {
-                return unify_all(compiler, left, right, write slots, exact);
+                return unify_all(compiler, left, right, slots, exact);
             }
         },
         .Result(value, error) => {
             if let .Result(value = got_value, error = got_error) = shape {
-                return unify_types(compiler, value, got_value, write slots, exact)
-                    && unify_types(compiler, error, got_error, write slots, exact);
+                return unify_types(compiler, value, got_value, slots, exact)
+                    && unify_types(compiler, error, got_error, slots, exact);
             }
         },
         .Fn(params = left, result, mode = _, views = _, send = _) => {
             if let .Fn(params = right, result = got_result, mode = _, views = _, send = _) = shape {
-                return unify_all(compiler, left, right, write slots, exact)
-                    && unify_types(compiler, result, got_result, write slots, exact);
+                return unify_all(compiler, left, right, slots, exact)
+                    && unify_types(compiler, result, got_result, slots, exact);
             }
         },
         .Named(declaration, arguments = left) => {
             if let .Named(declaration = other, arguments = right) = shape {
                 if declaration == other && left.count == right.count {
-                    return unify_all(compiler, left, right, write slots, exact);
+                    return unify_all(compiler, left, right, slots, exact);
                 }
             }
         },
@@ -146,7 +146,7 @@ pub fn unify_types(
 }
 
 fn fill_slots(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     declaration: int,
     args: List[Expr],
     expected: int,
@@ -164,13 +164,13 @@ fn fill_slots(
         let parameter = parameter_at(compiler.types, function.params, index);
         let got = list_get(args, index).type_id;
         if got >= 0 {
-            bind_count(write compiler, parameter.type_id, got, write slots, token)?;
-            unify(compiler, parameter.type_id, got, write slots, token)?;
+            bind_count(compiler, parameter.type_id, got, mut slots, token)?;
+            unify(compiler, parameter.type_id, got, mut slots, token)?;
         }
         index = index + 1;
     }
     if expected >= 0 {
-        unify(compiler, function.result, expected, write slots, token)?;
+        unify(compiler, function.result, expected, mut slots, token)?;
     }
     return slots;
 }
@@ -187,28 +187,28 @@ fn filled(slots: List[int]) -> bool {
 }
 
 fn infer_slots(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     declaration: int,
     args: List[Expr],
     expected: int,
     token: Token,
 ) -> Range ! FrontendError {
     let count = list_get(compiler.declarations, declaration).parameters.count;
-    var slots = fill_slots(write compiler, declaration, args, expected, token)?;
+    var slots = fill_slots(compiler, declaration, args, expected, token)?;
     let identity = list_get(compiler.types.functions, identity_function(compiler, declaration));
-    bound_slots(write compiler, declaration, identity.arguments, write slots, token)?;
+    bound_slots(compiler, declaration, identity.arguments, mut slots, token)?;
     var index = 0;
     var values = List[int]();
     index = 0;
     while index < count {
         let slot = list_get(slots, index);
         if slot < 0 {
-            missing_argument(write compiler, declaration, index, token)?;
+            missing_argument(compiler, declaration, index, token)?;
         }
         list_push(values, slot);
         index = index + 1;
     }
-    return arguments(write compiler.types, values);
+    return arguments(compiler.types, values);
 }
 
 fn deferred_node(compiler: Compiler, node: int) -> bool {
@@ -232,7 +232,7 @@ fn parameter_type(compiler: Compiler, function_id: int, index: int) -> int {
 }
 
 pub fn call_decl(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     declaration: int,
     type_args: Range,
     token: Token,
@@ -241,11 +241,11 @@ pub fn call_decl(
     let wanted = compiler.expected.id();
     let needed = list_get(compiler.declarations, declaration).parameters.count;
     if type_args.count > 0 || needed == 0 {
-        let function_id = specialize(write compiler, declaration, type_args, token, -1)?;
+        let function_id = specialize(compiler, declaration, type_args, token, -1)?;
         check_bounds(compiler, declaration, type_args, token)?;
-        return call(write compiler, function_id, .None, token, nodes)?;
+        return call(compiler, function_id, .None, token, nodes)?;
     }
-    let hints = result_slots(write compiler, declaration, wanted, token)?;
+    let hints = result_slots(compiler, declaration, wanted, token)?;
     var args = List[Expr]();
     var deferred = false;
     var index = 0;
@@ -257,20 +257,20 @@ pub fn call_decl(
         if deferred_node(compiler, argument_value(compiler.tree, node)) {
             deferred = true;
         } else {
-            let hint = parameter_hint(write compiler, declaration, hints, index, token)?;
+            let hint = parameter_hint(compiler, declaration, hints, index, token)?;
             compiler.expected = Expected.from_type(hint);
-            value = argument_expression(write compiler, node, write spelled)?;
+            value = argument_expression(compiler, node, mut spelled)?;
         }
         list_push(args, value);
         list_push(spellings, spelled);
         index = index + 1;
     }
     if deferred {
-        let slots = fill_slots(write compiler, declaration, args, wanted, token)?;
+        let slots = fill_slots(compiler, declaration, args, wanted, token)?;
         var pattern = -1;
         if filled(slots) {
-            let known = arguments(write compiler.types, slots);
-            pattern = specialize(write compiler, declaration, known, token, -1)?;
+            let known = arguments(compiler.types, slots);
+            pattern = specialize(compiler, declaration, known, token, -1)?;
         }
         index = 0;
         while index < nodes.count {
@@ -278,21 +278,21 @@ pub fn call_decl(
                 let node = child(compiler.tree, nodes, index);
                 var spelled = list_get(spellings, index);
                 compiler.expected = Expected.from_type(parameter_type(compiler, pattern, index));
-                let value = argument_expression(write compiler, node, write spelled)?;
+                let value = argument_expression(compiler, node, mut spelled)?;
                 list_set(args, index, value);
                 list_set(spellings, index, spelled);
             }
             index = index + 1;
         }
     }
-    let bindings = infer_slots(write compiler, declaration, args, wanted, token)?;
-    let function_id = specialize(write compiler, declaration, bindings, token, -1)?;
+    let bindings = infer_slots(compiler, declaration, args, wanted, token)?;
+    let function_id = specialize(compiler, declaration, bindings, token, -1)?;
     check_bounds(compiler, declaration, bindings, token)?;
-    return finish_call(write compiler, function_id, args, spellings, nodes, token)?;
+    return finish_call(compiler, function_id, args, spellings, nodes, token)?;
 }
 
 pub fn finish_call(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     function_id: int,
     args: List[Expr],
     spellings: List[Authority],
@@ -302,7 +302,7 @@ pub fn finish_call(
     let function = list_get(compiler.types.functions, function_id);
     check_unsafe_callee(compiler, function_id, token)?;
     check_noalloc_callee(compiler, function_id, token)?;
-    note_call(write compiler, function_id, token);
+    note_call(compiler, function_id, token);
     check_send_args(compiler, function.declaration, args, token)?;
     check_arity(list_len(args), function.params.count, token)?;
     let base = list_len(compiler.flow.loans);
@@ -313,7 +313,7 @@ pub fn finish_call(
     while index < list_len(args) {
         let parameter = parameter_at(compiler.types, function.params, index);
         let value = coerce_sequence(
-            write compiler,
+            compiler,
             list_get(args, index),
             parameter.type_id,
             parameter.mode,
@@ -324,12 +324,12 @@ pub fn finish_call(
         let name = parameter.name;
         let node = child(compiler.tree, nodes, index);
         let mode = parameter.mode;
-        check_spelling(write compiler, node, spelled, mode, name, parameter.type_id, value, token)?;
-        let stored = pass_value(write compiler, value, parameter.mode, token)?;
+        check_spelling(compiler, node, spelled, mode, name, parameter.type_id, value, token)?;
+        let stored = pass_value(compiler, value, parameter.mode, token)?;
         list_push(modes, parameter.mode);
         list_push(passed, value);
         let item = append(
-            write compiler,
+            compiler,
             Operation.Argument(value = stored, mode = parameter.mode, field = index),
             value.type_id,
             token,
@@ -338,14 +338,14 @@ pub fn finish_call(
         index = index + 1;
     }
     check_overlap(compiler, passed, modes, token)?;
-    end_loans(write compiler, base);
-    let range = edges(write compiler, checked_arguments);
+    end_loans(compiler, base);
+    let range = edges(compiler, checked_arguments);
     var result = checked(
-        write compiler,
+        compiler,
         Operation.Call(function = function_id, arguments = range),
         function.output,
         token,
     );
-    result.path = result_source(write compiler, function_id, passed, modes, function.output, token);
+    result.path = result_source(compiler, function_id, passed, modes, function.output, token);
     return result;
 }

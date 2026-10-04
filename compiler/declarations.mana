@@ -38,7 +38,7 @@ fn reserved(compiler: Compiler, name: int) -> bool {
     return scalar_type(value).is_some();
 }
 
-fn index_declarations(compiler: write Compiler) {
+fn index_declarations(compiler: mut Compiler) {
     var index = 0;
     while index < list_len(compiler.declarations) {
         let declaration = list_get(compiler.declarations, index);
@@ -46,26 +46,26 @@ fn index_declarations(compiler: write Compiler) {
         if declaration.name >= 0 {
             if find(compiler.names, declaration.scope, declaration.name) >= 0
                 || reserved(compiler, declaration.name) {
-                fail(write compiler, Code.Name, token, "duplicate or reserved declaration name");
+                fail(compiler, Code.Name, token, "duplicate or reserved declaration name");
             } else {
-                insert(write compiler.names, declaration.scope, declaration.name, index);
+                insert(compiler.names, declaration.scope, declaration.name, index);
             }
         }
         var parameter = 0;
         while parameter < declaration.parameters.count {
             let name = child(compiler.tree, declaration.parameters, parameter);
             if reserved(compiler, name) {
-                fail(write compiler, Code.Type, token, "reserved type parameter");
+                fail(compiler, Code.Type, token, "reserved type parameter");
             }
             parameter = parameter + 1;
         }
         if !std_scope(compiler, declaration.scope) {
-            std_markers(write compiler, index, token);
+            std_markers(compiler, index, token);
         }
         if declaration.external && declaration.foreign < 0 {
             if !std_scope(compiler, declaration.scope) {
                 fail(
-                    write compiler,
+                    compiler,
                     Code.Type,
                     token,
                     "extern without a symbol is restricted to the standard library",
@@ -76,18 +76,18 @@ fn index_declarations(compiler: write Compiler) {
     }
 }
 
-fn std_markers(compiler: write Compiler, index: int, token: Token) {
+fn std_markers(compiler: mut Compiler, index: int, token: Token) {
     if list_get(compiler.declarations, index).std_only {
-        fail(write compiler, Code.Module, token, "pub(std) is restricted to the standard library");
+        fail(compiler, Code.Module, token, "pub(std) is restricted to the standard library");
     }
     if has_attribute(compiler, index, Attribute.Lang) {
         let message = "@" + attribute_text(Attribute.Lang)
             + " is restricted to the standard library";
-        fail(write compiler, Code.Module, token, message);
+        fail(compiler, Code.Module, token, message);
     }
 }
 
-fn validate_imports(compiler: write Compiler) {
+fn validate_imports(compiler: mut Compiler) {
     var scope = 0;
     while scope < list_len(compiler.modules) {
         var index = 0;
@@ -95,13 +95,13 @@ fn validate_imports(compiler: write Compiler) {
             let imported = list_get(list_get(compiler.modules, scope).imports, index);
             let token = Token(symbol = imported.name, span = imported.span);
             if reserved(compiler, imported.name) {
-                fail(write compiler, Code.Name, token, "reserved import name");
+                fail(compiler, Code.Name, token, "reserved import name");
             } else if find(compiler.names, scope, imported.name) >= 0 {
-                fail(write compiler, Code.Name, token, "import conflicts with a declaration");
+                fail(compiler, Code.Name, token, "import conflicts with a declaration");
             } else if imported.symbol >= 0 {
                 match imported_name(compiler, scope, imported.target, imported.symbol, token) {
                     .Ok(_) => {},
-                    .Err(error) => record(write compiler.diagnostics, error),
+                    .Err(error) => record(compiler.diagnostics, error),
                 }
             }
             index = index + 1;
@@ -163,18 +163,18 @@ const CONSTANT_PENDING: int = -2;
 const CONSTANT_EVALUATING: int = -3;
 
 fn evaluate_constant(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     initializer: int,
     token: Token,
 ) -> Expr ! FrontendError {
-    if let .Some(text) = folded_text(write compiler, initializer)? {
-        let literal = intern(write compiler.checked.literals, text);
-        return checked(write compiler, Operation.String(value = literal), scalar_id(.Str), token);
+    if let .Some(text) = folded_text(compiler, initializer)? {
+        let literal = intern(compiler.checked.literals, text);
+        return checked(compiler, Operation.String(value = literal), scalar_id(.Str), token);
     }
-    return expression(write compiler, initializer)?;
+    return expression(compiler, initializer)?;
 }
 
-fn folded_text(compiler: write Compiler, id: int) -> Option[str] ! FrontendError {
+fn folded_text(compiler: mut Compiler, id: int) -> Option[str] ! FrontendError {
     match list_get(compiler.tree.nodes, id).kind {
         .String(symbol) => return .Some(string_value(spelling(compiler.symbols, symbol))),
         .Name(symbol) => {
@@ -182,7 +182,7 @@ fn folded_text(compiler: write Compiler, id: int) -> Option[str] ! FrontendError
             if index < 0 {
                 return .None;
             }
-            let item = constant_value(write compiler, index)?;
+            let item = constant_value(compiler, index)?;
             match list_get(compiler.checked.nodes, item.value).kind {
                 .String(value) => return .Some(spelling(compiler.checked.literals, value).to_str()),
                 _ => return .None,
@@ -192,10 +192,10 @@ fn folded_text(compiler: write Compiler, id: int) -> Option[str] ! FrontendError
             if operator != BinOp.Add {
                 return .None;
             }
-            guard .Some(head) = folded_text(write compiler, left)? else {
+            guard .Some(head) = folded_text(compiler, left)? else {
                 return .None;
             }
-            guard .Some(tail) = folded_text(write compiler, right)? else {
+            guard .Some(tail) = folded_text(compiler, right)? else {
                 return .None;
             }
             return .Some(head + tail);
@@ -204,7 +204,7 @@ fn folded_text(compiler: write Compiler, id: int) -> Option[str] ! FrontendError
     }
 }
 
-pub fn constant_value(compiler: write Compiler, index: int) -> Constant ! FrontendError {
+pub fn constant_value(compiler: mut Compiler, index: int) -> Constant ! FrontendError {
     let item = list_get(compiler.constants, index);
     if item.value >= 0 {
         return item;
@@ -221,7 +221,7 @@ pub fn constant_value(compiler: write Compiler, index: int) -> Constant ! Fronte
     let locals = compiler.flow.locals.take();
     compiler.flow.scope = list_get(compiler.declarations, item.declaration).scope;
     compiler.expected = Expected.from_type(item.type_id);
-    let evaluated = evaluate_constant(write compiler, item.initializer, token);
+    let evaluated = evaluate_constant(compiler, item.initializer, token);
     compiler.expected = Expected.None;
     compiler.flow.scope = scope;
     compiler.flow.locals = locals;
@@ -240,15 +240,15 @@ pub fn constant_value(compiler: write Compiler, index: int) -> Constant ! Fronte
     return resolved;
 }
 
-fn header(compiler: write Compiler, id: int) ! FrontendError {
+fn header(compiler: mut Compiler, id: int) ! FrontendError {
     let declaration = list_get(compiler.declarations, id);
     let token = declaration_token(compiler, id);
     var index = 0;
-    let bindings = parameter_bindings(write compiler, id, token)?;
+    let bindings = parameter_bindings(compiler, id, token)?;
     let node = list_get(compiler.tree.nodes, declaration.value);
     match node.kind {
         .Function(parameters = _, result = _, error = _, body = _) => {
-            let function_id = specialize(write compiler, id, bindings, token, -1)?;
+            let function_id = specialize(compiler, id, bindings, token, -1)?;
             let function = list_get(compiler.types.functions, function_id);
             if declaration.exported {
                 if !public_type(compiler, function.result)
@@ -287,7 +287,7 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
         .TraitBody(_) => return,
         .Example(target = _, error = _, body = _) => return,
         .Constant(type_name = type_syntax, value = initializer) => {
-            let type_id = resolve_type(write compiler, type_syntax, id, bindings)?;
+            let type_id = resolve_type(compiler, type_syntax, id, bindings)?;
             if !is_str(type_id) && !trivial_type(compiler, type_id) {
                 diagnostic(Code.Type, token, "a constant must be trivial or str")?;
             }
@@ -302,7 +302,7 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
             );
         },
         _ => {
-            let type_id = named_type(write compiler, id, bindings, token)?;
+            let type_id = named_type(compiler, id, bindings, token)?;
             if declaration.exported {
                 let value = list_get(compiler.types.values, type_id);
                 public_fields(compiler, value.fields, token)?;
@@ -317,59 +317,59 @@ fn header(compiler: write Compiler, id: int) ! FrontendError {
     }
 }
 
-fn derive_declarations(compiler: write Compiler) ! FrontendError {
-    pin_derives(write compiler);
+fn derive_declarations(compiler: mut Compiler) ! FrontendError {
+    pin_derives(compiler);
     check_derives(compiler)?;
-    derive_traits(write compiler)?;
-    derive_variants(write compiler)?;
-    display_impls(write compiler)?;
+    derive_traits(compiler)?;
+    derive_variants(compiler)?;
+    display_impls(compiler)?;
 }
 
-fn register_methods(compiler: write Compiler, first: int) ! FrontendError {
+fn register_methods(compiler: mut Compiler, first: int) ! FrontendError {
     let methods = list_len(compiler.declarations);
-    register_impls(write compiler, first)?;
-    collect_lang_from(write compiler, methods)?;
+    register_impls(compiler, first)?;
+    collect_lang_from(compiler, methods)?;
 }
 
-fn register_declarations(compiler: write Compiler) ! FrontendError {
-    register_methods(write compiler, 0)?;
+fn register_declarations(compiler: mut Compiler) ! FrontendError {
+    register_methods(compiler, 0)?;
     let derived = list_len(compiler.declarations);
-    derive_cli(write compiler)?;
-    derive_codec(write compiler)?;
-    register_methods(write compiler, derived)?;
+    derive_cli(compiler)?;
+    derive_codec(compiler)?;
+    register_methods(compiler, derived)?;
 }
 
-pub fn declarations(compiler: write Compiler) {
-    example_functions(write compiler);
-    index_declarations(write compiler);
-    validate_imports(write compiler);
-    match derive_declarations(write compiler) {
+pub fn declarations(compiler: mut Compiler) {
+    example_functions(compiler);
+    index_declarations(compiler);
+    validate_imports(compiler);
+    match derive_declarations(compiler) {
         .Ok => {},
         .Err(error) => {
-            record(write compiler.diagnostics, error);
+            record(compiler.diagnostics, error);
             return;
         },
     }
     let headers = list_len(compiler.declarations);
-    match register_declarations(write compiler) {
+    match register_declarations(compiler) {
         .Ok => {
-            match check_impls(write compiler) {
+            match check_impls(compiler) {
                 .Ok => {},
-                .Err(error) => record(write compiler.diagnostics, error),
+                .Err(error) => record(compiler.diagnostics, error),
             }
         },
-        .Err(error) => record(write compiler.diagnostics, error),
+        .Err(error) => record(compiler.diagnostics, error),
     }
     var index = 0;
     while index < headers {
-        match header(write compiler, index) {
+        match header(compiler, index) {
             .Ok => {},
-            .Err(error) => record(write compiler.diagnostics, error),
+            .Err(error) => record(compiler.diagnostics, error),
         }
         index = index + 1;
     }
     if compiler.entry < 0 {
-        fail(write compiler, Code.MissingEntry, root_token(compiler), "missing fn main()");
+        fail(compiler, Code.MissingEntry, root_token(compiler), "missing fn main()");
     }
 }
 

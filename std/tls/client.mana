@@ -41,9 +41,9 @@ enum Negotiated {
 }
 
 fn exchange_hello(
-    session: write Session,
+    session: mut Session,
     params: ClientHelloParams,
-    transcript: write Transcript,
+    transcript: mut Transcript,
 ) -> (List[u8], ServerReply) ! TlsFailure {
     let hello = client_hello(params);
     session.send_handshake(hello)?;
@@ -59,10 +59,10 @@ fn exchange_hello(
 }
 
 fn negotiate(
-    session: write Session,
+    session: mut Session,
     server_name: str,
     random: Slice[u8],
-    transcript: write Transcript,
+    transcript: mut Transcript,
 ) -> Negotiated ! TlsFailure {
     var exchange = generate_key_exchange(.X25519)?;
     var params = ClientHelloParams(
@@ -73,7 +73,7 @@ fn negotiate(
         key_share = exchange.public_key(),
         cookie = [],
     );
-    let first = exchange_hello(write session, params, write transcript)?;
+    let first = exchange_hello(session, params, transcript)?;
     var reply = match first.1 {
         .Tls13(hello) => (copy(first.0), copy(hello)),
         .Tls12(hello) => {
@@ -94,7 +94,7 @@ fn negotiate(
         params.group = exchange.group();
         params.key_share = exchange.public_key();
         params.cookie = copy(reply.1.cookie);
-        let second = exchange_hello(write session, params, write transcript)?;
+        let second = exchange_hello(session, params, transcript)?;
         reply = match second.1 {
             .Tls13(hello) => (copy(second.0), copy(hello)),
             .Tls12(_) => return .Err(failure(.IllegalParameter, "TLS 1.2 after retry request")),
@@ -173,15 +173,15 @@ pub(std) fn finished_message(
     return handshake_message(.Finished, data);
 }
 
-pub(std) fn start_client(session: write Session, server_name: str) -> ClientPending ! TlsFailure {
+pub(std) fn start_client(session: mut Session, server_name: str) -> ClientPending ! TlsFailure {
     var transcript = Transcript.new(.Sha256);
     let random = random_bytes(32)?;
-    match negotiate(write session, server_name, random, write transcript)? {
+    match negotiate(session, server_name, random, mut transcript)? {
         .Tls13(hello = hello, shared = shared) => {
-            return start_tls13(write session, hello, shared, transcript)?;
+            return start_tls13(session, hello, shared, transcript)?;
         },
         .Tls12(hello) => {
-            let state = start_tls12(write session, hello, random, transcript)?;
+            let state = start_tls12(session, hello, random, transcript)?;
             let certificates = copy(state.certificates);
             return ClientPending(stage = .Tls12(state = state), certificates = certificates);
         },
@@ -189,7 +189,7 @@ pub(std) fn start_client(session: write Session, server_name: str) -> ClientPend
 }
 
 fn start_tls13(
-    session: write Session,
+    session: mut Session,
     hello: ServerHello,
     shared: Slice[u8],
     history: own Transcript,
@@ -205,7 +205,7 @@ fn start_tls13(
     session.set_read_key(traffic_key(suite, server_secret)?);
     let extensions = session.next_handshake()?;
     var reader = message_body(extensions, .EncryptedExtensions)?;
-    read_extensions(write reader)?;
+    read_extensions(mut reader)?;
     reader.finish()?;
     transcript.add(extensions);
     var message = session.next_handshake()?;
@@ -213,7 +213,7 @@ fn start_tls13(
     if is_message(message, .CertificateRequest) {
         var request = message_body(message, .CertificateRequest)?;
         request_context = .Some(request.vector(1)?);
-        read_extensions(write request)?;
+        read_extensions(mut request)?;
         request.finish()?;
         transcript.add(message);
         message = session.next_handshake()?;
@@ -239,14 +239,14 @@ fn start_tls13(
     return ClientPending(stage = .Tls13(state = state), certificates = certificates);
 }
 
-pub(std) fn finish_client(session: write Session, pending: own ClientPending) ! TlsFailure {
+pub(std) fn finish_client(session: mut Session, pending: own ClientPending) ! TlsFailure {
     match own pending.stage {
-        .Tls13(state) => finish_tls13(write session, state)?,
-        .Tls12(state) => finish_tls12(write session, state)?,
+        .Tls13(state) => finish_tls13(session, state)?,
+        .Tls12(state) => finish_tls12(session, state)?,
     }
 }
 
-fn finish_tls13(session: write Session, pending: own Tls13Pending) ! TlsFailure {
+fn finish_tls13(session: mut Session, pending: own Tls13Pending) ! TlsFailure {
     var transcript = pending.transcript;
     if session.pending_messages() {
         return .Err(failure(.UnexpectedMessage, "handshake data crosses a key change"));
@@ -254,9 +254,9 @@ fn finish_tls13(session: write Session, pending: own Tls13Pending) ! TlsFailure 
     session.set_write_key(traffic_key(pending.suite, pending.client_secret)?);
     if let .Some(context) = pending.request_context {
         var body: List[u8] = [];
-        put_vector(write body, context, 1);
+        put_vector(mut body, context, 1);
         let empty: List[u8] = [];
-        put_vector(write body, empty, 3);
+        put_vector(mut body, empty, 3);
         let message = handshake_message(.Certificate, body);
         session.send_handshake(message)?;
         transcript.add(message);
