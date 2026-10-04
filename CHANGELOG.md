@@ -31,6 +31,9 @@ promises.
 
 ### Fixes
 
+- Views in records, variants, and returned values no longer destroy
+  their source. Temporary sources stay alive until the function ends,
+  and copying a string view still produces an owned value.
 - Diagnostics describe changes and moves in plain words and give a
   repair. An invalid argument prefix no longer suggests writing `own`
   at a call.
