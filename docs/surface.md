@@ -126,7 +126,8 @@ signature already says the value can change.
 - `write` in place of `mut` is `E_AUTHORITY`. The fix respells it.
 - `names.push(user.name)` on a `List[str]` materializes the view with a
   recorded copy that `mana allocs` lists. `user` stays usable.
-- `push` on a `List[ref str]` stores the view.
+- A list never holds a view. A list of `ref str` is a `List[str]`, and
+  a list of any other view is `E_VIEW_STORE` (regions R5a).
 
 ```mana
 words.push("batteries");
@@ -433,7 +434,7 @@ A value lives in owned storage when it sits in any of these:
 Rules:
 
 - A READ `str` parameter is a view, normatively.
-- A `ref`-typed slot is not owned storage.
+- Heap storage (`List`, `Map`, `Set`, `Ptr`) never holds a view.
 - A `ref` to a trivial type is the value itself: `Option[ref int]`
   reads as `Option[int]`.
 - Materialization is structural: `(ref str, int)` entering a

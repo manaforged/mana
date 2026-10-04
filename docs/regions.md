@@ -15,7 +15,7 @@ Owners: pillars 1 and 3, surface sections 5, 6, and 8.
 
 | Term | Definition |
 | --- | --- |
-| **view** | A value of a type that contains `ref`. `ref str`, `mut ref Task`, `List[ref str]`, and a struct with a `ref` field are all view types. |
+| **view** | A value of a type that contains `ref`. `ref str`, `mut ref Task`, `Option[ref str]`, and a struct with a `ref` field are all view types. |
 | **owned** | Every type that is not a view type. |
 | **region** | A set of source paths: parameter roots of the enclosing function, or `static`. A view type carries one region. |
 | **loan** | The authority a live view holds on its source paths: READ for `ref`, WRITE for `mut ref`. |
@@ -70,7 +70,7 @@ signature.
 The region list has its own syntax rules:
 
 - A signature spells the region list once, on the outer result:
-  `-> ref(a, b) Option[ref str]`, `-> ref(users) List[ref str]`.
+  `-> ref(a, b) Option[ref str]`, `-> ref(text) Split`.
 - A region list inside a type argument (`Option[ref(a) str]`) is
   `E_PARSE`. `mana fmt` moves it to the outer result.
 - `ref(` with no space opens a region list. `ref (A, B)` with a space
@@ -118,13 +118,36 @@ Storing a view into an owned slot depends on the view's type:
 A `ref` to a trivial type is just the value itself, and it holds no
 loan.
 
+### R5a. Heap storage never holds a view
+
+A view lives only in parameters, results, and locals, and in view-typed
+structs, enums, and tuples that live there too. Heap storage never holds
+one: a `List`, the `Map` and `Set` built on it, and a `Ptr`, so also
+`Mutex`, `RwLock`, `Shared`, and `Channel`.
+
+| Element | Result |
+| --- | --- |
+| `ref str` | The list holds `str`. Each element is a recorded copy. |
+| A READ view of a trivial type, as in `ref int` | The list holds the value. |
+| Any other view: `mut ref T`, `ref T`, a view-typed struct such as `Split` | `E_VIEW_STORE`, at the type or expression that would store it. |
+
+- The rule applies to written types, to inferred list literals, and to
+  generic instances, so `xs.iter().to_list()` over a `List[User]` is
+  `E_VIEW_STORE` and `text.split(",").to_list()` is a `List[str]`.
+- A view in heap storage would outlive the loan that keeps its source
+  alive, because heap storage can be shared and moved independently of
+  the scope that made the view. The rule closes that hole instead of
+  tracking a region per element.
+- To keep data from a view, store an owned value (`copy(x)`) or an
+  index into the owning list.
+
 ### R6. View-typed aggregates
 
 - A struct with `ref` fields is a view type.
 - Its region is the union of the regions stored into it, checked at
   construction.
-- `List[ref T]` and `Option[ref T]` are view types with the element's
-  region.
+- `Option[ref T]` and a tuple holding a view are view types with the
+  element's region. A list never is (R5a).
 - A `mut self` method on a view-typed container may not widen its
   region.
 
@@ -212,8 +235,8 @@ fn render(tasks: List[Task]) -> str {
 - `out` is a `var str` binding, so it's owned.
 
 ```mana
-fn top(users: List[User]) -> ref(users) List[ref str] {
-    var names: List[ref str] = [];
+fn top(users: List[User]) -> List[str] {
+    var names: List[str] = [];
     for user in users {
         if user.score > 10 {
             names.push(user.name);
@@ -222,11 +245,8 @@ fn top(users: List[User]) -> ref(users) List[ref str] {
     return names;
 }
 ```
-- `push` on a `List[ref str]` takes a trivial element, so `user.name`
-  passes bare (surface section 1).
-- `names` is view-typed. Its region is inferred from the views stored
-  into it (R5, R6).
-- `names` is returned within the declared region `users`.
+- `push` copies each `user.name` into owned storage (R5a).
+- `names` is owned, so it returns without a region.
 
 ```mana
 fn bump(users: mut List[User], name: str) {
@@ -314,11 +334,13 @@ loan on `words` for the whole expression, and `push` takes WRITE on
 `words`. To fix it, bind `copy(words[0].slice(0, 3))` first.
 
 ```mana
-fn fields(a: str, b: str) -> List[ref str] {
-    return f"{a},{b}".split(",").to_list();
+fn pending(text: str) -> int {
+    let splits = [text.split(",")];
+    return splits.len();
 }
 ```
-`E_REGION_ESCAPE`. The region of the temporary `f` string is a local.
+`E_VIEW_STORE`. `Split` is a view of `text`, and a list never holds a
+view (R5a).
 
 ```mana
 fn main() {

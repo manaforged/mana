@@ -493,7 +493,9 @@ error `F` and whose target is the declared set or a member of it.
 ## 8. Views and regions
 
 A view is a value whose type contains `ref`, such as `ref str`,
-`mut ref Task`, or `List[ref str]`. Every other type is owned. Each
+`mut ref Task`, or `Option[ref str]`. Every other type is owned. A
+view lives only in parameters, results, and locals: a `List`, `Map`,
+`Set`, or `Ptr` never holds one (regions R5a). Each
 view carries a region, which is the set of source paths it borrows
 from. The signature fixes the region, never the body.
 
