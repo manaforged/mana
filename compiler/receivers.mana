@@ -1,11 +1,9 @@
-import diagnostics.{Code, FrontendError};
+import diagnostics.{FrontendError};
 import expressions.{expression};
-import model.{Compiler, Expr, Token, diagnostic};
+import model.{Compiler, Expr};
 import synth.{argument};
-import symbols.{spelling};
 import syntax.{Authority, Range, Syntax, argument_value, child, children, owned_prefix};
-import authority.{moves_binding};
-import call_checks.{argument_text, spelled_own, unneeded_own};
+import call_checks.{implied_own, spelled_own};
 
 const RECEIVER_MOVED: int = -2;
 
@@ -111,44 +109,15 @@ fn covered(compiler: Compiler, written: int) -> bool {
     return node >= 0 && called_root(compiler, owned_value(compiler, node)) == written;
 }
 
-fn receiver_text(compiler: Compiler, written: int, name: int) -> str {
-    let node = list_get(compiler.tree.nodes, written);
-    var start = node.span;
-    if owned_prefix(compiler.tree, written) >= 0 {
-        start = list_get(compiler.tokens, node.token + 1).span;
-    }
-    let span = node.span;
-    let text = list_get(compiler.sources, span.source).text;
-    return text.slice(start.start, span.end) + "." + spelling(compiler.symbols, name) + "()";
-}
-
-pub fn check_receiver(
-    compiler: write Compiler,
-    written: int,
-    mode: Authority,
-    value: Expr,
-    name: int,
-    token: Token,
-) ! FrontendError {
-    let spelled = owned_prefix(compiler.tree, written) >= 0;
-    if spelled && mode != Authority.Own {
-        diagnostic(Code.Authority, token, "own is written only for an own self receiver")?;
+pub fn check_receiver(compiler: write Compiler, written: int, mode: Authority) {
+    if owned_prefix(compiler.tree, written) >= 0 && spelled_own(compiler, written) {
+        implied_own(write compiler, written);
     }
     let owner = compiler.owned_argument;
-    let taken = mode == Authority.Own && covered(compiler, written);
-    if taken {
+    if owner >= 0 && covered(compiler, written) && spelled_own(compiler, owner) {
+        implied_own(write compiler, owner);
+    }
+    if mode == Authority.Own && covered(compiler, written) {
         compiler.owned_argument = RECEIVER_MOVED;
-    }
-    if mode != Authority.Own {
-        return;
-    }
-    if !moves_binding(compiler, value) {
-        if spelled && spelled_own(compiler, written) {
-            unneeded_own(write compiler, written, receiver_text(compiler, written, name));
-        }
-        if taken && spelled_own(compiler, owner) {
-            unneeded_own(write compiler, owner, argument_text(compiler, owner));
-        }
-        return;
     }
 }

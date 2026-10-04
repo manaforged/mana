@@ -46,7 +46,7 @@ fn main() {
     }
     jobs.close();
     for worker in own workers {
-        own worker.join();
+        worker.join();
     }
     results.close();
     var total = 0;

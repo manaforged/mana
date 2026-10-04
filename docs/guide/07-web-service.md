@@ -109,7 +109,7 @@ fn main() {
         .Ok => {},
         .Err(error) => eprint(f"serve: {error}"),
     }
-    own watcher.join();
+    watcher.join();
 }
 ```
 

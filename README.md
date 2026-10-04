@@ -9,16 +9,18 @@ as easy to read and write as a scripting language: types are inferred
 inside functions, there are no lifetime variables, and the standard
 library comes with HTTP, TLS, JSON, SQLite, and threads.
 
-Every function says which arguments it changes and which it takes
-ownership of, and the call says so too:
+Every function says which arguments it changes (`write`) and which it
+takes ownership of (`own`). A call that changes your value says so too,
+and a call that takes it needs no mark, because the compiler stops you
+from using the value afterwards:
 
 ```mana
 finish(write task);
-archive(own note);
+archive(note);
 ```
 
-You can tell what a call does to your data without opening the
-function, and so can an agent. Compiler errors have stable codes, and
+You can see which calls change your data without opening the function,
+and so can an agent. Compiler errors have stable codes, and
 `mana check --json` returns them with fixes that tools can apply.
 
 Mana is experimental. 0.1.0 is the first release, and the language will
@@ -119,7 +121,7 @@ fn main() {
         print(f"{mark} {task.title}");
     }
     let note = Task(title = "Old note");
-    print(archive(own note));
+    print(archive(note));
 }
 ```
 
@@ -136,8 +138,9 @@ Old note
 ```
 
 A function only reads a parameter unless you mark it `write` or `own`.
-A call that passes a named value to a `write` or `own` parameter repeats
-the word. A method that changes its receiver needs no mark, so
+A call that passes a named value to a `write` parameter repeats the
+word. A value passed to an `own` parameter moves without a mark, and a
+method that changes its receiver needs no mark either, so
 `tasks.push(...)` has no `write`.
 
 If you remove `write` from `finish(write tasks[0])`, `mana check`
@@ -161,14 +164,14 @@ fixes it (abridged):
 ```
 
 `own` moves the value. If you add `print(note.title);` after
-`archive(own note)`, `mana check` reports:
+`archive(note)`, `mana check` reports:
 
 ```text
 tasks.mana:29:11: E_MOVE: use of moved value: note; to keep using it, pass copy(note) where it moves
     print(note.title);
           ^^^^
 tasks.mana:28:11: note: moved here
-    print(archive(own note));
+    print(archive(note));
           ^^^^^^^
 ```
 

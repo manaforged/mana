@@ -36,7 +36,7 @@ fn count_words(counts: write Map[str, int], text: str, ignore_case: bool) {
     for raw in text.split_whitespace() {
         let word = if ignore_case { raw.lower() } else { raw.to_str() };
         let seen = counts.at(word) ?? 0;
-        counts.insert(own word, seen + 1);
+        counts.insert(word, seen + 1);
     }
 }
 
@@ -122,7 +122,7 @@ its count.
 
 - `counts.at(word)` returns an `Option`, so `?? 0` gives the count or
   zero.
-- `counts.insert(own word, ...)` gives the map ownership of the key.
+- `counts.insert(word, ...)` gives the map ownership of the key.
 - `counts.keys()` iterates over the keys.
 
 ## Sorting

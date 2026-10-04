@@ -306,7 +306,7 @@ fn tag(n: int) -> ref str {
 ```mana
 fn main() {
     var words: List[str] = ["alphabet", "beta"];
-    words.push(own words[0].slice(0, 3));
+    words.push(words[0].slice(0, 3));
 }
 ```
 `E_LOAN_CONFLICT`. The temporary `words[0].slice(0, 3)` holds a READ
