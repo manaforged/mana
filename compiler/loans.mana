@@ -1,6 +1,6 @@
 import bindings.{live_holder, scope_holder};
 import drops.{holds_drop};
-import model.{Compiler, Loan};
+import model.{Compiler, Expr, Loan};
 import source.{Span};
 import syntax.{Authority};
 import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
@@ -67,6 +67,7 @@ pub fn assign_holder(compiler: mut Compiler, base: int, binding: int) {
         var loan = list_get(compiler.flow.loans, index);
         if loan.holder < 0 {
             loan.holder = binding;
+            loan.scoped = holds_drop(compiler, list_get(compiler.bindings, binding).type_id);
             list_set(compiler.flow.loans, index, loan);
         }
         index = index + 1;
@@ -76,6 +77,12 @@ pub fn assign_holder(compiler: mut Compiler, base: int, binding: int) {
 fn should_loan(compiler: Compiler, type_id: int, path: int) -> bool {
     if path < 0 {
         return false;
+    }
+    if view_type(compiler, type_id) && !view_writable(compiler, type_id) {
+        let inner = view_inner(compiler, type_id);
+        if trivial_type(compiler, inner) && !holds_view(compiler, inner) {
+            return false;
+        }
     }
     if holds_view(compiler, type_id) {
         return true;
@@ -88,12 +95,31 @@ fn should_loan(compiler: Compiler, type_id: int, path: int) -> bool {
 
 pub fn hold_path(compiler: mut Compiler, binding: int, path: int, span: Span) {
     let type_id = list_get(compiler.bindings, binding).type_id;
-    let scoped = holds_drop(compiler, type_id);
-    if should_loan(compiler, type_id, path) {
+    carry_path(compiler, type_id, path, binding, span);
+}
+
+fn carry_path(compiler: mut Compiler, type_id: int, path: int, binding: int, span: Span) {
+    let scoped = binding >= 0 && holds_drop(compiler, list_get(compiler.bindings, binding).type_id);
+    if should_loan(compiler, type_id, path) && list_get(compiler.places, path).root != binding {
         let mode = loan_mode(compiler, type_id);
         push_loan(
             compiler,
             Loan(path = path, mode = mode, span = span, holder = binding, scoped = scoped),
         );
+    }
+}
+
+pub fn carry_view(compiler: mut Compiler, value: Expr, type_id: int, holder: int, span: Span) {
+    carry_path(compiler, type_id, value.path, holder, span);
+    if !holds_view(compiler, type_id) || holder < 0 || value.loans_from < 0 {
+        return;
+    }
+    var index = value.loans_from;
+    while index < value.loans_to {
+        let loan = list_get(compiler.flow.loans, index);
+        if loan.holder < 0 {
+            carry_path(compiler, type_id, loan.path, holder, span);
+        }
+        index = index + 1;
     }
 }

@@ -31,6 +31,9 @@ promises.
 
 ### Fixes
 
+- Views stored in records, variants, tuples, and writable parameters
+  keep their source protected until their last use. Replacing that
+  source too early now reports the conflicting use.
 - Views in records, variants, and returned values no longer destroy
   their source. Temporary sources stay alive until the function ends,
   and copying a string view still produces an owned value.
