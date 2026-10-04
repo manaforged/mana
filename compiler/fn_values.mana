@@ -1,4 +1,6 @@
 import expected.{Expected};
+import attributes.{Attribute, has_attribute};
+import generics.{intern_tuple, named_type, result_type};
 import foreign_types.{foreign_address, foreign_value_type, invoke_foreign};
 import closures.{closure_value, fn_mode, intern_fn, invoke_fn};
 import diagnostics.{Code, FrontendError};
@@ -10,7 +12,90 @@ import parser.{node};
 import synth;
 import syntax.{Authority, Range, Syntax, children};
 import types.{fn_type, view_inner, view_type, view_writable};
-import type_model.{never_id, parameter_at};
+import type_model.{
+    FnCapabilities, TypeKind, argument, arguments as type_arguments, never_id, parameter_at,
+};
+import type_intern.{intern_type};
+import type_walk.{Probe, Query, type_any};
+
+pub fn storage_probe(compiler: Compiler, type_id: int) -> Probe {
+    match list_get(compiler.types.values, type_id).kind {
+        .Pointer(_) => return .Found,
+        .View(inner = _, writable = _, sources = _) => return .Found,
+        .Slice(_) => return .Found,
+        .List(_) => return .Components,
+        .Array(element = _, count = _) => return .Components,
+        .GenericArray(element = _, count_type = _) => return .Components,
+        .Tuple(_) => return .Components,
+        .Result(value = _, error = _) => return .Components,
+        .Union(_) => return .Components,
+        .Named(declaration, arguments = _) => {
+            if has_attribute(compiler, declaration, Attribute.Handle) {
+                return .Found;
+            }
+            if has_attribute(compiler, declaration, Attribute.Frozen) {
+                return .Components;
+            }
+            if has_attribute(compiler, declaration, Attribute.Sync) {
+                return .Found;
+            }
+            return .Fields;
+        },
+        _ => return .Prune,
+    }
+}
+
+fn mutable_members(
+    compiler: mut Compiler,
+    members: Range,
+    token: Token,
+) -> List[int] ! FrontendError {
+    var result: List[int] = [];
+    var index = 0;
+    while index < members.count {
+        let type_id = argument(compiler.types, members, index);
+        result.push(mutable_fn_type(compiler, type_id, token)?);
+        index += 1;
+    }
+    return result;
+}
+
+pub fn mutable_fn_type(compiler: mut Compiler, type_id: int, token: Token) -> int ! FrontendError {
+    let kind = match list_get(compiler.types.values, type_id).kind {
+        .Fn(
+            params, result, mode, views, capabilities
+        ) => TypeKind.Fn(
+            params = params,
+            result = result,
+            mode = mode,
+            views = views,
+            capabilities = capabilities.intersect(FnCapabilities.signature()),
+        ),
+        .List(element) => TypeKind.List(element = mutable_fn_type(compiler, element, token)?),
+        .Array(
+            element, count
+        ) => TypeKind.Array(element = mutable_fn_type(compiler, element, token)?, count = count),
+        .Tuple(members) => {
+            let values = mutable_members(compiler, members, token)?;
+            return intern_tuple(compiler, values, token)?;
+        },
+        .Result(value, error) => {
+            let inner = mutable_fn_type(compiler, value, token)?;
+            return result_type(compiler, inner, error, token)?;
+        },
+        .Named(declaration, arguments = members) => {
+            if members.count == 0 || list_get(compiler.declarations, declaration).bounds.count > 0
+                || type_any(compiler, type_id, Query.Aliased) {
+                return type_id;
+            }
+            let values = mutable_members(compiler, members, token)?;
+            let held = type_arguments(compiler.types, values);
+            return named_type(compiler, declaration, held, token)?;
+        },
+        _ => return type_id,
+    };
+    return intern_type(compiler.types, kind, token)?;
+}
 
 pub fn function_named(compiler: Compiler, symbol: int) -> int {
     let declaration = visible_declaration(compiler, compiler.flow.scope, symbol);
@@ -82,7 +167,15 @@ pub fn function_value(
     let saved = compiler.expected;
     let output = function.output;
     let read = Authority.Read;
-    let fn_type_id = intern_fn(compiler, types, output, read, false, true, token)?;
+    let fn_type_id = intern_fn(
+        compiler,
+        types,
+        output,
+        read,
+        false,
+        FnCapabilities.signature(),
+        token,
+    )?;
     compiler.expected = Expected.from_type(fn_type_id);
     let value = closure_value(compiler, closure, token)?;
     compiler.expected = saved;

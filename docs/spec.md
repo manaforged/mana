@@ -742,8 +742,8 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
   not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`, `@derive`,
   `@display`, `@send`, `@repr`, `@packed`, `@align`.
 - A new marker follows the same rule.
-- `pub(std)` and `@lang` are for the standard library. Outside the std
-  sysroot each is `E_MODULE`.
+- `pub(std)`, `@lang`, `@sync`, `@frozen`, and `@scoped_send` are for
+  the standard library. Outside the std sysroot each is `E_MODULE`.
 
 | Attribute | Meaning |
 | --- | --- |
@@ -752,6 +752,11 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
 | `@renamed` | A workspace-written alias. Calls are `W_RENAMED`. |
 | `@send` | A function whose arguments move to another thread. |
 | `@not_send` | A type that stays on its thread. |
+| `@not_sync` | A record or enum whose read views cannot be used concurrently. |
+| `@handle` | A record or enum that holds an aliasing mutable handle. |
+| `@sync` | A std record or enum that protects access to its payload. |
+| `@frozen` | A std record or enum whose storage preserves deep immutability. |
+| `@scoped_send` | A std function marker reserved for scoped worker arguments. |
 
 ### `unsafe`
 
@@ -825,10 +830,23 @@ match in this order:
 - A remaining tie is `E_CALL`.
 - `Trait.method(value, ...)` calls the method of a named trait.
 
+### Function capability metadata
+
+Function values retain the capabilities of their captures. A type join
+keeps only capabilities shared by every possible function value. A
+written function signature, or an inferred mutable function slot, keeps
+the existing `Send` contract and makes no additional capability claim.
+This includes function elements in an inferred mutable list, array,
+tuple, or unconstrained value record. Records that contain views,
+pointers, or shared mutable handles retain their parameter types.
+A writable parameter requires matching capability sets in both
+directions, so replacing a value cannot weaken its caller's type.
+
 ### `Send`
 
 `Send` marks a type that can move to another thread. The compiler
-knows it, and it has no impls. A type is `Send` unless one of these
+derives it from stored values. Writing an impl is `E_IMPL`. A type
+is `Send` unless one of these
 holds:
 
 - it is a view or a slice;

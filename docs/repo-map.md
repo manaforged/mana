@@ -41,11 +41,11 @@ Source style is in [style.md](style.md), and process rules are in
 | Keywords (lexer, parser, names, formatter) | `keywords.mana` |
 | Syntax tree and parsing | `model.mana`, `syntax.mana`, `parser.mana`, `parse_*.mana`, `synth.mana` (generated nodes) |
 | Names, exports, declaration headers | `name_index.mana`, `names.mana`, `declarations.mana`, `exports.mana`, `builtin_types.mana` |
-| Attributes (`@lang`, `@noalloc`, `@os`, and others) | `attributes.mana` |
+| Attributes (`@lang`, `@noalloc`, `@os`, and others), spelling and placement | `attributes.mana` |
 | Types and type interning | `types.mana`, `type_model.mana`, `type_intern.mana`, `type_walk.mana`, `type_display.mana`, `resolve_types.mana`, `sequence_types.mana`, `scalars.mana`, `owners.mana`, `poison.mana` |
 | Generics, substitution, inference | `generics.mana`, `substitution.mana`, `const_generics.mana`, `method_generics.mana`, `infer.mana`, `infer_error.mana`, `bound_slots.mana` |
 | Functions and function values | `functions.mana`, `fn_values.mana`, `closures.mana`, `captures.mana` |
-| Traits, impls, lang items | `traits.mana`, `impl_checks.mana`, `trait_calls.mana`, `builtin_traits.mana`, `compare_traits.mana`, `protocols.mana`, `lang_items.mana` |
+| Traits, impls, lang items | `traits.mana`, `impl_checks.mana`, `trait_calls.mana`, `builtin_traits.mana`, `compare_traits.mana`, `protocols.mana`, `lang_items.mana`, `lang_kind.mana` |
 | Derives and generated impls | `derive_traits.mana`, `derive_variants.mana`, `display_attribute.mana`, `displays.mana`, `cli_derive.mana` |
 | Expressions and control flow | `checker.mana`, `expressions.mana`, `expected.mana`, `statements.mana`, `conditions.mana`, `bindings.mana`, `value_blocks.mana`, `construct.mana`, `tuples.mana`, `index_access.mana`, `materialize.mana` |
 | Patterns and `match` | `matching.mana`, `patterns.mana`, `nested_patterns.mana` |

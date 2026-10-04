@@ -8,6 +8,10 @@ promises.
 
 ### Language
 
+- The compiler recognizes capability markers for records and enums.
+  Assertions about safe shared access remain restricted to std. `Send`
+  is derived from stored values; a manual impl cannot override it.
+
 - A value passed to an OWN parameter moves with no mark at the call:
   `archive(note)`, `worker.join()`, `queue.push(user)`. A later use is
   `E_MOVE`, with a note at the call that moved it. Writing `own` before
@@ -31,6 +35,8 @@ promises.
 
 ### Fixes
 
+- Rebuilding a macOS executable replaces its file instead of overwriting
+  signed code in place, avoiding stale kernel signature checks.
 - A list copy-on-write detach releases the old elements and buffer when
   another thread drops the last other copy during the detach.
 - Allocation statistics track live allocation identities and reject a

@@ -1,5 +1,5 @@
 import expected.{Expected};
-import sendable.{capture_sendable};
+import sendable.{capture_capabilities};
 import scalars.{is_scalar};
 import authority.{merge_moves, own_value, pass_value, trivial_type};
 import call_checks.{argument_spelling, check_arity, check_spelling};
@@ -21,7 +21,7 @@ import noalloc.{check_noalloc, note_alloc, record_alloc};
 import poison.{error_since};
 import symbols.{spelling};
 import syntax.{Authority, Range, argument_value, child, stronger};
-import type_model.{TypeKind, argument, arguments};
+import type_model.{FnCapabilities, TypeKind, argument, arguments};
 import types.{fn_type, types_match, view_type};
 import view_types.{holds_view};
 import places.{place, root_local, ROOT_FIELD};
@@ -33,13 +33,19 @@ pub fn intern_fn(
     result: int,
     mode: Authority,
     views: bool,
-    send: bool,
+    capabilities: FnCapabilities,
     token: Token,
 ) -> int ! FrontendError {
     let range = arguments(compiler.types, params);
     return intern_type(
         compiler.types,
-        TypeKind.Fn(params = range, result = result, mode = mode, views = views, send = send),
+        TypeKind.Fn(
+            params = range,
+            result = result,
+            mode = mode,
+            views = views,
+            capabilities = capabilities,
+        ),
         token,
     )?;
 }
@@ -63,7 +69,15 @@ pub fn function_type(
                 index = index + 1;
             }
             let output = resolve_type(compiler, result, owner, bindings)?;
-            return intern_fn(compiler, params, output, mode, false, true, token)?;
+            return intern_fn(
+                compiler,
+                params,
+                output,
+                mode,
+                false,
+                FnCapabilities.signature(),
+                token,
+            )?;
         },
         _ => diagnostic(Code.Type, token, "expected a function type")?,
     }
@@ -75,7 +89,7 @@ pub fn fn_mode(compiler: Compiler, type_id: int) -> Authority {
         return Authority.Read;
     }
     match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode, views = _, send = _) => return mode,
+        .Fn(params = _, result = _, mode, views = _, capabilities = _) => return mode,
         _ => return Authority.Read,
     }
 }
@@ -205,7 +219,6 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             compiler.flow.frame = saved_frame;
             compiler.flow.defers = saved_defers;
             var views = false;
-            var can_send = true;
             var capture_mode = mode;
             var capture_nodes = List[int]();
             index = 0;
@@ -213,9 +226,6 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                 let slot = list_get(slots, index);
                 let binding = list_get(compiler.flow.locals, slot).binding;
                 let outer = list_get(compiler.bindings, binding);
-                if !capture_sendable(compiler, outer.type_id) {
-                    can_send = false;
-                }
                 let viewed = holds_view(compiler, outer.type_id);
                 let copied = !viewed && trivial_type(compiler, outer.type_id);
                 if viewed || !copied && outer.mode != Authority.Own {
@@ -259,15 +269,16 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                 index = index + 1;
             }
             merge_moves(compiler, used, false);
+            let captures = edges(compiler, capture_nodes);
+            let capabilities = capture_capabilities(compiler, captures);
             let type_id = intern_fn(
-                compiler, params, output, capture_mode, views, can_send, token,
+                compiler, params, output, capture_mode, views, capabilities, token,
             )?;
             if list_len(capture_nodes) > 0 && error_since(compiler, body_diagnostics) {
                 record_alloc(compiler, token, .ClosureEnvironment);
             } else if list_len(capture_nodes) > 0 {
                 note_alloc(compiler, token, .ClosureEnvironment)?;
             }
-            let captures = edges(compiler, capture_nodes);
             let param_range = edges(compiler, param_bindings);
             let moved_range = edges(compiler, moved);
             let kind = Operation.Closure(
@@ -296,7 +307,7 @@ pub fn invoke_fn(
         diagnostic(Code.Type, token, "value is not callable")?;
     }
     match list_get(compiler.types.values, callee.type_id).kind {
-        .Fn(params, result, mode, views = _, send = _) => {
+        .Fn(params, result, mode, views = _, capabilities = _) => {
             var callable = callee.id;
             let root = root_local(compiler, callee.path);
             if mode == Authority.Own {
