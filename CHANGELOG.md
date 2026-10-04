@@ -31,6 +31,9 @@ promises.
 
 ### Fixes
 
+- Calling a `once fn` requires an owned local or field. Calling through
+  a view, including `Shared.value()`, now reports `E_CALL_ONCE` instead
+  of allowing the same captured resource to be consumed twice.
 - A conditional move releases the value on the path that keeps it,
   including deferred work, error returns, and replacement assignments.
   Partial moves release the remaining fields, and calling a `once fn`
