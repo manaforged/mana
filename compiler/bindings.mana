@@ -1,6 +1,6 @@
 import expected.{Expected};
 import drops.{check_noalloc_drop, holds_drop};
-import ir.{Operation, append};
+import ir.{Operation, append, assignment_type};
 import scope_drops.{release_owned};
 import view_stores.{check_view_store};
 import diagnostics.{Code, FrontendError, record};
@@ -20,11 +20,11 @@ import model.{
 import origin.{moved_value, set_origin, write_hint};
 import poison.{poisoned};
 import resolve_types.{current_type};
-import types.{view_inner, view_type, view_writable};
+import types.{types_match, view_inner, view_type, view_writable};
 import view_types.{holds_view};
 import type_display.{conversion_hint, type_name};
 import places.{list_view, path_name, root_local};
-import loans.{assign_holder, end_loans, hold_path};
+import loans.{assign_holder, carry_view, end_loans, hold_path};
 
 pub fn declaration(
     compiler: mut Compiler,
@@ -168,13 +168,11 @@ pub fn assignment_value(
     }
     check_access(compiler, target, Authority.Write, token)?;
     mark_written(compiler, target.path);
-    var slot = target.type_id;
-    if view_type(compiler, slot) {
-        slot = view_inner(compiler, slot);
-    }
+    let slot = assignment_type(compiler, target.id);
     let materializes = slot == 2 && view_type(compiler, value.type_id)
         && is_str(view_inner(compiler, value.type_id));
-    if slot != value.type_id && slot != never_id() && value.type_id != never_id() && !materializes {
+    if !types_match(compiler, slot, value.type_id) && slot != never_id()
+        && value.type_id != never_id() && !materializes {
         diagnostic(
             Code.Type,
             token,
@@ -183,7 +181,12 @@ pub fn assignment_value(
         )?;
     }
     check_view_store(compiler, target, value, token)?;
-    let stored = own_value(compiler, value, token)?;
+    var stored = value.id;
+    if view_type(compiler, slot) {
+        check_access(compiler, value, Authority.Read, token)?;
+    } else {
+        stored = own_value(compiler, value, token)?;
+    }
     var after = list_get(compiler.flow.locals, index);
     var released = -1;
     if list_get(compiler.places, target.path).parent < 0 {
@@ -218,7 +221,8 @@ pub fn assignment(
     token: Token,
     initializer: int,
 ) -> Block ! FrontendError {
-    compiler.expected = Expected.from_type(view_inner(compiler, target.type_id));
+    let slot = assignment_type(compiler, target.id);
+    compiler.expected = Expected.from_type(slot);
     let base = list_len(compiler.flow.loans);
     let value = expression(compiler, initializer)?;
     compiler.expected = Expected.None;
@@ -227,14 +231,16 @@ pub fn assignment(
         end_loans(compiler, base);
     }
     let assigned = assignment_value(compiler, target, token, value)?;
+    let index = root_local(compiler, target.path);
+    var local = list_get(compiler.flow.locals, index);
     if list_get(compiler.places, target.path).parent < 0 {
-        let index = root_local(compiler, target.path);
-        var local = list_get(compiler.flow.locals, index);
         local.loans_from = token.span.start;
         list_set(compiler.flow.locals, index, local);
-        hold_view_loans(compiler, local.binding, base);
-        hold_path(compiler, local.binding, value.path, token.span);
     }
+    if holds_view(compiler, slot) {
+        hold_view_loans(compiler, local.binding, base);
+    }
+    carry_view(compiler, value, slot, local.binding, token.span);
     return assigned;
 }
 
