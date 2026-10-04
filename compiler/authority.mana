@@ -14,6 +14,7 @@ import view_types.{region_result};
 import places.{list_view, path_name, paths_overlap, root_local};
 import loans.{live_loan, push_loan};
 import symbols.{spelling};
+import move_state.{MoveState};
 
 pub fn trivial_type(compiler: Compiler, type_id: int) -> bool {
     return list_get(compiler.types.values, type_id).trivial;
@@ -78,7 +79,7 @@ pub fn require_write(compiler: mut Compiler, value: Expr, token: Token) ! Fronte
         message = message + write_hint(compiler, index);
         diagnostic(Code.Authority, token, message)?;
     }
-    if list_get(compiler.flow.locals, index).moved {
+    if list_get(compiler.flow.locals, index).moved.unavailable() {
         moved_value(compiler, index, path_name(compiler, value.path), token)?;
     }
     if list_view(compiler, value.path) {
@@ -159,7 +160,8 @@ fn own_action(compiler: Compiler, value: Expr) -> OwnAction {
         return OwnAction.MoveField;
     }
     let local = list_get(compiler.flow.locals, root_local(compiler, value.path));
-    if list_get(compiler.bindings, local.binding).mode != Authority.Own || local.moved {
+    if list_get(compiler.bindings, local.binding).mode != Authority.Own
+        || local.moved.unavailable() {
         if is_str(value.type_id) {
             return OwnAction.CopyBinding;
         }
@@ -219,21 +221,38 @@ pub fn own_value(compiler: mut Compiler, value: Expr, token: Token) -> int ! Fro
     }
     refuse_deferred_move(compiler, value, index, token)?;
     var local = list_get(compiler.flow.locals, index);
-    local.moved = true;
+    local.moved = .Moved;
     local.moved_at = token.span;
     list_set(compiler.flow.locals, index, local);
     return append(compiler, Operation.Move(value = value.id), value.type_id, token);
 }
 
-pub fn merge_moves(compiler: mut Compiler, branch: List[Local]) {
+pub fn merge_moves(compiler: mut Compiler, branch: List[Local], branching: bool) {
     var index = 0;
     while index < list_len(branch) {
         var local = list_get(compiler.flow.locals, index);
-        if list_get(branch, index).moved && !local.moved {
-            local.moved = true;
-            local.moved_at = list_get(branch, index).moved_at;
+        let other = list_get(branch, index);
+        if other.moved.unavailable() && !local.moved.unavailable() {
+            local.moved_at = other.moved_at;
         }
-        local.moved_fields = local.moved_fields | list_get(branch, index).moved_fields;
+        if branching {
+            let left = if local.moved == MoveState.Moved { -1 } else { local.moved_fields };
+            let right = if other.moved == MoveState.Moved { -1 } else { other.moved_fields };
+            local.maybe_fields = local.maybe_fields | other.maybe_fields | (left ^ right);
+            local.moved = local.moved.join(other.moved);
+            if local.moved == MoveState.Maybe || local.maybe_fields != 0 {
+                compiler.bindings[local.binding].drop_flag = true;
+            }
+            if local.moved_fields != 0 || other.moved_fields != 0 {
+                local.moved_fields = left | right;
+            }
+        } else {
+            if other.moved.unavailable() {
+                local.moved = other.moved;
+            }
+            local.moved_fields = local.moved_fields | other.moved_fields;
+            local.maybe_fields = local.maybe_fields | other.maybe_fields;
+        }
         if list_get(branch, index).written {
             local.written = true;
         }

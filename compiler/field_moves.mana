@@ -8,6 +8,7 @@ import model.{Compiler, Expr, Token, diagnostic, local_index};
 import names.{settle_apply};
 import syntax.{Authority};
 import places.{path_name, place, root_local};
+import move_state.{FIELD_BITS, field_mask};
 
 pub fn field_base(compiler: mut Compiler, receiver: int) -> Expr ! FrontendError {
     let node = list_get(compiler.tree.nodes, receiver);
@@ -63,8 +64,8 @@ pub fn field_place(
 pub fn move_field(compiler: mut Compiler, value: Expr, token: Token) -> int ! FrontendError {
     let index = root_local(compiler, value.path);
     let slot = field_slot(compiler, value.path);
-    if value.borrowed || top_field(compiler, value.path) != value.path || slot < 0 || slot >= 63
-        || index < compiler.flow.frame {
+    if value.borrowed || top_field(compiler, value.path) != value.path || slot < 0
+        || slot >= FIELD_BITS || index < compiler.flow.frame {
         diagnostic(
             Code.MoveField,
             token,
@@ -73,7 +74,7 @@ pub fn move_field(compiler: mut Compiler, value: Expr, token: Token) -> int ! Fr
     }
     var local = list_get(compiler.flow.locals, index);
     let binding = list_get(compiler.bindings, local.binding);
-    if binding.mode != Authority.Own || local.moved {
+    if binding.mode != Authority.Own || local.moved.unavailable() {
         diagnostic(
             Code.MoveField,
             token,
@@ -90,13 +91,13 @@ pub fn move_field(compiler: mut Compiler, value: Expr, token: Token) -> int ! Fr
         )?;
     }
     check_access(compiler, value, Authority.Own, token)?;
-    local.moved_fields = local.moved_fields | (1 << slot);
+    local.moved_fields = local.moved_fields | field_mask(slot);
     list_set(compiler.flow.locals, index, local);
     return append(compiler, Operation.Move(value = value.id), value.type_id, token);
 }
 
 pub fn moved_slot(moved_fields: int, slot: int) -> bool {
-    return ((moved_fields >> slot) & 1) == 1;
+    return (moved_fields & field_mask(slot)) != 0;
 }
 
 fn top_field(compiler: Compiler, path: int) -> int {

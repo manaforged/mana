@@ -1,0 +1,127 @@
+import layouts.{size_of};
+import model.{Compiler};
+import move_state.{ReleaseMode, field_mask};
+import scalars.{scalar_id};
+import tgen.{SlotMode, Tgen, bslot, tfresh, tlabel};
+import tgen_expr.{place_addr, through};
+import tgen_isa as isa;
+import tgen_own.{drop_at, drop_in_x0, holds, owning, zero_bytes};
+import tgen_places.{frame_place};
+import tgen_reg.{Reg};
+
+pub fn lay_flags(compiler: Compiler, g: mut Tgen, start: int) -> int {
+    var offset = start;
+    var index = 0;
+    while index < g.slots.len() {
+        let slot = g.slots[index];
+        if slot.mode == SlotMode.Value && compiler.bindings[slot.name].drop_flag {
+            offset = (offset + 7) / 8 * 8;
+            g.slots[index].flag = offset;
+            offset += 8;
+        }
+        index += 1;
+    }
+    return offset;
+}
+
+fn store_flag(g: mut Tgen, off: int, mask: int) {
+    if off >= 0 {
+        isa.li(g, Reg.X9, mask);
+        isa.store(g, off, Reg.X9, scalar_id(.Int));
+    }
+}
+
+pub fn set_live(compiler: Compiler, g: mut Tgen, name: int) {
+    let slot = bslot(compiler, g, name);
+    let flag = g.slots[slot].flag;
+    store_flag(g, flag, -1);
+}
+
+fn flag_place(compiler: Compiler, g: mut Tgen, id: int) -> (int, int) {
+    match compiler.checked.nodes[id].kind {
+        .Local(name) => {
+            let slot = bslot(compiler, g, name);
+            if through(compiler, g, name, slot) {
+                return (-1, 0);
+            }
+            return (g.slots[slot].flag, -1);
+        },
+        .Argument(value = v, mode = _, field = _) => return flag_place(compiler, g, v),
+        .Field(value = v, name = field, owned = _) => {
+            let parent = flag_place(compiler, g, v);
+            if parent.0 < 0 || parent.1 != -1 {
+                return parent;
+            }
+            let ty = compiler.checked.nodes[v].type_id;
+            return (parent.0, field_mask(field - compiler.types.values[ty].fields.start));
+        },
+        _ => return (-1, 0),
+    }
+}
+
+pub fn clear_move(compiler: Compiler, g: mut Tgen, id: int) {
+    let flag = flag_place(compiler, g, id);
+    if flag.0 < 0 {
+        return;
+    }
+    if flag.1 == -1 {
+        store_flag(g, flag.0, 0);
+    } else {
+        isa.load(g, Reg.X9, flag.0, scalar_id(.Int));
+        isa.li(g, Reg.X11, flag.1 ^ -1);
+        isa.and_regs(g, Reg.X9, Reg.X11);
+        isa.store(g, flag.0, Reg.X9, scalar_id(.Int));
+    }
+}
+
+pub fn release_place(compiler: Compiler, g: mut Tgen, id: int, mode: ReleaseMode) {
+    let done = tfresh(g);
+    if mode == ReleaseMode.Conditional {
+        let flag = flag_place(compiler, g, id);
+        isa.load(g, Reg.X9, flag.0, scalar_id(.Int));
+        isa.li(g, Reg.X11, flag.1);
+        isa.and_regs(g, Reg.X9, Reg.X11);
+        isa.branch_zero(g, Reg.X9, done);
+    }
+    place_addr(compiler, g, id, Reg.X0);
+    let ty = compiler.checked.nodes[id].type_id;
+    drop_in_x0(compiler, g, ty);
+    let off = frame_place(compiler, g, id);
+    if off >= 0 {
+        zero_bytes(g, off, size_of(g.lay, ty));
+        clear_move(compiler, g, id);
+    }
+    tlabel(g, done);
+}
+
+fn owned_local(compiler: Compiler, g: Tgen, slot: int) -> bool {
+    return g.slots[slot].mode == SlotMode.Value && owning(compiler, g.slots[slot].ty);
+}
+
+pub fn clear_owned(compiler: Compiler, g: mut Tgen) {
+    var i = 0;
+    while i < list_len(g.slots) {
+        let name = g.slots[i].name;
+        let is_param = name >= g.pstart && name < g.pstart + g.pcount;
+        let flag = g.slots[i].flag;
+        store_flag(g, flag, if is_param { -1 } else { 0 });
+        if !is_param && owned_local(compiler, g, i) {
+            let off = g.slots[i].off;
+            let size = size_of(g.lay, g.slots[i].ty);
+            zero_bytes(g, off, size);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn release_owned(compiler: Compiler, g: mut Tgen) {
+    var i = 0;
+    while i < list_len(g.slots) {
+        if owned_local(compiler, g, i) && !holds(compiler, g.slots[i].ty) {
+            let off = g.slots[i].off;
+            let ty = g.slots[i].ty;
+            drop_at(compiler, g, off, ty);
+        }
+        i = i + 1;
+    }
+}
