@@ -239,6 +239,13 @@ and x86-64 (Linux) assembly with typed layouts.
 - Scalars live in frame slots.
 - Records and enums are inline.
 - Strings, lists, and closure environments are refcounted heap buffers.
+- Read views do not retain or release those buffers. String slices use
+  `rt.str.text_view` through `rt.text.text_slice`. `rt.str` copies a
+  slice's bytes when it becomes an owned string and retains an existing
+  owned buffer when it is shared.
+- `tgen_keep.keep_value` keeps temporary view sources in `rt.pool`.
+  A function that returns a view passes those sources to its caller's
+  pool scope.
 - `tgen_isa.mana`, `tgen_asm.mana`, and `tgen_entry.mana` hold the
   per-target instructions.
 

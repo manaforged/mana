@@ -3,11 +3,11 @@ import tgen_where.{rt_call_at};
 import layouts.{size_of};
 import model.{Compiler};
 import syntax.{Authority, Range};
-import tgen.{Tgen, scalar_ty, toff, value_ty};
+import tgen.{Tgen, scalar_ty, toff, value_ty, view_ptr};
 import tgen_call.{arg_mode, arg_node, ty_of};
 import tgen_isa as isa;
 import tgen_list.{element_view};
-import tgen_own.{fn_pointer, zero_bytes};
+import tgen_own.{fn_pointer, owning, zero_bytes};
 import types.{view_type};
 import view_types.{holds_view};
 import tgen_reg.{Reg};
@@ -33,16 +33,34 @@ pub fn keeps_args(compiler: Compiler, fid: int, args: Range) -> bool {
     return false;
 }
 
+pub fn keeps_view(compiler: Compiler, id: int, ty: int) -> bool {
+    if !view_type(compiler, ty) || view_ptr(compiler, ty) {
+        return false;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Argument(value = v, mode = _, field = _) => return keeps_view(compiler, v, ty),
+        .String(_) => return false,
+        _ => {},
+    }
+    return owning(compiler, node.type_id) && !is_place(compiler, id)
+        && element_view(compiler, id) < 0;
+}
+
+pub fn keep_value(compiler: Compiler, g: mut Tgen, at: int, ty: int) {
+    isa.addr(g, Reg.X0, at);
+    isa.li(g, Reg.X1, size_of(g.lay, ty));
+    fn_pointer(compiler, g, Reg.X2, ty, true);
+    rt_call_at(compiler, g, .PoolKeep);
+}
+
 pub fn keep_args(compiler: Compiler, g: mut Tgen, args: Range, base: int) {
     var i = 0;
     while i < args.count {
         let arg = arg_node(compiler, args, i);
         if kept_arg(compiler, arg) {
             let ty = value_ty(compiler, ty_of(compiler, arg));
-            isa.addr(g, Reg.X0, toff(g, base + i));
-            isa.li(g, Reg.X1, size_of(g.lay, ty));
-            fn_pointer(compiler, g, Reg.X2, ty, true);
-            rt_call_at(compiler, g, .PoolKeep);
+            keep_value(compiler, g, toff(g, base + i), ty);
             zero_bytes(g, toff(g, base + i), size_of(g.lay, ty));
         }
         i = i + 1;

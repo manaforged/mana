@@ -23,10 +23,15 @@ fn pool_key() -> int {
     }
 }
 
-fn pool() -> int {
+fn pool(create: bool) -> int {
+    unsafe {
+        if !create && atomic_load(cell(.PoolKey)) == 0 {
+            return 0;
+        }
+    }
     let key = pool_key();
     let found = slot_get(key);
-    if found != 0 {
+    if found != 0 || !create {
         return found;
     }
     unsafe {
@@ -39,15 +44,19 @@ fn pool() -> int {
 
 @export("tgen_pool_mark")
 fn rt_pool_mark() -> int {
+    let state = pool(false);
+    if state == 0 {
+        return 0;
+    }
     unsafe {
-        return word_read(pool() + COUNT);
+        return word_read(state + COUNT);
     }
 }
 
 @export("tgen_pool_keep")
 fn rt_pool_keep(value: int, size: int, dropfn: int) -> int {
     unsafe {
-        let state = pool();
+        let state = pool(true);
         let kept = alloc(size);
         copy_bytes(kept, value, size);
         let count = word_read(state + COUNT);
@@ -75,8 +84,11 @@ fn rt_pool_keep(value: int, size: int, dropfn: int) -> int {
 
 @export("tgen_pool_release")
 fn rt_pool_release(mark: int) {
+    let state = pool(false);
+    if state == 0 {
+        return;
+    }
     unsafe {
-        let state = pool();
         var count = word_read(state + COUNT);
         let base = word_read(state + BASE);
         while count > mark {
@@ -90,8 +102,7 @@ fn rt_pool_release(mark: int) {
 }
 
 pub(std) fn pool_free() {
-    let key = pool_key();
-    let state = slot_get(key);
+    let state = pool(false);
     if state == 0 {
         return;
     }
@@ -103,5 +114,5 @@ pub(std) fn pool_free() {
         }
         free(state);
     }
-    slot_set(key, 0);
+    slot_set(pool_key(), 0);
 }

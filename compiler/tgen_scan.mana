@@ -3,9 +3,10 @@ import model.{Compiler};
 import intrinsic_kind.{Intrinsic};
 import syntax.{Range, rank};
 import tgen.{Tgen, bslot, mark, markn, reach, value_ty};
-import tgen_keep.{keeps_args};
+import tgen_keep.{keeps_args, keeps_view};
 import tgen_inline.{inline_body, inline_params, view_param};
-import tgen_call.{ty_of};
+import tgen_call.{construct_field, construct_fields, ty_of};
+import view_types.{holds_view};
 
 fn kept_source(compiler: Compiler, kind: Intrinsic, args: Range) -> bool {
     if kind != Intrinsic.SliceOf && kind != Intrinsic.SliceRange {
@@ -80,7 +81,7 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
         .Copy(v) => tscan(compiler, g, v, base),
         .Call(function = fid, arguments = args) => {
             reach(g, fid);
-            if keeps_args(compiler, fid, args) {
+            if keeps_args(compiler, fid, args) || holds_view(compiler, node.type_id) {
                 g.kept = true;
             }
             scan_range(compiler, g, args, base + args.count);
@@ -111,16 +112,28 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
             markn(g, base + args.count, 24, 8);
         },
         .Invoke(value = v, arguments = args) => {
+            if holds_view(compiler, node.type_id) {
+                g.kept = true;
+            }
             tscan(compiler, g, v, base + args.count + 1);
             scan_range(compiler, g, args, base + args.count + 1);
             arg_marks(compiler, g, args, base);
             mark(g, base + args.count, value_ty_of(compiler, v));
         },
-        .Construct(variant = _, arguments = args) => {
+        .Construct(variant = variant, arguments = args) => {
             scan_range(compiler, g, args, base + args.count);
+            let fields = construct_fields(compiler, node.type_id, variant);
             var i = 0;
             while i < args.count {
-                mark(g, base + i, value_ty_of(compiler, edge(compiler, args, i)));
+                let arg = edge(compiler, args, i);
+                mark(g, base + i, value_ty_of(compiler, arg));
+                if i < fields.count {
+                    let field = construct_field(compiler, fields, arg, i);
+                    let ty = list_get(compiler.types.fields, field).type_id;
+                    if keeps_view(compiler, arg, ty) {
+                        g.kept = true;
+                    }
+                }
                 i = i + 1;
             }
         },
@@ -173,6 +186,9 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
         .Bind(name = name, value = v) => {
             bslot(compiler, g, name);
             tscan(compiler, g, v, base);
+            if keeps_view(compiler, v, list_get(compiler.bindings, name).type_id) {
+                g.kept = true;
+            }
         },
         .Assign(target = t, value = v, release = r) => {
             tscan(compiler, g, t, base + 2);
@@ -185,6 +201,9 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
             tscan(compiler, g, v, base + 1);
             tscan(compiler, g, drops, base + 1);
             mark(g, base, value_ty_of(compiler, v));
+            if v >= 0 && keeps_view(compiler, v, g.out_ty) {
+                g.kept = true;
+            }
         },
         .Failure(value = v, variant = _, drops = drops) => {
             tscan(compiler, g, v, base + 1);
