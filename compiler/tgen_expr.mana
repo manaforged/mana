@@ -16,6 +16,7 @@ import tgen_flow.{emit_coalesce, emit_match, emit_propagate};
 import tgen_imm.{emit_binary, literal_int};
 import tgen_intr.{intrinsic};
 import tgen_list.{element_read, element_view};
+import tgen_keep.{keep_value, keeps_view};
 import tgen_text.{literal, text_binary};
 import tgen_ops.{cast, invert, negate, shift_count};
 import tgen_own.{drop_at, owning, share_at, zero_bytes};
@@ -119,6 +120,7 @@ pub fn rvalue(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
     let inner = value_ty(compiler, ty);
     if !view_ptr(compiler, ty) {
         value(compiler, g, id, dst, base);
+        share_at(compiler, g, dst, inner);
         return;
     }
     if !place_addr(compiler, g, id, Reg.X10) {
@@ -134,7 +136,18 @@ pub fn view_of(compiler: Compiler, g: mut Tgen, id: int, vty: int, dst: int, bas
         return;
     }
     if !view_ptr(compiler, vty) {
-        rvalue(compiler, g, id, dst, base);
+        let element = element_view(compiler, id);
+        if element >= 0 {
+            element_read(compiler, g, element, base);
+            isa.copy_in(g, dst, size_of(g.lay, vty));
+        } else if place_addr(compiler, g, id, Reg.X10) {
+            isa.copy_in(g, dst, size_of(g.lay, vty));
+        } else {
+            rvalue(compiler, g, id, dst, base);
+            if keeps_view(compiler, id, vty) {
+                keep_value(compiler, g, dst, value_ty(compiler, vty));
+            }
+        }
         return;
     }
     if !place_addr(compiler, g, id, Reg.X10) {
@@ -263,13 +276,13 @@ pub fn value(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
                 local_load(compiler, g, name, ty);
                 tfst(g, dst, ty);
             } else {
-                read_local(compiler, g, id, ty, dst, false);
+                read_local(compiler, g, id, node.type_id, dst, false);
             }
         },
         .Argument(value = v, mode = _, field = _) => value(compiler, g, v, dst, base),
         .Move(v) => {
-            if is_place(compiler, v) && owning(compiler, ty) {
-                read_local(compiler, g, v, ty, dst, true);
+            if is_place(compiler, v) && owning(compiler, node.type_id) {
+                read_local(compiler, g, v, node.type_id, dst, true);
             } else {
                 value(compiler, g, v, dst, base);
             }
@@ -324,7 +337,7 @@ pub fn value(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
             tlabel(g, done);
         },
         .Field(value = v, name = name, owned = _) => {
-            field_value(compiler, g, v, name, ty, dst, base);
+            field_value(compiler, g, v, name, node.type_id, dst, base);
         },
         .Call(function = fid, arguments = args) => {
             call(compiler, g, fid, args, dst, base, node.span);
@@ -346,7 +359,7 @@ pub fn value(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
             emit_propagate(compiler, g, v, variant, drops, ty, dst, base);
         },
         .Coalesce(value = v, fallback = fb, variant = variant, field = field) => {
-            emit_coalesce(compiler, g, v, fb, variant, field, ty, dst, base);
+            emit_coalesce(compiler, g, v, fb, variant, field, node.type_id, dst, base);
         },
         .Todo(_) => {
             emit_where(compiler, g, node.span);
