@@ -298,6 +298,9 @@ Closures are anonymous `fn` values: `fn(n) n * 2` or `fn() { ... }`.
 
 - Function types record capture authority and an effect row.
 - `once fn() -> ()` is callable once.
+- Call it through an owned local or an owned field. A view cannot
+  consume it. Bind a returned function before calling it:
+  `let task = make_task(); task();`.
 
 ### `replace`
 
