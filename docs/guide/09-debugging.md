@@ -78,7 +78,7 @@ variables yet.
 ## Memory statistics
 
 Set `MANA_STATS=1` to print allocation counts when the program exits
-normally. For the task list from [Data and authority](02-data.md):
+normally. For the task list from [Data and functions](02-data.md):
 
 ```text
 $ MANA_STATS=1 ./tasks

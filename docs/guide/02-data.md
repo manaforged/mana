@@ -1,4 +1,4 @@
-# Data and authority
+# Data and functions
 
 In this chapter you'll build a small task list. Along the way you'll
 meet structs, enums, lists, and `match`, plus the rule that shapes the

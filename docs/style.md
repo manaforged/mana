@@ -109,6 +109,9 @@ return left == right
 
 - Reject invalid input at the boundary with a location and a concrete
   diagnostic.
+- Use plain words in diagnostics, the README, and the guide. Say what
+  the program cannot do and how to fix it. Compiler terms belong in
+  the language reference.
 - Do not turn an error into an empty result or a success status.
 - Keep recoverable errors separate from broken compiler invariants.
 
@@ -134,6 +137,9 @@ output, not source.
 
 - Run `./mana check-style` before you consider a unit complete. It
   checks source width, indentation, whitespace, and file length.
+- The same check rejects the terms in `tests/jargon.txt` in compiler
+  message phrases, the README, and the guide. Identifiers and serialized
+  field names keep their technical spelling.
 - `check-style` does not replace a review of names or structure.
 - `./mana fmt` is the canonical source formatter.
 - After a semantic change, rebuild Mana with Mana and run the affected

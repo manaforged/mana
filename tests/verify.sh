@@ -8,6 +8,7 @@ mana_output="$mana_root/.mana/verify"
 mkdir -p "$mana_output"
 mana_require_snapshot
 ./mana check-style
+sh tests/style.sh "$mana_output/style"
 ./mana bootstrap
 find compiler std apps examples bench -name '*.mana' -type f ! -path '*/.mana/*' \
     | sort | xargs ./mana fmt --check mana.mana
