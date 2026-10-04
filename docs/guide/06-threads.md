@@ -95,4 +95,19 @@ scope also joins.
 `AtomicInt` holds an `int` that threads can change without a lock:
 `add`, `load`, `store`, and `compare_exchange`.
 
+## Shared values
+
+`Shared.new(value)` lets several threads read the same data. Its payload
+must stay immutable through shared access. Strings, lists of immutable
+values, and records of those values qualify. For example,
+`Shared.new(["alpha", "beta"])` shares a list of names.
+
+Put mutable data directly in `Mutex.new(value)`. Wrapping a mutex,
+read-write lock, atomic, channel, or thread handle in `Shared` is an
+error. Those types can retain mutable state behind a read-only handle.
+
+The compiler calls this requirement `Frozen` and checks it from the
+stored values. Ordinary calls need no extra annotation. `value()` reads
+the payload, and `share()` creates another handle to the same payload.
+
 Next: [A web service](07-web-service.md).

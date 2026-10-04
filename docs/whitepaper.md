@@ -145,6 +145,8 @@ isn't `Send`, and a closure is `Send` only when it captures no views. If
 a closure would share a view between threads, you get a compile error
 at the call (`E_SEND`). Shared state goes through library types:
 `Mutex[T]`, `RwLock[T]`, `Shared[T]`, channels, and `AtomicInt`.
+`Shared.new` accepts deeply immutable data, checked by the derived
+`Frozen` trait. Mutable data belongs directly in `Mutex` or `RwLock`.
 
 ## 6. The toolchain
 
