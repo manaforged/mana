@@ -23,6 +23,21 @@ promises.
 - A callable-once closure is `once fn`: `thread.spawn(once fn() { ... })`
   and `task: own once fn()`. `own fn` is now `E_AUTHORITY`, and its fix
   respells it.
+- Heap storage never holds a view. A list of `ref str` or of a view of
+  a trivial value holds owned copies, so `text.split(",").to_list()` is
+  a `List[str]`. A `List`, `Map`, `Set`, or `Ptr` of any other view is
+  `E_VIEW_STORE`. Before, a `List[mut ref T]` silently held copies, so
+  writes through its elements were lost.
+
+### Fixes
+
+- Assigning a variant or an empty list through a `mut ref`
+  (`slot.value = .Some(7)`, `slot.names = []`) no longer fails with
+  `E_TYPE`, and assigning to a field of a call's `mut ref` result
+  (`counts.at_or_insert(k, v).n = 5`) no longer conflicts with the loan
+  that call holds.
+- A compound assignment evaluates its index once:
+  `values[pick()] += 1` called `pick` twice.
 
 ## 0.1.0 - 2026-10-01
 
@@ -142,7 +157,6 @@ and the guide.
 - Debug information describes lines, not local variables.
 - Windows has no bootstrap snapshot. A Windows compiler comes from the
   release archive or from `--target windows` on Linux or macOS.
-- A `List[ref str]` stores copies of the strings, not views.
 - Effect rows, incremental builds, and the agent commands described in
   [docs/agents.md](docs/agents.md) (`mana context`, `mana diff`,
   transactions) are design, not code, in this release.

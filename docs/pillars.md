@@ -207,8 +207,8 @@ acceptance gate for the library method tables.
 
 - Regions are part of the interned type for checking and facts, and
   erased for codegen.
-- A `ref`-typed slot, including a generic argument such as
-  `List[ref str]`, is not owned storage.
+- A view lives only in parameters, results, and locals. Heap storage
+  (`List`, `Map`, `Set`, `Ptr`) never holds one.
 - The region of a `ref` comes from the signature by elision or by name.
   It never comes from a body, an OWN parameter, or a local.
 - `mut ref T` is a view with WRITE authority. `List.at_mut` and

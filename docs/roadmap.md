@@ -80,7 +80,6 @@ external audit before you rely on it to protect data that matters. See
 
 | Question | Choices |
 | --- | --- |
-| Views in containers | A `List[ref str]` stores copies today. Either the spec says so, or the checker tracks container elements as views of their source. |
 | `??` precedence | Mixing `??` with a comparison needs parentheses today. A fixed precedence would only relax that rule. |
 | Allocation | Spelling for arenas and pluggable allocators. |
 | `Weak[T]` | Reference cycles under `Shared[T]` leak; a weak handle needs a signature and a `Send` story. |
