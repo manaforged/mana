@@ -494,6 +494,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `prelude.Drop`: `@lang(drop) pub trait Drop`
 - `prelude.From.from`: `fn from(value: own E) -> Self`
 - `prelude.From`: `@lang(from) pub trait From[E]`
+- `prelude.Frozen`: `@lang(frozen) pub trait Frozen`
+- `prelude.Independent`: `@lang(independent) pub trait Independent`
 - `prelude.Index.index`: `fn index(self, key: K) -> V`
 - `prelude.IndexSet.set_index`: `fn set_index(mut self, key: own K, value: own V)`
 - `prelude.IndexSet`: `@lang(index_set) pub trait IndexSet[K, V]`
@@ -520,6 +522,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `prelude.Result`: `@lang(result) pub enum Result[T, E] { Ok(value: T); Err(error: E); }`
 - `prelude.Send`: `@lang(send) pub trait Send`
 - `prelude.Slice`: `@lang(slice) pub struct Slice {}`
+- `prelude.Sync`: `@lang(sync) pub trait Sync`
 - `prelude.Variants.from_ordinal`: `fn from_ordinal(index: int) -> Option[Self]`
 - `prelude.Variants.ordinal`: `fn ordinal(self) -> int`
 - `prelude.Variants.variants`: `fn variants() -> List[Self]`
@@ -599,7 +602,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sqlite.Db.last_insert_rowid`: `pub fn last_insert_rowid(self) -> int`
 - `sqlite.Db.prepare`: `pub fn prepare(self, sql: str) -> Stmt ! SqliteError`
 - `sqlite.Db.transaction`: `pub fn transaction[T](mut self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError`
-- `sqlite.Db`: `pub struct Db { }`
+- `sqlite.Db`: `@not_sync pub struct Db { }`
 - `sqlite.Operation`: `pub enum Operation { @display("open {path}") Open(path: str); @display("close") Close; @display("exec") Exec; @display("prepare") Prepare; @display("bind") Bind; @display("step") Step; @display("reset") Reset; }`
 - `sqlite.SqliteError`: `pub enum SqliteError { @display("{operation}: {message}") Sqlite(operation: Operation, code: int, message: str); }`
 - `sqlite.Stmt.bind`: `pub fn bind[T: Bind](mut self, index: int, value: T) ! SqliteError`
@@ -612,7 +615,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sqlite.Stmt.column_str`: `pub fn column_str(self, index: int) -> str`
 - `sqlite.Stmt.reset`: `pub fn reset(mut self) ! SqliteError`
 - `sqlite.Stmt.step`: `pub fn step(mut self) -> bool ! SqliteError`
-- `sqlite.Stmt`: `pub struct Stmt { }`
+- `sqlite.Stmt`: `@not_sync pub struct Stmt { }`
 - `sqlite.open`: `pub fn open(path: str) -> Db ! SqliteError`
 
 ## str
@@ -661,24 +664,24 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## sync
 
 - `sync.Guard.value`: `pub fn value(mut self) -> mut ref T`
-- `sync.Guard`: `@not_send pub struct Guard[T] { }`
+- `sync.Guard`: `@not_send @not_sync pub struct Guard[T] { }`
 - `sync.Mutex.lock`: `pub fn lock(self) -> Guard[T]`
 - `sync.Mutex.new`: `pub fn new(value: own T) -> Mutex[T]`
 - `sync.Mutex.share`: `pub fn share(self) -> Mutex[T]`
-- `sync.Mutex`: `pub struct Mutex[T] { }`
+- `sync.Mutex`: `@sync @handle pub struct Mutex[T] { }`
 - `sync.ReadGuard.value`: `pub fn value(self) -> ref T`
-- `sync.ReadGuard`: `@not_send pub struct ReadGuard[T] { }`
+- `sync.ReadGuard`: `@not_send @not_sync pub struct ReadGuard[T] { }`
 - `sync.RwLock.lock`: `pub fn lock(self) -> WriteGuard[T]`
 - `sync.RwLock.new`: `pub fn new(value: own T) -> RwLock[T]`
 - `sync.RwLock.read`: `pub fn read(self) -> ReadGuard[T]`
 - `sync.RwLock.share`: `pub fn share(self) -> RwLock[T]`
-- `sync.RwLock`: `pub struct RwLock[T] { }`
+- `sync.RwLock`: `@sync @handle pub struct RwLock[T] { }`
 - `sync.Shared.new`: `pub fn new(value: own T) -> Shared[T]`
 - `sync.Shared.share`: `pub fn share(self) -> Shared[T]`
 - `sync.Shared.value`: `pub fn value(self) -> ref T`
-- `sync.Shared`: `pub struct Shared[T] { }`
+- `sync.Shared`: `@sync @frozen pub struct Shared[T] { }`
 - `sync.WriteGuard.value`: `pub fn value(mut self) -> mut ref T`
-- `sync.WriteGuard`: `@not_send pub struct WriteGuard[T] { }`
+- `sync.WriteGuard`: `@not_send @not_sync pub struct WriteGuard[T] { }`
 
 ## term
 
@@ -699,16 +702,16 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `thread.AtomicInt.new`: `pub fn new(value: int) -> AtomicInt`
 - `thread.AtomicInt.share`: `pub fn share(self) -> AtomicInt`
 - `thread.AtomicInt.store`: `pub fn store(self, value: int)`
-- `thread.AtomicInt`: `pub struct AtomicInt { }`
+- `thread.AtomicInt`: `@sync @handle pub struct AtomicInt { }`
 - `thread.Channel.bounded`: `pub fn bounded(capacity: int) -> Channel[T]`
 - `thread.Channel.close`: `pub fn close(self)`
 - `thread.Channel.new`: `pub fn new() -> Channel[T]`
 - `thread.Channel.recv`: `pub fn recv(self) -> Option[T]`
 - `thread.Channel.send`: `pub fn send(self, value: own T)`
 - `thread.Channel.share`: `pub fn share(self) -> Channel[T]`
-- `thread.Channel`: `pub struct Channel[T] { }`
+- `thread.Channel`: `@sync @handle pub struct Channel[T] { }`
 - `thread.Thread.join`: `pub fn join(own self)`
-- `thread.Thread`: `pub struct Thread { }`
+- `thread.Thread`: `@handle pub struct Thread { }`
 - `thread.spawn`: `@send pub fn spawn(task: own once fn()) -> Thread`
 
 ## time

@@ -8,6 +8,10 @@ promises.
 
 ### Language
 
+- `Sync`, `Independent`, and `Frozen` describe safe shared access,
+  transfer without mutable aliases, and deeply immutable data.
+  `Shared.new` requires `Frozen`; mutable data uses `Mutex` directly.
+  `RwLock.new` also requires `Sync` for concurrent read guards.
 - The compiler recognizes capability markers for records and enums.
   Assertions about safe shared access remain restricted to std. `Send`
   is derived from stored values; a manual impl cannot override it.

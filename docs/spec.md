@@ -864,6 +864,38 @@ responsible for it.
 - A closure held in a binding before the call is checked by its type
   only.
 
+### Sharing capabilities
+
+`Sync`, `Independent`, and `Frozen` are derived traits in the prelude.
+They describe stored values, including struct fields and enum payloads.
+A type argument that is not stored does not affect the result. Manual
+impls are `E_IMPL`.
+
+| Trait | Requirement |
+| --- | --- |
+| `Sync` | A READ view may be used by several threads at once. Parts must be `Sync`, unless a std type asserts protected access with `@sync`. |
+| `Independent` | The value is `Send` and contains no views or mutable aliasing handles marked `@handle`. |
+| `Frozen` | The value is `Send` and contains no views, mutable sharing, or callable-once or mutable function values. Its stored parts are also `Frozen`. |
+
+- A READ view and a slice are `Sync` when their contents are `Sync`.
+  A WRITE view is not `Sync`.
+- `Ptr[T]` is neither `Sync` nor `Frozen`. Raw pointers remain
+  `Independent`; their use is the responsibility of unsafe code.
+- `@not_sync` excludes `Sync` and `Frozen`. Lock guards and SQLite
+  handles carry it.
+- `Mutex[T]`, `RwLock[T]`, `Channel[T]`, and `AtomicInt` are `Sync`.
+  Their shareable mutable handles are not `Independent` or `Frozen`.
+  A `Thread` is also a handle because its worker can retain such values.
+- `RwLock.new` requires `T: Send + Sync`, since read guards can coexist
+  across threads. `Mutex.new` requires `T: Send`.
+- `Shared.new` requires `T: Frozen`. Its READ-only storage preserves
+  that property, so `Shared[T]` is `Frozen` and `Independent` when `T`
+  is `Frozen`, and its protected storage is `Sync`.
+- A function value is `Sync` only in READ mode with `Sync` captures.
+  It is `Independent` when all captures are `Independent` and it holds
+  no views. It is `Frozen` only in READ mode with `Frozen` captures
+  and no views.
+
 ## Version 1 limits
 
 The refusals in [vision.md](vision.md) apply here too. Version 1 has
