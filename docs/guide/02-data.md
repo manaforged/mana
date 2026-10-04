@@ -135,6 +135,10 @@ the loop body change each element in place, as `finish` does.
 `tasks.iter()` returns an iterator with `map`, `filter`, `count`, and
 other adapters. A closure is written `fn(task) { ... }`.
 
+A `once fn` can be called once. Keep it in a variable that owns it, or
+in a field of such a variable. If a function returns one, write
+`let task = make_task(); task();`. A view of the function cannot call it.
+
 ## Memory
 
 Mana has no garbage collector, and you never call `free`. Each value has
