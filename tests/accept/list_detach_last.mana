@@ -1,0 +1,57 @@
+import thread;
+import os.ffi;
+
+extern "tgen_list_unique" fn unique(
+    list: int,
+    size: int,
+    share: extern fn(int),
+    drop: extern fn(int),
+);
+extern "tgen_str_share" fn share_text(value: int);
+extern "tgen_str_drop" fn drop_text(value: int);
+
+struct Item {
+    text: str;
+    signal: int;
+}
+
+@export("detach_share")
+fn share_item(value: int) {
+    unsafe {
+        share_text(value + offset_of[Item](text));
+        let signal = word_read(value + offset_of[Item](signal));
+        atomic_store(signal, 1);
+        while atomic_load(signal) != 2 {}
+    }
+}
+
+@export("detach_drop")
+fn drop_item(value: int) {
+    unsafe {
+        drop_text(value + offset_of[Item](text));
+    }
+}
+
+fn release(items: own List[Item]) {}
+
+fn main() {
+    unsafe {
+        let ready = ptr_new(0);
+        let signal = int(usize(ready));
+        let items = [Item(text = "value" + 7.to_str(), signal = signal)];
+        let boxed = ptr_new(copy(items));
+        let worker = thread.spawn(once fn() moves(items) {
+            unsafe {
+                while atomic_load(signal) != 1 {}
+                release(items);
+                atomic_store(signal, 2);
+            }
+        });
+        unique(int(usize(boxed)), size_of[Item](), share_item, drop_item);
+        worker.join();
+        let result = ptr_take(boxed);
+        ffi.free(ptr_cast(boxed));
+        print(result[0].text);
+        ffi.free(ptr_cast(ready));
+    }
+}
