@@ -15,7 +15,7 @@ import type_intern.{intern_type};
 import model.{Compiler, Expr, Token, bind, contains, diagnostic, local_index};
 import calls.{invoke_source};
 import resolve_types.{resolve_type};
-import scope_drops.{take_defers};
+import scope_drops.{exit_drops, fall_off_drops, take_defers};
 import statements.{block};
 import noalloc.{check_noalloc, note_alloc, record_alloc};
 import poison.{error_since};
@@ -172,7 +172,7 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             match list_get(compiler.tree.nodes, body).kind {
                 .Block(_) => {
                     let compiled = block(compiler, body)?;
-                    body_id = compiled.id;
+                    body_id = fall_off_drops(compiler, compiled, token)?.id;
                 },
                 _ => {
                     let value = expression(compiler, body)?;
@@ -186,9 +186,10 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                     if !is_scalar(output, .Void) {
                         stored = own_value(compiler, value, token)?;
                     }
+                    let drops = exit_drops(compiler, token, -1)?;
                     body_id = append(
                         compiler,
-                        Operation.Return(value = stored, drops = -1),
+                        Operation.Return(value = stored, drops = drops),
                         output,
                         token,
                     );
@@ -228,7 +229,8 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                     list_get(compiler.flow.locals, slot),
                     list_get(used, slot),
                 );
-                if list_get(used, slot).moved && !list_get(compiler.flow.locals, slot).moved
+                if list_get(used, slot).moved.unavailable()
+                    && !list_get(compiler.flow.locals, slot).moved.unavailable()
                     && holds_drop(compiler, outer.type_id) {
                     diagnostic(
                         Code.Move,
@@ -241,7 +243,7 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                     granted = Authority.Own;
                     if !trivial_type(compiler, outer.type_id) {
                         var taken = list_get(used, slot);
-                        taken.moved = true;
+                        taken.moved = .Moved;
                         list_set(used, slot, taken);
                     }
                 }
@@ -256,7 +258,7 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
                 list_push(capture_nodes, local);
                 index = index + 1;
             }
-            merge_moves(compiler, used);
+            merge_moves(compiler, used, false);
             let type_id = intern_fn(
                 compiler, params, output, capture_mode, views, can_send, token,
             )?;
@@ -295,18 +297,24 @@ pub fn invoke_fn(
     }
     match list_get(compiler.types.values, callee.type_id).kind {
         .Fn(params, result, mode, views = _, send = _) => {
+            var callable = callee.id;
             let root = root_local(compiler, callee.path);
             if mode == Authority.Own && root >= 0 {
                 var local = list_get(compiler.flow.locals, root);
-                if local.moved {
+                if local.moved.unavailable() {
                     diagnostic(Code.CallOnce, token, "a once fn is callable once")?;
                 }
                 if list_get(compiler.bindings, local.binding).mode != Authority.Own {
                     let message = "a once fn is callable once; call it through an owned binding";
                     diagnostic(Code.CallOnce, token, message)?;
                 }
-                local.moved = true;
-                list_set(compiler.flow.locals, root, local);
+                if list_get(compiler.places, callee.path).parent >= 0 {
+                    callable = own_value(compiler, callee, token)?;
+                } else {
+                    local.moved = .Moved;
+                    local.moved_at = token.span;
+                    list_set(compiler.flow.locals, root, local);
+                }
             }
             check_arity(argument_range.count, params.count, token)?;
             let base = list_len(compiler.flow.loans);
@@ -340,7 +348,7 @@ pub fn invoke_fn(
             end_loans(compiler, base);
             let source = invoke_source(compiler, params, result, values, token);
             let range = edges(compiler, checked_arguments);
-            let kind = Operation.Invoke(value = callee.id, arguments = range);
+            let kind = Operation.Invoke(value = callable, arguments = range);
             var invoked = checked(compiler, kind, result, token);
             invoked.path = source;
             return invoked;

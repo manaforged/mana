@@ -31,6 +31,10 @@ promises.
 
 ### Fixes
 
+- A conditional move releases the value on the path that keeps it,
+  including deferred work, error returns, and replacement assignments.
+  Partial moves release the remaining fields, and calling a `once fn`
+  field leaves sibling resources available for cleanup.
 - Views stored in records, variants, tuples, and writable parameters
   keep their source protected until their last use. Replacing that
   source too early now reports the conflicting use.
