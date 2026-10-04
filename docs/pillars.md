@@ -154,9 +154,10 @@ internal state through READ.
 
 ### No aliasing by default
 
-Two bindings never observe one value unless the type says so. When you
-want sharing, `Shared[T]` gives you reference counting and `Weak[T]`
-gives you a non-owning handle. Both are library types.
+Two bindings never observe one value unless the type says so.
+`Shared[T]` provides counted sharing of a deeply immutable payload.
+The compiler derives `Frozen` from its stored values. Mutable data
+belongs directly in a synchronization type such as `Mutex[T]`.
 
 ### Owned strings
 
@@ -318,7 +319,7 @@ These targets are measured on the native backend.
   the first specification pass. The standard library wraps SQLite and
   the OS through them.
 - Atomics, SIMD, inline assembly, and bare-metal targets come after.
-- `Arena[T]`, `Shared[T]`, and `Weak[T]` are library types.
+- Shared values and arena storage belong in the library.
 - A tracing collector may exist later as an explicit memory domain,
   never the default.
 
