@@ -25,8 +25,8 @@ promises.
   respells it.
 - Heap storage never holds a view. A list of `ref str` or of a view of
   a trivial value holds owned copies, so `text.split(",").to_list()` is
-  a `List[str]`. A `List`, `Map`, `Set`, or `Ptr` of any other view is
-  `E_VIEW_STORE`. Before, a `List[mut ref T]` silently held copies, so
+  a `List[str]`. A written `List[ref str]`, and a `List`, `Map`, `Set`,
+  or `Ptr` of any other view, is `E_VIEW_STORE`. Before, a `List[mut ref T]` silently held copies, so
   writes through its elements were lost.
 
 ### Fixes

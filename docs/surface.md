@@ -126,8 +126,9 @@ signature already says the value can change.
 - `write` in place of `mut` is `E_AUTHORITY`. The fix respells it.
 - `names.push(user.name)` on a `List[str]` materializes the view with a
   recorded copy that `mana allocs` lists. `user` stays usable.
-- A list never holds a view. A list of `ref str` is a `List[str]`, and
-  a list of any other view is `E_VIEW_STORE` (regions R5a).
+- A list never holds a view. An inferred list of `ref str` is a
+  `List[str]`. A written `List[ref str]` and a list of any other view are
+  `E_VIEW_STORE` (regions R5a).
 
 ```mana
 words.push("batteries");
