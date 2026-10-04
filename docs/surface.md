@@ -101,49 +101,54 @@ Rejected: `let mut`. Few widely used languages spell it that way, and
 
 ### Which arguments carry a keyword
 
+Only a change is spelled at the call. A move isn't: the signature
+already says the parameter takes ownership, and the compiler rejects
+any later use of a moved value.
+
 | Argument | Spelling |
 | --- | --- |
 | Any argument to a WRITE parameter | `write x` |
-| A named binding that moves into an OWN parameter | `own x` |
+| A value that moves into an OWN parameter | bare |
 | A temporary: a literal, a call result, a constructor, `copy(...)` | bare |
 | A trivial value, as in `push(42)` | bare |
 | A view | bare |
-| A WRITE receiver | bare |
+| A WRITE or OWN receiver | bare |
 
-- `own` ends the binding's life.
-- An `own` that moves no binding is `E_AUTHORITY`. The message shows the
-  bare spelling.
+- Passing a named binding to an OWN parameter ends the binding's life.
+  A later use is `E_MOVE`, with a note at the call that moved it.
+- `own` written before an argument or a receiver is `E_AUTHORITY`. The
+  fix removes it.
 - `names.push(user.name)` on a `List[str]` materializes the view with a
   recorded copy that `mana allocs` lists. `user` stays usable.
 - `push` on a `List[ref str]` stores the view.
 
 ```mana
 words.push("batteries");
-words.push(own name);
+words.push(name);
 queue.push(build_user());
 rename(write user);
 let taken = words.take();
 ```
 
-### `own` on a receiver
+### Receivers
 
 - OWN reduces to WRITE reduces to READ, never the other way (Pillar 1).
-- One `own` before `x.m()` moves the receiver of an `own self` method,
-  in any position: `keep(own bag.take())`.
-- `own` binds to the whole place path before a method name:
+- A method with an `own self` receiver moves the receiver, with no mark:
+  `keep(bag.take())` moves `bag`.
+- The move takes the whole place path before the method name:
 
-| Spelling | Moves |
+| Call | Moves |
 | --- | --- |
-| `own words.take()` | `words` |
-| `own self.bag.drain()` | the field `bag` |
-| `own x.m[T]()` | `x` |
+| `words.take()` | `words` |
+| `self.bag.drain()` | the field `bag` |
+| `x.m[T]()` | `x` |
 
 - The assignment operator never takes `own`. `a = b;` already moves.
 
 ### Moving a field
 
 A direct field may move out of an OWN local or parameter.
-`send(own message.body)` leaves `message` partially moved.
+`send(message.body)` leaves `message` partially moved.
 
 - The moved field and the whole value cannot be used again.
 - Only the remaining fields drop.
@@ -152,13 +157,12 @@ A direct field may move out of an OWN local or parameter.
 - Instead, pass `copy(user.name)`, or edit in place with `replace`,
   `swap`, or `position` and `remove(index)`.
 
-Rejected: `own` on temporaries. A temporary has no later use to warn
-about, so the keyword told you nothing. Cold readers complained about
-it more than anything else.
+Rejected: `own` at the call. The signature already says the value
+moves, and `E_MOVE` names the call that moved it, so the keyword added
+noise to every hand-off without telling the reader anything new.
 
 Rejected: bare WRITE arguments. You should be able to see what a call
-does to your data, and that matters for WRITE even more often than for
-OWN.
+does to your data, and a change is the thing you most need to see.
 
 ## 2. Methods are functions in an `impl` block
 
@@ -166,8 +170,7 @@ A method is an ordinary function whose first parameter is `self`, and
 that parameter spells its authority like any other.
 
 - Method form is canonical in stored source.
-- `List.push(words, own x)` is accepted and formatted to
-  `words.push(own x)`.
+- `List.push(words, x)` is accepted and formatted to `words.push(x)`.
 
 ```mana
 impl[T] List[T] {
@@ -329,7 +332,7 @@ while let .Some(job) = jobs.pop() { ... }
 | `for x in write c` | `write ref` views |
 | `for x in make()` | views of the temporary |
 
-- The loop binding is fresh each iteration. So `kept.push(own word)` is
+- The loop binding is fresh each iteration. So `kept.push(word)` is
   legal inside `for word in own words`.
 - `0..n` is a half-open `Range[int]`, itself an `Iterator`.
 - Adaptors (`map`, `filter`, `enumerate`) are lazy.
@@ -339,7 +342,8 @@ while let .Some(job) = jobs.pop() { ... }
 
 - A destructuring match consumes a whole value:
   `match own pair { (a, b) => ... }` moves the parts out together.
-- `own` on a scrutinee ends a named binding, as at a call.
+- `own` on a scrutinee ends a named binding, as passing it to an OWN
+  parameter does.
 - A temporary scrutinee is bare: `match parse(text) { ... }`.
 - `replace(write place, own value) -> T` and
   `Option.take(write self)` update a binding or field in place.

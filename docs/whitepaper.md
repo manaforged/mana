@@ -70,10 +70,12 @@ boundary, or Mana doesn't take it.
 ## 3. Ownership
 
 Every parameter has an authority: READ, WRITE, or OWN. READ is the
-default. When a call passes a named value to a WRITE or OWN parameter,
-it repeats the word, so you can see at the call what it may do. A
-method that changes its receiver needs no mark, and one that takes its
-receiver is called as `own worker.join()`.
+default. When a call passes a named value to a WRITE parameter, it
+repeats the word, so you can see at the call what it may change. A
+value passed to an OWN parameter moves with no mark: the signature
+already says so, and using the value afterwards is a compile error.
+Methods follow the same rules, so `tasks.push(task)` changes `tasks`
+and moves `task`.
 
 ```mana
 struct Task {
@@ -92,7 +94,7 @@ fn archive(task: own Task) -> str {
 fn main() {
     var task = Task(title = "Ship the release");
     finish(write task);
-    print(archive(own task));
+    print(archive(task));
 }
 ```
 
@@ -135,7 +137,7 @@ let numbers = [1, 2, 3];
 let worker = thread.spawn(own fn() {
     print(f"{numbers.len()} numbers");
 });
-own worker.join();
+worker.join();
 ```
 
 A value crosses a thread boundary only when its type is `Send`. A view

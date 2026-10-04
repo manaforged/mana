@@ -238,29 +238,27 @@ with the argument. A parameter is READ unless you spell it `write` or
 ### Spelling authority at the call
 
 - The call spells `write` on every WRITE argument.
-- The call spells `own` on every named binding that moves into an OWN
-  parameter.
-- A temporary can only move, so it passes bare.
-- A view passes bare. The copy that materializes it is a recorded
-  allocation.
-- Trivial arguments pass bare.
-- Each `own` in source moves a named binding. An `own` that moves none
-  is `E_AUTHORITY`, and the message shows the bare spelling.
+- An argument to an OWN parameter passes bare.
+- A view passed to an OWN parameter materializes a copy. The copy is a
+  recorded allocation.
 
-### `own` on receivers and closures
+### Moves at the call, and `own fn`
 
-- One `own` before `x.m()` moves the receiver of an `own self` method in
-  any position.
-- The receiver is the whole place path: `own self.bag.drain()` moves the
+- A named value passed to an OWN parameter moves with no mark at the
+  call. A later use is `E_MOVE`.
+- A method with an `own self` receiver moves its receiver, also with no
+  mark, in any position: `keep(bag.take())`.
+- The receiver is the whole place path: `self.bag.drain()` moves the
   field `bag`.
-- Explicit type arguments keep the rule: `own x.m[T]()`.
+- `own` written before an argument or a receiver is `E_AUTHORITY`, and
+  its fix removes it.
 - `own` before a closure makes an `own fn`.
 
 ```mana
 rename(write user, "new");
-queue.push(own user);
+queue.push(user);
 queue.push(build_user());
-keep(own bag.take());
+keep(bag.take());
 thread.spawn(own fn() { ... });
 ```
 

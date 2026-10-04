@@ -86,7 +86,8 @@ caller. `add` and `finish` change the list, so their parameter is
 calls change `tasks` without opening another file.
 
 An `own` parameter takes ownership. The caller gives the value away and
-can't use it after the call:
+can't use it after the call. You don't mark the move at the call; the
+signature already says it:
 
 ```mana
 struct Report {
@@ -99,11 +100,11 @@ fn archive(report: own Report) -> str {
 
 fn main() {
     let report = Report(title = "Q3");
-    print(archive(own report));
+    print(archive(report));
 }
 ```
 
-If you use `report` after `archive(own report)`, `mana check` stops the
+If you use `report` after `archive(report)`, `mana check` stops the
 build:
 
 ```text
@@ -111,7 +112,7 @@ report.mana:12:11: E_MOVE: use of moved value: report; to keep using it, pass co
     print(report.title);
           ^^^^^^
 report.mana:11:11: note: moved here
-    print(archive(own report));
+    print(archive(report));
           ^^^^^^^
 ```
 

@@ -1,7 +1,7 @@
 import closures.{fn_mode};
-import diagnostics.{Code, Fix, FrontendError};
-import authority.{generic_body, moves_binding, trivial_type};
-import model.{Compiler, Expr, Token, diagnostic, diagnostic_fix, diagnostic_related, fail};
+import diagnostics.{Code, Diagnostic, Fix, FrontendError};
+import authority.{trivial_type};
+import model.{Compiler, Expr, Token, diagnostic, diagnostic_fix, diagnostic_related};
 import source.{Span};
 import symbols.{spelling};
 import syntax.{Authority, argument_value, rank};
@@ -70,7 +70,7 @@ pub fn argument_spelling(compiler: Compiler, node: int, token: Token) -> Authori
 
 pub fn spelled_own(compiler: Compiler, node: int) -> bool {
     let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
-    if generic_body(compiler) || spelling(compiler.symbols, written.symbol) != "own" {
+    if spelling(compiler.symbols, written.symbol) != "own" {
         return false;
     }
     for seen in compiler.diagnostics {
@@ -81,16 +81,26 @@ pub fn spelled_own(compiler: Compiler, node: int) -> bool {
     return true;
 }
 
-pub fn unneeded_own(compiler: write Compiler, node: int, fix: str) {
-    let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
-    let message = "own is written only where a named binding moves; write " + fix;
-    fail(write compiler, Code.Authority, written, message);
-}
-
-pub fn argument_text(compiler: Compiler, node: int) -> str {
-    let span = list_get(compiler.tree.nodes, node).span;
-    let start = list_get(compiler.tree.nodes, argument_value(compiler.tree, node)).span.start;
-    return list_get(compiler.sources, span.source).text.slice(start, span.end);
+pub fn implied_own(compiler: write Compiler, node: int) {
+    let token = list_get(compiler.tree.nodes, node).token;
+    let written = list_get(compiler.tokens, token);
+    let next = list_get(compiler.tokens, token + 1);
+    let span = Span(
+        source = written.span.source,
+        start = written.span.start,
+        end = next.span.start,
+    );
+    list_push(
+        compiler.diagnostics,
+        Diagnostic(
+            code = Code.Authority,
+            span = copy(written.span),
+            message = "own is implied by the parameter; remove it",
+            related_span = Span(source = -1, start = 0, end = 0),
+            related_message = "",
+            fix = Fix.Edit(span = span, text = ""),
+        ),
+    );
 }
 
 pub fn check_spelling(
@@ -114,15 +124,12 @@ pub fn check_spelling(
             let name = spelling(compiler.symbols, parameter);
             let fix = spell_fix(compiler, node, spelled, "write ");
             let message = "argument '" + name + "' needs 'write'";
-            diagnostic_fix(Code.Authority, token, message, own fix)?;
+            diagnostic_fix(Code.Authority, token, message, fix)?;
         }
         return;
     }
-    if trivial_type(compiler, type_id) || !moves_binding(compiler, value) {
-        if spelled == Authority.Own && spelled_own(compiler, node) {
-            unneeded_own(write compiler, node, argument_text(compiler, node));
-        }
-        return;
+    if spelled == Authority.Own && spelled_own(compiler, node) {
+        implied_own(write compiler, node);
     }
 }
 

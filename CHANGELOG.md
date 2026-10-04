@@ -4,6 +4,17 @@ Mana is pre-1.0. Each release lists what changed since the previous one.
 [docs/versioning.md](docs/versioning.md) explains what a release
 promises.
 
+## Unreleased
+
+### Language
+
+- A value passed to an OWN parameter moves with no mark at the call:
+  `archive(note)`, `worker.join()`, `queue.push(user)`. A later use is
+  `E_MOVE`, with a note at the call that moved it. Writing `own` before
+  an argument or a receiver is now `E_AUTHORITY`, and its fix removes
+  it. `own` stays in signatures, before `fn` for an `own fn` closure,
+  and on a `match` or `for` scrutinee.
+
 ## 0.1.0 - 2026-10-01
 
 This is the first public release. It's built for command-line tools,

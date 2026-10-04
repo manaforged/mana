@@ -115,8 +115,8 @@ value.
 - A method that uses the value up takes `own self`: `into_x`, `finish`,
   `close`, `join`.
 - `take` moves the contents out through `write self`.
-- A value that the callee keeps is an `own` parameter: `push(own value)`,
-  `insert(own key, own value)`.
+- A value that the callee keeps is an `own` parameter:
+  `push(value: own T)`, `insert(key: own K, value: own V)`.
 - A returned view derives from `self` unless the signature names another
   source.
 

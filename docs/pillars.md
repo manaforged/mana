@@ -95,25 +95,29 @@ the other way.
 
 ### Call-site spelling
 
-A call names every authority above READ that it passes on a named
-value, as in `enqueue(own user)`, `rename(write user)`, and
-`inspect(user)`. This is a readability decision, not an invariant, and
-it lets you see what a call does without opening the function.
+A call names WRITE when it passes a named value to a WRITE parameter,
+as in `rename(write user)`. A move needs no mark: the signature says
+the parameter is OWN, and `E_MOVE` names the call if the value is used
+again. This is a readability decision, not an invariant, and it lets
+you see which of your values a call changes without opening the
+function.
 
-- Each `own` in source ends the life of a named binding at that call.
+- Passing a named binding to an OWN parameter ends its life at that
+  call.
 - A temporary (a literal, a call result, a constructor, `copy(...)`) can
   only move, so it passes bare: `queue.push(build_user())`.
 - Trivial arguments pass bare.
 - A view passed to an OWN parameter passes bare. Its binding stays
   alive. The copy that materializes it is a recorded allocation fact
   that `mana allocs` lists (Invariant 6).
-- Receivers stay bare for WRITE: `users.push(own user)`.
-- One `own` before `x.m()` moves the receiver when `m` takes `own self`,
-  in any position: `keep(own bag.take())`.
+- Receivers stay bare: `users.push(user)` changes `users` and moves
+  `user`.
+- A method that takes `own self` moves its receiver with no mark:
+  `keep(bag.take())`.
 - Before a closure, `own` makes an `own fn`:
   `thread.spawn(own fn() { ... })`.
-- The compiler rejects an `own` that moves no binding and shows the bare
-  spelling.
+- The compiler rejects `own` before an argument or a receiver, and its
+  fix removes it.
 
 ### Interior mutability
 
@@ -401,7 +405,7 @@ The test is a cold read. An agent with no Mana training gets
 
 | Departure | Reason |
 | --- | --- |
-| `own` and `write` at the call site | Readability. The next line's authority is visible without a query. |
+| `write` at the call site | Readability. The next line's changes are visible without a query. |
 | `;` after fields and variants, `[T]` for type arguments, `@derive`, leading-dot variants, `write` as a parameter keyword | Grammar simplicity. Each was read correctly in cold reads. |
 | `! E` in a signature as sugar for `Result[T, E]` | Cold reads used it correctly. |
 
