@@ -4,6 +4,9 @@ import ir.{edge};
 import model.{Compiler, Expr, Token, diagnostic};
 import type_display.{type_name};
 import type_walk.{Probe, Query, type_any};
+import lang_kind.{LangItem};
+import syntax.{Authority, Range};
+import type_model.{FnCapabilities};
 
 pub fn send_probe(compiler: Compiler, type_id: int, views: bool) -> Probe {
     match list_get(compiler.types.values, type_id).kind {
@@ -14,8 +17,8 @@ pub fn send_probe(compiler: Compiler, type_id: int, views: bool) -> Probe {
         .Tuple(_) => return .Components,
         .Union(_) => return .Components,
         .Result(value = _, error = _) => return .Components,
-        .Fn(params = _, result = _, mode = _, views = holds, send) => {
-            if send && (views || !holds) {
+        .Fn(params = _, result = _, mode = _, views = holds, capabilities) => {
+            if capabilities.send && (views || !holds) {
                 return .Prune;
             }
             return .Found;
@@ -41,8 +44,81 @@ pub fn sendable(compiler: Compiler, type_id: int) -> bool {
     return !type_any(compiler, type_id, Query.Send(views = false));
 }
 
-pub fn capture_sendable(compiler: Compiler, type_id: int) -> bool {
-    return !type_any(compiler, type_id, Query.Send(views = true));
+pub fn capability_probe(compiler: Compiler, type_id: int, capability: LangItem) -> Probe {
+    match list_get(compiler.types.values, type_id).kind {
+        .Pointer(_) => {
+            if capability == LangItem.Independent {
+                return .Prune;
+            }
+            return .Found;
+        },
+        .View(inner = _, writable, sources = _) => {
+            if capability == LangItem.Sync && !writable {
+                return .Components;
+            }
+            return .Found;
+        },
+        .Slice(_) => return viewed_parts(capability == LangItem.Sync),
+        .List(_) => return .Components,
+        .Array(element = _, count = _) => return .Components,
+        .GenericArray(element = _, count_type = _) => return .Components,
+        .Tuple(_) => return .Components,
+        .Union(_) => return .Components,
+        .Result(value = _, error = _) => return .Components,
+        .Fn(params = _, result = _, mode, views, capabilities) => {
+            let allowed = match capability {
+                .Sync => capabilities.sync && mode == Authority.Read,
+                .Independent => capabilities.independent && !views,
+                .Frozen => capabilities.frozen && mode == Authority.Read && !views,
+                _ => false,
+            };
+            return if allowed { Probe.Prune } else { Probe.Found };
+        },
+        .Named(declaration, arguments = _) => {
+            let sync = has_attribute(compiler, declaration, Attribute.Sync);
+            let frozen = has_attribute(compiler, declaration, Attribute.Frozen);
+            if capability != LangItem.Sync
+                && has_attribute(compiler, declaration, Attribute.NotSend) {
+                return .Found;
+            }
+            if capability != LangItem.Independent
+                && has_attribute(compiler, declaration, Attribute.NotSync) {
+                return .Found;
+            }
+            if capability == LangItem.Sync && sync {
+                return .Prune;
+            }
+            if capability != LangItem.Sync
+                && has_attribute(compiler, declaration, Attribute.Handle) {
+                return .Found;
+            }
+            if capability == LangItem.Frozen && sync && !frozen {
+                return .Found;
+            }
+            if frozen {
+                return .Components;
+            }
+            return .Both;
+        },
+        _ => return .Prune,
+    }
+}
+
+pub fn capture_capabilities(compiler: Compiler, captures: Range) -> FnCapabilities {
+    var result = FnCapabilities(send = true, sync = true, independent = true, frozen = true);
+    var index = 0;
+    while index < captures.count {
+        let node = list_get(compiler.checked.nodes, edge(compiler, captures, index));
+        let type_id = node.type_id;
+        result.send = result.send && !type_any(compiler, type_id, Query.Send(views = true));
+        result.sync = result.sync && !type_any(compiler, type_id, Query.Sync);
+        result.independent = result.independent && sendable(compiler, type_id)
+            && !type_any(compiler, type_id, Query.Independent);
+        result.frozen = result.frozen && sendable(compiler, type_id)
+            && !type_any(compiler, type_id, Query.Frozen);
+        index += 1;
+    }
+    return result;
 }
 
 fn closure_captures(compiler: Compiler, id: int) -> List[int] {
@@ -96,7 +172,7 @@ pub fn check_send_args(
 
 fn send_fix(compiler: Compiler, type_id: int) -> str {
     match list_get(compiler.types.values, type_id).kind {
-        .Fn(params = _, result = _, mode = _, views = holds, send = _) => {
+        .Fn(params = _, result = _, mode = _, views = holds, capabilities = _) => {
             if holds {
                 return "the closure captures a view; bind copy(...) of the viewed value "
                     + "before the closure so it captures an owned value";

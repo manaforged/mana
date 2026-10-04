@@ -1,18 +1,54 @@
-import lang_items.{LangItem, lang_is};
+import lang_kind.{LangItem};
+import lang_items.{lang_is};
 import model.{Compiler};
 import sendable.{sendable};
+import option.{Option};
+import type_walk.{Query, type_any};
 import scalars.{is_bool, is_char, is_numeric, is_str};
 
-pub fn builtin_trait(compiler: Compiler, trait_declaration: int, type_id: int) -> bool {
-    if lang_is(compiler, trait_declaration, LangItem.Send) {
-        return sendable(compiler, type_id);
-    }
-    for item in [LangItem.Copy, LangItem.Eq, LangItem.Ord, LangItem.Hash, LangItem.Display] {
-        if lang_is(compiler, trait_declaration, item) {
-            return builtin_scalar(type_id);
+pub fn derived_query(compiler: Compiler, declaration: int) -> Option[Query] {
+    for item in [LangItem.Send, .Sync, .Independent, .Frozen] {
+        if lang_is(compiler, declaration, item) {
+            match item {
+                .Send => return .Some(Query.Send(views = false)),
+                .Sync => return .Some(Query.Sync),
+                .Independent => return .Some(Query.Independent),
+                .Frozen => return .Some(Query.Frozen),
+                _ => {},
+            }
         }
     }
-    return false;
+    return .None;
+}
+
+pub fn builtin_trait(compiler: Compiler, declaration: int, type_id: int) -> Option[bool] {
+    if let .Some(query) = derived_query(compiler, declaration) {
+        let derived = !type_any(compiler, type_id, query);
+        if lang_is(compiler, declaration, LangItem.Independent)
+            || lang_is(compiler, declaration, LangItem.Frozen) {
+            return .Some(derived && sendable(compiler, type_id));
+        }
+        return .Some(derived);
+    }
+    for item in [LangItem.Copy, .Eq, .Ord, .Hash, .Display] {
+        if lang_is(compiler, declaration, item) && builtin_scalar(type_id) {
+            return .Some(true);
+        }
+    }
+    return .None;
+}
+
+pub fn capability_fix(compiler: Compiler, declaration: int) -> str {
+    if lang_is(compiler, declaration, LangItem.Sync) {
+        return "; protect the value with Mutex before sharing it";
+    }
+    if lang_is(compiler, declaration, LangItem.Independent) {
+        return "; pass an owned value with no views or shared mutable handles";
+    }
+    if lang_is(compiler, declaration, LangItem.Frozen) {
+        return "; use an owned immutable payload, or use Mutex for mutable data";
+    }
+    return "";
 }
 
 pub fn builtin_scalar(type_id: int) -> bool {
