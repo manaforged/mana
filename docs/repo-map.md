@@ -52,7 +52,7 @@ Source style is in [style.md](style.md), and process rules are in
 | Methods and loops | `methods.mana`, `method_calls.mana`, `method_lookup.mana`, `receivers.mana`, `loops.mana`, `for_loop.mana`, `for_pairs.mana` |
 | Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana`, `pointer_intrinsics.mana` |
 | Place paths and overlap | `places.mana` |
-| Loans | `loans.mana`, `deferred_loans.mana` |
+| Loans and stored view provenance | `loans.mana` (`carry_view`, `assign_holder`), `deferred_loans.mana` |
 | Authority and moves | `authority.mana`, `field_moves.mana`, `origin.mana` |
 | Drops and scope release | `drops.mana`, `scope_drops.mana` |
 | Regions, views, slices | `return_region.mana`, `return_values.mana`, `view_types.mana`, `view_stores.mana`, `slices.mana`, `slice_returns.mana` |
@@ -232,6 +232,11 @@ Set `MANA_STATS` to get allocation counts when a program exits.
 | `MANA_STATS=live` | `mana stats: live=N`, the same on every OS |
 
 ### Backend
+
+`ir.assignment_type` reads the declared type of an assigned field,
+keeps a stored read view, and unwraps a writable view to its target.
+The checker and backend use it for assignment checks, provenance, and
+cleanup.
 
 The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS)
 and x86-64 (Linux) assembly with typed layouts.
