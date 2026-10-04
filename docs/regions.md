@@ -134,6 +134,9 @@ one: a `List`, the `Map` and `Set` built on it, and a `Ptr`, so also
 - The rule applies to written types, to inferred list literals, and to
   generic instances, so `xs.iter().to_list()` over a `List[User]` is
   `E_VIEW_STORE` and `text.split(",").to_list()` is a `List[str]`.
+- A written `List[ref str]` or `List[ref int]` is `E_VIEW_STORE`, and the
+  message names the owned type to write instead. Only an inferred or
+  generic element becomes owned.
 - A view in heap storage would outlive the loan that keeps its source
   alive, because heap storage can be shared and moved independently of
   the scope that made the view. The rule closes that hole instead of
