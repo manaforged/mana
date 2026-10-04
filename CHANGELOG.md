@@ -12,8 +12,17 @@ promises.
   `archive(note)`, `worker.join()`, `queue.push(user)`. A later use is
   `E_MOVE`, with a note at the call that moved it. Writing `own` before
   an argument or a receiver is now `E_AUTHORITY`, and its fix removes
-  it. `own` stays in signatures, before `fn` for an `own fn` closure,
-  and on a `match` or `for` scrutinee.
+  it. `own` stays in signatures and on a `match` or `for` scrutinee.
+- `mut` replaces `write`: `fn finish(task: mut Task)`, `mut self`,
+  `mut ref T`, `mut fn()`, and `finish(mut task)`. `write` is now
+  `E_AUTHORITY`, and its fix respells it.
+- A call spells `mut` only when it lends a value the caller owns. An
+  argument rooted at a `mut` parameter, `mut self`, or a `mut ref`
+  binding passes bare, and a `mut` there is `E_AUTHORITY` with a fix
+  that removes it. This removes about 5,100 marks from the compiler.
+- A callable-once closure is `once fn`: `thread.spawn(once fn() { ... })`
+  and `task: own once fn()`. `own fn` is now `E_AUTHORITY`, and its fix
+  respells it.
 
 ## 0.1.0 - 2026-10-01
 
@@ -61,7 +70,7 @@ and the guide.
   parentheses, so you never have to remember which binds tighter.
 - `map[key] = value` inserts or replaces through the `IndexSet` trait,
   and `months()[i]` indexes a temporary list by copying the element.
-- `replace(write place, own value)` moves a new value into a binding or
+- `replace(mut place, own value)` moves a new value into a binding or
   field and returns the old one; `Option.take` uses it.
 - The view checker follows views through generic functions and generic
   trait bounds, ends the loans of `if let` bindings with the first

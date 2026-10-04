@@ -168,11 +168,11 @@ pub fn new_asm(isa: Isa) -> Asm {
     );
 }
 
-pub fn asm_error(g: write Asm, message: str) {
+pub fn asm_error(g: mut Asm, message: str) {
     list_push(g.errors, message);
 }
 
-pub fn section_named(g: write Asm, name: str) -> int {
+pub fn section_named(g: mut Asm, name: str) -> int {
     var i = 0;
     while i < list_len(g.secs) {
         if list_get(g.secs, i).name == name {
@@ -185,7 +185,7 @@ pub fn section_named(g: write Asm, name: str) -> int {
         .Some(found) => {
             kind = found;
         },
-        .None => asm_error(write g, "unknown section: " + name),
+        .None => asm_error(g, "unknown section: " + name),
     }
     list_push(
         g.secs,
@@ -194,7 +194,7 @@ pub fn section_named(g: write Asm, name: str) -> int {
     return i;
 }
 
-pub fn sym_index(g: write Asm, name: str) -> int {
+pub fn sym_index(g: mut Asm, name: str) -> int {
     match g.symat.at(name) {
         .Some(found) => return found,
         .None => {},
@@ -208,7 +208,7 @@ pub fn sym_index(g: write Asm, name: str) -> int {
     return index;
 }
 
-pub fn define_label(g: write Asm, name: str, line: int) {
+pub fn define_label(g: mut Asm, name: str, line: int) {
     if name.len() == 0 {
         return;
     }
@@ -218,9 +218,9 @@ pub fn define_label(g: write Asm, name: str, line: int) {
         list_push(g.numsec, g.cur);
         return;
     }
-    let index = sym_index(write g, copy(name));
+    let index = sym_index(g, copy(name));
     if list_get(g.syms, index).line >= 0 {
-        asm_error(write g, "duplicate label: " + name);
+        asm_error(g, "duplicate label: " + name);
         return;
     }
     g.syms[index].line = line;
@@ -252,19 +252,19 @@ fn section_arg(ins: Ins) -> str {
     return first;
 }
 
-fn zerofill(g: write Asm, ins: Ins) {
+fn zerofill(g: mut Asm, ins: Ins) {
     if ins.args.len() != 5 || ins.args[3].kind != ArgKind.Imm || ins.args[4].kind != ArgKind.Imm {
-        asm_error(write g, "bad .zerofill: " + ins_text(ins, g.isa));
+        asm_error(g, "bad .zerofill: " + ins_text(ins, g.isa));
         return;
     }
     let previous = g.cur;
-    g.cur = section_named(write g, macho_section(arg_name(ins, 0), arg_name(ins, 1)));
+    g.cur = section_named(g, macho_section(arg_name(ins, 0), arg_name(ins, 1)));
     let align = labeled("", .P2align, [copy(ins.args[4])]);
-    push_line(write g, .Directive, align);
+    push_line(g, .Directive, align);
     let index = list_len(g.lines);
     let fill = labeled("", .Zero, [copy(ins.args[3])]);
-    push_line(write g, .Directive, fill);
-    define_label(write g, arg_name(ins, 2), index);
+    push_line(g, .Directive, fill);
+    define_label(g, arg_name(ins, 2), index);
     g.cur = previous;
 }
 
@@ -278,27 +278,27 @@ fn arg_name(ins: Ins, index: int) -> str {
     return arg_text(ins.args[index], Isa.X64);
 }
 
-fn directive_line(g: write Asm, ins: Ins) -> LineKind {
+fn directive_line(g: mut Asm, ins: Ins) -> LineKind {
     if ins.dir.debug() {
-        record_debug(write g, ins);
+        record_debug(g, ins);
         return .Label;
     }
     match ins.dir {
         .Section => {
-            g.cur = section_named(write g, section_arg(ins));
+            g.cur = section_named(g, section_arg(ins));
         },
         .Text => {
-            g.cur = section_named(write g, SecKind.Text.name());
+            g.cur = section_named(g, SecKind.Text.name());
         },
         .Data => {
-            g.cur = section_named(write g, SecKind.Data.name());
+            g.cur = section_named(g, SecKind.Data.name());
         },
         .Bss => {
-            g.cur = section_named(write g, SecKind.Bss.name());
+            g.cur = section_named(g, SecKind.Bss.name());
         },
         .Globl => {
             let name = arg_name(ins, 0);
-            let index = sym_index(write g, copy(name));
+            let index = sym_index(g, copy(name));
             g.syms[index].global = true;
             list_push(g.global_pending, name);
         },
@@ -307,42 +307,42 @@ fn directive_line(g: write Asm, ins: Ins) -> LineKind {
             if ins.args.len() == 2 {
                 g.links.insert(arg_name(ins, 0), arg_name(ins, 1));
             } else {
-                asm_error(write g, "bad .link_import: " + ins_text(ins, Isa.X64));
+                asm_error(g, "bad .link_import: " + ins_text(ins, Isa.X64));
             }
         },
         .None => {},
-        .Zerofill => zerofill(write g, ins),
+        .Zerofill => zerofill(g, ins),
         _ => return .Directive,
     }
     return .Label;
 }
 
-pub fn push_line(g: write Asm, kind: LineKind, ins: own Ins) {
+pub fn push_line(g: mut Asm, kind: LineKind, ins: own Ins) {
     let line = AsmLine(sec = g.cur, kind = kind, ins = ins, wide = false, size = 0, off = 0);
     list_push(g.lines, line);
 }
 
-pub fn push_directive(g: write Asm, ins: own Ins) -> int {
-    let kind = directive_line(write g, ins);
+pub fn push_directive(g: mut Asm, ins: own Ins) -> int {
+    let kind = directive_line(g, ins);
     let index = list_len(g.lines);
-    push_line(write g, kind, ins);
+    push_line(g, kind, ins);
     return index;
 }
 
-pub fn parse_ins_lines(g: write Asm, lines: List[Ins]) {
-    g.cur = section_named(write g, SecKind.Text.name());
+pub fn parse_ins_lines(g: mut Asm, lines: List[Ins]) {
+    g.cur = section_named(g, SecKind.Text.name());
     for ins in lines {
         if ins.op == Op.Blank {
-            push_line(write g, .Label, blank());
+            push_line(g, .Label, blank());
         } else if ins.op == Op.Label {
             let index = list_len(g.lines);
-            push_line(write g, .Label, blank());
-            define_label(write g, ins.name, index);
+            push_line(g, .Label, blank());
+            define_label(g, ins.name, index);
         } else if ins.op == Op.Directive {
-            let index = push_directive(write g, copy(ins));
-            define_label(write g, ins.name, index);
+            let index = push_directive(g, copy(ins));
+            define_label(g, ins.name, index);
         } else {
-            push_line(write g, .Code, copy(ins));
+            push_line(g, .Code, copy(ins));
         }
     }
 }

@@ -20,13 +20,13 @@ import type_model.{never_id, parameter_at};
 import types.{sequence_type, view_inner, view_type, view_writable};
 
 pub fn index_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     index: int,
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
-    let value = expression(write compiler, receiver)?;
+    let value = expression(compiler, receiver)?;
     if value.type_id == never_id() {
         return Expr(id = value.id, type_id = never_id(), path = -1, borrowed = false);
     }
@@ -35,7 +35,7 @@ pub fn index_value(
         container = view_inner(compiler, container);
     }
     if !sequence_type(compiler, container) {
-        return method_index(write compiler, receiver, index, value, container, token, token_id)?;
+        return method_index(compiler, receiver, index, value, container, token, token_id)?;
     }
     var mode = Authority.Read;
     if compiler.expected == Expected.Write
@@ -43,16 +43,16 @@ pub fn index_value(
         mode = Authority.Write;
     }
     var nodes = List[int]();
-    list_push(nodes, argument(write compiler, -1, receiver, mode, token_id));
-    list_push(nodes, argument(write compiler, -1, index, Authority.Read, token_id));
-    let range = children(write compiler.tree, nodes);
-    var result = call(write compiler, -1, .Some(Intrinsic.ListGet), token, range)?;
+    list_push(nodes, argument(compiler, -1, receiver, mode, token_id));
+    list_push(nodes, argument(compiler, -1, index, Authority.Read, token_id));
+    let range = children(compiler.tree, nodes);
+    var result = call(compiler, -1, .Some(Intrinsic.ListGet), token, range)?;
     result.path = value.path;
     return result;
 }
 
 fn method_index(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     index: int,
     value: Expr,
@@ -69,14 +69,14 @@ fn method_index(
     if found.len() > 1 {
         let expected = compiler.expected;
         compiler.expected = Expected.None;
-        let lowered_key = expression(write compiler, index)?;
+        let lowered_key = expression(compiler, index)?;
         compiler.expected = expected;
-        key = lowered(write compiler, lowered_key, token_id);
-        let keyed = keyed_methods(write compiler, found, container, lowered_key.type_id, token)?;
+        key = lowered(compiler, lowered_key, token_id);
+        let keyed = keyed_methods(compiler, found, container, lowered_key.type_id, token)?;
         let shown = type_name(compiler, container);
         function_id = choose_method(compiler, keyed, shown, token)?;
     } else if found.len() == 1 {
-        function_id = receiver_method(write compiler, found[0].function, container, token)?;
+        function_id = receiver_method(compiler, found[0].function, container, token)?;
     }
     if function_id < 0 {
         diagnostic(
@@ -86,16 +86,16 @@ fn method_index(
         )?;
     }
     var nodes = List[int]();
-    list_push(nodes, argument(write compiler, -1, receiver, Authority.Read, token_id));
-    list_push(nodes, argument(write compiler, -1, key, Authority.Read, token_id));
-    let range = children(write compiler.tree, nodes);
-    var result = call(write compiler, function_id, .None, token, range)?;
+    list_push(nodes, argument(compiler, -1, receiver, Authority.Read, token_id));
+    list_push(nodes, argument(compiler, -1, key, Authority.Read, token_id));
+    let range = children(compiler.tree, nodes);
+    var result = call(compiler, function_id, .None, token, range)?;
     result.path = value.path;
     return result;
 }
 
 fn keyed_methods(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     found: List[Method],
     container: int,
     key_type: int,
@@ -103,7 +103,7 @@ fn keyed_methods(
 ) -> List[Method] ! FrontendError {
     var kept = List[Method]();
     for method in found {
-        let function_id = receiver_method(write compiler, method.function, container, token)?;
+        let function_id = receiver_method(compiler, method.function, container, token)?;
         if argument_type(compiler, function_id, 1) == key_type {
             var chosen = copy(method);
             chosen.function = function_id;
@@ -126,33 +126,33 @@ fn argument_type(compiler: Compiler, function_id: int, position: int) -> int {
 }
 
 pub fn index_assign(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     index: int,
     value: int,
     token: Token,
     token_id: int,
 ) -> Expr ! FrontendError {
-    let target = expression(write compiler, receiver)?;
+    let target = expression(compiler, receiver)?;
     var container = target.type_id;
     if view_type(compiler, container) {
         container = view_inner(compiler, container);
     }
     if container != never_id() && !sequence_type(compiler, container) {
-        return keyed_assign(write compiler, receiver, index, value, container, token, token_id)?;
+        return keyed_assign(compiler, receiver, index, value, container, token, token_id)?;
     }
     var nodes = List[int]();
-    list_push(nodes, argument(write compiler, -1, receiver, Authority.Write, token_id));
-    list_push(nodes, argument(write compiler, -1, index, Authority.Read, token_id));
-    list_push(nodes, argument(write compiler, -1, value, Authority.Own, token_id));
-    let range = children(write compiler.tree, nodes);
-    let stored = call(write compiler, -1, .Some(Intrinsic.ListSet), token, range)?;
-    let id = append(write compiler, Operation.Evaluate(value = stored.id), 0, token);
+    list_push(nodes, argument(compiler, -1, receiver, Authority.Write, token_id));
+    list_push(nodes, argument(compiler, -1, index, Authority.Read, token_id));
+    list_push(nodes, argument(compiler, -1, value, Authority.Own, token_id));
+    let range = children(compiler.tree, nodes);
+    let stored = call(compiler, -1, .Some(Intrinsic.ListSet), token, range)?;
+    let id = append(compiler, Operation.Evaluate(value = stored.id), 0, token);
     return Expr(id = id, type_id = 0, path = -1, borrowed = false);
 }
 
 fn keyed_assign(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     receiver: int,
     index: int,
     value: int,
@@ -175,39 +175,36 @@ fn keyed_assign(
                 + type_name(compiler, container),
         )?;
     }
-    let function_id = receiver_method(write compiler, found[0].function, container, token)?;
+    let function_id = receiver_method(compiler, found[0].function, container, token)?;
     let mark = list_len(compiler.flow.loans);
-    let computed = expression(write compiler, value)?;
+    let computed = expression(compiler, value)?;
     if !holds_view(compiler, computed.type_id) {
-        end_loans(write compiler, mark);
+        end_loans(compiler, mark);
     }
-    let stored_value = lowered(write compiler, computed, token_id);
-    let key = owned_key(write compiler, index, token, token_id)?;
+    let stored_value = lowered(compiler, computed, token_id);
+    let key = owned_key(compiler, index, token, token_id)?;
     var nodes = List[int]();
-    list_push(nodes, argument(write compiler, -1, receiver, Authority.Write, token_id));
-    list_push(nodes, argument(write compiler, -1, key, Authority.Own, token_id));
-    list_push(nodes, argument(write compiler, -1, stored_value, Authority.Own, token_id));
-    let range = children(write compiler.tree, nodes);
-    let stored = call(write compiler, function_id, .None, token, range)?;
-    let id = append(write compiler, Operation.Evaluate(value = stored.id), 0, token);
+    list_push(nodes, argument(compiler, -1, receiver, Authority.Write, token_id));
+    list_push(nodes, argument(compiler, -1, key, Authority.Own, token_id));
+    list_push(nodes, argument(compiler, -1, stored_value, Authority.Own, token_id));
+    let range = children(compiler.tree, nodes);
+    let stored = call(compiler, function_id, .None, token, range)?;
+    let id = append(compiler, Operation.Evaluate(value = stored.id), 0, token);
     return Expr(id = id, type_id = 0, path = -1, borrowed = false);
 }
 
 fn owned_key(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     index: int,
     token: Token,
     token_id: int,
 ) -> int ! FrontendError {
-    let key = expression(write compiler, index)?;
+    let key = expression(compiler, index)?;
     if key.path < 0 && !key.borrowed || trivial_type(compiler, key.type_id) {
-        return lowered(write compiler, key, token_id);
+        return lowered(compiler, key, token_id);
     }
-    let source = lowered(write compiler, key, token_id);
-    let nodes = children(
-        write compiler.tree,
-        [argument(write compiler, -1, source, Authority.Read, token_id)],
-    );
-    let copied = call(write compiler, -1, .Some(Intrinsic.Copy), token, nodes)?;
-    return lowered(write compiler, copied, token_id);
+    let source = lowered(compiler, key, token_id);
+    let nodes = children(compiler.tree, [argument(compiler, -1, source, Authority.Read, token_id)]);
+    let copied = call(compiler, -1, .Some(Intrinsic.Copy), token, nodes)?;
+    return lowered(compiler, copied, token_id);
 }

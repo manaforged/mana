@@ -43,7 +43,7 @@ pub fn ty_of(compiler: Compiler, id: int) -> int {
     return list_get(compiler.checked.nodes, id).type_id;
 }
 
-pub fn stage(compiler: Compiler, g: write Tgen, args: Range, base: int, inner: int) -> bool {
+pub fn stage(compiler: Compiler, g: mut Tgen, args: Range, base: int, inner: int) -> bool {
     var i = 0;
     while i < args.count {
         let arg = arg_node(compiler, args, i);
@@ -51,13 +51,13 @@ pub fn stage(compiler: Compiler, g: write Tgen, args: Range, base: int, inner: i
         let mode = arg_mode(compiler, arg);
         let at = toff(g, base + i);
         if mode == Authority.Write {
-            if !is_place(compiler, arg) && !write_address(compiler, write g, arg, at, inner) {
-                value(compiler, write g, arg, at, inner);
+            if !is_place(compiler, arg) && !write_address(compiler, g, arg, at, inner) {
+                value(compiler, g, arg, at, inner);
             }
         } else if scalar_ty(compiler, ty) || mode == Authority.Own {
-            rvalue(compiler, write g, arg, at, inner);
+            rvalue(compiler, g, arg, at, inner);
         } else {
-            operand(compiler, write g, arg, at, inner);
+            operand(compiler, g, arg, at, inner);
         }
         i = i + 1;
     }
@@ -74,7 +74,7 @@ pub fn stacked(compiler: Compiler, conv: CallConv, args: Range, first: int) -> i
     var n = 0;
     var i = 0;
     while i < args.count {
-        if conv.next(write cursor, float_arg(compiler, arg_node(compiler, args, i))).reg < 0 {
+        if conv.next(mut cursor, float_arg(compiler, arg_node(compiler, args, i))).reg < 0 {
             n = n + 1;
         }
         i = i + 1;
@@ -82,29 +82,29 @@ pub fn stacked(compiler: Compiler, conv: CallConv, args: Range, first: int) -> i
     return n;
 }
 
-pub fn stack_value(compiler: Compiler, g: write Tgen, arg: int, at: int) {
+pub fn stack_value(compiler: Compiler, g: mut Tgen, arg: int, at: int) {
     let ty = value_ty(compiler, ty_of(compiler, arg));
     let mode = arg_mode(compiler, arg);
     if mode == Authority.Write {
-        if !place_addr(compiler, write g, arg, Reg.X9) {
-            isa.addr(write g, Reg.X9, at);
+        if !place_addr(compiler, g, arg, Reg.X9) {
+            isa.addr(g, Reg.X9, at);
         }
     } else if is_scalar(ty, .F32) {
-        isa.load(write g, Reg.X9, at, 9);
+        isa.load(g, Reg.X9, at, 9);
     } else if is_scalar(ty, .F64) {
-        isa.load(write g, Reg.X9, at, scalar_id(.Int));
+        isa.load(g, Reg.X9, at, scalar_id(.Int));
     } else if scalar_ty(compiler, ty) {
-        isa.load(write g, Reg.X9, at, ty);
+        isa.load(g, Reg.X9, at, ty);
     } else if mode == Authority.Own {
-        isa.addr(write g, Reg.X9, at);
+        isa.addr(g, Reg.X9, at);
     } else {
-        operand_addr(compiler, write g, arg, at, Reg.X9);
+        operand_addr(compiler, g, arg, at, Reg.X9);
     }
 }
 
 pub fn load_args(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     conv: CallConv,
     args: Range,
     base: int,
@@ -118,31 +118,26 @@ pub fn load_args(
         let mode = arg_mode(compiler, arg);
         let at = toff(g, base + i);
         let float = float_arg(compiler, arg);
-        let slot = conv.next(write cursor, float);
+        let slot = conv.next(mut cursor, float);
         if slot.reg < 0 {
-            stack_value(compiler, write g, arg, at);
-            asm.stack_put(write g, Reg.X9, slot.stack);
+            stack_value(compiler, g, arg, at);
+            asm.stack_put(g, Reg.X9, slot.stack);
         } else if float {
-            isa.farg_in(write g, slot.reg, at, ty);
+            isa.farg_in(g, slot.reg, at, ty);
         } else {
             let reg = conv.ints[slot.reg];
             if mode == Authority.Write {
-                if place_addr(
-                    compiler,
-                    write g,
-                    arg,
-                    reg,
-                ) {} else if computed_write(compiler, arg) {
-                    isa.load(write g, reg, at, scalar_id(.Int));
+                if place_addr(compiler, g, arg, reg) {} else if computed_write(compiler, arg) {
+                    isa.load(g, reg, at, scalar_id(.Int));
                 } else {
-                    isa.addr(write g, reg, at);
+                    isa.addr(g, reg, at);
                 }
             } else if scalar_ty(compiler, ty) {
-                isa.load(write g, reg, at, ty);
+                isa.load(g, reg, at, ty);
             } else if mode == Authority.Own {
-                isa.addr(write g, reg, at);
+                isa.addr(g, reg, at);
             } else {
-                operand_addr(compiler, write g, arg, at, reg);
+                operand_addr(compiler, g, arg, at, reg);
             }
         }
         i = i + 1;
@@ -150,7 +145,7 @@ pub fn load_args(
     return true;
 }
 
-pub fn release_args(compiler: Compiler, g: write Tgen, args: Range, base: int) {
+pub fn release_args(compiler: Compiler, g: mut Tgen, args: Range, base: int) {
     var i = 0;
     while i < args.count {
         let arg = arg_node(compiler, args, i);
@@ -161,28 +156,28 @@ pub fn release_args(compiler: Compiler, g: write Tgen, args: Range, base: int) {
             || mode == Authority.Write;
         if by_address && !computed {
             let at = toff(g, base + i);
-            operand_done(compiler, write g, arg, at);
+            operand_done(compiler, g, arg, at);
         }
         i = i + 1;
     }
 }
 
-pub fn release_value(compiler: Compiler, g: write Tgen, args: Range) {
+pub fn release_value(compiler: Compiler, g: mut Tgen, args: Range) {
     let arg = arg_node(compiler, args, 0);
-    place_addr(compiler, write g, arg, Reg.X0);
-    drop_in_x0(compiler, write g, ty_of(compiler, arg));
+    place_addr(compiler, g, arg, Reg.X0);
+    drop_in_x0(compiler, g, ty_of(compiler, arg));
 }
 
-pub fn store_result(g: write Tgen, ty: int, dst: int) {
+pub fn store_result(g: mut Tgen, ty: int, dst: int) {
     if is_scalar(ty, .Void) || dst < 0 {
         return;
     }
-    isa.result_to(write g, dst, ty);
+    isa.result_to(g, dst, ty);
 }
 
 pub fn call(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     fid: int,
     args: Range,
     dst: int,
@@ -197,14 +192,14 @@ pub fn call(
     let length = lang_is(compiler, f.declaration, LangItem.TextLen);
     let byte = lang_is(compiler, f.declaration, LangItem.TextByte);
     if length || byte {
-        text_intrinsic(compiler, write g, length, args, dst, base, base + args.count, span);
+        text_intrinsic(compiler, g, length, args, dst, base, base + args.count, span);
         return;
     }
-    if target_os_call(compiler, write g, f.declaration, dst, repr_ty(compiler, out)) {
+    if target_os_call(compiler, g, f.declaration, dst, repr_ty(compiler, out)) {
         return;
     }
     let name = spelling(compiler.symbols, list_get(compiler.declarations, f.declaration).name);
-    if !stage(compiler, write g, args, base, base + args.count) {
+    if !stage(compiler, g, args, base, base + args.count) {
         return;
     }
     let inlined = inline_body(compiler, g, fid, args);
@@ -214,19 +209,19 @@ pub fn call(
         while p < params.count {
             let name = params.start + p;
             if view_param(compiler, name) {
-                place_addr(compiler, write g, arg_node(compiler, args, p), Reg.X9);
-                let slot = bslot(compiler, write g, name);
+                place_addr(compiler, g, arg_node(compiler, args, p), Reg.X9);
+                let slot = bslot(compiler, g, name);
                 let off = slot_off(g, slot);
-                isa.store(write g, off, Reg.X9, scalar_id(.Int));
+                isa.store(g, off, Reg.X9, scalar_id(.Int));
             } else {
                 let ty = repr_ty(compiler, list_get(compiler.bindings, name).type_id);
-                isa.load(write g, Reg.X9, toff(g, base + p), ty);
-                local_store(compiler, write g, name, ty);
+                isa.load(g, Reg.X9, toff(g, base + p), ty);
+                local_store(compiler, g, name, ty);
             }
             p += 1;
         }
         g.inline_depth += 1;
-        value(compiler, write g, inlined, dst, base + args.count + 1);
+        value(compiler, g, inlined, dst, base + args.count + 1);
         g.inline_depth -= 1;
         return;
     }
@@ -236,7 +231,7 @@ pub fn call(
     if f.external {
         if f.foreign >= 0 {
             sym = spelling(compiler.symbols, f.foreign);
-            note_target(compiler, write g, f.declaration, sym);
+            note_target(compiler, g, f.declaration, sym);
         } else {
             sym = RT_PREFIX + name;
             if sret {
@@ -247,40 +242,40 @@ pub fn call(
     if sret && g.target.isa == Isa.X64 {
         first = 1;
     }
-    call_where(compiler, write g, span);
+    call_where(compiler, g, span);
     let win64 = g.target.isa == Isa.X64 && g.target.os == Os.Windows && f.external
         && f.foreign >= 0;
     let conv = if win64 { foreign_conv(g.target) } else { native_conv(g.target) };
     let bytes = conv.reserve(stacked(compiler, conv, args, first));
     if bytes > 0 {
-        asm.stack_reserve(write g, bytes);
+        asm.stack_reserve(g, bytes);
     }
-    if !load_args(compiler, write g, conv, args, base, first) {
+    if !load_args(compiler, g, conv, args, base, first) {
         return;
     }
     if sret && win64 {
-        isa.addr(write g, Reg.X3, dst);
+        isa.addr(g, Reg.X3, dst);
     } else if sret && first == 1 {
-        isa.addr(write g, Reg.X0, dst);
+        isa.addr(g, Reg.X0, dst);
     } else if sret {
-        isa.addr(write g, Reg.X8, dst);
+        isa.addr(g, Reg.X8, dst);
     }
-    tcall(write g, sym);
+    tcall(g, sym);
     if bytes > 0 {
-        asm.stack_release(write g, bytes);
+        asm.stack_release(g, bytes);
     }
     if !sret {
-        store_result(write g, repr_ty(compiler, f.result), dst);
+        store_result(g, repr_ty(compiler, f.result), dst);
     }
     if keeps_args(compiler, fid, args) {
-        keep_args(compiler, write g, args, base);
+        keep_args(compiler, g, args, base);
     }
-    release_args(compiler, write g, args, base);
+    release_args(compiler, g, args, base);
 }
 
 pub fn construct(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     variant: int,
     args: Range,
     ty: int,
@@ -289,17 +284,17 @@ pub fn construct(
 ) {
     let info = list_get(compiler.types.values, ty);
     if list_type(compiler, ty) && variant < 0 {
-        zero_bytes(write g, dst, 24);
+        zero_bytes(g, dst, 24);
         let size = size_of(g.lay, element_type(compiler, ty));
         var i = 0;
         while i < args.count {
             let at = toff(g, base + i);
-            rvalue(compiler, write g, arg_node(compiler, args, i), at, base + args.count);
-            isa.addr(write g, Reg.X0, dst);
-            isa.addr(write g, Reg.X1, at);
-            isa.li(write g, Reg.X2, size);
-            isa.li(write g, Reg.X3, 0);
-            rt_call_at(compiler, write g, .ListPush);
+            rvalue(compiler, g, arg_node(compiler, args, i), at, base + args.count);
+            isa.addr(g, Reg.X0, dst);
+            isa.addr(g, Reg.X1, at);
+            isa.li(g, Reg.X2, size);
+            isa.li(g, Reg.X3, 0);
+            rt_call_at(compiler, g, .ListPush);
             i = i + 1;
         }
         return;
@@ -308,11 +303,11 @@ pub fn construct(
     if variant >= 0 {
         let v = list_get(compiler.types.variants, info.variants.start + variant);
         fields = v.fields;
-        isa.li(write g, Reg.X9, variant);
-        isa.store(write g, dst, Reg.X9, 9);
+        isa.li(g, Reg.X9, variant);
+        isa.store(g, dst, Reg.X9, 9);
     }
     if fields.count != args.count {
-        tunimpl(write g, "construct with missing fields");
+        tunimpl(g, "construct with missing fields");
         return;
     }
     var i = 0;
@@ -328,9 +323,9 @@ pub fn construct(
         let off = dst + field_offset(g.lay, fields.start + slot);
         let fty = list_get(compiler.types.fields, fields.start + slot).type_id;
         if view_type(compiler, fty) {
-            view_of(compiler, write g, arg, fty, off, base + args.count);
+            view_of(compiler, g, arg, fty, off, base + args.count);
         } else {
-            rvalue(compiler, write g, arg, off, base + args.count);
+            rvalue(compiler, g, arg, off, base + args.count);
         }
         i = i + 1;
     }
@@ -338,7 +333,7 @@ pub fn construct(
 
 pub fn field_value(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     field: int,
     ty: int,
@@ -346,12 +341,12 @@ pub fn field_value(
     base: int,
 ) {
     let at = toff(g, base);
-    operand(compiler, write g, v, at, base + 1);
-    operand_addr(compiler, write g, v, at, Reg.X10);
+    operand(compiler, g, v, at, base + 1);
+    operand_addr(compiler, g, v, at, Reg.X10);
     let off = field_offset(g.lay, field);
     if off > 0 {
-        isa.add_imm(write g, Reg.X10, off);
+        isa.add_imm(g, Reg.X10, off);
     }
-    copy_in(compiler, write g, dst, ty);
-    operand_done(compiler, write g, v, at);
+    copy_in(compiler, g, dst, ty);
+    operand_done(compiler, g, v, at);
 }

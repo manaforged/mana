@@ -193,7 +193,7 @@ elements, and it follows the region rules of section 8, just like
   a new `List[T]`.
 - A slice of a temporary keeps the temporary alive until the function
   returns. A returned slice must come from a parameter.
-- `write Slice[T]` permits element writes, never a length change.
+- `mut Slice[T]` permits element writes, never a length change.
 - A slice-typed place grants WRITE only as a WRITE parameter, so
   `var b = s.bytes(); b.swap(0, 1);` is `E_AUTHORITY`.
 
@@ -210,39 +210,45 @@ back in the order you added them.
 
 ### Views
 
-`ref T` and `write ref T` are view types. Section 8 gives their rules.
+`ref T` and `mut ref T` are view types. Section 8 gives their rules.
 
 
 ## 5. Functions and authority
 
 ```mana
-fn rename(user: write User, name: str) { ... }
+fn rename(user: mut User, name: str) { ... }
 fn enqueue(user: own User) { ... }
 ```
 
 ### Parameter authority
 
 Every parameter has an authority that says what the function may do
-with the argument. A parameter is READ unless you spell it `write` or
+with the argument. A parameter is READ unless you spell it `mut` or
 `own`.
 
 | Spelling | Authority |
 | --- | --- |
 | none | READ |
-| `write` | WRITE |
+| `mut` | WRITE |
 | `own` | OWN |
 
 - OWN reduces to WRITE, and WRITE reduces to READ. Never the reverse.
-- A `write` or `own` parameter is a `var` binding inside the function.
+- A `mut` or `own` parameter is a `var` binding inside the function.
 
 ### Spelling authority at the call
 
-- The call spells `write` on every WRITE argument.
+- The call spells `mut` on a WRITE argument whose root binding the
+  caller owns: a `let` or `var` local, or an OWN parameter.
+- An argument whose root binding already holds WRITE passes bare: a
+  `mut` parameter, `mut self`, a `mut ref` binding, or a binding from
+  `for … in mut` or a match over a WRITE place. A `mut` there is
+  `E_AUTHORITY`, and its fix removes it.
+- `write` in place of `mut` is `E_AUTHORITY`, and its fix respells it.
 - An argument to an OWN parameter passes bare.
 - A view passed to an OWN parameter materializes a copy. The copy is a
   recorded allocation.
 
-### Moves at the call, and `own fn`
+### Moves at the call, and `once fn`
 
 - A named value passed to an OWN parameter moves with no mark at the
   call. A later use is `E_MOVE`.
@@ -252,14 +258,19 @@ with the argument. A parameter is READ unless you spell it `write` or
   field `bag`.
 - `own` written before an argument or a receiver is `E_AUTHORITY`, and
   its fix removes it.
-- `own` before a closure makes an `own fn`.
+- `once` before a closure makes a `once fn`. `own fn` in its place is
+  `E_AUTHORITY`, and its fix respells it.
 
 ```mana
-rename(write user, "new");
+fn rename_all(users: mut List[User]) {
+    rename(users[0], "new");      // users already holds WRITE
+}
+
+rename(mut user, "new");
 queue.push(user);
 queue.push(build_user());
 keep(bag.take());
-thread.spawn(own fn() { ... });
+thread.spawn(once fn() { ... });
 ```
 
 ### Moving fields
@@ -286,15 +297,15 @@ that, the value is partially moved.
 Closures are anonymous `fn` values: `fn(n) n * 2` or `fn() { ... }`.
 
 - Function types record capture authority and an effect row.
-- `own fn() -> ()` is callable once.
+- `once fn() -> ()` is callable once.
 
 ### `replace`
 
-`replace(write place, own value) -> T` puts `value` into a binding or
+`replace(mut place, own value) -> T` puts `value` into a binding or
 field and hands back the value it held. Nothing is copied and nothing
 drops.
 
-- `Option.take(write self)` is `replace(write self, .None)`.
+- `Option.take(mut self)` is `replace(mut self, .None)`.
 - A list element changes through `set` or `remove`.
 
 ## 6. Control flow
@@ -322,7 +333,7 @@ The forms are `if`/`else if`/`else`, `while`, `for x in e`, `match`,
 
 ```mana
 for word in words { ... }          // READ views
-for word in write words { ... }    // write ref views
+for word in mut words { ... }      // mut ref views
 for word in own words { ... }      // moves each element
 for (i, word) in words.iter().enumerate() { ... }
 for i in 0..words.len() { ... }    // half-open Range
@@ -482,7 +493,7 @@ error `F` and whose target is the declared set or a member of it.
 ## 8. Views and regions
 
 A view is a value whose type contains `ref`, such as `ref str`,
-`write ref Task`, or `List[ref str]`. Every other type is owned. Each
+`mut ref Task`, or `List[ref str]`. Every other type is owned. Each
 view carries a region, which is the set of source paths it borrows
 from. The signature fixes the region, never the body.
 
@@ -522,7 +533,7 @@ from. The signature fixes the region, never the body.
 ### Loans and liveness
 
 - A live view holds a loan on its sources: READ for `ref`, WRITE for
-  `write ref`.
+  `mut ref`.
 - Loans conflict exactly like argument authority: at most one WRITE on
   overlapping paths, and no READ overlapping a WRITE.
 - A view is live to its last use on every path.
@@ -615,7 +626,7 @@ On an enum without fields, `@derive(Variants)` generates:
 - A closure owns its captures and drops them with itself.
 - By default a closure cannot move out a captured value whose type owns
   a `Drop` value.
-- An `own fn` may list such captures in `moves(a, b)` after its
+- An `once fn` may list such captures in `moves(a, b)` after its
   parameters. Its body may then move them.
 - The closure drops only what the body did not move.
 
@@ -718,7 +729,7 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
 ### Keywords and attributes
 
 - A keyword changes what a caller may write: `unsafe`, `pub`, `own`,
-  `write`.
+  `mut`, `once`.
 - An attribute states a checked property or a linkage that callers do
   not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`, `@derive`,
   `@display`, `@send`, `@repr`, `@packed`, `@align`.

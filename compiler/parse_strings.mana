@@ -10,27 +10,21 @@ fn part_span(span: Span, start: int, end: int) -> Span {
     return Span(source = span.source, start = span.start + start, end = span.start + end);
 }
 
-fn text_part(compiler: write Compiler, span: Span, start: int, end: int) -> int {
+fn text_part(compiler: mut Compiler, span: Span, start: int, end: int) -> int {
     if end <= start {
         return -1;
     }
     let source = copy(list_get(compiler.sources, span.source).text);
     let value = source.slice(span.start + start, span.start + end);
-    let symbol = intern(write compiler.symbols, value);
-    return add(write compiler.tree, Syntax.FText(symbol = symbol), part_span(span, start, end), -1);
+    let symbol = intern(compiler.symbols, value);
+    return add(compiler.tree, Syntax.FText(symbol = symbol), part_span(span, start, end), -1);
 }
 
-fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! FrontendError {
+fn hole(compiler: mut Compiler, span: Span, start: int, end: int) -> int ! FrontendError {
     let source = copy(list_get(compiler.sources, span.source).text);
     let piece = hole_text(source, span.start + start, span.start + end);
     var trivia = List[Token]();
-    var tokens = lex_at(
-        piece,
-        span.source,
-        span.start + start,
-        write compiler.symbols,
-        write trivia,
-    )?;
+    var tokens = lex_at(piece, span.source, span.start + start, compiler.symbols, mut trivia)?;
     let stop = Span(source = span.source, start = span.start + end, end = span.start + end);
     list_push(tokens, Token(symbol = -1, span = stop));
     let saved_position = compiler.position;
@@ -41,7 +35,7 @@ fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! Fro
         i = i + 1;
     }
     var value = -1;
-    match parse_expression(write compiler, 0) {
+    match parse_expression(compiler, 0) {
         .Ok(parsed) => {
             value = parsed;
         },
@@ -55,7 +49,7 @@ fn hole(compiler: write Compiler, span: Span, start: int, end: int) -> int ! Fro
     if next.symbol >= 0 {
         hole_rest(compiler, piece, next)?;
     }
-    return add(write compiler.tree, Syntax.FHole(value = value), part_span(span, start, end), -1);
+    return add(compiler.tree, Syntax.FHole(value = value), part_span(span, start, end), -1);
 }
 
 fn hole_rest(compiler: Compiler, piece: str, next: Token) ! FrontendError {
@@ -71,10 +65,10 @@ fn hole_rest(compiler: Compiler, piece: str, next: Token) ! FrontendError {
     diagnostic(Code.Parse, next, "unexpected '" + text + "' in the hole {" + piece + "}")?;
 }
 
-pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
+pub fn f_string(compiler: mut Compiler, token: int) -> int ! FrontendError {
     let span = list_get(compiler.tokens, token).span;
     let raw = list_get(compiler.sources, span.source).text.slice(span.start, span.end).to_str();
-    take(write compiler)?;
+    take(compiler)?;
     let limit = raw.len() - 1;
     var parts = List[int]();
     var index = 2;
@@ -85,7 +79,7 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
             if index + 1 < limit && raw.byte(index + 1) == 123 {
                 index = index + 2;
             } else {
-                let piece = text_part(write compiler, span, start, index);
+                let piece = text_part(compiler, span, start, index);
                 if piece >= 0 {
                     list_push(parts, piece);
                 }
@@ -97,7 +91,7 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
                         "unclosed hole in formatted string",
                     )?;
                 }
-                let value = hole(write compiler, span, index + 1, stop)?;
+                let value = hole(compiler, span, index + 1, stop)?;
                 list_push(parts, value);
                 index = stop + 1;
                 start = index;
@@ -116,10 +110,10 @@ pub fn f_string(compiler: write Compiler, token: int) -> int ! FrontendError {
             index = index + 1;
         }
     }
-    let tail = text_part(write compiler, span, start, limit);
+    let tail = text_part(compiler, span, start, limit);
     if tail >= 0 {
         list_push(parts, tail);
     }
-    let range = children(write compiler.tree, parts);
-    return add(write compiler.tree, Syntax.FString(parts = range), span, token);
+    let range = children(compiler.tree, parts);
+    return add(compiler.tree, Syntax.FString(parts = range), span, token);
 }

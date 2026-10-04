@@ -38,22 +38,17 @@ pub fn check_access(
     }
 }
 
-pub fn borrow(
-    compiler: write Compiler,
-    value: Expr,
-    mode: Authority,
-    token: Token,
-) ! FrontendError {
+pub fn borrow(compiler: mut Compiler, value: Expr, mode: Authority, token: Token) ! FrontendError {
     var granted = mode;
     if region_result(compiler, value) {
         granted = Authority.Read;
     }
     check_access(compiler, value, granted, token)?;
     let loan = Loan(path = value.path, mode = granted, span = token.span, holder = -1);
-    push_loan(write compiler, loan);
+    push_loan(compiler, loan);
 }
 
-pub fn mark_written(compiler: write Compiler, path: int) {
+pub fn mark_written(compiler: mut Compiler, path: int) {
     let index = root_local(compiler, path);
     if index < 0 {
         return;
@@ -63,7 +58,7 @@ pub fn mark_written(compiler: write Compiler, path: int) {
     list_set(compiler.flow.locals, index, local);
 }
 
-pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! FrontendError {
+pub fn require_write(compiler: mut Compiler, value: Expr, token: Token) ! FrontendError {
     check_slice_write(compiler, value, token)?;
     if region_result(compiler, value) {
         check_access(compiler, value, Authority.Read, token)?;
@@ -90,22 +85,22 @@ pub fn require_write(compiler: write Compiler, value: Expr, token: Token) ! Fron
         diagnostic(Code.Authority, token, "a list view cannot grant WRITE")?;
     }
     check_access(compiler, value, Authority.Write, token)?;
-    mark_written(write compiler, value.path);
+    mark_written(compiler, value.path);
 }
 
 pub fn pass_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     value: Expr,
     mode: Authority,
     token: Token,
 ) -> int ! FrontendError {
     if mode == Authority.Own {
-        return own_value(write compiler, value, token)?;
+        return own_value(compiler, value, token)?;
     }
     if mode == Authority.Write {
-        require_write(write compiler, value, token)?;
+        require_write(compiler, value, token)?;
     }
-    borrow(write compiler, value, mode, token)?;
+    borrow(compiler, value, mode, token)?;
     return value.id;
 }
 
@@ -186,11 +181,11 @@ fn refuse_deferred_move(compiler: Compiler, value: Expr, index: int, token: Toke
     return .Ok;
 }
 
-pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! FrontendError {
+pub fn own_value(compiler: mut Compiler, value: Expr, token: Token) -> int ! FrontendError {
     let action = own_action(compiler, value);
     match action {
-        .CopyStr => return materialize_str(write compiler, value, token)?,
-        .CopyView => return materialize_view(write compiler, value, token)?,
+        .CopyStr => return materialize_str(compiler, value, token)?,
+        .CopyView => return materialize_view(compiler, value, token)?,
         .Pass => return value.id,
         .Share => {
             check_access(compiler, value, Authority.Read, token)?;
@@ -201,14 +196,14 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
         },
         .MoveField => {
             refuse_deferred_move(compiler, value, root_local(compiler, value.path), token)?;
-            return move_field(write compiler, value, token)?;
+            return move_field(compiler, value, token)?;
         },
         _ => {},
     }
     check_access(compiler, value, Authority.Own, token)?;
     let index = root_local(compiler, value.path);
     match action {
-        .CopyBinding => return materialize_str(write compiler, value, token)?,
+        .CopyBinding => return materialize_str(compiler, value, token)?,
         .RefuseTransfer => {
             diagnostic(
                 Code.Authority,
@@ -223,10 +218,10 @@ pub fn own_value(compiler: write Compiler, value: Expr, token: Token) -> int ! F
     local.moved = true;
     local.moved_at = token.span;
     list_set(compiler.flow.locals, index, local);
-    return append(write compiler, Operation.Move(value = value.id), value.type_id, token);
+    return append(compiler, Operation.Move(value = value.id), value.type_id, token);
 }
 
-pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
+pub fn merge_moves(compiler: mut Compiler, branch: List[Local]) {
     var index = 0;
     while index < list_len(branch) {
         var local = list_get(compiler.flow.locals, index);
@@ -246,7 +241,7 @@ pub fn merge_moves(compiler: write Compiler, branch: List[Local]) {
     }
 }
 
-pub fn merge_written(compiler: write Compiler, branch: List[Local]) {
+pub fn merge_written(compiler: mut Compiler, branch: List[Local]) {
     var index = 0;
     while index < list_len(branch) {
         if list_get(branch, index).written {

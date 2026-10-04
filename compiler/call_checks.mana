@@ -1,5 +1,6 @@
 import closures.{fn_mode};
-import diagnostics.{Code, Diagnostic, Fix, FrontendError};
+import keywords.{respell};
+import diagnostics.{Code, Fix, FrontendError};
 import authority.{trivial_type};
 import model.{Compiler, Expr, Token, diagnostic, diagnostic_fix, diagnostic_related, local_binding};
 import source.{Span};
@@ -69,42 +70,21 @@ pub fn argument_spelling(compiler: Compiler, node: int, token: Token) -> Authori
 }
 
 pub fn spelled_own(compiler: Compiler, node: int) -> bool {
-    let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
-    if spelling(compiler.symbols, written.symbol) != "own" {
-        return false;
-    }
-    for seen in compiler.diagnostics {
-        if seen.span.source == written.span.source && seen.span.start == written.span.start {
-            return false;
-        }
-    }
-    return true;
+    return spelled_mark(compiler, node, "own");
 }
 
-pub fn implied_own(compiler: write Compiler, node: int) {
+fn spelled_mark(compiler: Compiler, node: int, text: str) -> bool {
+    let written = list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
+    return spelling(compiler.symbols, written.symbol) == text;
+}
+
+pub fn implied_own(compiler: mut Compiler, node: int) {
     let token = list_get(compiler.tree.nodes, node).token;
-    let written = list_get(compiler.tokens, token);
-    let next = list_get(compiler.tokens, token + 1);
-    let span = Span(
-        source = written.span.source,
-        start = written.span.start,
-        end = next.span.start,
-    );
-    list_push(
-        compiler.diagnostics,
-        Diagnostic(
-            code = Code.Authority,
-            span = copy(written.span),
-            message = "own is implied by the parameter; remove it",
-            related_span = Span(source = -1, start = 0, end = 0),
-            related_message = "",
-            fix = Fix.Edit(span = span, text = ""),
-        ),
-    );
+    respell(compiler, token, "", "own is implied by the parameter; remove it");
 }
 
 pub fn check_spelling(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     node: int,
     spelled: Authority,
     mode: Authority,
@@ -120,16 +100,20 @@ pub fn check_spelling(
         return;
     }
     if mode == Authority.Write {
-        if spelled != Authority.Write && !held_loan(compiler, value) {
+        let held = held_loan(compiler, value);
+        if spelled != Authority.Write && !held {
             let name = spelling(compiler.symbols, parameter);
-            let fix = spell_fix(compiler, node, spelled, "write ");
-            let message = "argument '" + name + "' needs 'write'";
+            let fix = spell_fix(compiler, node, spelled, "mut ");
+            let message = "argument '" + name + "' needs 'mut'";
             diagnostic_fix(Code.Authority, token, message, fix)?;
+        } else if spelled == Authority.Write && held && spelled_mark(compiler, node, "mut") {
+            let at = list_get(compiler.tree.nodes, node).token;
+            respell(compiler, at, "", "mut is implied by the parameter that holds it; remove it");
         }
         return;
     }
     if spelled == Authority.Own && spelled_own(compiler, node) {
-        implied_own(write compiler, node);
+        implied_own(compiler, node);
     }
 }
 

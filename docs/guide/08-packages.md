@@ -133,13 +133,13 @@ reads from bytes or a string in memory:
 ```mana
 import io.{BytesReader, IOError, Reader};
 
-fn count_bytes[R: Reader](input: write R) -> int ! IOError {
+fn count_bytes[R: Reader](input: mut R) -> int ! IOError {
     return input.read_all()?.len();
 }
 
 fn main() ! IOError {
     var input = BytesReader.from_str("three words here");
-    print(count_bytes(write input)?);
+    print(count_bytes(mut input)?);
     return .Ok;
 }
 ```

@@ -19,17 +19,17 @@ a word, it checks this table.
 | --- | --- | --- |
 | `len`, `is_empty` | Element or byte count | `(self) -> int`, `(self) -> bool` |
 | `x[i]`, `x[key]` | The element must exist | Runtime failure with a location when it does not |
-| `at`, `at_mut` | The element may not exist | `-> Option[ref T]`, `-> Option[write ref T]` |
+| `at`, `at_mut` | The element may not exist | `-> Option[ref T]`, `-> Option[mut ref T]` |
 | `contains` | Membership | `-> bool` |
 | `find`, `position` | Where something is | `-> Option[int]` |
 | `push`, `pop` | Add to or take from the end | `pop -> Option[T]` |
 | `insert`, `remove` | Add or take by index or key | `remove` returns what it removed |
-| `clear` | Remove everything | `(write self)` |
+| `clear` | Remove everything | `(mut self)` |
 | `iter`, `keys`, `values`, `enumerate` | Lazy iteration | `-> Iterator[...]` |
 | `to_x` | A new owned value of another type | Allocates or computes; the source stays usable |
 | `as_x` | The same data seen as another type | Free, returns a view |
 | `into_x` | Consume the value | `(own self)` |
-| `take` | Move the contents out and leave the value empty | `(write self)` |
+| `take` | Move the contents out and leave the value empty | `(mut self)` |
 | `Type.from(x)` | Build from another type | Never fails |
 | `parse` | Build from text | A free function `module.parse(text) -> T ! ModuleError`; a parser error carries a location |
 | `x_encode`, `x_decode` | Convert to and from the format `x` | A module for one format names them `encode` and `decode`; `x_decode` fails with the module error |
@@ -108,13 +108,13 @@ A method's receiver says whether it reads, changes, or consumes the
 value.
 
 - A method that only looks takes `self`.
-- A method that changes the value takes `write self` and returns
+- A method that changes the value takes `mut self` and returns
   nothing, or returns what it removed.
 - A mutator never also returns `self`. There are no fluent chains on
   mutable state.
 - A method that uses the value up takes `own self`: `into_x`, `finish`,
   `close`, `join`.
-- `take` moves the contents out through `write self`.
+- `take` moves the contents out through `mut self`.
 - A value that the callee keeps is an `own` parameter:
   `push(value: own T)`, `insert(key: own K, value: own V)`.
 - A returned view derives from `self` unless the signature names another
@@ -211,7 +211,7 @@ through its methods.
 - A protocol trait (`Iterator`, `Reader`, `Writer`, `Digest`) has one
   required method. The trait provides the rest once.
 - A function over any implementation takes a bound:
-  `fn f[R: Reader](source: write R)`.
+  `fn f[R: Reader](source: mut R)`.
 
 ## 9. Modules are called qualified
 

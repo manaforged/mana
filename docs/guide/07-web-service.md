@@ -99,7 +99,7 @@ fn main() {
     let signals = signal.notify([Signal.Interrupt, Signal.Terminate]) ?? panic("no signals");
     let server = http.listen("127.0.0.1", port) ?? panic("cannot listen");
     let handle = server.shutdown_handle();
-    let watcher = thread.spawn(own fn() {
+    let watcher = thread.spawn(once fn() {
         let received = signals.wait();
         eprint(f"{received}: shutting down");
         handle.shutdown();

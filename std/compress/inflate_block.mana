@@ -24,7 +24,7 @@ fn check_limit(out: Output) ! Stop {
     return .Ok;
 }
 
-pub(std) fn decode_symbol(reader: write BitReader, decoder: Decoder) -> int ! Stop {
+pub(std) fn decode_symbol(reader: mut BitReader, decoder: Decoder) -> int ! Stop {
     let available = reader.available();
     let bits = reader.peek(MAX_BITS);
     let entry = decoder.fast[bits & ((1 << FAST_BITS) - 1)];
@@ -58,7 +58,7 @@ pub(std) fn decode_symbol(reader: write BitReader, decoder: Decoder) -> int ! St
     return .Err(.Corrupt);
 }
 
-fn stored(reader: write BitReader, out: write Output) ! Stop {
+fn stored(reader: mut BitReader, out: mut Output) ! Stop {
     reader.align();
     let length = reader.take(16)?;
     let inverse = reader.take(16)?;
@@ -79,7 +79,7 @@ fn acceptable(decoder: Decoder) -> bool {
     return decoder.left == 0 || (decoder.left > 0 && decoder.count[1] == decoder.used);
 }
 
-fn code_length_decoder(reader: write BitReader, count: int) -> Decoder ! Stop {
+fn code_length_decoder(reader: mut BitReader, count: int) -> Decoder ! Stop {
     let order = code_length_order();
     var lengths = List[int].filled(order.len(), 0);
     var i = 0;
@@ -94,7 +94,7 @@ fn code_length_decoder(reader: write BitReader, count: int) -> Decoder ! Stop {
     return decoder;
 }
 
-fn repeat_count(reader: write BitReader, symbol: int) -> int ! Stop {
+fn repeat_count(reader: mut BitReader, symbol: int) -> int ! Stop {
     if symbol == 16 {
         return 3 + reader.take(2)?;
     }
@@ -104,18 +104,18 @@ fn repeat_count(reader: write BitReader, symbol: int) -> int ! Stop {
     return 11 + reader.take(7)?;
 }
 
-fn dynamic_codes(reader: write BitReader) -> Codes ! Stop {
+fn dynamic_codes(reader: mut BitReader) -> Codes ! Stop {
     let literals = reader.take(5)? + 257;
     let distances = reader.take(5)? + 1;
     let code_lengths = reader.take(4)? + 4;
     if literals > LITERAL_SYMBOLS || distances > DISTANCE_CODES {
         return .Err(.Corrupt);
     }
-    let lengths_code = code_length_decoder(write reader, code_lengths)?;
+    let lengths_code = code_length_decoder(reader, code_lengths)?;
     let total = literals + distances;
     var lengths = List[int].with_capacity(total);
     while lengths.len() < total {
-        let symbol = decode_symbol(write reader, lengths_code)?;
+        let symbol = decode_symbol(reader, lengths_code)?;
         if symbol < 16 {
             lengths.push(symbol);
         } else {
@@ -126,7 +126,7 @@ fn dynamic_codes(reader: write BitReader) -> Codes ! Stop {
             if symbol == 16 {
                 value = lengths[lengths.len() - 1];
             }
-            let count = repeat_count(write reader, symbol)?;
+            let count = repeat_count(reader, symbol)?;
             if lengths.len() + count > total {
                 return .Err(.Corrupt);
             }
@@ -148,7 +148,7 @@ fn dynamic_codes(reader: write BitReader) -> Codes ! Stop {
     return Codes(literal = literal, distance = distance);
 }
 
-fn copy_match(out: write Output, distance: int, length: int) ! Stop {
+fn copy_match(out: mut Output, distance: int, length: int) ! Stop {
     let start = out.hist.len() - distance;
     if start < 0 {
         return .Err(.Corrupt);
@@ -162,14 +162,9 @@ fn copy_match(out: write Output, distance: int, length: int) ! Stop {
     return .Ok;
 }
 
-fn huffman_data(
-    reader: write BitReader,
-    out: write Output,
-    codes: Codes,
-    tables: CodeTables,
-) ! Stop {
+fn huffman_data(reader: mut BitReader, out: mut Output, codes: Codes, tables: CodeTables) ! Stop {
     while true {
-        let symbol = decode_symbol(write reader, codes.literal)?;
+        let symbol = decode_symbol(reader, codes.literal)?;
         if symbol < END_OF_BLOCK {
             out.hist.push(u8(symbol));
         } else if symbol == END_OF_BLOCK {
@@ -180,12 +175,12 @@ fn huffman_data(
                 return .Err(.Corrupt);
             }
             let length = tables.length_base[code] + reader.take(tables.length_extra[code])?;
-            let slot = decode_symbol(write reader, codes.distance)?;
+            let slot = decode_symbol(reader, codes.distance)?;
             if slot >= DISTANCE_CODES {
                 return .Err(.Corrupt);
             }
             let distance = tables.distance_base[slot] + reader.take(tables.distance_extra[slot])?;
-            copy_match(write out, distance, length)?;
+            copy_match(out, distance, length)?;
         }
         check_limit(out)?;
     }
@@ -193,20 +188,20 @@ fn huffman_data(
 }
 
 pub(std) fn inflate_block(
-    reader: write BitReader,
-    out: write Output,
+    reader: mut BitReader,
+    out: mut Output,
     fixed: Codes,
     tables: CodeTables,
 ) -> bool ! Stop {
     let header = reader.take(3)?;
     let kind = header >> 1;
     if kind == 0 {
-        stored(write reader, write out)?;
+        stored(reader, out)?;
     } else if kind == 1 {
-        huffman_data(write reader, write out, fixed, tables)?;
+        huffman_data(reader, out, fixed, tables)?;
     } else if kind == 2 {
-        let codes = dynamic_codes(write reader)?;
-        huffman_data(write reader, write out, codes, tables)?;
+        let codes = dynamic_codes(reader)?;
+        huffman_data(reader, out, codes, tables)?;
     } else {
         return .Err(.Corrupt);
     }

@@ -29,7 +29,7 @@ import conditions.{conditional};
 import tuples.{tuple_bind};
 import type_display.{type_name};
 import scalars.{is_bool};
-pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
+pub fn block(compiler: mut Compiler, id: int) -> Block ! FrontendError {
     let syntax_node = list_get(compiler.tree.nodes, id);
     var statements = List[int]();
     match syntax_node.kind {
@@ -44,7 +44,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
     }
     if compiler.flow.function >= 0
         && id == list_get(compiler.types.functions, compiler.flow.function).body {
-        collect_uses(write compiler, id);
+        collect_uses(compiler, id);
     }
     let base = list_len(compiler.flow.locals);
     let defers = list_len(compiler.flow.defers);
@@ -54,7 +54,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
     while index < list_len(statements) {
         if returns {
             let at = node_token(compiler, list_get(statements, index));
-            fail(write compiler, Code.Type, at, "unreachable statement after return");
+            fail(compiler, Code.Type, at, "unreachable statement after return");
             index = list_len(statements);
         } else {
             let saved_locals = copy(compiler.flow.locals);
@@ -63,19 +63,19 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
             let saved_defers = list_len(compiler.flow.defers);
             let saved_unsafe = compiler.flow.unsafe;
             let saved_expected = compiler.expected;
-            match statement(write compiler, list_get(statements, index)) {
+            match statement(compiler, list_get(statements, index)) {
                 .Ok(checked) => {
                     if checked.id >= 0 {
                         list_push(checked_statements, checked.id);
                     }
                     returns = checked.returns;
-                    end_loans(write compiler, list_len(saved_loans));
+                    end_loans(compiler, list_len(saved_loans));
                 },
                 .Err(error) => {
-                    record(write compiler.diagnostics, error);
+                    record(compiler.diagnostics, error);
                     compiler.flow.locals = saved_locals;
                     compiler.flow.loans = saved_loans;
-                    end_defers(write compiler, saved_defers);
+                    end_defers(compiler, saved_defers);
                     while list_len(compiler.bindings) > saved_bindings {
                         list_pop(compiler.bindings);
                     }
@@ -94,7 +94,7 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
     }
     if id != list_get(compiler.types.functions, compiler.flow.function).body {
         if !returns {
-            let drops = drops_from(write compiler, node_token(compiler, id), base, defers, -1)?;
+            let drops = drops_from(compiler, node_token(compiler, id), base, defers, -1)?;
             if drops >= 0 {
                 list_push(checked_statements, drops);
             }
@@ -102,11 +102,11 @@ pub fn block(compiler: write Compiler, id: int) -> Block ! FrontendError {
         while list_len(compiler.flow.locals) > base {
             list_pop(compiler.flow.locals);
         }
-        end_defers(write compiler, defers);
+        end_defers(compiler, defers);
     }
-    let range = edges(write compiler, checked_statements);
+    let range = edges(compiler, checked_statements);
     let token = node_token(compiler, id);
-    let result = append(write compiler, Operation.Block(statements = range), 0, token);
+    let result = append(compiler, Operation.Block(statements = range), 0, token);
     return Block(id = result, returns = returns);
 }
 
@@ -117,7 +117,7 @@ fn returned_local(compiler: Compiler, value: Expr) -> int {
     return root_local(compiler, value.path);
 }
 
-pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
+pub fn statement(compiler: mut Compiler, id: int) -> Block ! FrontendError {
     let syntax_node = list_get(compiler.tree.nodes, id);
     let token = node_token(compiler, id);
     match syntax_node.kind {
@@ -141,7 +141,7 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             }
             if failed {
                 compiler.expected = Expected.from_type(compiler.flow.error);
-                let error_value = expression(write compiler, inner)?;
+                let error_value = expression(compiler, inner)?;
                 compiler.expected = Expected.None;
                 if compiler.flow.error < 0 {
                     diagnostic(Code.ErrorSet, token, "return .Err needs a declared error set")?;
@@ -155,10 +155,10 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                             + type_name(compiler, error_value.type_id),
                     )?;
                 }
-                stored = own_value(write compiler, error_value, token)?;
-                let drops = exit_drops(write compiler, token, -1)?;
+                stored = own_value(compiler, error_value, token)?;
+                let drops = exit_drops(compiler, token, -1)?;
                 let result = append(
-                    write compiler,
+                    compiler,
                     Operation.Failure(value = stored, variant = variant, drops = drops),
                     0,
                     token,
@@ -168,14 +168,14 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
             var skip = -1;
             if inner >= 0 {
                 compiler.expected = Expected.from_type(compiler.flow.result);
-                let value = expression(write compiler, inner)?;
+                let value = expression(compiler, inner)?;
                 compiler.expected = Expected.None;
                 type_id = align_return(compiler, value, compiler.flow.result, token)?;
-                stored = return_store(write compiler, value, token)?;
+                stored = return_store(compiler, value, token)?;
                 skip = returned_local(compiler, value);
             }
             if type_id == never_id() {
-                let result = append(write compiler, Operation.Evaluate(value = stored), 0, token);
+                let result = append(compiler, Operation.Evaluate(value = stored), 0, token);
                 return Block(id = result, returns = true);
             }
             if type_id != compiler.flow.result {
@@ -186,9 +186,9 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                         + type_name(compiler, type_id),
                 )?;
             }
-            let drops = exit_drops(write compiler, token, skip)?;
+            let drops = exit_drops(compiler, token, skip)?;
             let result = append(
-                write compiler,
+                compiler,
                 Operation.Return(value = stored, drops = drops),
                 0,
                 token,
@@ -197,34 +197,32 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
         },
         .Unsafe(body) => {
             compiler.flow.unsafe = compiler.flow.unsafe + 1;
-            let inner = block(write compiler, body)?;
+            let inner = block(compiler, body)?;
             compiler.flow.unsafe = compiler.flow.unsafe -1;
             return Block(id = inner.id, returns = inner.returns);
         },
-        .If(condition, yes, no) => return conditional(write compiler, condition, yes, no)?,
+        .If(condition, yes, no) => return conditional(compiler, condition, yes, no)?,
         .Guard(pattern, value, fallback) => {
-            return guard_statement(write compiler, pattern, value, fallback, token)?;
+            return guard_statement(compiler, pattern, value, fallback, token)?;
         },
         .IfLet(pattern, value, yes, no) => {
-            return if_let_statement(write compiler, pattern, value, yes, no, token)?;
+            return if_let_statement(compiler, pattern, value, yes, no, token)?;
         },
-        .Match(value, mode, arms) => {
-            return match_statement(write compiler, token, value, mode, arms)?;
-        },
+        .Match(value, mode, arms) => return match_statement(compiler, token, value, mode, arms)?,
         .While(condition = condition_id, body = body_id) => {
             let before = copy(compiler.flow.locals);
-            let condition = expression(write compiler, condition_id)?;
+            let condition = expression(compiler, condition_id)?;
             if !is_bool(condition.type_id) && condition.type_id != never_id() {
                 diagnostic(Code.Type, token, "while condition must be bool")?;
             }
             let after_condition = copy(compiler.flow.locals);
             let start = list_len(compiler.flow.locals);
-            let body = loop_body(write compiler, body_id, start, token)?;
+            let body = loop_body(compiler, body_id, start, token)?;
             loop_moves(compiler, before, token)?;
-            merge_moves(write compiler, before);
-            merge_moves(write compiler, after_condition);
+            merge_moves(compiler, before);
+            merge_moves(compiler, after_condition);
             let result = append(
-                write compiler,
+                compiler,
                 Operation.While(condition = condition.id, body = body.id, step = -1),
                 0,
                 token,
@@ -233,20 +231,20 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
         },
         .TupleBinding(names, value) => {
             var pair = Expr(id = -1, type_id = never_id(), path = -1, borrowed = false);
-            match expression(write compiler, value) {
+            match expression(compiler, value) {
                 .Ok(checked_pair) => {
                     pair = checked_pair;
                 },
-                .Err(error) => record(write compiler.diagnostics, error),
+                .Err(error) => record(compiler.diagnostics, error),
             }
-            return tuple_bind(write compiler, names, pair, token)?;
+            return tuple_bind(compiler, names, pair, token)?;
         },
         .Binding(name = symbol, mutable, hint, value) => {
             var location = token;
             if mutable {
                 location = list_get(compiler.tokens, syntax_node.token + 1);
             }
-            return declaration(write compiler, symbol, mutable, hint, value, location)?;
+            return declaration(compiler, symbol, mutable, hint, value, location)?;
         },
         .CompoundAssign(target = target_id, operator, value = value_id) => {
             let target_node = list_get(compiler.tree.nodes, target_id);
@@ -261,18 +259,18 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                                 + spelling(compiler.symbols, symbol),
                         )?;
                     }
-                    target = local_value(write compiler, symbol, token, true)?;
+                    target = local_value(compiler, symbol, token, true)?;
                 },
                 .Index(value = receiver, index) => {
                     let op_token = list_len(compiler.tokens);
                     list_push(compiler.tokens, Token(symbol = -1, span = token.span));
                     let combined_node = node(
-                        write compiler,
+                        compiler,
                         Syntax.Binary(operator = operator, left = target_id, right = value_id),
                         op_token,
                     );
                     let assigned = index_assign(
-                        write compiler,
+                        compiler,
                         receiver,
                         index,
                         combined_node,
@@ -282,12 +280,12 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     return Block(id = assigned.id, returns = false);
                 },
                 _ => {
-                    target = expression(write compiler, target_id)?;
+                    target = expression(compiler, target_id)?;
                 },
             }
             let at = list_get(compiler.tree.nodes, target_id).token;
-            let combined = binary(write compiler, target_id, value_id, operator, token, at)?;
-            return assignment_value(write compiler, target, token, combined)?;
+            let combined = binary(compiler, target_id, value_id, operator, token, at)?;
+            return assignment_value(compiler, target, token, combined)?;
         },
         .Assign(target = target_id, value) => {
             let target_node = list_get(compiler.tree.nodes, target_id);
@@ -297,12 +295,12 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                     if local_index(compiler, binding) < 0 {
                         unknown_binding(compiler, symbol, token)?;
                     }
-                    let target = local_value(write compiler, binding, token, true)?;
-                    return assignment(write compiler, target, token, value)?;
+                    let target = local_value(compiler, binding, token, true)?;
+                    return assignment(compiler, target, token, value)?;
                 },
                 .Index(value = receiver, index) => {
                     let assigned = index_assign(
-                        write compiler,
+                        compiler,
                         receiver,
                         index,
                         value,
@@ -313,24 +311,24 @@ pub fn statement(compiler: write Compiler, id: int) -> Block ! FrontendError {
                 },
                 _ => {
                     compiler.expected = Expected.Write;
-                    let target = expression(write compiler, target_id)?;
-                    return assignment(write compiler, target, token, value)?;
+                    let target = expression(compiler, target_id)?;
+                    return assignment(compiler, target, token, value)?;
                 },
             }
         },
-        .Evaluate(value) => return evaluate(write compiler, value, token)?,
+        .Evaluate(value) => return evaluate(compiler, value, token)?,
         .Branch(value) => {
             match list_get(compiler.tree.nodes, value).kind {
-                .Match(value = _, mode = _, arms = _) => return statement(write compiler, value)?,
-                _ => return evaluate(write compiler, value, token)?,
+                .Match(value = _, mode = _, arms = _) => return statement(compiler, value)?,
+                _ => return evaluate(compiler, value, token)?,
             }
         },
-        _ => return extra_statement(write compiler, id, token)?,
+        _ => return extra_statement(compiler, id, token)?,
     }
 }
 
-fn evaluate(compiler: write Compiler, value: int, token: Token) -> Block ! FrontendError {
-    let target = expression(write compiler, value)?;
+fn evaluate(compiler: mut Compiler, value: int, token: Token) -> Block ! FrontendError {
+    let target = expression(compiler, value)?;
     if fallible(compiler, target.type_id) {
         diagnostic(
             Code.Type,
@@ -339,8 +337,8 @@ fn evaluate(compiler: write Compiler, value: int, token: Token) -> Block ! Front
                 + "; add ? to pass the error up, or match on the result",
         )?;
     }
-    check_noalloc_drop(write compiler, target.type_id, token)?;
-    let result = append(write compiler, Operation.Evaluate(value = target.id), 0, token);
+    check_noalloc_drop(compiler, target.type_id, token)?;
+    let result = append(compiler, Operation.Evaluate(value = target.id), 0, token);
     let returns = target.type_id == never_id() && !poisoned_value(compiler, target);
     return Block(id = result, returns = returns);
 }

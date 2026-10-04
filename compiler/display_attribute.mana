@@ -24,7 +24,7 @@ struct Holes {
     at: int;
 }
 
-pub fn display_impls(compiler: write Compiler) ! FrontendError {
+pub fn display_impls(compiler: mut Compiler) ! FrontendError {
     let total = list_len(compiler.declarations);
     var index = 0;
     while index < total {
@@ -33,12 +33,12 @@ pub fn display_impls(compiler: write Compiler) ! FrontendError {
         match list_get(compiler.tree.nodes, item.value).kind {
             .Record(fields) => {
                 if template >= 0 {
-                    record_display(write compiler, index, fields, template)?;
+                    record_display(compiler, index, fields, template)?;
                 }
             },
             .Enumeration(variants) => {
                 misplaced(compiler, template, item.name_token)?;
-                enum_display(write compiler, index, variants)?;
+                enum_display(compiler, index, variants)?;
             },
             _ => misplaced(compiler, template, item.name_token)?,
         }
@@ -162,17 +162,17 @@ fn pieces(compiler: Compiler, template: int, names: List[int]) -> List[Piece] ! 
     return out;
 }
 
-fn hole_value(compiler: write Compiler, holes: Holes, piece: Piece) -> int {
+fn hole_value(compiler: mut Compiler, holes: Holes, piece: Piece) -> int {
     if holes.record {
-        let base = synth.name(write compiler, holes.mine, holes.at);
-        return synth.field(write compiler, base, holes.names[piece.field], holes.at);
+        let base = synth.name(compiler, holes.mine, holes.at);
+        return synth.field(compiler, base, holes.names[piece.field], holes.at);
     }
-    let value = synth.name(write compiler, holes.labels[piece.field], holes.at);
+    let value = synth.name(compiler, holes.labels[piece.field], holes.at);
     if !piece.quoted {
         return value;
     }
-    let quote = intern(write compiler.symbols, "quote");
-    return synth.method(write compiler, value, quote, [], holes.at);
+    let quote = intern(compiler.symbols, "quote");
+    return synth.method(compiler, value, quote, [], holes.at);
 }
 
 fn text_field(compiler: Compiler, member: int) -> bool {
@@ -210,26 +210,26 @@ fn derived_pieces(compiler: Compiler, name: int, fields: Range, names: List[int]
     return out;
 }
 
-fn formatted(compiler: write Compiler, parts: List[Piece], holes: Holes) -> int {
+fn formatted(compiler: mut Compiler, parts: List[Piece], holes: Holes) -> int {
     let at = holes.at;
     var nodes = List[int]();
     for piece in parts {
         if piece.text.len() > 0 {
-            let symbol = intern(write compiler.symbols, piece.text);
-            nodes.push(node(write compiler, Syntax.FText(symbol = symbol), at));
+            let symbol = intern(compiler.symbols, piece.text);
+            nodes.push(node(compiler, Syntax.FText(symbol = symbol), at));
         }
         if piece.field >= 0 {
-            let value = hole_value(write compiler, holes, piece);
-            nodes.push(node(write compiler, Syntax.FHole(value = value), at));
+            let value = hole_value(compiler, holes, piece);
+            nodes.push(node(compiler, Syntax.FHole(value = value), at));
         }
     }
-    let range = children(write compiler.tree, nodes);
-    let text = node(write compiler, Syntax.FString(parts = range), at);
-    return synth.block(write compiler, [synth.returns(write compiler, text, at)], at);
+    let range = children(compiler.tree, nodes);
+    let text = node(compiler, Syntax.FString(parts = range), at);
+    return synth.block(compiler, [synth.returns(compiler, text, at)], at);
 }
 
 fn record_display(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     owner: int,
     fields: Range,
     template: int,
@@ -239,8 +239,8 @@ fn record_display(
     let parts = pieces(compiler, template, names)?;
     let mine = synth.receiver_name();
     let holes = Holes(names = names, labels = [], record = true, mine = mine, at = at);
-    let body = formatted(write compiler, parts, holes);
-    push_display(write compiler, owner, body)?;
+    let body = formatted(compiler, parts, holes);
+    push_display(compiler, owner, body)?;
 }
 
 fn used(parts: List[Piece], field: int) -> bool {
@@ -253,7 +253,7 @@ fn used(parts: List[Piece], field: int) -> bool {
 }
 
 fn variant_arm(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     variant: int,
     template: int,
     at: int,
@@ -278,17 +278,17 @@ fn variant_arm(
     var patterns = List[int]();
     var index = 0;
     while index < names.len() {
-        var label = synth.blank(write compiler);
+        var label = synth.blank(compiler);
         if used(parts, index) {
-            label = synth.hidden(write compiler, "shown", index.to_str());
+            label = synth.hidden(compiler, "shown", index.to_str());
         }
         labels.push(label);
-        patterns.push(synth.pattern(write compiler, names[index], label, at));
+        patterns.push(synth.pattern(compiler, names[index], label, at));
         index = index + 1;
     }
     let holes = Holes(names = names, labels = labels, record = false, mine = -1, at = at);
-    let body = formatted(write compiler, parts, holes);
-    return synth.arm(write compiler, name, patterns, body, at);
+    let body = formatted(compiler, parts, holes);
+    return synth.arm(compiler, name, patterns, body, at);
 }
 
 fn variant_template(compiler: Compiler, variant: int) -> int ! FrontendError {
@@ -298,7 +298,7 @@ fn variant_template(compiler: Compiler, variant: int) -> int ! FrontendError {
     }
 }
 
-fn enum_display(compiler: write Compiler, owner: int, variants: Range) ! FrontendError {
+fn enum_display(compiler: mut Compiler, owner: int, variants: Range) ! FrontendError {
     let at = list_get(compiler.declarations, owner).name_token;
     var templates = List[int]();
     var written = false;
@@ -316,15 +316,15 @@ fn enum_display(compiler: write Compiler, owner: int, variants: Range) ! Fronten
     index = 0;
     while index < variants.count {
         let variant = child(compiler.tree, variants, index);
-        arms.push(variant_arm(write compiler, variant, templates[index], at)?);
+        arms.push(variant_arm(compiler, variant, templates[index], at)?);
         index = index + 1;
     }
-    let subject = synth.name(write compiler, synth.receiver_name(), at);
-    let chosen = synth.matching(write compiler, subject, Authority.Read, arms, at);
-    push_display(write compiler, owner, synth.block(write compiler, [chosen], at))?;
+    let subject = synth.name(compiler, synth.receiver_name(), at);
+    let chosen = synth.matching(compiler, subject, Authority.Read, arms, at);
+    push_display(compiler, owner, synth.block(compiler, [chosen], at))?;
 }
 
-fn push_display(compiler: write Compiler, owner: int, body: int) ! FrontendError {
+fn push_display(compiler: mut Compiler, owner: int, body: int) ! FrontendError {
     let item = copy(list_get(compiler.declarations, owner));
     let at = item.name_token;
     let token = list_get(compiler.tokens, at);
@@ -333,13 +333,13 @@ fn push_display(compiler: write Compiler, owner: int, body: int) ! FrontendError
         diagnostic(Code.Derive, token, "@display replaces @derive(Display); keep one")?;
     }
     let method_name = sole_method(compiler, trait_id);
-    let target = target_type(write compiler, item, at);
+    let target = target_type(compiler, item, at);
     let result = trait_result(compiler, trait_id, target);
     let mine = synth.receiver_name();
-    let parameters = [synth.parameter(write compiler, mine, -1, at)];
-    let function = synth.function(write compiler, parameters, result, body, at);
-    let method = synth.method_item(write compiler, method_name, function, at);
-    let trait_node = synth.direct(write compiler, trait_id, [], at);
-    let range = bounds(write compiler, item, trait_node, at);
-    synth.push_impl(write compiler, item, target, trait_node, [method], range, at);
+    let parameters = [synth.parameter(compiler, mine, -1, at)];
+    let function = synth.function(compiler, parameters, result, body, at);
+    let method = synth.method_item(compiler, method_name, function, at);
+    let trait_node = synth.direct(compiler, trait_id, [], at);
+    let range = bounds(compiler, item, trait_node, at);
+    synth.push_impl(compiler, item, target, trait_node, [method], range, at);
 }

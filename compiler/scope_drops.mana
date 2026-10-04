@@ -9,15 +9,15 @@ import origin.{moved_value};
 import symbols.{spelling};
 import syntax.{Authority};
 
-fn release_local(compiler: write Compiler, binding: int, token: Token) -> int ! FrontendError {
+fn release_local(compiler: mut Compiler, binding: int, token: Token) -> int ! FrontendError {
     let type_id = list_get(compiler.bindings, binding).type_id;
-    let place = append(write compiler, Operation.Local(name = binding), type_id, token);
-    return release_place(write compiler, place, type_id, token)?;
+    let place = append(compiler, Operation.Local(name = binding), type_id, token);
+    return release_place(compiler, place, type_id, token)?;
 }
 
-pub fn release_owned(compiler: write Compiler, local: Local, token: Token) -> int ! FrontendError {
+pub fn release_owned(compiler: mut Compiler, local: Local, token: Token) -> int ! FrontendError {
     if local.moved_fields == 0 {
-        return release_local(write compiler, local.binding, token)?;
+        return release_local(compiler, local.binding, token)?;
     }
     let type_id = list_get(compiler.bindings, local.binding).type_id;
     let fields = list_get(compiler.types.values, type_id).fields;
@@ -25,16 +25,16 @@ pub fn release_owned(compiler: write Compiler, local: Local, token: Token) -> in
     var slot = 0;
     while slot < fields.count {
         let member = list_get(compiler.types.fields, fields.start + slot);
-        if !moved_slot(local.moved_fields, slot) && holds_drop(write compiler, member.type_id) {
+        if !moved_slot(local.moved_fields, slot) && holds_drop(compiler, member.type_id) {
             let local_op = Operation.Local(name = local.binding);
-            let root = append(write compiler, local_op, type_id, token);
+            let root = append(compiler, local_op, type_id, token);
             let field = append(
-                write compiler,
+                compiler,
                 Operation.Field(value = root, name = fields.start + slot, owned = false),
                 member.type_id,
                 token,
             );
-            let released = release_place(write compiler, field, member.type_id, token)?;
+            let released = release_place(compiler, field, member.type_id, token)?;
             list_push(statements, released);
         }
         slot = slot + 1;
@@ -42,47 +42,42 @@ pub fn release_owned(compiler: write Compiler, local: Local, token: Token) -> in
     if list_len(statements) == 0 {
         return -1;
     }
-    let range = edges(write compiler, statements);
-    return append(write compiler, Operation.Block(statements = range), 0, token);
+    let range = edges(compiler, statements);
+    return append(compiler, Operation.Block(statements = range), 0, token);
 }
 
 fn release_place(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     place: int,
     type_id: int,
     token: Token,
 ) -> int ! FrontendError {
-    check_noalloc_drop(write compiler, type_id, token)?;
+    check_noalloc_drop(compiler, type_id, token)?;
     let arg = append(
-        write compiler,
+        compiler,
         Operation.Argument(value = place, mode = Authority.Write, field = 0),
         type_id,
         token,
     );
     var args = List[int]();
     list_push(args, arg);
-    let call_args = edges(write compiler, args);
+    let call_args = edges(compiler, args);
     let call_id = append(
-        write compiler,
+        compiler,
         Operation.Intrinsic(kind = Intrinsic.Release, arguments = call_args),
         0,
         token,
     );
-    return append(write compiler, Operation.Evaluate(value = call_id), 0, token);
+    return append(compiler, Operation.Evaluate(value = call_id), 0, token);
 }
 
-pub fn push_defer(
-    compiler: write Compiler,
-    body: int,
-    moves: own List[Local],
-    reads: own List[int],
-) {
+pub fn push_defer(compiler: mut Compiler, body: int, moves: own List[Local], reads: own List[int]) {
     let after = list_len(compiler.flow.locals);
     let pending = Deferred(body = body, after = after, moves = moves, reads = reads);
     list_push(compiler.flow.defers, pending);
 }
 
-pub fn deferred_moves(compiler: write Compiler, before: List[Local]) -> List[Local] {
+pub fn deferred_moves(compiler: mut Compiler, before: List[Local]) -> List[Local] {
     var moves = List[Local]();
     var index = 0;
     while index < list_len(before) {
@@ -101,7 +96,7 @@ pub fn deferred_moves(compiler: write Compiler, before: List[Local]) -> List[Loc
 
 fn run_deferred(
     compiler: Compiler,
-    state: write List[Local],
+    state: mut List[Local],
     entry: Deferred,
     skip: int,
     token: Token,
@@ -127,25 +122,25 @@ fn run_deferred(
     }
 }
 
-pub fn take_defers(compiler: write Compiler) -> List[Deferred] {
+pub fn take_defers(compiler: mut Compiler) -> List[Deferred] {
     let saved = copy(compiler.flow.defers);
-    end_defers(write compiler, 0);
+    end_defers(compiler, 0);
     return saved;
 }
 
-pub fn end_defers(compiler: write Compiler, from: int) {
+pub fn end_defers(compiler: mut Compiler, from: int) {
     while list_len(compiler.flow.defers) > from {
         list_pop(compiler.flow.defers);
     }
 }
 
-pub fn exit_drops(compiler: write Compiler, token: Token, skip: int) -> int ! FrontendError {
+pub fn exit_drops(compiler: mut Compiler, token: Token, skip: int) -> int ! FrontendError {
     let frame = compiler.flow.frame;
-    return drops_from(write compiler, token, frame, 0, skip)?;
+    return drops_from(compiler, token, frame, 0, skip)?;
 }
 
 pub fn drops_from(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     token: Token,
     from: int,
     defers: int,
@@ -158,15 +153,15 @@ pub fn drops_from(
     while index >= from && index >= compiler.flow.frame {
         while deferred >= defers && list_get(compiler.flow.defers, deferred).after > index {
             let entry = list_get(compiler.flow.defers, deferred);
-            run_deferred(compiler, write state, entry, skip, token)?;
+            run_deferred(compiler, mut state, entry, skip, token)?;
             list_push(statements, entry.body);
             deferred = deferred - 1;
         }
         let local = list_get(state, index);
         let binding = list_get(compiler.bindings, local.binding);
         if index != skip && binding.mode == Authority.Own && !local.moved
-            && holds_drop(write compiler, binding.type_id) {
-            let released = release_owned(write compiler, local, token)?;
+            && holds_drop(compiler, binding.type_id) {
+            let released = release_owned(compiler, local, token)?;
             if released >= 0 {
                 list_push(statements, released);
             }
@@ -180,49 +175,45 @@ pub fn drops_from(
     if list_len(statements) == 0 {
         return -1;
     }
-    let range = edges(write compiler, statements);
-    return append(write compiler, Operation.Block(statements = range), 0, token);
+    let range = edges(compiler, statements);
+    return append(compiler, Operation.Block(statements = range), 0, token);
 }
 
-pub fn fall_off_drops(
-    compiler: write Compiler,
-    body: Block,
-    token: Token,
-) -> Block ! FrontendError {
+pub fn fall_off_drops(compiler: mut Compiler, body: Block, token: Token) -> Block ! FrontendError {
     if body.returns {
         return body;
     }
-    let drops = exit_drops(write compiler, token, -1)?;
+    let drops = exit_drops(compiler, token, -1)?;
     if drops < 0 {
         return body;
     }
     var parts = List[int]();
     list_push(parts, body.id);
     list_push(parts, drops);
-    let range = edges(write compiler, parts);
-    let id = append(write compiler, Operation.Block(statements = range), 0, token);
+    let range = edges(compiler, parts);
+    let id = append(compiler, Operation.Block(statements = range), 0, token);
     return Block(id = id, returns = false);
 }
 
 pub fn scope_end(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     body: int,
     base: int,
     type_id: int,
     token: Token,
 ) -> int ! FrontendError {
     let defers = list_len(compiler.flow.defers);
-    let drops = drops_from(write compiler, token, base, defers, -1)?;
+    let drops = drops_from(compiler, token, base, defers, -1)?;
     if drops < 0 {
         return body;
     }
     if type_id == 0 {
-        let range = edges(write compiler, [body, drops]);
-        return append(write compiler, Operation.Block(statements = range), 0, token);
+        let range = edges(compiler, [body, drops]);
+        return append(compiler, Operation.Block(statements = range), 0, token);
     }
-    let none = edges(write compiler, List[int]());
+    let none = edges(compiler, List[int]());
     let sequence = Operation.Sequence(statements = none, value = body, drops = drops);
-    return append(write compiler, sequence, type_id, token);
+    return append(compiler, sequence, type_id, token);
 }
 
 pub fn owned_scope_value(compiler: Compiler, value: Expr, base: int) -> bool {

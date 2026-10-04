@@ -15,10 +15,10 @@ Owners: pillars 1 and 3, surface sections 5, 6, and 8.
 
 | Term | Definition |
 | --- | --- |
-| **view** | A value of a type that contains `ref`. `ref str`, `write ref Task`, `List[ref str]`, and a struct with a `ref` field are all view types. |
+| **view** | A value of a type that contains `ref`. `ref str`, `mut ref Task`, `List[ref str]`, and a struct with a `ref` field are all view types. |
 | **owned** | Every type that is not a view type. |
 | **region** | A set of source paths: parameter roots of the enclosing function, or `static`. A view type carries one region. |
-| **loan** | The authority a live view holds on its source paths: READ for `ref`, WRITE for `write ref`. |
+| **loan** | The authority a live view holds on its source paths: READ for `ref`, WRITE for `mut ref`. |
 | **live** | A view is live from its creation to its last use on every path. |
 
 - Loans take part in path overlap checking exactly the way arguments do.
@@ -45,7 +45,7 @@ enclosing function, or `static`.
 
 A candidate parameter is a non-trivial READ, WRITE, or view-typed
 parameter, or an OWN parameter of a view-holding type. The number of
-candidates decides the region of a `-> ref T` or `-> write ref T`
+candidates decides the region of a `-> ref T` or `-> mut ref T`
 signature.
 
 | Candidates | Region |
@@ -76,9 +76,9 @@ The region list has its own syntax rules:
 - `ref(` with no space opens a region list. `ref (A, B)` with a space
   is a view of the tuple `(A, B)`.
 
-### R3. `write ref`
+### R3. `mut ref`
 
-- A `write ref` derives only from a WRITE parameter or a `write ref`
+- A `mut ref` derives only from a WRITE parameter or a `mut ref`
   parameter.
 - It holds a WRITE loan.
 - At most one may be live on overlapping paths.
@@ -125,7 +125,7 @@ loan.
   construction.
 - `List[ref T]` and `Option[ref T]` are view types with the element's
   region.
-- A `write self` method on a view-typed container may not widen its
+- A `mut self` method on a view-typed container may not widen its
   region.
 
 ### R7. Identity
@@ -229,18 +229,18 @@ fn top(users: List[User]) -> ref(users) List[ref str] {
 - `names` is returned within the declared region `users`.
 
 ```mana
-fn bump(users: write List[User], name: str) {
-    for user in write users {
+fn bump(users: mut List[User], name: str) {
+    for user in mut users {
         if user.name == name {
             user.score += 1;
         }
     }
 }
 ```
-The loop takes `write ref` views from a WRITE parameter (R3).
+The loop takes `mut ref` views from a WRITE parameter (R3).
 
 ```mana
-fn complete_checked(tasks: write List[Task], index: int) ! TodoError {
+fn complete_checked(tasks: mut List[Task], index: int) ! TodoError {
     guard .Some(task) = tasks.at_mut(index) else {
         return .Err(.OutOfRange(index));
     }
@@ -248,11 +248,11 @@ fn complete_checked(tasks: write List[Task], index: int) ! TodoError {
     return .Ok;
 }
 ```
-This is a mutable accessor. `at_mut` returns a `write ref` from a
+This is a mutable accessor. `at_mut` returns a `mut ref` from a
 WRITE parameter.
 
 ```mana
-fn keep_short(words: write List[str]) {
+fn keep_short(words: mut List[str]) {
     var index = 0;
     while index < words.len() {
         if words[index].len() > 5 {
@@ -349,26 +349,26 @@ fn keep(text: str) -> Slice {
   outlives `text` fails with `E_VIEW_STORE` at the store.
 
 ```mana
-fn twice(users: write List[User]) {
+fn twice(users: mut List[User]) {
     guard .Some(a) = users.at_mut(0) else { return; }
     guard .Some(b) = users.at_mut(1) else { return; }
     a.score = 1;
 }
 ```
-`E_LOAN_CONFLICT`. The two `write ref` results have overlapping regions
+`E_LOAN_CONFLICT`. The two `mut ref` results have overlapping regions
 on `users[*]` while `a` is still live (R3). Field-sensitive indexing
 would need proof that the indexes are distinct, and the checker doesn't
 prove that.
 
 ```mana
 fn spawn_view(text: str) {
-    task.spawn(own fn() { print(text.slice(0, 1)); });
+    task.spawn(once fn() { print(text.slice(0, 1)); });
 }
 ```
 `E_VIEW_STORE`. The closure is view-typed, so it isn't shareable (R8).
 
 ```mana
-fn remove_by_name(inventory: write Inventory, name: str) {
+fn remove_by_name(inventory: mut Inventory, name: str) {
     for item in own inventory.items {
         ...
     }
@@ -383,7 +383,7 @@ then `remove(index)`.
 ### Index distinctness
 
 - `tasks[0]` and `tasks[1]` overlap.
-- Two live `write ref` element views will need `split_at_mut`. v1
+- Two live `mut ref` element views will need `split_at_mut`. v1
   rejects them.
 
 ### Region on `self` in `impl` for a view type

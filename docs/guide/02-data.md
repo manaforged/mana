@@ -16,12 +16,12 @@ struct Task {
     done: bool = false;
 }
 
-fn add(tasks: write List[Task], title: str, priority: Priority) {
+fn add(tasks: mut List[Task], title: str, priority: Priority) {
     tasks.push(Task(title = title, priority = priority));
 }
 
-fn finish(tasks: write List[Task], title: str) -> bool {
-    for task in write tasks {
+fn finish(tasks: mut List[Task], title: str) -> bool {
+    for task in mut tasks {
         if task.title == title {
             task.done = true;
             return true;
@@ -41,9 +41,9 @@ fn label(task: Task) -> str {
 
 fn main() {
     var tasks: List[Task] = [];
-    add(write tasks, "Write the report", .High);
-    add(write tasks, "Water the plants", .Low);
-    if !finish(write tasks, "Water the plants") {
+    add(mut tasks, "Write the report", .High);
+    add(mut tasks, "Water the plants", .Low);
+    if !finish(mut tasks, "Water the plants") {
         print("no such task");
     }
     for task in tasks {
@@ -74,16 +74,20 @@ with a leading dot: `.High` instead of `Priority.High`.
 `match` must cover every variant, and each arm is an expression. `if`
 is an expression too, which is how `mark` gets its value.
 
-## Read, write, own
+## Read, mut, own
 
 A parameter without a word is read-only. The function can't change it,
 and the caller keeps it. `label(task: Task)` only reads its task.
 
-A `write` parameter can be changed, and the change is visible to the
+A `mut` parameter can be changed, and the change is visible to the
 caller. `add` and `finish` change the list, so their parameter is
-`tasks: write List[Task]`. The caller writes the same word:
-`add(write tasks, ...)`. That means you can read `main` and see which
+`tasks: mut List[Task]`. The caller writes the same word:
+`add(mut tasks, ...)`. That means you can read `main` and see which
 calls change `tasks` without opening another file.
+
+Inside `add`, `tasks` is already `mut`, so passing it on to another
+function's `mut` parameter needs no word. The word only appears where a
+value you own is lent out.
 
 An `own` parameter takes ownership. The caller gives the value away and
 can't use it after the call. You don't mark the move at the call; the
@@ -116,16 +120,16 @@ report.mana:11:11: note: moved here
           ^^^^^^^
 ```
 
-Leave out `write` at a call that needs it, and the check stops there
+Leave out `mut` at a call that needs it, and the check stops there
 too:
 
 ```text
-tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'write'
+tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'mut'
 ```
 
 ## Loops over lists
 
-`for task in tasks` reads each element. `for task in write tasks` lets
+`for task in tasks` reads each element. `for task in mut tasks` lets
 the loop body change each element in place, as `finish` does.
 
 `tasks.iter()` returns an iterator with `map`, `filter`, `count`, and

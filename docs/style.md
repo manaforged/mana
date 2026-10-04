@@ -93,7 +93,7 @@ return left == right
 
 - Use `let` bindings by default.
 - Use `var` when the binding must be assigned or grant WRITE.
-- Spell `write` and `own` at call sites as the surface page requires.
+- Spell `mut` at call sites as the surface page requires.
 - Use `copy(value)` when both the source and the new value must remain
   available. Give each copy a reason.
 - Do not shadow a name in one block.

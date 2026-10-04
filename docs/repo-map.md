@@ -269,7 +269,7 @@ are warnings and don't fail `check`.
 | `E_MODULE` | Import or privacy error | `modules.mana` |
 | `E_TYPE` | Type mismatch, invalid assignment | `expressions.mana` |
 | `E_CALL` | Arity, argument type, intrinsic misuse | `calls.mana` |
-| `E_CALL_ONCE` | Second call of an `own fn` | `closures.mana` |
+| `E_CALL_ONCE` | Second call of a `once fn` | `closures.mana` |
 | `E_AUTHORITY` | Authority violation | `authority.mana` |
 | `E_MATCH` | Non-exhaustive or malformed match | `matching.mana` |
 | `E_NUMBER` | Literal range, conversion, constant overflow | `numbers.mana` |

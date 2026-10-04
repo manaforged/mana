@@ -83,7 +83,7 @@ struct Task {
     done: bool = false;
 }
 
-fn finish(task: write Task) {
+fn finish(task: mut Task) {
     task.done = true;
 }
 
@@ -93,7 +93,7 @@ fn archive(task: own Task) -> str {
 
 fn main() {
     var task = Task(title = "Ship the release");
-    finish(write task);
+    finish(mut task);
     print(archive(task));
 }
 ```
@@ -134,7 +134,7 @@ A thread takes OWN of everything it keeps:
 
 ```mana
 let numbers = [1, 2, 3];
-let worker = thread.spawn(own fn() {
+let worker = thread.spawn(once fn() {
     print(f"{numbers.len()} numbers");
 });
 worker.join();

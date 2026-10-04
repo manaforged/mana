@@ -23,15 +23,15 @@ import rt.where_format.{
 };
 import tgen_directive.{Directive};
 
-pub fn prologue(g: write Tgen, name: str, exported: str, frame: int, title: str) {
-    line_reset(write g);
+pub fn prologue(g: mut Tgen, name: str, exported: str, frame: int, title: str) {
+    line_reset(g);
     if g.target.isa == Isa.Arm64 {
         let public = if exported == "" { "" } else { g.target.symbol(exported) };
-        a64.prologue(write g.out, g.target.symbol(name), public, frame);
+        a64.prologue(g.out, g.target.symbol(name), public, frame);
     } else {
-        x64.prologue(write g.out, name, exported, frame);
+        x64.prologue(g.out, name, exported, frame);
     }
-    where_row(write g, WhereRow(source = -1, pos = 0, title = copy(title)));
+    where_row(g, WhereRow(source = -1, pos = 0, title = copy(title)));
 }
 
 const WHERE_BATCH: int = 32;
@@ -56,7 +56,7 @@ struct WherePositions {
     indexes: Map[int, int];
 }
 
-fn text_offset(texts: write WhereTexts, text: str) -> int {
+fn text_offset(texts: mut WhereTexts, text: str) -> int {
     if let .Some(found) = texts.offsets.at(text) {
         return found;
     }
@@ -67,27 +67,27 @@ fn text_offset(texts: write WhereTexts, text: str) -> int {
     return offset;
 }
 
-fn row_text(compiler: Compiler, texts: write WhereTexts, row: WhereRow) -> int {
+fn row_text(compiler: Compiler, texts: mut WhereTexts, row: WhereRow) -> int {
     if row.source < 0 {
-        return text_offset(write texts, row.title);
+        return text_offset(texts, row.title);
     }
     if let .Some(found) = texts.sources.at(row.source) {
         return found;
     }
-    let offset = text_offset(write texts, path_of(compiler.sources, compiler.sysroot, row.source));
+    let offset = text_offset(texts, path_of(compiler.sources, compiler.sysroot, row.source));
     texts.sources.insert(row.source, offset);
     return offset;
 }
 
-fn row_slot(positions: write WherePositions, text: int, pos: int) -> int {
+fn row_slot(positions: mut WherePositions, text: int, pos: int) -> int {
     let column = pos % WHERE_LINE_UNIT;
     if column > WHERE_ROW_COLUMN_LIMIT {
-        return position_index(write positions, text, pos);
+        return position_index(positions, text, pos);
     }
-    return position_index(write positions, text, pos - column) + column * WHERE_INDEX_UNIT;
+    return position_index(positions, text, pos - column) + column * WHERE_INDEX_UNIT;
 }
 
-fn position_index(positions: write WherePositions, text: int, pos: int) -> int {
+fn position_index(positions: mut WherePositions, text: int, pos: int) -> int {
     let line = pos / WHERE_LINE_UNIT;
     let key = (text * WHERE_LINE_UNIT + pos % WHERE_LINE_UNIT) * WHERE_LINE_UNIT + line;
     if let .Some(found) = positions.indexes.at(key) {
@@ -103,16 +103,16 @@ fn position_index(positions: write WherePositions, text: int, pos: int) -> int {
     return index;
 }
 
-fn where_rows(compiler: Compiler, g: write Tgen, positions: write WherePositions) -> WhereTexts {
+fn where_rows(compiler: Compiler, g: mut Tgen, positions: mut WherePositions) -> WhereTexts {
     var texts = WhereTexts(values = [], offsets = Map(), sources = Map(), size = 0);
     var rows = List[int]();
     var index = 0;
     while index < g.wheres.len() {
-        let text = row_text(compiler, write texts, g.wheres[index]);
-        rows.push(row_slot(write positions, text, g.wheres[index].pos));
+        let text = row_text(compiler, mut texts, g.wheres[index]);
+        rows.push(row_slot(positions, text, g.wheres[index].pos));
         index = index + 1;
     }
-    tdirective(write g, field_directive(), [imm(rows.len()), imm(positions.values.len() / 2)]);
+    tdirective(g, field_directive(), [imm(rows.len()), imm(positions.values.len() / 2)]);
     index = 0;
     var batch = List[Operand]();
     while index < rows.len() {
@@ -122,174 +122,174 @@ fn where_rows(compiler: Compiler, g: write Tgen, positions: write WherePositions
         batch.push(imm(rows[index]));
         index = index + 1;
         if batch.len() >= WHERE_BATCH || index == rows.len() {
-            tdirective(write g, field_directive(), batch.take());
+            tdirective(g, field_directive(), batch.take());
         }
     }
     return texts;
 }
 
-pub fn where_table(compiler: Compiler, g: write Tgen) {
+pub fn where_table(compiler: Compiler, g: mut Tgen) {
     let table = g.target.symbol(RtSym.WhereTable.name());
     if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
+        tdirective(g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
     } else {
-        tdirective(write g, .Section, [name_arg(SecKind.RelRo.name()), string_arg("aw")]);
+        tdirective(g, .Section, [name_arg(SecKind.RelRo.name()), string_arg("aw")]);
     }
-    tdirective(write g, .P2align, [imm(3)]);
+    tdirective(g, .P2align, [imm(3)]);
     let count = g.target.symbol(RtSym.WhereCount.name());
-    tdirective(write g, .Globl, [name_arg(count)]);
-    tlabel(write g, count);
-    tdirective(write g, .Quad, [imm(g.wheres.len())]);
-    tdirective(write g, .Globl, [name_arg(table)]);
-    tlabel(write g, table);
+    tdirective(g, .Globl, [name_arg(count)]);
+    tlabel(g, count);
+    tdirective(g, .Quad, [imm(g.wheres.len())]);
+    tdirective(g, .Globl, [name_arg(table)]);
+    tlabel(g, table);
     var positions = WherePositions(values = [], indexes = Map());
-    let texts = where_rows(compiler, write g, write positions);
+    let texts = where_rows(compiler, g, mut positions);
     var index = 0;
     var batch = List[Operand]();
     while index < positions.values.len() {
         batch.push(imm(positions.values[index]));
         index = index + 1;
         if batch.len() >= WHERE_BATCH || index == positions.values.len() {
-            tdirective(write g, field_directive(), batch.take());
+            tdirective(g, field_directive(), batch.take());
         }
     }
     for text in texts.values {
-        tdirective(write g, .Asciz, [string_arg(escape(text))]);
+        tdirective(g, .Asciz, [string_arg(escape(text))]);
     }
 }
 
-pub fn teardown(g: write Tgen, frame: int) {
+pub fn teardown(g: mut Tgen, frame: int) {
     let rbp = Gpr.Rbp.loc(8);
     if g.target.isa == Isa.Arm64 {
-        a64.teardown(write g.out, frame);
+        a64.teardown(g.out, frame);
         return;
     }
-    tframe(write g, InsRole.FrameFree, Op.Lea, [reg_arg(Gpr.Rsp.loc(8)), mem_minus(rbp, 16)]);
-    tframe(write g, InsRole.FrameRestore, Op.Pop, [reg_arg(Gpr.R14.loc(8))]);
-    tframe(write g, InsRole.Frame, Op.Pop, [reg_arg(Gpr.R15.loc(8))]);
-    tframe(write g, InsRole.Frame, Op.Pop, [reg_arg(rbp)]);
-    tframe(write g, InsRole.Frame, Op.Ret, []);
+    tframe(g, InsRole.FrameFree, Op.Lea, [reg_arg(Gpr.Rsp.loc(8)), mem_minus(rbp, 16)]);
+    tframe(g, InsRole.FrameRestore, Op.Pop, [reg_arg(Gpr.R14.loc(8))]);
+    tframe(g, InsRole.Frame, Op.Pop, [reg_arg(Gpr.R15.loc(8))]);
+    tframe(g, InsRole.Frame, Op.Pop, [reg_arg(rbp)]);
+    tframe(g, InsRole.Frame, Op.Ret, []);
 }
 
-pub fn fn_label(g: write Tgen, name: str) {
-    tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
-    tlabel(write g, g.target.symbol(name));
-    line_clear(write g);
+pub fn fn_label(g: mut Tgen, name: str) {
+    tdirective(g, .P2align, [imm(g.target.isa.function_align())]);
+    tlabel(g, g.target.symbol(name));
+    line_clear(g);
 }
 
-pub fn tail(g: write Tgen, sym: RtSym) {
+pub fn tail(g: mut Tgen, sym: RtSym) {
     let op = if g.target.isa == Isa.Arm64 { Op.B } else { Op.Jmp };
-    temit(write g, op, [tsym(g, sym.name())]);
+    temit(g, op, [tsym(g, sym.name())]);
 }
 
-pub fn helper_enter(g: write Tgen) {
+pub fn helper_enter(g: mut Tgen) {
     let fp = frame_pointer();
     let sp = stack_pointer();
     let x19 = Reg.X19.x();
     let rbx = Gpr.Rbx.loc(8);
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, [reg_arg(fp), reg_arg(link_register()), pre_index(sp, -32)]);
-        temit(write g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
-        temit(write g, Op.Str, [reg_arg(x19), imm_mem(sp, 16)]);
-        temit(write g, Op.Mov, [reg_arg(x19), reg_arg(Reg.X0.x())]);
+        temit(g, Op.Stp, [reg_arg(fp), reg_arg(link_register()), pre_index(sp, -32)]);
+        temit(g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
+        temit(g, Op.Str, [reg_arg(x19), imm_mem(sp, 16)]);
+        temit(g, Op.Mov, [reg_arg(x19), reg_arg(Reg.X0.x())]);
         return;
     }
-    temit(write g, Op.Push, [reg_arg(rbx)]);
-    temit(write g, Op.Mov, [reg_arg(rbx), reg_arg(Gpr.Rdi.loc(8))]);
+    temit(g, Op.Push, [reg_arg(rbx)]);
+    temit(g, Op.Mov, [reg_arg(rbx), reg_arg(Gpr.Rdi.loc(8))]);
 }
 
-pub fn helper_leave(g: write Tgen) {
+pub fn helper_leave(g: mut Tgen) {
     let sp = stack_pointer();
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldr, [reg_arg(Reg.X19.x()), imm_mem(sp, 16)]);
+        temit(g, Op.Ldr, [reg_arg(Reg.X19.x()), imm_mem(sp, 16)]);
         temit(
-            write g,
+            g,
             Op.Ldp,
             [reg_arg(frame_pointer()), reg_arg(link_register()), indirect(sp), imm_hash(32)],
         );
-        temit(write g, Op.Ret, []);
+        temit(g, Op.Ret, []);
         return;
     }
-    temit(write g, Op.Pop, [reg_arg(Gpr.Rbx.loc(8))]);
-    temit(write g, Op.Ret, []);
+    temit(g, Op.Pop, [reg_arg(Gpr.Rbx.loc(8))]);
+    temit(g, Op.Ret, []);
 }
 
-pub fn text_section(g: write Tgen) {
+pub fn text_section(g: mut Tgen) {
     if g.target.format() == ObjFormat.MachO {
-        text_section_macho(write g);
+        text_section_macho(g);
         return;
     }
-    tdirective(write g, .Text, []);
+    tdirective(g, .Text, []);
 }
 
-pub fn statics(g: write Tgen, cells: int) {
+pub fn statics(g: mut Tgen, cells: int) {
     if g.target.format() == ObjFormat.MachO {
         let statics = g.target.symbol(RtSym.Statics.name());
-        tdirective(write g, .Globl, [name_arg(statics)]);
+        tdirective(g, .Globl, [name_arg(statics)]);
         var fill = [name_arg("__DATA"), name_arg("__bss"), name_arg(statics)];
         fill.push(imm(cells * 8));
         fill.push(imm(3));
-        tdirective(write g, .Zerofill, fill);
+        tdirective(g, .Zerofill, fill);
         return;
     }
-    tdirective(write g, .Bss, []);
-    tdirective(write g, .P2align, [imm(3)]);
-    tdirective(write g, .Globl, [name_arg(RtSym.Statics.name())]);
-    tlabel(write g, RtSym.Statics.name());
-    tdirective(write g, .Zero, [imm(cells * 8)]);
+    tdirective(g, .Bss, []);
+    tdirective(g, .P2align, [imm(3)]);
+    tdirective(g, .Globl, [name_arg(RtSym.Statics.name())]);
+    tlabel(g, RtSym.Statics.name());
+    tdirective(g, .Zero, [imm(cells * 8)]);
 }
 
-pub fn text_section_macho(g: write Tgen) {
+pub fn text_section_macho(g: mut Tgen) {
     let parts = ["__TEXT", "__text", "regular", "pure_instructions"];
     var args = List[Operand].with_capacity(parts.len());
     for part in parts {
         args.push(name_arg(part));
     }
-    tdirective(write g, .Section, args);
+    tdirective(g, .Section, args);
 }
 
-pub fn const_section(g: write Tgen) {
+pub fn const_section(g: mut Tgen) {
     if g.target.format() == ObjFormat.MachO {
-        tdirective(write g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
+        tdirective(g, .Section, [name_arg("__TEXT"), name_arg("__const")]);
         return;
     }
-    tdirective(write g, .Section, [name_arg(SecKind.Rodata.name())]);
+    tdirective(g, .Section, [name_arg(SecKind.Rodata.name())]);
 }
 
-fn stack_adjust(g: write Tgen, op: Op, bytes: int) {
+fn stack_adjust(g: mut Tgen, op: Op, bytes: int) {
     let sp = stack_pointer();
     if g.target.isa == Isa.Arm64 {
-        temit(write g, op, [reg_arg(sp), reg_arg(sp), imm_hash(bytes)]);
+        temit(g, op, [reg_arg(sp), reg_arg(sp), imm_hash(bytes)]);
         return;
     }
-    temit(write g, op, [reg_arg(Gpr.Rsp.loc(8)), imm(bytes)]);
+    temit(g, op, [reg_arg(Gpr.Rsp.loc(8)), imm(bytes)]);
 }
 
-pub fn stack_reserve(g: write Tgen, bytes: int) {
-    stack_adjust(write g, Op.Sub, bytes);
+pub fn stack_reserve(g: mut Tgen, bytes: int) {
+    stack_adjust(g, Op.Sub, bytes);
 }
 
-pub fn stack_release(g: write Tgen, bytes: int) {
-    stack_adjust(write g, Op.Add, bytes);
+pub fn stack_release(g: mut Tgen, bytes: int) {
+    stack_adjust(g, Op.Add, bytes);
 }
 
-pub fn stack_put(g: write Tgen, reg: Reg, k: int) {
+pub fn stack_put(g: mut Tgen, reg: Reg, k: int) {
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Str, [reg_arg(reg.x()), imm_mem(stack_pointer(), k * 8)]);
+        temit(g, Op.Str, [reg_arg(reg.x()), imm_mem(stack_pointer(), k * 8)]);
         return;
     }
-    temit(write g, Op.Mov, [mem(Gpr.Rsp.loc(8), k * 8), reg_arg(reg.gpr().loc(8))]);
+    temit(g, Op.Mov, [mem(Gpr.Rsp.loc(8), k * 8), reg_arg(reg.gpr().loc(8))]);
 }
 
-pub fn stack_arg(g: write Tgen, reg: Reg, k: int) {
+pub fn stack_arg(g: mut Tgen, reg: Reg, k: int) {
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldr, [reg_arg(reg.x()), imm_mem(frame_pointer(), 16 + k * 8)]);
+        temit(g, Op.Ldr, [reg_arg(reg.x()), imm_mem(frame_pointer(), 16 + k * 8)]);
         return;
     }
-    temit(write g, Op.Mov, [reg_arg(reg.gpr().loc(8)), mem(Gpr.Rbp.loc(8), 16 + k * 8)]);
+    temit(g, Op.Mov, [reg_arg(reg.gpr().loc(8)), mem(Gpr.Rbp.loc(8), 16 + k * 8)]);
 }
 
-pub fn show_enter(g: write Tgen) {
+pub fn show_enter(g: mut Tgen) {
     let fp = frame_pointer();
     let sp = stack_pointer();
     let x19 = Reg.X19.x();
@@ -297,21 +297,21 @@ pub fn show_enter(g: write Tgen) {
     let rbx = Gpr.Rbx.loc(8);
     let r12 = Gpr.R12.loc(8);
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, [reg_arg(fp), reg_arg(link_register()), pre_index(sp, -32)]);
-        temit(write g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
-        temit(write g, Op.Stp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
-        temit(write g, Op.Mov, [reg_arg(x19), reg_arg(Reg.X1.x())]);
-        temit(write g, Op.Mov, [reg_arg(x22), reg_arg(Reg.X0.x())]);
+        temit(g, Op.Stp, [reg_arg(fp), reg_arg(link_register()), pre_index(sp, -32)]);
+        temit(g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
+        temit(g, Op.Stp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
+        temit(g, Op.Mov, [reg_arg(x19), reg_arg(Reg.X1.x())]);
+        temit(g, Op.Mov, [reg_arg(x22), reg_arg(Reg.X0.x())]);
         return;
     }
-    temit(write g, Op.Push, [reg_arg(rbx)]);
-    temit(write g, Op.Push, [reg_arg(r12)]);
-    temit(write g, Op.Sub, [reg_arg(Gpr.Rsp.loc(8)), imm(8)]);
-    temit(write g, Op.Mov, [reg_arg(rbx), reg_arg(Gpr.Rsi.loc(8))]);
-    temit(write g, Op.Mov, [reg_arg(r12), reg_arg(Gpr.Rdi.loc(8))]);
+    temit(g, Op.Push, [reg_arg(rbx)]);
+    temit(g, Op.Push, [reg_arg(r12)]);
+    temit(g, Op.Sub, [reg_arg(Gpr.Rsp.loc(8)), imm(8)]);
+    temit(g, Op.Mov, [reg_arg(rbx), reg_arg(Gpr.Rsi.loc(8))]);
+    temit(g, Op.Mov, [reg_arg(r12), reg_arg(Gpr.Rdi.loc(8))]);
 }
 
-pub fn show_user(g: write Tgen, method: str, drop: str) {
+pub fn show_user(g: mut Tgen, method: str, drop: str) {
     let fp = frame_pointer();
     let lr = link_register();
     let sp = stack_pointer();
@@ -325,62 +325,62 @@ pub fn show_user(g: write Tgen, method: str, drop: str) {
     let rsi = Gpr.Rsi.loc(8);
     let rdi = Gpr.Rdi.loc(8);
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Stp, [reg_arg(fp), reg_arg(lr), pre_index(sp, -64)]);
-        temit(write g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
-        temit(write g, Op.Stp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
-        temit(write g, Op.Mov, [reg_arg(x19), reg_arg(x1)]);
-        temit(write g, Op.Mov, [reg_arg(x22), reg_arg(x0)]);
-        temit(write g, Op.Add, [reg_arg(Reg.X8.x()), reg_arg(sp), imm_hash(32)]);
-        temit(write g, Op.Mov, [reg_arg(x0), reg_arg(x19)]);
-        temit(write g, Op.Bl, [tsym(g, method)]);
-        temit(write g, Op.Mov, [reg_arg(x0), reg_arg(x22)]);
-        temit(write g, Op.Add, [reg_arg(x1), reg_arg(sp), imm_hash(32)]);
-        temit(write g, Op.Bl, [tsym(g, RtSym.StrAppend.name())]);
-        temit(write g, Op.Add, [reg_arg(x0), reg_arg(sp), imm_hash(32)]);
-        temit(write g, Op.Bl, [tsym(g, drop)]);
-        temit(write g, Op.Ldp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
-        temit(write g, Op.Ldp, [reg_arg(fp), reg_arg(lr), indirect(sp), imm_hash(64)]);
-        temit(write g, Op.Ret, []);
+        temit(g, Op.Stp, [reg_arg(fp), reg_arg(lr), pre_index(sp, -64)]);
+        temit(g, Op.Mov, [reg_arg(fp), reg_arg(sp)]);
+        temit(g, Op.Stp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
+        temit(g, Op.Mov, [reg_arg(x19), reg_arg(x1)]);
+        temit(g, Op.Mov, [reg_arg(x22), reg_arg(x0)]);
+        temit(g, Op.Add, [reg_arg(Reg.X8.x()), reg_arg(sp), imm_hash(32)]);
+        temit(g, Op.Mov, [reg_arg(x0), reg_arg(x19)]);
+        temit(g, Op.Bl, [tsym(g, method)]);
+        temit(g, Op.Mov, [reg_arg(x0), reg_arg(x22)]);
+        temit(g, Op.Add, [reg_arg(x1), reg_arg(sp), imm_hash(32)]);
+        temit(g, Op.Bl, [tsym(g, RtSym.StrAppend.name())]);
+        temit(g, Op.Add, [reg_arg(x0), reg_arg(sp), imm_hash(32)]);
+        temit(g, Op.Bl, [tsym(g, drop)]);
+        temit(g, Op.Ldp, [reg_arg(x19), reg_arg(x22), imm_mem(sp, 16)]);
+        temit(g, Op.Ldp, [reg_arg(fp), reg_arg(lr), indirect(sp), imm_hash(64)]);
+        temit(g, Op.Ret, []);
         return;
     }
-    temit(write g, Op.Push, [reg_arg(rbx)]);
-    temit(write g, Op.Push, [reg_arg(r12)]);
-    temit(write g, Op.Sub, [reg_arg(rsp), imm(40)]);
-    temit(write g, Op.Mov, [reg_arg(rbx), reg_arg(rsi)]);
-    temit(write g, Op.Mov, [reg_arg(r12), reg_arg(rdi)]);
-    temit(write g, Op.Lea, [reg_arg(rdi), indirect(rsp)]);
-    temit(write g, Op.Mov, [reg_arg(rsi), reg_arg(rbx)]);
-    temit(write g, Op.Call, [sym_arg(method, Isa.X64)]);
-    temit(write g, Op.Mov, [reg_arg(rdi), reg_arg(r12)]);
-    temit(write g, Op.Lea, [reg_arg(rsi), indirect(rsp)]);
-    temit(write g, Op.Call, [tsym(g, RtSym.StrAppend.name())]);
-    temit(write g, Op.Lea, [reg_arg(rdi), indirect(rsp)]);
-    temit(write g, Op.Call, [sym_arg(drop, Isa.X64)]);
-    temit(write g, Op.Add, [reg_arg(rsp), imm(40)]);
-    temit(write g, Op.Pop, [reg_arg(r12)]);
-    temit(write g, Op.Pop, [reg_arg(rbx)]);
-    temit(write g, Op.Ret, []);
+    temit(g, Op.Push, [reg_arg(rbx)]);
+    temit(g, Op.Push, [reg_arg(r12)]);
+    temit(g, Op.Sub, [reg_arg(rsp), imm(40)]);
+    temit(g, Op.Mov, [reg_arg(rbx), reg_arg(rsi)]);
+    temit(g, Op.Mov, [reg_arg(r12), reg_arg(rdi)]);
+    temit(g, Op.Lea, [reg_arg(rdi), indirect(rsp)]);
+    temit(g, Op.Mov, [reg_arg(rsi), reg_arg(rbx)]);
+    temit(g, Op.Call, [sym_arg(method, Isa.X64)]);
+    temit(g, Op.Mov, [reg_arg(rdi), reg_arg(r12)]);
+    temit(g, Op.Lea, [reg_arg(rsi), indirect(rsp)]);
+    temit(g, Op.Call, [tsym(g, RtSym.StrAppend.name())]);
+    temit(g, Op.Lea, [reg_arg(rdi), indirect(rsp)]);
+    temit(g, Op.Call, [sym_arg(drop, Isa.X64)]);
+    temit(g, Op.Add, [reg_arg(rsp), imm(40)]);
+    temit(g, Op.Pop, [reg_arg(r12)]);
+    temit(g, Op.Pop, [reg_arg(rbx)]);
+    temit(g, Op.Ret, []);
 }
 
-pub fn show_leave(g: write Tgen) {
+pub fn show_leave(g: mut Tgen) {
     let sp = stack_pointer();
     if g.target.isa == Isa.Arm64 {
-        temit(write g, Op.Ldp, [reg_arg(Reg.X19.x()), reg_arg(Reg.X22.x()), imm_mem(sp, 16)]);
+        temit(g, Op.Ldp, [reg_arg(Reg.X19.x()), reg_arg(Reg.X22.x()), imm_mem(sp, 16)]);
         temit(
-            write g,
+            g,
             Op.Ldp,
             [reg_arg(frame_pointer()), reg_arg(link_register()), indirect(sp), imm_hash(32)],
         );
-        temit(write g, Op.Ret, []);
+        temit(g, Op.Ret, []);
         return;
     }
-    temit(write g, Op.Add, [reg_arg(Gpr.Rsp.loc(8)), imm(8)]);
-    temit(write g, Op.Pop, [reg_arg(Gpr.R12.loc(8))]);
-    temit(write g, Op.Pop, [reg_arg(Gpr.Rbx.loc(8))]);
-    temit(write g, Op.Ret, []);
+    temit(g, Op.Add, [reg_arg(Gpr.Rsp.loc(8)), imm(8)]);
+    temit(g, Op.Pop, [reg_arg(Gpr.R12.loc(8))]);
+    temit(g, Op.Pop, [reg_arg(Gpr.Rbx.loc(8))]);
+    temit(g, Op.Ret, []);
 }
 
-pub fn call_reg(g: write Tgen, reg: Reg) {
+pub fn call_reg(g: mut Tgen, reg: Reg) {
     let op = if g.target.isa == Isa.Arm64 { Op.Blr } else { Op.Call };
-    temit(write g, op, [reg_arg(reg.loc(g.target.isa, 8))]);
+    temit(g, op, [reg_arg(reg.loc(g.target.isa, 8))]);
 }

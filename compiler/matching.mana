@@ -45,7 +45,7 @@ fn elided_all(compiler: Compiler, owner: int, variant_id: int, fields: List[int]
 }
 
 pub fn match_bindings(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     owner: int,
     variant_id: int,
     mode: Authority,
@@ -84,7 +84,7 @@ pub fn match_bindings(
                 if index == variant.fields.count && elided(compiler, owner, variant_id, wanted) {
                     if spelling(compiler.symbols, name_id) != "_" {
                         let location = list_get(compiler.tokens, pattern.token + 2);
-                        bind(write compiler, name_id, 0, false, mode, location);
+                        bind(compiler, name_id, 0, false, mode, location);
                     }
                     pattern_index = pattern_index + 1;
                     continue;
@@ -104,17 +104,17 @@ pub fn match_bindings(
                         binding_mode = Authority.Write;
                     }
                     let binding = bind(
-                        write compiler,
+                        compiler,
                         name_id,
                         field.type_id,
                         binding_mode == Authority.Write,
                         binding_mode,
                         location,
                     );
-                    set_origin(write compiler, binding, Origin.Pattern(path = path));
-                    hold_path(write compiler, binding, path, location.span);
+                    set_origin(compiler, binding, Origin.Pattern(path = path));
+                    hold_path(compiler, binding, path, location.span);
                     let item = append(
-                        write compiler,
+                        compiler,
                         Operation.Pattern(name = binding, field = field_id, mode = mode),
                         field.type_id,
                         token,
@@ -137,7 +137,7 @@ pub fn match_bindings(
             "pattern requires every field of " + spelling(compiler.symbols, variant.name),
         )?;
     }
-    return edges(write compiler, bindings);
+    return edges(compiler, bindings);
 }
 
 pub fn temporary(compiler: Compiler, value: Expr) -> bool {
@@ -146,16 +146,16 @@ pub fn temporary(compiler: Compiler, value: Expr) -> bool {
 }
 
 fn matching(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     token: Token,
     value_id: int,
     requested: Authority,
     written_arms: Range,
     valued: bool,
 ) -> MatchResult ! FrontendError {
-    let arms = flatten_arms(write compiler, written_arms)?;
+    let arms = flatten_arms(compiler, written_arms)?;
     let mark = list_len(compiler.flow.loans);
-    let subject = scrutinee(write compiler, value_id, requested, "match", token)?;
+    let subject = scrutinee(compiler, value_id, requested, "match", token)?;
     let value = subject.value;
     let mode = subject.mode;
     let initializer = subject.initializer;
@@ -163,7 +163,7 @@ fn matching(
         return MatchResult(id = value.id, returns = false, type_id = never_id());
     }
     let variants = list_get(compiler.types.values, value.type_id).variants;
-    let held = release_scrutinee(write compiler, mark);
+    let held = release_scrutinee(compiler, mark);
     var checked_arms = List[int]();
     let before = copy(compiler.flow.locals);
     var joined = copy(before);
@@ -200,7 +200,7 @@ fn matching(
             wildcard = true;
         } else {
             if arm_type_id >= 0 {
-                let arm_type = current_type(write compiler, arm_type_id)?;
+                let arm_type = current_type(compiler, arm_type_id)?;
                 if arm_type != value.type_id {
                     diagnostic(
                         Code.Match,
@@ -215,7 +215,7 @@ fn matching(
             }
             list_push(covered, variant_id);
             bindings = match_bindings(
-                write compiler,
+                compiler,
                 value.type_id,
                 variants.start + variant_id,
                 mode,
@@ -223,12 +223,12 @@ fn matching(
                 arm_fields,
                 value.path,
             )?;
-            hold_arm(write compiler, bindings, held);
+            hold_arm(compiler, bindings, held);
         }
         var body_id = -1;
         var arm_returns = false;
         if valued {
-            let branch = branch_value(write compiler, arm_token, arm_body)?;
+            let branch = branch_value(compiler, arm_token, arm_body)?;
             if result_type < 0 {
                 result_type = branch.type_id;
             } else if result_type == never_id() {
@@ -245,22 +245,22 @@ fn matching(
             arm_returns = true;
             let at = list_len(before);
             if owned_scope_value(compiler, branch, at) {
-                body_id = own_value(write compiler, branch, arm_token)?;
+                body_id = own_value(compiler, branch, arm_token)?;
             }
             if branch.type_id != never_id() {
-                body_id = scope_end(write compiler, body_id, at, branch.type_id, arm_token)?;
+                body_id = scope_end(compiler, body_id, at, branch.type_id, arm_token)?;
             }
         } else {
-            let body = block(write compiler, arm_body)?;
+            let body = block(compiler, arm_body)?;
             body_id = body.id;
             arm_returns = body.returns;
             if !arm_returns {
-                body_id = scope_end(write compiler, body_id, list_len(before), 0, arm_token)?;
+                body_id = scope_end(compiler, body_id, list_len(before), 0, arm_token)?;
             }
         }
-        end_loans(write compiler, arm_loans);
+        end_loans(compiler, arm_loans);
         let checked_arm = append(
-            write compiler,
+            compiler,
             Operation.Arm(
                 variant = variant_id,
                 bindings = bindings,
@@ -276,7 +276,7 @@ fn matching(
         }
         if !arm_returns {
             if !returns {
-                merge_moves(write compiler, joined);
+                merge_moves(compiler, joined);
             }
             joined = copy(compiler.flow.locals);
             returns = false;
@@ -292,14 +292,14 @@ fn matching(
         )?;
     }
     compiler.flow.locals = joined;
-    end_loans(write compiler, mark);
-    let range = edges(write compiler, checked_arms);
+    end_loans(compiler, mark);
+    let range = edges(compiler, checked_arms);
     var node_type = 0;
     if valued && result_type >= 0 {
         node_type = result_type;
     }
     let id = append(
-        write compiler,
+        compiler,
         Operation.Match(value = initializer, mode = mode, arms = range),
         node_type,
         token,
@@ -323,56 +323,54 @@ fn missing_variants(compiler: Compiler, variants: Range, covered: List[int]) -> 
     return names;
 }
 
-pub fn release_scrutinee(compiler: write Compiler, mark: int) -> List[Loan] {
+pub fn release_scrutinee(compiler: mut Compiler, mark: int) -> List[Loan] {
     let held = unheld_loans(compiler, mark);
-    end_loans(write compiler, mark);
+    end_loans(compiler, mark);
     return held;
 }
 
-pub fn hold_arm(compiler: write Compiler, bindings: Range, held: List[Loan]) {
+pub fn hold_arm(compiler: mut Compiler, bindings: Range, held: List[Loan]) {
     if bindings.count > 0 {
-        hold_copies(write compiler, held, -1);
+        hold_copies(compiler, held, -1);
     }
     var index = 0;
     while index < bindings.count {
         let node = edge(compiler, bindings, index);
         match list_get(compiler.checked.nodes, node).kind {
-            .Pattern(name = binding, field = _, mode = _) => {
-                hold_copies(write compiler, held, binding);
-            },
+            .Pattern(name = binding, field = _, mode = _) => hold_copies(compiler, held, binding),
             _ => {},
         }
         index = index + 1;
     }
 }
 
-fn hold_copies(compiler: write Compiler, held: List[Loan], holder: int) {
+fn hold_copies(compiler: mut Compiler, held: List[Loan], holder: int) {
     for loan in held {
         var kept = loan;
         kept.holder = holder;
-        push_loan(write compiler, kept);
+        push_loan(compiler, kept);
     }
 }
 
 pub fn match_statement(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     token: Token,
     value_id: int,
     mode: Authority,
     arms: Range,
 ) -> Block ! FrontendError {
-    let result = matching(write compiler, token, value_id, mode, arms, false)?;
+    let result = matching(compiler, token, value_id, mode, arms, false)?;
     return Block(id = result.id, returns = result.returns);
 }
 
 pub fn match_value(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     token: Token,
     value_id: int,
     mode: Authority,
     arms: Range,
 ) -> Expr ! FrontendError {
-    let result = matching(write compiler, token, value_id, mode, arms, true)?;
+    let result = matching(compiler, token, value_id, mode, arms, true)?;
     return Expr(id = result.id, type_id = result.type_id, path = -1, borrowed = false);
 }
 

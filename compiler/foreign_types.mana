@@ -33,7 +33,7 @@ pub fn foreign_type(compiler: Compiler, type_id: int) -> bool {
 }
 
 pub fn foreign_function_type(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     parameters: Range,
     result: int,
     owner: int,
@@ -44,7 +44,7 @@ pub fn foreign_function_type(
     var index = 0;
     while index < parameters.count {
         let item = child(compiler.tree, parameters, index);
-        let type_id = resolve_type(write compiler, item, owner, bindings)?;
+        let type_id = resolve_type(compiler, item, owner, bindings)?;
         if is_scalar(type_id, .Void) || !foreign_type(compiler, type_id) {
             let message = "extern fn parameters take C types: integers, f64, bool, char, Ptr, "
                 + "or extern fn; got " + type_name(compiler, type_id);
@@ -53,18 +53,14 @@ pub fn foreign_function_type(
         list_push(params, type_id);
         index = index + 1;
     }
-    let output = resolve_type(write compiler, result, owner, bindings)?;
+    let output = resolve_type(compiler, result, owner, bindings)?;
     if !foreign_type(compiler, output) {
         let message = "an extern fn returns a C type or nothing; got "
             + type_name(compiler, output);
         diagnostic(Code.Type, token, message)?;
     }
-    let range = arguments(write compiler.types, params);
-    return intern_type(
-        write compiler.types,
-        TypeKind.ForeignFn(params = range, result = output),
-        token,
-    )?;
+    let range = arguments(compiler.types, params);
+    return intern_type(compiler.types, TypeKind.ForeignFn(params = range, result = output), token)?;
 }
 
 pub fn foreign_value_type(compiler: Compiler, type_id: int) -> int {
@@ -103,7 +99,7 @@ fn same_signature(compiler: Compiler, function_id: int, wanted: int) -> bool {
 }
 
 pub fn foreign_address(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     declaration: int,
     wanted: int,
     token: Token,
@@ -114,7 +110,7 @@ pub fn foreign_address(
         diagnostic(Code.Type, token, message)?;
     }
     let empty = Range(start = 0, count = 0);
-    let function_id = specialize(write compiler, declaration, empty, token, -1)?;
+    let function_id = specialize(compiler, declaration, empty, token, -1)?;
     if !same_signature(compiler, function_id, wanted) {
         diagnostic(
             Code.Type,
@@ -122,22 +118,22 @@ pub fn foreign_address(
             "the @export fn does not match " + type_name(compiler, wanted),
         )?;
     }
-    let literal = intern(write compiler.checked.literals, function_id.to_str());
+    let literal = intern(compiler.checked.literals, function_id.to_str());
     let number = Operation.Number(value = literal, integer = function_id);
-    let target = append(write compiler, number, scalar_id(.Int), token);
+    let target = append(compiler, number, scalar_id(.Int), token);
     let argument_id = append(
-        write compiler,
+        compiler,
         Operation.Argument(value = target, mode = Authority.Read, field = 0),
         scalar_id(.Int),
         token,
     );
-    let range = edges(write compiler, [argument_id]);
+    let range = edges(compiler, [argument_id]);
     let kind = Operation.Intrinsic(kind = Intrinsic.FnAddress, arguments = range);
-    return checked(write compiler, kind, wanted, token);
+    return checked(compiler, kind, wanted, token);
 }
 
 pub fn invoke_foreign(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     callee: Expr,
     wanted: int,
     argument_range: Range,
@@ -160,13 +156,13 @@ pub fn invoke_foreign(
         let node = child(compiler.tree, argument_range, index);
         let want = argument(compiler.types, params, index);
         compiler.expected = Expected.from_type(want);
-        let value = expression(write compiler, argument_value(compiler.tree, node))?;
+        let value = expression(compiler, argument_value(compiler.tree, node))?;
         compiler.expected = Expected.None;
         if !types_match(compiler, value.type_id, want) {
             diagnostic(Code.Call, token, "argument has the wrong type")?;
         }
         let item = append(
-            write compiler,
+            compiler,
             Operation.Argument(value = value.id, mode = Authority.Read, field = index),
             want,
             token,
@@ -174,51 +170,46 @@ pub fn invoke_foreign(
         checked_arguments.push(item);
         index = index + 1;
     }
-    let range = edges(write compiler, checked_arguments);
-    return checked(
-        write compiler,
-        Operation.Invoke(value = callee.id, arguments = range),
-        result,
-        token,
-    );
+    let range = edges(compiler, checked_arguments);
+    return checked(compiler, Operation.Invoke(value = callee.id, arguments = range), result, token);
 }
 
 const RUNTIME_PREFIX: str = "tgen_";
 
-fn export_failure(compiler: write Compiler, token: Token, message: str) {
-    fail(write compiler, Code.Type, token, message);
+fn export_failure(compiler: mut Compiler, token: Token, message: str) {
+    fail(compiler, Code.Type, token, message);
 }
 
-fn check_export(compiler: write Compiler, index: int, seen: write List[str]) {
+fn check_export(compiler: mut Compiler, index: int, seen: mut List[str]) {
     let token = declaration_token(compiler, index);
     let symbol = export_symbol(compiler, index);
     if symbol == "" {
-        export_failure(write compiler, token, "@export takes one symbol name: @export(\"name\")");
+        export_failure(compiler, token, "@export takes one symbol name: @export(\"name\")");
         return;
     }
     if symbol.starts_with(RUNTIME_PREFIX) || seen.contains(symbol) {
-        export_failure(write compiler, token, "export symbol " + symbol + " is taken");
+        export_failure(compiler, token, "export symbol " + symbol + " is taken");
         return;
     }
     seen.push(copy(symbol));
     if list_get(compiler.declarations, index).parameters.count > 0 {
-        export_failure(write compiler, token, "an @export fn takes no type parameters");
+        export_failure(compiler, token, "an @export fn takes no type parameters");
         return;
     }
     let empty = Range(start = 0, count = 0);
     var function_id = -1;
-    match specialize(write compiler, index, empty, token, -1) {
+    match specialize(compiler, index, empty, token, -1) {
         .Ok(found) => {
             function_id = found;
         },
         .Err(error) => {
-            record(write compiler.diagnostics, error);
+            record(compiler.diagnostics, error);
             return;
         },
     }
     let function = list_get(compiler.types.functions, function_id);
     if function.error >= 0 {
-        export_failure(write compiler, token, "an @export fn cannot return an error; C has no !");
+        export_failure(compiler, token, "an @export fn cannot return an error; C has no !");
     }
     var parameter = 0;
     while parameter < function.params.count {
@@ -226,22 +217,22 @@ fn check_export(compiler: write Compiler, index: int, seen: write List[str]) {
         if item.mode != Authority.Read || !foreign_type(compiler, item.type_id) {
             let message = "@export parameters take C types by value: integers, f64, bool, "
                 + "char, Ptr, or extern fn";
-            export_failure(write compiler, token, message);
+            export_failure(compiler, token, message);
         }
         parameter = parameter + 1;
     }
     if !is_scalar(function.result, .Void) && !foreign_type(compiler, function.result) {
-        export_failure(write compiler, token, "an @export fn returns a C type or nothing");
+        export_failure(compiler, token, "an @export fn returns a C type or nothing");
     }
 }
 
-pub fn check_exports(compiler: write Compiler) {
+pub fn check_exports(compiler: mut Compiler) {
     var seen = List[str]();
     var index = 0;
     while index < list_len(compiler.declarations) {
         let exported = has_attribute(compiler, index, Attribute.Export);
         if exported && !std_scope(compiler, list_get(compiler.declarations, index).scope) {
-            check_export(write compiler, index, write seen);
+            check_export(compiler, index, mut seen);
         }
         index = index + 1;
     }

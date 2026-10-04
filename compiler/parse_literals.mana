@@ -31,36 +31,36 @@ fn boolean_head(compiler: Compiler) -> bool {
     return at_keyword(compiler, 0, .True) || at_keyword(compiler, 0, .False);
 }
 
-pub fn literal_patterns(compiler: write Compiler) -> List[int] ! FrontendError {
-    var patterns = [literal_pattern(write compiler)?];
-    while eat(write compiler, "|") {
-        patterns.push(literal_pattern(write compiler)?);
+pub fn literal_patterns(compiler: mut Compiler) -> List[int] ! FrontendError {
+    var patterns = [literal_pattern(compiler)?];
+    while eat(compiler, "|") {
+        patterns.push(literal_pattern(compiler)?);
     }
     return patterns;
 }
 
-fn literal_pattern(compiler: write Compiler) -> int ! FrontendError {
+fn literal_pattern(compiler: mut Compiler) -> int ! FrontendError {
     let token = compiler.position;
     if boolean_head(compiler) {
         let truth = at_keyword(compiler, 0, .True);
-        take(write compiler)?;
-        return node(write compiler, Syntax.Boolean(value = truth), token);
+        take(compiler)?;
+        return node(compiler, Syntax.Boolean(value = truth), token);
     }
-    let negative = eat(write compiler, "-");
+    let negative = eat(compiler, "-");
     let text = token_text(compiler.symbols, peek(compiler));
-    take(write compiler)?;
-    let literal = intern(write compiler.symbols, text);
+    take(compiler)?;
+    let literal = intern(compiler.symbols, text);
     var kind = Syntax.Number(symbol = literal);
     if char_literal(text) {
         kind = Syntax.Character(symbol = literal);
     } else if string_literal(text) {
         kind = Syntax.String(symbol = literal);
     }
-    let value = node(write compiler, kind, compiler.position - 1);
+    let value = node(compiler, kind, compiler.position - 1);
     if !negative {
         return value;
     }
-    return node(write compiler, Syntax.Unary(operator = UnaryOp.Neg, value = value), token);
+    return node(compiler, Syntax.Unary(operator = UnaryOp.Neg, value = value), token);
 }
 
 fn place(compiler: Compiler, id: int) -> bool {
@@ -72,22 +72,22 @@ fn place(compiler: Compiler, id: int) -> bool {
     }
 }
 
-fn like(compiler: write Compiler, kind: own Syntax, from: int) -> int {
+fn like(compiler: mut Compiler, kind: own Syntax, from: int) -> int {
     let source = list_get(compiler.tree.nodes, from);
-    return add(write compiler.tree, kind, source.span, source.token);
+    return add(compiler.tree, kind, source.span, source.token);
 }
 
-fn clone_place(compiler: write Compiler, id: int) -> int {
+fn clone_place(compiler: mut Compiler, id: int) -> int {
     match list_get(compiler.tree.nodes, id).kind {
         .Field(value = base, name = member) => {
-            let inner = clone_place(write compiler, base);
-            return like(write compiler, Syntax.Field(value = inner, name = member), id);
+            let inner = clone_place(compiler, base);
+            return like(compiler, Syntax.Field(value = inner, name = member), id);
         },
         .TupleField(value = base, name = member) => {
-            let inner = clone_place(write compiler, base);
-            return like(write compiler, Syntax.TupleField(value = inner, name = member), id);
+            let inner = clone_place(compiler, base);
+            return like(compiler, Syntax.TupleField(value = inner, name = member), id);
         },
-        .Name(symbol) => return like(write compiler, Syntax.Name(symbol = symbol), id),
+        .Name(symbol) => return like(compiler, Syntax.Name(symbol = symbol), id),
         _ => return id,
     }
 }
@@ -161,12 +161,12 @@ fn check_arms(compiler: Compiler, arms: List[LiteralArm], token: int) -> bool ! 
     return false;
 }
 
-fn arm_condition(compiler: write Compiler, subject: int, patterns: List[int]) -> int {
+fn arm_condition(compiler: mut Compiler, subject: int, patterns: List[int]) -> int {
     var condition = -1;
     for pattern in patterns {
-        let left = clone_place(write compiler, subject);
+        let left = clone_place(compiler, subject);
         let test = like(
-            write compiler,
+            compiler,
             Syntax.Binary(operator = BinOp.Eq, left = left, right = pattern),
             pattern,
         );
@@ -174,7 +174,7 @@ fn arm_condition(compiler: write Compiler, subject: int, patterns: List[int]) ->
             condition = test;
         } else {
             condition = like(
-                write compiler,
+                compiler,
                 Syntax.Binary(operator = BinOp.OrElse, left = condition, right = test),
                 pattern,
             );
@@ -183,19 +183,19 @@ fn arm_condition(compiler: write Compiler, subject: int, patterns: List[int]) ->
     return condition;
 }
 
-fn statement_body(compiler: write Compiler, body: int) -> int {
+fn statement_body(compiler: mut Compiler, body: int) -> int {
     match list_get(compiler.tree.nodes, body).kind {
         .Branch(value) => {
-            let evaluated = like(write compiler, Syntax.Evaluate(value = value), body);
-            let range = children(write compiler.tree, [evaluated]);
-            return like(write compiler, Syntax.Block(statements = range), body);
+            let evaluated = like(compiler, Syntax.Evaluate(value = value), body);
+            let range = children(compiler.tree, [evaluated]);
+            return like(compiler, Syntax.Block(statements = range), body);
         },
         _ => return body,
     }
 }
 
 pub fn literal_match(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     value: int,
     arms: List[LiteralArm],
     valued: bool,
@@ -205,13 +205,13 @@ pub fn literal_match(
     var subject = value;
     var prelude = -1;
     if !place(compiler, value) {
-        let temp = synth.hidden(write compiler, "match", token.to_str());
+        let temp = synth.hidden(compiler, "match", token.to_str());
         prelude = like(
-            write compiler,
+            compiler,
             Syntax.Binding(name = temp, mutable = false, hint = -1, value = value),
             value,
         );
-        subject = like(write compiler, Syntax.Name(symbol = temp), value);
+        subject = like(compiler, Syntax.Name(symbol = temp), value);
     }
     var result = -1;
     var index = list_len(arms) - 1;
@@ -219,14 +219,14 @@ pub fn literal_match(
         let arm = list_get(arms, index);
         var body = arm.body;
         if !valued {
-            body = statement_body(write compiler, body);
+            body = statement_body(compiler, body);
         }
         if arm.patterns.len() == 0 || complete && index == list_len(arms) - 1 {
             result = body;
         } else {
-            let condition = arm_condition(write compiler, subject, arm.patterns);
+            let condition = arm_condition(compiler, subject, arm.patterns);
             result = like(
-                write compiler,
+                compiler,
                 Syntax.If(condition = condition, yes = body, no = result),
                 arm.patterns[0],
             );
@@ -234,17 +234,17 @@ pub fn literal_match(
         index = index - 1;
     }
     if prelude < 0 && valued && list_len(arms) == 1 {
-        let range = children(write compiler.tree, [result]);
-        return like(write compiler, Syntax.Block(statements = range), value);
+        let range = children(compiler.tree, [result]);
+        return like(compiler, Syntax.Block(statements = range), value);
     }
     if prelude < 0 {
         return result;
     }
     if valued {
-        let tail = like(write compiler, Syntax.Branch(value = result), value);
-        let parts = children(write compiler.tree, [prelude, tail]);
-        return like(write compiler, Syntax.Block(statements = parts), value);
+        let tail = like(compiler, Syntax.Branch(value = result), value);
+        let parts = children(compiler.tree, [prelude, tail]);
+        return like(compiler, Syntax.Block(statements = parts), value);
     }
-    let range = children(write compiler.tree, [prelude, result]);
-    return like(write compiler, Syntax.Block(statements = range), value);
+    let range = children(compiler.tree, [prelude, result]);
+    return like(compiler, Syntax.Block(statements = range), value);
 }

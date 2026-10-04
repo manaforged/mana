@@ -32,7 +32,7 @@ struct Count {
     total: int;
 }
 
-fn count_words(counts: write Map[str, int], text: str, ignore_case: bool) {
+fn count_words(counts: mut Map[str, int], text: str, ignore_case: bool) {
     for raw in text.split_whitespace() {
         let word = if ignore_case { raw.lower() } else { raw.to_str() };
         let seen = counts.at(word) ?? 0;
@@ -57,7 +57,7 @@ fn ranked(counts: Map[str, int]) -> List[Count] {
 fn run(args: Args) ! IOError {
     var counts: Map[str, int] = Map();
     for path in args.files {
-        count_words(write counts, fs.read_str(path)?, args.ignore_case);
+        count_words(mut counts, fs.read_str(path)?, args.ignore_case);
     }
     let colored = term.colors_enabled(Stream.Stdout);
     var shown = 0;

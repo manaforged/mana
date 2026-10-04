@@ -56,8 +56,9 @@ Mana doesn't take the feature.
 
 ### Ownership in one line
 
-- When a call passes a named value to a WRITE parameter, the call says
-  so: `rename(write user)`. A value passed to an OWN parameter moves with
+- When a call lends a value it owns to a WRITE parameter, the call says
+  so: `rename(mut user)`. Passing on a value the function already holds
+  as WRITE needs no mark. A value passed to an OWN parameter moves with
   no mark, because the signature already says so. A method that changes
   its receiver needs no mark either.
 - Views stay invisible inside a function. You only see them where they

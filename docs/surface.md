@@ -42,11 +42,11 @@ enum TodoError {
     OutOfRange(index: int);
 }
 
-fn add(tasks: write List[Task], title: str, priority: Priority) {
+fn add(tasks: mut List[Task], title: str, priority: Priority) {
     tasks.push(Task(title = title, priority = priority));
 }
 
-fn complete(tasks: write List[Task], index: int) ! TodoError {
+fn complete(tasks: mut List[Task], index: int) ! TodoError {
     if index < 0 || index >= tasks.len() {
         return .Err(.OutOfRange(index));
     }
@@ -66,10 +66,10 @@ fn summary(tasks: List[Task]) -> str {
 
 fn main() ! TodoError {
     var tasks: List[Task] = [];
-    add(write tasks, "Buy milk", .High);
-    add(write tasks, "Write code", .Medium);
-    add(write tasks, "Exercise", .Low);
-    complete(write tasks, 0)?;
+    add(mut tasks, "Buy milk", .High);
+    add(mut tasks, "Write code", .Medium);
+    add(mut tasks, "Exercise", .Low);
+    complete(mut tasks, 0)?;
     for task in tasks {
         let mark = if task.done { "[x]" } else { "[ ]" };
         print(f"{mark} {task.title} ({task.priority})");
@@ -88,26 +88,29 @@ sections 1 to 7, has the rules behind it.
 
 - `@derive(...)` sits on the line before a `struct` or `enum`.
 - Bindings use `let` and `var`.
-- Parameters and call sites use `write` and `own`. The two pairs do not
-  mix.
+- Parameters use `mut` and `own`. A call spells `mut` when it lends
+  out a value the caller owns.
 - `if`, `for`, and `while` take no parentheses.
 - There is no ternary. `if` in value position is the conditional
   expression.
 
-Rejected: `let mut`. Few widely used languages spell it that way, and
-40% of the bindings in the compiler are mutable.
+Rejected: `let mut`. `mut` marks a WRITE parameter or argument, and
+`var` already says that a binding changes.
 
 ## 1. Authority is spelled at every call
 
 ### Which arguments carry a keyword
 
-Only a change is spelled at the call. A move isn't: the signature
-already says the parameter takes ownership, and the compiler rejects
-any later use of a moved value.
+Only a change to a value the caller owns is spelled at the call. A
+move isn't: the signature already says the parameter takes ownership,
+and the compiler rejects any later use of a moved value. Passing on a
+value the function already holds as WRITE isn't either: its own
+signature already says the value can change.
 
 | Argument | Spelling |
 | --- | --- |
-| Any argument to a WRITE parameter | `write x` |
+| A WRITE argument rooted at a `let` or `var` local or an OWN parameter | `mut x` |
+| A WRITE argument rooted at a `mut` parameter, `mut self`, or a `mut ref` binding | bare |
 | A value that moves into an OWN parameter | bare |
 | A temporary: a literal, a call result, a constructor, `copy(...)` | bare |
 | A trivial value, as in `push(42)` | bare |
@@ -118,6 +121,9 @@ any later use of a moved value.
   A later use is `E_MOVE`, with a note at the call that moved it.
 - `own` written before an argument or a receiver is `E_AUTHORITY`. The
   fix removes it.
+- `mut` before an argument that already holds WRITE is `E_AUTHORITY`.
+  The fix removes it.
+- `write` in place of `mut` is `E_AUTHORITY`. The fix respells it.
 - `names.push(user.name)` on a `List[str]` materializes the view with a
   recorded copy that `mana allocs` lists. `user` stays usable.
 - `push` on a `List[ref str]` stores the view.
@@ -126,8 +132,12 @@ any later use of a moved value.
 words.push("batteries");
 words.push(name);
 queue.push(build_user());
-rename(write user);
+rename(mut user);
 let taken = words.take();
+
+fn rename_all(users: mut List[User]) {
+    rename(users[0]);
+}
 ```
 
 ### Receivers
@@ -175,16 +185,16 @@ that parameter spells its authority like any other.
 ```mana
 impl[T] List[T] {
     pub fn len(self) -> int { ... }
-    pub fn push(write self, value: own T) { ... }
-    pub fn take(write self) -> List[T] { ... }
+    pub fn push(mut self, value: own T) { ... }
+    pub fn take(mut self) -> List[T] { ... }
 }
 ```
 
 | Receiver | Authority | Requires |
 | --- | --- | --- |
 | `self` | READ | no keyword |
-| `write self` | WRITE | a `var` binding, a `write` or `own` parameter, or a field path under one |
-| `own self` | OWN | `own` before the receiver place |
+| `mut self` | WRITE | a `var` binding, a `mut` or `own` parameter, or a field path under one |
+| `own self` | OWN | an owned receiver place; no keyword at the call |
 
 Rejected: type-prefixed free functions (`list_push`), and extension
 methods outside an `impl` for the type or a trait.
@@ -239,7 +249,7 @@ type checker.
 - A variant with two or more payload fields stays named.
 - A variant is written without its enum when the expected type fixes
   it: `.Some(42)`, `return .Err(.OutOfRange(3));`,
-  `add(write t, "x", .High)`.
+  `add(mut t, "x", .High)`.
 - Patterns follow the same rule.
 
 ### Tuples
@@ -273,7 +283,7 @@ wider than two are rejected.
 ### Lists
 
 - `items[i] = value` replaces an element and moves the value.
-- `items[i].field = value` writes through a `write ref` view and needs
+- `items[i].field = value` writes through a `mut ref` view and needs
   a WRITE-capable list.
 - An indexed projection overlaps every element of the list for
   authority checking.
@@ -316,7 +326,7 @@ A slice keeps the length it was made with.
 ```mana
 for word in words { ... }
 for word in own words { ... }
-for word in write words { ... }
+for word in mut words { ... }
 for (index, word) in words.iter().enumerate() { ... }
 for i in 0..words.len() { ... }
 while running { ... }
@@ -329,7 +339,7 @@ while let .Some(job) = jobs.pop() { ... }
 | --- | --- |
 | `for x in c` | READ views |
 | `for x in own c` | moves the container and each element |
-| `for x in write c` | `write ref` views |
+| `for x in mut c` | `mut ref` views |
 | `for x in make()` | views of the temporary |
 
 - The loop binding is fresh each iteration. So `kept.push(word)` is
@@ -345,8 +355,8 @@ while let .Some(job) = jobs.pop() { ... }
 - `own` on a scrutinee ends a named binding, as passing it to an OWN
   parameter does.
 - A temporary scrutinee is bare: `match parse(text) { ... }`.
-- `replace(write place, own value) -> T` and
-  `Option.take(write self)` update a binding or field in place.
+- `replace(mut place, own value) -> T` and
+  `Option.take(mut self)` update a binding or field in place.
 - `items.swap(i, j)` exchanges two elements.
 
 ## 7. Strings and characters
@@ -453,7 +463,7 @@ place. Nothing moves.
 ### `ref T`
 
 A `ref T` gets its region from the signature, never from a body. The
-[regions page](regions.md) covers the rules, elision, `write ref`, and
+[regions page](regions.md) covers the rules, elision, `mut ref`, and
 the corpus.
 
 ## 9. Errors, `Option`, and `Never`
@@ -579,7 +589,7 @@ index is a fact derived from the declaration order.
 ```mana
 let doubled = numbers.map(fn(n) n * 2).to_list();
 words.sort_by_key(fn(word) word.len());
-let task = own fn() { run(own config); };
+let task = once fn() { run(config); };
 ```
 
 ### Capture authority
@@ -590,19 +600,20 @@ with.
 | Type | Capture |
 | --- | --- |
 | `fn(int) -> int` | READ |
-| `write fn(int) -> int` | WRITE |
-| `own fn() -> ()` | OWN |
+| `mut fn(int) -> int` | WRITE |
+| `once fn() -> ()` | OWN |
 
-- An `own fn` moves every binding it captures into the closure, so the
+- A `once fn` moves every binding it captures into the closure, so the
   closure holds no loan.
-- A second call of an `own fn` is `E_CALL_ONCE`.
+- A second call of a `once fn` is `E_CALL_ONCE`.
 - A closure takes its authority from the expected function type. A
-  closure passed where `own fn()` is expected is an `own fn` without a
+  closure passed where `once fn()` is expected is a `once fn` without a
   spelling.
-- Written before a closure, `own` is the closure's authority, not an
-  argument's: `thread.spawn(own fn() { ... })`.
-- An `own fn` may consume captured resources it names in `moves(...)`:
-  `thread.spawn(own fn() moves(server) { server.close(); })`.
+- Written before a closure, `once` makes it a `once fn`:
+  `thread.spawn(once fn() { ... })`. `own fn` is `E_AUTHORITY`, and the
+  fix respells it.
+- A `once fn` may consume captured resources it names in `moves(...)`:
+  `thread.spawn(once fn() moves(server) { server.close(); })`.
 
 ### Threads
 

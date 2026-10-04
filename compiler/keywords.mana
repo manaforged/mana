@@ -1,6 +1,7 @@
-import diagnostics.{Code, FrontendError};
+import diagnostics.{Code, Diagnostic, Fix, FrontendError};
 import model.{Compiler, Token, diagnostic, look, peek, take, token_text};
 import option.{Option};
+import source.{Span};
 import symbols.{Symbols, intern, symbols};
 
 @derive(Eq, Variants)
@@ -98,7 +99,7 @@ pub fn keyword_symbol(keyword: Keyword) -> int {
 pub fn keyword_symbols() -> Symbols {
     var table = symbols();
     for keyword in Keyword.variants() {
-        intern(write table, keyword_text(keyword));
+        intern(mut table, keyword_text(keyword));
     }
     return table;
 }
@@ -130,6 +131,39 @@ pub fn at_keyword(compiler: Compiler, offset: int, keyword: Keyword) -> bool {
     return is_keyword(look(compiler, offset), keyword);
 }
 
+pub fn respell(compiler: mut Compiler, token: int, text: str, message: str) {
+    let written = list_get(compiler.tokens, token);
+    for seen in compiler.diagnostics {
+        if seen.span.source == written.span.source && seen.span.start == written.span.start {
+            return;
+        }
+    }
+    var end = written.span.end;
+    if text.len() == 0 {
+        end = list_get(compiler.tokens, token + 1).span.start;
+    }
+    let span = Span(source = written.span.source, start = written.span.start, end = end);
+    list_push(
+        compiler.diagnostics,
+        Diagnostic(
+            code = Code.Authority,
+            span = copy(written.span),
+            message = message,
+            related_span = Span(source = -1, start = 0, end = 0),
+            related_message = "",
+            fix = Fix.Edit(span = span, text = text),
+        ),
+    );
+}
+
+pub fn respell_old(compiler: mut Compiler, token: int) {
+    if is_keyword(list_get(compiler.tokens, token), .Write) {
+        respell(compiler, token, "mut", "write is spelled mut");
+    } else if is_keyword(list_get(compiler.tokens, token), .Own) {
+        respell(compiler, token, "once", "a callable-once closure is spelled once fn");
+    }
+}
+
 pub fn at_mut(compiler: Compiler, offset: int) -> bool {
     return at_keyword(compiler, offset, .Mut) || at_keyword(compiler, offset, .Write);
 }
@@ -138,7 +172,7 @@ pub fn at_once_fn(compiler: Compiler) -> bool {
     return at_keyword(compiler, 0, .Once) && at_keyword(compiler, 1, .Fn);
 }
 
-pub fn eat_keyword(compiler: write Compiler, keyword: Keyword) -> bool {
+pub fn eat_keyword(compiler: mut Compiler, keyword: Keyword) -> bool {
     if is_keyword(peek(compiler), keyword) {
         compiler.position = compiler.position + 1;
         return true;
@@ -146,8 +180,8 @@ pub fn eat_keyword(compiler: write Compiler, keyword: Keyword) -> bool {
     return false;
 }
 
-pub fn need_keyword(compiler: write Compiler, keyword: Keyword) -> Token ! FrontendError {
-    let token = take(write compiler)?;
+pub fn need_keyword(compiler: mut Compiler, keyword: Keyword) -> Token ! FrontendError {
+    let token = take(compiler)?;
     if !is_keyword(token, keyword) {
         let got = token_text(compiler.symbols, token);
         let message = "expected '" + keyword_text(keyword) + "', got '" + got + "'";

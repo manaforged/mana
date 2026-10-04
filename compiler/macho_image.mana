@@ -33,19 +33,19 @@ fn listed(g: Asm, placed: List[int], index: int) -> bool {
 
 fn symbol_table(g: Asm, sections: List[MachSection], placed: List[int]) -> SymbolTable {
     var table = SymbolTable(entries = List[u8](), strings = List[u8](), locals = 0, globals = 0);
-    put(write table.strings, 32);
-    put(write table.strings, 0);
+    put(mut table.strings, 32);
+    put(mut table.strings, 0);
     for global in [false, true] {
         var index = 0;
         while index < g.syms.len() {
             if listed(g, placed, index) && g.syms[index].global == global {
-                put32(write table.entries, table.strings.len());
-                put_text(write table.strings, g.syms[index].name);
-                put(write table.strings, 0);
-                put(write table.entries, if global { N_SECT | N_EXT } else { N_SECT });
-                put(write table.entries, placed[g.syms[index].section] + 1);
-                put16(write table.entries, 0);
-                put64(write table.entries, symbol_addr(g, sections, placed, index));
+                put32(mut table.entries, table.strings.len());
+                put_text(mut table.strings, g.syms[index].name);
+                put(mut table.strings, 0);
+                put(mut table.entries, if global { N_SECT | N_EXT } else { N_SECT });
+                put(mut table.entries, placed[g.syms[index].section] + 1);
+                put16(mut table.entries, 0);
+                put64(mut table.entries, symbol_addr(g, sections, placed, index));
                 if global {
                     table.globals = table.globals + 1;
                 } else {
@@ -55,7 +55,7 @@ fn symbol_table(g: Asm, sections: List[MachSection], placed: List[int]) -> Symbo
             index = index + 1;
         }
     }
-    pad_to(write table.strings, TABLE_ALIGN);
+    pad_to(mut table.strings, TABLE_ALIGN);
     return table;
 }
 
@@ -63,7 +63,7 @@ fn image_uuid(sections: List[MachSection]) -> List[u8] {
     var content = List[u8]();
     for section in sections {
         if section.segment == TEXT_SEGMENT {
-            put_bytes(write content, section.bytes);
+            put_bytes(mut content, section.bytes);
         }
     }
     var uuid = digest[Sha256](content);
@@ -75,7 +75,7 @@ fn image_uuid(sections: List[MachSection]) -> List[u8] {
     return uuid;
 }
 
-fn write_sections(out: write List[u8], segments: List[MachSegment], sections: List[MachSection]) {
+fn write_sections(out: mut List[u8], segments: List[MachSegment], sections: List[MachSection]) {
     var number = 0;
     while number < LINKEDIT_SEGMENT {
         for section in sections {
@@ -83,7 +83,7 @@ fn write_sections(out: write List[u8], segments: List[MachSegment], sections: Li
                 while out.len() < section.offset {
                     out.push(u8(0));
                 }
-                put_bytes(write out, section.bytes);
+                put_bytes(out, section.bytes);
             }
         }
         let segment = segments[number];
@@ -94,29 +94,29 @@ fn write_sections(out: write List[u8], segments: List[MachSegment], sections: Li
     }
 }
 
-pub fn write_macho_image(g: write Asm, entry: str, dylibs: List[str]) -> List[u8] {
+pub fn write_macho_image(g: mut Asm, entry: str, dylibs: List[str]) -> List[u8] {
     let found = collect_imports(g);
     let imports = found.0;
     var segments = plan_segments();
     var sections = plan_sections(g, imports.len());
-    layout_segments(write segments, write sections, dylibs);
+    layout_segments(mut segments, mut sections, dylibs);
     let placed = placements(g, sections);
     var fixups = Fixups(rebases = List[int](), binds = List[Bind](), errors = List[str]());
     var index = 0;
     while index < g.relocs.len() {
-        apply_one(g, segments, write sections, placed, found.1, write fixups, index);
+        apply_one(g, segments, mut sections, placed, found.1, mut fixups, index);
         index = index + 1;
     }
-    fill_stubs(segments, write sections, imports, write fixups);
+    fill_stubs(segments, mut sections, imports, mut fixups);
     for message in fixups.errors {
-        asm_error(write g, message);
+        asm_error(g, message);
     }
     var start = -1;
     if let .Some(symbol) = g.symat.at(entry) {
         start = symbol_addr(g, sections, placed, copy(symbol));
     }
     if start < 0 {
-        asm_error(write g, "no entry: " + entry);
+        asm_error(g, "no entry: " + entry);
     }
     if !g.errors.is_empty() {
         return List[u8]();
@@ -127,16 +127,16 @@ pub fn write_macho_image(g: write Asm, entry: str, dylibs: List[str]) -> List[u8
     let base = segments[LINKEDIT_SEGMENT].fileoff;
     let rebase = rebase_opcodes(fixups.rebases);
     let rebase_at = base;
-    put_bytes(write linkedit, rebase);
+    put_bytes(mut linkedit, rebase);
     let bind = bind_opcodes(fixups.binds);
     let bind_at = base + linkedit.len();
-    put_bytes(write linkedit, bind);
+    put_bytes(mut linkedit, bind);
     let table = symbol_table(g, sections, placed);
     let symbols_at = base + linkedit.len();
-    put_bytes(write linkedit, table.entries);
+    put_bytes(mut linkedit, table.entries);
     let strings_at = base + linkedit.len();
-    put_bytes(write linkedit, table.strings);
-    pad_to(write linkedit, SIGNATURE_ALIGN);
+    put_bytes(mut linkedit, table.strings);
+    pad_to(mut linkedit, SIGNATURE_ALIGN);
     let signature_at = base + linkedit.len();
     let signature = signature_size(identifier, signature_at);
     segments[LINKEDIT_SEGMENT].filesize = linkedit.len() + signature;
@@ -150,9 +150,9 @@ pub fn write_macho_image(g: write Asm, entry: str, dylibs: List[str]) -> List[u8
         signature = (signature_at, signature),
     );
     var out = List[u8]();
-    put_commands(write out, segments, sections, dylibs, info, start - MACHO_BASE, uuid);
-    write_sections(write out, segments, sections);
-    put_bytes(write out, linkedit);
-    write_signature(write out, identifier, segments[TEXT_SEGMENT].filesize);
+    put_commands(mut out, segments, sections, dylibs, info, start - MACHO_BASE, uuid);
+    write_sections(mut out, segments, sections);
+    put_bytes(mut out, linkedit);
+    write_signature(mut out, identifier, segments[TEXT_SEGMENT].filesize);
     return out;
 }

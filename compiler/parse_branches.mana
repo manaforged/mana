@@ -17,43 +17,43 @@ fn jump_keyword(found: Option[Keyword]) -> bool {
     return keyword == Keyword.Return || keyword == Keyword.Break || keyword == Keyword.Continue;
 }
 
-fn jump_block(compiler: write Compiler, close: str) -> int ! FrontendError {
+fn jump_block(compiler: mut Compiler, close: str) -> int ! FrontendError {
     let token = compiler.position;
-    let first = take(write compiler)?;
-    var jump = node(write compiler, Syntax.Break, token);
+    let first = take(compiler)?;
+    var jump = node(compiler, Syntax.Break, token);
     if is_keyword(first, .Continue) {
-        jump = node(write compiler, Syntax.Continue, token);
+        jump = node(compiler, Syntax.Continue, token);
     } else if is_keyword(first, .Return) {
         var result = -1;
         let next = token_text(compiler.symbols, peek(compiler));
         if next != close && next != ";" && next != "}" {
-            result = parse_expression(write compiler, 0)?;
+            result = parse_expression(compiler, 0)?;
         }
-        jump = node(write compiler, Syntax.Return(value = result), token);
+        jump = node(compiler, Syntax.Return(value = result), token);
     }
     if close == "}" {
-        eat(write compiler, ";");
+        eat(compiler, ";");
     }
     if close == "," {
-        arm_end(write compiler)?;
+        arm_end(compiler)?;
     } else {
-        need(write compiler, close)?;
+        need(compiler, close)?;
     }
-    let range = children(write compiler.tree, [jump]);
-    return node(write compiler, Syntax.Block(statements = range), token);
+    let range = children(compiler.tree, [jump]);
+    return node(compiler, Syntax.Block(statements = range), token);
 }
 
-fn value_block(compiler: write Compiler) -> int ! FrontendError {
+fn value_block(compiler: mut Compiler) -> int ! FrontendError {
     let token = compiler.position;
     compiler.value_block = true;
-    let block = parse_block(write compiler)?;
+    let block = parse_block(compiler)?;
     match list_get(compiler.tree.nodes, block).kind {
         .Block(statements) => {
             if statements.count == 1 {
                 let only = child(compiler.tree, statements, 0);
                 match list_get(compiler.tree.nodes, only).kind {
                     .Branch(value) => {
-                        return node(write compiler, Syntax.Branch(value = value), token);
+                        return node(compiler, Syntax.Branch(value = value), token);
                     },
                     _ => {},
                 }
@@ -64,55 +64,55 @@ fn value_block(compiler: write Compiler) -> int ! FrontendError {
     return block;
 }
 
-fn value_body(compiler: write Compiler) -> int ! FrontendError {
+fn value_body(compiler: mut Compiler) -> int ! FrontendError {
     let token = compiler.position;
-    if eat(write compiler, "=>") {
-        let value = parse_expression(write compiler, 0)?;
-        need(write compiler, ",")?;
-        return node(write compiler, Syntax.Branch(value = value), token);
+    if eat(compiler, "=>") {
+        let value = parse_expression(compiler, 0)?;
+        need(compiler, ",")?;
+        return node(compiler, Syntax.Branch(value = value), token);
     }
     if jump_keyword(keyword_at(compiler, 1)) {
-        need(write compiler, "{")?;
-        return jump_block(write compiler, "}")?;
+        need(compiler, "{")?;
+        return jump_block(compiler, "}")?;
     }
-    return value_block(write compiler)?;
+    return value_block(compiler)?;
 }
 
-pub fn arm_body(compiler: write Compiler, valued: bool) -> int ! FrontendError {
+pub fn arm_body(compiler: mut Compiler, valued: bool) -> int ! FrontendError {
     let token = compiler.position;
     let first = token_text(compiler.symbols, peek(compiler));
     if first == "{" && valued {
-        return value_block(write compiler)?;
+        return value_block(compiler)?;
     }
     if first == "{" {
-        return parse_block(write compiler)?;
+        return parse_block(compiler)?;
     }
     if jump_keyword(keyword_at(compiler, 0)) {
-        return jump_block(write compiler, ",")?;
+        return jump_block(compiler, ",")?;
     }
-    let value = parse_expression(write compiler, 0)?;
+    let value = parse_expression(compiler, 0)?;
     if !valued {
-        let assignment = arm_assignment(write compiler, value, token)?;
+        let assignment = arm_assignment(compiler, value, token)?;
         if assignment >= 0 {
-            arm_end(write compiler)?;
-            let range = children(write compiler.tree, [assignment]);
-            return node(write compiler, Syntax.Block(statements = range), token);
+            arm_end(compiler)?;
+            let range = children(compiler.tree, [assignment]);
+            return node(compiler, Syntax.Block(statements = range), token);
         }
     }
-    arm_end(write compiler)?;
-    return node(write compiler, Syntax.Branch(value = value), token);
+    arm_end(compiler)?;
+    return node(compiler, Syntax.Branch(value = value), token);
 }
 
-fn arm_assignment(compiler: write Compiler, target: int, token: int) -> int ! FrontendError {
-    if eat(write compiler, "=") {
-        let value = parse_expression(write compiler, 0)?;
-        return node(write compiler, Syntax.Assign(target = target, value = value), token);
+fn arm_assignment(compiler: mut Compiler, target: int, token: int) -> int ! FrontendError {
+    if eat(compiler, "=") {
+        let value = parse_expression(compiler, 0)?;
+        return node(compiler, Syntax.Assign(target = target, value = value), token);
     }
     if let .Some(operator) = compound(compiler) {
-        take(write compiler)?;
-        let value = parse_expression(write compiler, 0)?;
+        take(compiler)?;
+        let value = parse_expression(compiler, 0)?;
         return node(
-            write compiler,
+            compiler,
             Syntax.CompoundAssign(target = target, operator = operator, value = value),
             token,
         );
@@ -120,32 +120,32 @@ fn arm_assignment(compiler: write Compiler, target: int, token: int) -> int ! Fr
     return -1;
 }
 
-fn arm_end(compiler: write Compiler) ! FrontendError {
+fn arm_end(compiler: mut Compiler) ! FrontendError {
     if token_text(compiler.symbols, peek(compiler)) != "}" {
-        need(write compiler, ",")?;
+        need(compiler, ",")?;
     }
 }
 
-pub fn conditional_value(compiler: write Compiler, token: int) -> int ! FrontendError {
-    let condition = parse_expression(write compiler, 0)?;
-    let yes = value_body(write compiler)?;
+pub fn conditional_value(compiler: mut Compiler, token: int) -> int ! FrontendError {
+    let condition = parse_expression(compiler, 0)?;
+    let yes = value_body(compiler)?;
     var no = -1;
-    if eat_keyword(write compiler, .Else) {
-        if eat_keyword(write compiler, .If) {
+    if eat_keyword(compiler, .Else) {
+        if eat_keyword(compiler, .If) {
             let nested = compiler.position - 1;
-            no = conditional_value(write compiler, nested)?;
+            no = conditional_value(compiler, nested)?;
         } else {
-            no = value_body(write compiler)?;
+            no = value_body(compiler)?;
         }
     }
-    return node(write compiler, Syntax.If(condition = condition, yes = yes, no = no), token);
+    return node(compiler, Syntax.If(condition = condition, yes = yes, no = no), token);
 }
 
-fn pattern_heads(compiler: write Compiler) -> List[PatternHead] ! FrontendError {
-    var heads = [pattern_head(write compiler)?];
-    while eat(write compiler, "|") {
+fn pattern_heads(compiler: mut Compiler) -> List[PatternHead] ! FrontendError {
+    var heads = [pattern_head(compiler)?];
+    while eat(compiler, "|") {
         let at = peek(compiler);
-        let head = pattern_head(write compiler)?;
+        let head = pattern_head(compiler)?;
         if head.variant < 0 || heads[0].variant < 0 || binds(compiler, head) {
             diagnostic(Code.Match, at, "an alternative is a variant that binds no names")?;
         }
@@ -173,45 +173,45 @@ fn binds(compiler: Compiler, head: PatternHead) -> bool {
     return false;
 }
 
-pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! FrontendError {
-    let mode = authority_prefix(write compiler);
-    let value = parse_expression(write compiler, 0)?;
-    need(write compiler, "{")?;
+pub fn match_body(compiler: mut Compiler, token: int, valued: bool) -> int ! FrontendError {
+    let mode = authority_prefix(compiler);
+    let value = parse_expression(compiler, 0)?;
+    need(compiler, "{")?;
     if token_text(compiler.symbols, peek(compiler)) == "(" {
-        let pattern = tuple_pattern(write compiler)?;
-        need(write compiler, "=>")?;
-        let body = arm_body(write compiler, valued)?;
-        eat(write compiler, ",");
-        need(write compiler, "}")?;
-        return tuple_match(write compiler, value, mode, pattern, body, token)?;
+        let pattern = tuple_pattern(compiler)?;
+        need(compiler, "=>")?;
+        let body = arm_body(compiler, valued)?;
+        eat(compiler, ",");
+        need(compiler, "}")?;
+        return tuple_match(compiler, value, mode, pattern, body, token)?;
     }
     var arms = List[int]();
     var literals = List[LiteralArm]();
     var variant_arm = -1;
-    while !eat(write compiler, "}") {
+    while !eat(compiler, "}") {
         let arm_token = compiler.position;
         if literal_head(compiler) {
-            let patterns = literal_patterns(write compiler)?;
-            need(write compiler, "=>")?;
-            let body = arm_body(write compiler, valued)?;
+            let patterns = literal_patterns(compiler)?;
+            need(compiler, "=>")?;
+            let body = arm_body(compiler, valued)?;
             list_push(literals, LiteralArm(patterns = patterns, body = body, token = arm_token));
         } else {
-            let heads = pattern_heads(write compiler)?;
-            need(write compiler, "=>")?;
+            let heads = pattern_heads(compiler)?;
+            need(compiler, "=>")?;
             let body_token = compiler.position;
             var index = 0;
             while index < heads.len() {
                 compiler.position = body_token;
                 let head = heads[index];
-                let written = arm_body(write compiler, valued)?;
-                let body = bind_tuples(write compiler, head.fields, written, body_token);
+                let written = arm_body(compiler, valued)?;
+                let body = bind_tuples(compiler, head.fields, written, body_token);
                 if head.variant < 0 && head.fields.count == 0 {
                     list_push(literals, LiteralArm(patterns = [], body = body, token = arm_token));
                 } else if variant_arm < 0 {
                     variant_arm = arm_token;
                 }
                 let arm = node(
-                    write compiler,
+                    compiler,
                     Syntax.Arm(
                         type_name = head.type_name,
                         variant = head.variant,
@@ -224,15 +224,15 @@ pub fn match_body(compiler: write Compiler, token: int, valued: bool) -> int ! F
                 index = index + 1;
             }
         }
-        eat(write compiler, ",");
+        eat(compiler, ",");
     }
     if list_len(literals) > list_len(arms) {
         if variant_arm >= 0 {
             let at = list_get(compiler.tokens, variant_arm);
             diagnostic(Code.Match, at, "a match on literals takes literal arms and '_' only")?;
         }
-        return literal_match(write compiler, value, literals, valued, token)?;
+        return literal_match(compiler, value, literals, valued, token)?;
     }
-    let range = children(write compiler.tree, arms);
-    return node(write compiler, Syntax.Match(value = value, mode = mode, arms = range), token);
+    let range = children(compiler.tree, arms);
+    return node(compiler, Syntax.Match(value = value, mode = mode, arms = range), token);
 }

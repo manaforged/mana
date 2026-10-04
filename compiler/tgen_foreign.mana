@@ -25,7 +25,7 @@ pub fn foreign_callee(compiler: Compiler, v: int) -> bool {
 
 pub fn foreign_invoke(
     compiler: Compiler,
-    g: write Tgen,
+    g: mut Tgen,
     v: int,
     args: Range,
     ty: int,
@@ -34,27 +34,27 @@ pub fn foreign_invoke(
 ) {
     let t0 = toff(g, base + args.count);
     let inner = base + args.count + 1;
-    if !stage(compiler, write g, args, base, inner) {
+    if !stage(compiler, g, args, base, inner) {
         return;
     }
-    operand(compiler, write g, v, t0, inner);
+    operand(compiler, g, v, t0, inner);
     let conv = foreign_conv(g.target);
     let bytes = conv.reserve(stacked(compiler, conv, args, 0));
     if bytes > 0 {
-        asm.stack_reserve(write g, bytes);
+        asm.stack_reserve(g, bytes);
     }
-    if !load_args(compiler, write g, conv, args, base, 0) {
+    if !load_args(compiler, g, conv, args, base, 0) {
         return;
     }
-    operand_addr(compiler, write g, v, t0, Reg.X10);
-    isa.pload(write g, Reg.X11, Reg.X10, 0, scalar_id(.Int));
-    asm.call_reg(write g, Reg.X11);
+    operand_addr(compiler, g, v, t0, Reg.X10);
+    isa.pload(g, Reg.X11, Reg.X10, 0, scalar_id(.Int));
+    asm.call_reg(g, Reg.X11);
     if bytes > 0 {
-        asm.stack_release(write g, bytes);
+        asm.stack_release(g, bytes);
     }
-    store_result(write g, repr_ty(compiler, ty), dst);
-    release_args(compiler, write g, args, base);
-    operand_done(compiler, write g, v, t0);
+    store_result(g, repr_ty(compiler, ty), dst);
+    release_args(compiler, g, args, base);
+    operand_done(compiler, g, v, t0);
 }
 
 fn function_number(compiler: Compiler, args: Range) -> int {
@@ -70,15 +70,15 @@ fn function_number(compiler: Compiler, args: Range) -> int {
     }
 }
 
-pub fn function_address(compiler: Compiler, g: write Tgen, args: Range, dst: int) {
+pub fn function_address(compiler: Compiler, g: mut Tgen, args: Range, dst: int) {
     let function_id = function_number(compiler, args);
     let declaration = list_get(compiler.types.functions, function_id).declaration;
     var symbol = function_symbol(g, function_id);
     if g.target.os == Os.Windows {
         symbol = shim_symbol(compiler, declaration);
     }
-    isa.fn_addr(write g, Reg.X9, symbol);
-    isa.store(write g, dst, Reg.X9, scalar_id(.Int));
+    isa.fn_addr(g, Reg.X9, symbol);
+    isa.store(g, dst, Reg.X9, scalar_id(.Int));
 }
 
 const WIN_INT_REGS: int = 4;
@@ -126,20 +126,20 @@ fn native_stack_count(compiler: Compiler, fid: int) -> int {
     return (ints - NATIVE_INT_REGS).max(0) + (floats - NATIVE_FLOAT_REGS).max(0);
 }
 
-fn move_parameter(g: write Tgen, float: bool, source: Operand, target: int, stack: int) {
+fn move_parameter(g: mut Tgen, float: bool, source: Operand, target: int, stack: int) {
     let rax = Gpr.Rax.loc(8);
     let sp = Gpr.Rsp.loc(8);
     if target >= 0 && float {
-        temit(write g, Op.Movsd, [reg_arg(xmm(target)), copy(source)]);
+        temit(g, Op.Movsd, [reg_arg(xmm(target)), copy(source)]);
     } else if target >= 0 {
-        temit(write g, Op.Mov, [reg_arg(native_int(target).loc(8)), copy(source)]);
+        temit(g, Op.Mov, [reg_arg(native_int(target).loc(8)), copy(source)]);
     } else {
-        temit(write g, Op.Mov, [reg_arg(rax), copy(source)]);
-        temit(write g, Op.Mov, [mem(sp, stack * WORD), reg_arg(rax)]);
+        temit(g, Op.Mov, [reg_arg(rax), copy(source)]);
+        temit(g, Op.Mov, [mem(sp, stack * WORD), reg_arg(rax)]);
     }
 }
 
-fn export_shim(compiler: Compiler, g: write Tgen, fid: int, symbol: str) {
+fn export_shim(compiler: Compiler, g: mut Tgen, fid: int, symbol: str) {
     let sp = Gpr.Rsp.loc(8);
     let outgoing = native_stack_count(compiler, fid) * WORD;
     let spill = outgoing;
@@ -148,23 +148,23 @@ fn export_shim(compiler: Compiler, g: write Tgen, fid: int, symbol: str) {
     if frame % VECTOR_BYTES == 0 {
         frame = frame + WORD;
     }
-    tdirective(write g, .Globl, [name_arg(symbol)]);
-    tdirective(write g, .P2align, [imm(g.target.isa.function_align())]);
-    tlabel(write g, symbol);
-    temit(write g, Op.Push, [reg_arg(Gpr.Rdi.loc(8))]);
-    temit(write g, Op.Push, [reg_arg(Gpr.Rsi.loc(8))]);
-    temit(write g, Op.Sub, [reg_arg(sp), imm(frame)]);
+    tdirective(g, .Globl, [name_arg(symbol)]);
+    tdirective(g, .P2align, [imm(g.target.isa.function_align())]);
+    tlabel(g, symbol);
+    temit(g, Op.Push, [reg_arg(Gpr.Rdi.loc(8))]);
+    temit(g, Op.Push, [reg_arg(Gpr.Rsi.loc(8))]);
+    temit(g, Op.Sub, [reg_arg(sp), imm(frame)]);
     var index = 0;
     while index < WIN_INT_REGS {
-        temit(write g, Op.Mov, [mem(sp, spill + index * WORD), reg_arg(win_int(index).loc(8))]);
+        temit(g, Op.Mov, [mem(sp, spill + index * WORD), reg_arg(win_int(index).loc(8))]);
         let float_at = spill + (WIN_INT_REGS + index) * WORD;
-        temit(write g, Op.Movsd, [mem(sp, float_at), reg_arg(xmm(index))]);
+        temit(g, Op.Movsd, [mem(sp, float_at), reg_arg(xmm(index))]);
         index = index + 1;
     }
     index = 0;
     while index < SAVED_VECTORS {
         let at = vectors + index * VECTOR_BYTES;
-        temit(write g, Op.Movdqu, [mem(sp, at), reg_arg(xmm(FIRST_SAVED_VECTOR + index))]);
+        temit(g, Op.Movdqu, [mem(sp, at), reg_arg(xmm(FIRST_SAVED_VECTOR + index))]);
         index = index + 1;
     }
     let params = list_get(compiler.types.functions, fid).params;
@@ -185,7 +185,7 @@ fn export_shim(compiler: Compiler, g: write Tgen, fid: int, symbol: str) {
         } else if !float && ints < NATIVE_INT_REGS {
             target = ints;
         }
-        move_parameter(write g, float, source, target, stack);
+        move_parameter(g, float, source, target, stack);
         if target < 0 {
             stack = stack + 1;
         }
@@ -196,17 +196,17 @@ fn export_shim(compiler: Compiler, g: write Tgen, fid: int, symbol: str) {
         }
         index = index + 1;
     }
-    temit(write g, Op.Call, [name_arg(function_symbol(g, fid))]);
+    temit(g, Op.Call, [name_arg(function_symbol(g, fid))]);
     index = 0;
     while index < SAVED_VECTORS {
         let at = vectors + index * VECTOR_BYTES;
-        temit(write g, Op.Movdqu, [reg_arg(xmm(FIRST_SAVED_VECTOR + index)), mem(sp, at)]);
+        temit(g, Op.Movdqu, [reg_arg(xmm(FIRST_SAVED_VECTOR + index)), mem(sp, at)]);
         index = index + 1;
     }
-    temit(write g, Op.Add, [reg_arg(sp), imm(frame)]);
-    temit(write g, Op.Pop, [reg_arg(Gpr.Rsi.loc(8))]);
-    temit(write g, Op.Pop, [reg_arg(Gpr.Rdi.loc(8))]);
-    temit(write g, Op.Ret, []);
+    temit(g, Op.Add, [reg_arg(sp), imm(frame)]);
+    temit(g, Op.Pop, [reg_arg(Gpr.Rsi.loc(8))]);
+    temit(g, Op.Pop, [reg_arg(Gpr.Rdi.loc(8))]);
+    temit(g, Op.Ret, []);
 }
 
 const STD_SHIM_SUFFIX: str = "_win64";
@@ -231,14 +231,14 @@ pub fn exported_alias(compiler: Compiler, g: Tgen, declaration: int) -> str {
     return export_symbol(compiler, declaration);
 }
 
-pub fn export_shims(compiler: Compiler, g: write Tgen) {
+pub fn export_shims(compiler: Compiler, g: mut Tgen) {
     if g.target.os != Os.Windows {
         return;
     }
     for fid in exported_functions(compiler) {
         let declaration = list_get(compiler.types.functions, fid).declaration;
         if fid < g.reach.len() && g.reach[fid] != 0 {
-            export_shim(compiler, write g, fid, shim_symbol(compiler, declaration));
+            export_shim(compiler, g, fid, shim_symbol(compiler, declaration));
         }
     }
 }

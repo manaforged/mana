@@ -115,8 +115,8 @@ land a signature now and fill in the body later.
 
 When a diagnostic has a fix the compiler can determine, it carries that
 fix as a semantic edit in the `fix` field of `mana check --json`. Some
-examples are adding `write` before argument 2, adding `?` to a call,
-adding `@derive(Display)` to an enum, adding `own` to an argument, and
+examples are adding `mut` before argument 2, adding `?` to a call,
+adding `@derive(Display)` to an enum, removing `own` from an argument, and
 changing a literal to `i64(x)`.
 
 - `apply_fix` applies it through the workspace, so identity is kept.

@@ -7,7 +7,7 @@ import pe.{
 import asm_bytes.{align_up, put16, put32, set32, set64};
 import pe_coff.{coff_symbols, new_coff_table, put_symbol_table, section_field};
 
-fn reloc_pages(sites: write List[int]) -> List[u8] {
+fn reloc_pages(sites: mut List[int]) -> List[u8] {
     var out = List[u8]();
     var at = 0;
     while at < list_len(sites) {
@@ -17,22 +17,22 @@ fn reloc_pages(sites: write List[int]) -> List[u8] {
             end = end + 1;
         }
         let count = end - at;
-        put32(write out, page);
-        put32(write out, 8 + count * 2 + (count % 2) * 2);
+        put32(mut out, page);
+        put32(mut out, 8 + count * 2 + (count % 2) * 2);
         var n = at;
         while n < end {
-            put16(write out, 40960 + list_get(sites, n) % 4096);
+            put16(mut out, 40960 + list_get(sites, n) % 4096);
             n = n + 1;
         }
         if count % 2 == 1 {
-            put16(write out, 0);
+            put16(mut out, 0);
         }
         at = end;
     }
     return out;
 }
 
-fn sort_ints(list: write List[int]) {
+fn sort_ints(list: mut List[int]) {
     var i = 1;
     while i < list_len(list) {
         var j = i;
@@ -46,10 +46,10 @@ fn sort_ints(list: write List[int]) {
     }
 }
 
-pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
+pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
     var imports = List[PeImport]();
     var dlls = List[PeDll]();
-    collect_imports(write g, write dlls, write imports);
+    collect_imports(g, mut dlls, mut imports);
     if list_len(g.errors) > 0 {
         return List[u8]();
     }
@@ -166,7 +166,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         dsec = dsec + 1;
     }
     let idata_rva = rva;
-    let idata = build_idata(dlls, write imports, idata_rva);
+    let idata = build_idata(dlls, mut imports, idata_rva);
     if list_len(idata.bytes) > 0 {
         list_push(
             pes,
@@ -197,7 +197,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             .Some(ps) => {
                 ps.bytes.push(u8(255));
                 ps.bytes.push(u8(37));
-                put32(write ps.bytes, iat - (thunk_rva + 6));
+                put32(ps.bytes, iat - (thunk_rva + 6));
                 ps.vsize = list_len(ps.bytes);
             },
             .None => {},
@@ -220,11 +220,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         let imp = find_import(imports, sym.name);
         if target >= 0 && rl.kind == RelocKind.Abs32 && discardable(pes[pe_of[sym.section]]) {
             match pes.at_mut(pk) {
-                .Some(ps) => set32(
-                    write ps.bytes,
-                    site,
-                    pe_base[sym.section] + sym.offset + rl.addend,
-                ),
+                .Some(ps) => set32(ps.bytes, site, pe_base[sym.section] + sym.offset + rl.addend),
                 .None => {},
             }
             r = r + 1;
@@ -232,7 +228,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         }
         if target < 0 {
             if imp < 0 {
-                asm_error(write g, "unresolved: " + sym.name);
+                asm_error(g, "unresolved: " + sym.name);
                 r = r + 1;
                 continue;
             }
@@ -246,11 +242,11 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
             .Some(ps) => {
                 match rl.kind {
                     .Rel32 | .Plt32 | .Iat32 => {
-                        set32(write ps.bytes, site, target - site_rva + rl.addend);
+                        set32(ps.bytes, site, target - site_rva + rl.addend);
                     },
-                    .Abs64 => set64(write ps.bytes, site, IMAGE_BASE + target + rl.addend),
-                    .Abs32 => set32(write ps.bytes, site, IMAGE_BASE + target + rl.addend),
-                    _ => asm_error(write g, "unsupported relocation: " + sym.name),
+                    .Abs64 => set64(ps.bytes, site, IMAGE_BASE + target + rl.addend),
+                    .Abs32 => set32(ps.bytes, site, IMAGE_BASE + target + rl.addend),
+                    _ => asm_error(g, "unsupported relocation: " + sym.name),
                 }
             },
             .None => {},
@@ -260,8 +256,8 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         }
         r = r + 1;
     }
-    sort_ints(write rel64);
-    let rbytes = reloc_pages(write rel64);
+    sort_ints(mut rel64);
+    let rbytes = reloc_pages(mut rel64);
     if list_len(rbytes) > 0 {
         list_push(
             pes,
@@ -285,13 +281,13 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         .None => {},
     }
     if entry_rva < 0 {
-        asm_error(write g, "no entry: " + entry);
+        asm_error(g, "no entry: " + entry);
     }
     var coff = new_coff_table();
-    coff_symbols(write coff, g, pe_of, pe_base);
+    coff_symbols(mut coff, g, pe_of, pe_base);
     var named = 0;
     while named < pes.len() {
-        pes[named].name = section_field(write coff, pes[named].name);
+        pes[named].name = section_field(mut coff, pes[named].name);
         named += 1;
     }
     var out = List[u8]();
@@ -299,16 +295,7 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
     if sec_named(pes, IMPORT_SECTION) < 0 {
         idesc = 0;
     }
-    pe_head(
-        write out,
-        pes,
-        rva,
-        align_up(hdrlen, 4096),
-        entry_rva,
-        idesc,
-        idata.iat,
-        idata.iat_size,
-    );
+    pe_head(mut out, pes, rva, align_up(hdrlen, 4096), entry_rva, idesc, idata.iat, idata.iat_size);
     var q = 0;
     while q < list_len(pes) {
         let want = list_get(pes, q).foff;
@@ -328,6 +315,6 @@ pub fn write_pe(g: write Asm, entry: str) -> List[u8] {
         }
         q = q + 1;
     }
-    put_symbol_table(write out, write coff);
+    put_symbol_table(mut out, mut coff);
     return out;
 }

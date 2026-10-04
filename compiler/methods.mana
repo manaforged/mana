@@ -38,7 +38,7 @@ pub fn generic_method_of(compiler: Compiler, function: int) -> bool {
 }
 
 pub fn receiver_method(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     function_id: int,
     receiver_type: int,
     token: Token,
@@ -54,7 +54,7 @@ pub fn receiver_method(
     if pattern < 0 {
         return function_id;
     }
-    return bound_method(write compiler, function_id, pattern, receiver_type, token)?;
+    return bound_method(compiler, function_id, pattern, receiver_type, token)?;
 }
 
 fn impl_target(compiler: Compiler, function_id: int) -> int {
@@ -69,7 +69,7 @@ fn impl_target(compiler: Compiler, function_id: int) -> int {
 }
 
 pub fn bound_method(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     function_id: int,
     pattern_type: int,
     receiver_type: int,
@@ -80,8 +80,8 @@ pub fn bound_method(
         return function_id;
     }
     var slots = empty_slots(function.arguments.count);
-    unify(compiler, pattern_type, receiver_type, write slots, token)?;
-    bind_arguments(write compiler, function.arguments, write slots, token)?;
+    unify(compiler, pattern_type, receiver_type, mut slots, token)?;
+    bind_arguments(compiler, function.arguments, mut slots, token)?;
     var index = 0;
     while index < list_len(slots) {
         if list_get(slots, index) < 0 {
@@ -89,8 +89,8 @@ pub fn bound_method(
         }
         index = index + 1;
     }
-    let bindings = arguments(write compiler.types, slots);
-    return specialize(write compiler, function.declaration, bindings, token, receiver_type)?;
+    let bindings = arguments(compiler.types, slots);
+    return specialize(compiler, function.declaration, bindings, token, receiver_type)?;
 }
 
 fn item_token(compiler: Compiler, id: int) -> Token {
@@ -98,7 +98,7 @@ fn item_token(compiler: Compiler, id: int) -> Token {
     return list_get(compiler.tokens, list_get(compiler.tree.nodes, node).token);
 }
 
-fn joined(compiler: write Compiler, first: Range, second: Range) -> Range {
+fn joined(compiler: mut Compiler, first: Range, second: Range) -> Range {
     var values = List[int]();
     var index = 0;
     while index < first.count {
@@ -110,11 +110,11 @@ fn joined(compiler: write Compiler, first: Range, second: Range) -> Range {
         list_push(values, child(compiler.tree, second, index));
         index = index + 1;
     }
-    return children(write compiler.tree, values);
+    return children(compiler.tree, values);
 }
 
 fn method_declaration(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     owner: int,
     name: int,
     value: int,
@@ -124,13 +124,13 @@ fn method_declaration(
     attributes: Range,
 ) -> int {
     var declaration = copy(list_get(compiler.declarations, owner));
-    declaration.attributes = joined(write compiler, declaration.attributes, attributes);
+    declaration.attributes = joined(compiler, declaration.attributes, attributes);
     declaration.name = name;
     declaration.value = value;
     declaration.exported = exported;
     if parameters.count > 0 {
-        declaration.parameters = joined(write compiler, declaration.parameters, parameters);
-        declaration.bounds = joined(write compiler, declaration.bounds, bounds);
+        declaration.parameters = joined(compiler, declaration.parameters, parameters);
+        declaration.bounds = joined(compiler, declaration.bounds, bounds);
     }
     let id = list_len(compiler.declarations);
     list_push(compiler.declarations, declaration);
@@ -138,7 +138,7 @@ fn method_declaration(
 }
 
 fn extend_bindings(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     bindings: Range,
     declaration: int,
     token: Token,
@@ -152,17 +152,17 @@ fn extend_bindings(
     let total = list_get(compiler.declarations, declaration).parameters.count;
     while index < total {
         let type_id = intern_type(
-            write compiler.types,
+            compiler.types,
             TypeKind.Parameter(declaration = declaration, index = index),
             token,
         )?;
         list_push(values, type_id);
         index = index + 1;
     }
-    return arguments(write compiler.types, values);
+    return arguments(compiler.types, values);
 }
 
-fn record_trait_impls(compiler: write Compiler, first: int, total: int) ! FrontendError {
+fn record_trait_impls(compiler: mut Compiler, first: int, total: int) ! FrontendError {
     var index = first;
     while index < total {
         let declaration = list_get(compiler.declarations, index);
@@ -170,19 +170,14 @@ fn record_trait_impls(compiler: write Compiler, first: int, total: int) ! Fronte
             .Impl(target, trait_name, methods = _) => {
                 if trait_name >= 0 {
                     let token = item_token(compiler, index);
-                    let bound = parameter_bindings(write compiler, index, token)?;
-                    let target_type = resolve_type(write compiler, target, index, bound)?;
+                    let bound = parameter_bindings(compiler, index, token)?;
+                    let target_type = resolve_type(compiler, target, index, bound)?;
                     let recorded = record_impl(
-                        write compiler,
-                        trait_name,
-                        target_type,
-                        index,
-                        bound,
-                        token,
+                        compiler, trait_name, target_type, index, bound, token,
                     );
                     match own recorded {
                         .Ok => {},
-                        .Err(error) => record(write compiler.diagnostics, error),
+                        .Err(error) => record(compiler.diagnostics, error),
                     }
                 }
             },
@@ -193,7 +188,7 @@ fn record_trait_impls(compiler: write Compiler, first: int, total: int) ! Fronte
 }
 
 fn add_method(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     id: int,
     impl_bindings: Range,
     target_type: int,
@@ -204,9 +199,9 @@ fn add_method(
     let generic = declaration.parameters.count > impl_bindings.count;
     var bindings = impl_bindings;
     if generic {
-        bindings = extend_bindings(write compiler, bindings, id, token)?;
+        bindings = extend_bindings(compiler, bindings, id, token)?;
     }
-    let function_id = specialize(write compiler, id, bindings, token, target_type)?;
+    let function_id = specialize(compiler, id, bindings, token, target_type)?;
     list_push(
         compiler.methods,
         Method(
@@ -219,7 +214,7 @@ fn add_method(
     );
 }
 
-fn provided_method(compiler: write Compiler, impl_id: int, item: TraitImpl, method: int) -> int {
+fn provided_method(compiler: mut Compiler, impl_id: int, item: TraitImpl, method: int) -> int {
     match list_get(compiler.tree.nodes, method).kind {
         .Method(
             name = name,
@@ -230,16 +225,9 @@ fn provided_method(compiler: write Compiler, impl_id: int, item: TraitImpl, meth
             attributes = attributes,
         ) => {
             let trait_item = list_get(compiler.declarations, item.trait_declaration);
-            let joined_parameters = joined(write compiler, trait_item.parameters, parameters);
+            let joined_parameters = joined(compiler, trait_item.parameters, parameters);
             let id = method_declaration(
-                write compiler,
-                impl_id,
-                name,
-                value,
-                true,
-                joined_parameters,
-                bounds,
-                attributes,
+                compiler, impl_id, name, value, true, joined_parameters, bounds, attributes,
             );
             var declaration = list_get(compiler.declarations, id);
             declaration.scope = trait_item.scope;
@@ -252,7 +240,7 @@ fn provided_method(compiler: write Compiler, impl_id: int, item: TraitImpl, meth
     return -1;
 }
 
-fn trait_bindings(compiler: write Compiler, impl_bindings: Range, item: TraitImpl) -> Range {
+fn trait_bindings(compiler: mut Compiler, impl_bindings: Range, item: TraitImpl) -> Range {
     var values = List[int]();
     var index = 0;
     while index < impl_bindings.count {
@@ -264,11 +252,11 @@ fn trait_bindings(compiler: write Compiler, impl_bindings: Range, item: TraitImp
         list_push(values, argument(compiler.types, item.arguments, index));
         index = index + 1;
     }
-    return arguments(write compiler.types, values);
+    return arguments(compiler.types, values);
 }
 
 fn register_provided(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     impl_id: int,
     impl_bindings: Range,
     target_type: int,
@@ -279,12 +267,12 @@ fn register_provided(
         return;
     }
     let item = list_get(compiler.impls, position);
-    let bindings = trait_bindings(write compiler, impl_bindings, item);
+    let bindings = trait_bindings(compiler, impl_bindings, item);
     let trait_methods = provided_methods(compiler, item.trait_declaration, impl_id);
     var index = 0;
     while index < list_len(trait_methods) {
-        let id = provided_method(write compiler, impl_id, item, list_get(trait_methods, index));
-        add_method(write compiler, id, bindings, target_type, item.trait_declaration, token)?;
+        let id = provided_method(compiler, impl_id, item, list_get(trait_methods, index));
+        add_method(compiler, id, bindings, target_type, item.trait_declaration, token)?;
         index = index + 1;
     }
 }
@@ -297,17 +285,17 @@ fn impl_trait(compiler: Compiler, declaration: int) -> int {
     return list_get(compiler.impls, position).trait_declaration;
 }
 
-pub fn register_impls(compiler: write Compiler, first: int) ! FrontendError {
+pub fn register_impls(compiler: mut Compiler, first: int) ! FrontendError {
     var index = first;
     let total = list_len(compiler.declarations);
-    record_trait_impls(write compiler, first, total)?;
+    record_trait_impls(compiler, first, total)?;
     while index < total {
         let declaration = list_get(compiler.declarations, index);
         match list_get(compiler.tree.nodes, declaration.value).kind {
             .Impl(target, trait_name, methods) => {
                 let token = item_token(compiler, index);
-                let impl_bindings = parameter_bindings(write compiler, index, token)?;
-                let target_type = resolve_type(write compiler, target, index, impl_bindings)?;
+                let impl_bindings = parameter_bindings(compiler, index, token)?;
+                let target_type = resolve_type(compiler, target, index, impl_bindings)?;
                 let trait_id = impl_trait(compiler, index);
                 var method_index = 0;
                 while method_index < methods.count {
@@ -325,7 +313,7 @@ pub fn register_impls(compiler: write Compiler, first: int) ! FrontendError {
                             attributes = attributes,
                         ) => {
                             let id = method_declaration(
-                                write compiler,
+                                compiler,
                                 index,
                                 name,
                                 value,
@@ -334,24 +322,17 @@ pub fn register_impls(compiler: write Compiler, first: int) ! FrontendError {
                                 bounds,
                                 attributes,
                             );
-                            add_method(
-                                write compiler,
-                                id,
-                                impl_bindings,
-                                target_type,
-                                trait_id,
-                                token,
-                            )?;
+                            add_method(compiler, id, impl_bindings, target_type, trait_id, token)?;
                         },
                         _ => {},
                     }
                     method_index = method_index + 1;
                 }
-                register_provided(write compiler, index, impl_bindings, target_type, token)?;
+                register_provided(compiler, index, impl_bindings, target_type, token)?;
             },
             _ => {},
         }
         index = index + 1;
     }
-    seal_drops(write compiler);
+    seal_drops(compiler);
 }

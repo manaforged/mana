@@ -4,12 +4,12 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## binary
 
-- `binary.append_u16_be`: `pub fn append_u16_be(out: write List[u8], value: u16)`
-- `binary.append_u16_le`: `pub fn append_u16_le(out: write List[u8], value: u16)`
-- `binary.append_u32_be`: `pub fn append_u32_be(out: write List[u8], value: u32)`
-- `binary.append_u32_le`: `pub fn append_u32_le(out: write List[u8], value: u32)`
-- `binary.append_u64_be`: `pub fn append_u64_be(out: write List[u8], value: u64)`
-- `binary.append_u64_le`: `pub fn append_u64_le(out: write List[u8], value: u64)`
+- `binary.append_u16_be`: `pub fn append_u16_be(out: mut List[u8], value: u16)`
+- `binary.append_u16_le`: `pub fn append_u16_le(out: mut List[u8], value: u16)`
+- `binary.append_u32_be`: `pub fn append_u32_be(out: mut List[u8], value: u32)`
+- `binary.append_u32_le`: `pub fn append_u32_le(out: mut List[u8], value: u32)`
+- `binary.append_u64_be`: `pub fn append_u64_be(out: mut List[u8], value: u64)`
+- `binary.append_u64_le`: `pub fn append_u64_le(out: mut List[u8], value: u64)`
 - `binary.read_u16_be`: `@noalloc pub fn read_u16_be(data: Slice[u8], at: int) -> u16`
 - `binary.read_u16_le`: `@noalloc pub fn read_u16_le(data: Slice[u8], at: int) -> u16`
 - `binary.read_u32_be`: `@noalloc pub fn read_u32_be(data: Slice[u8], at: int) -> u32`
@@ -67,7 +67,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `codec.Decode.absent`: `fn absent() -> Option[Self]`
 - `codec.Decode.decode`: `fn decode(value: Json, path: str) -> Self ! JsonError`
 - `codec.Decode`: `@lang(decode) pub trait Decode`
-- `codec.Encode.encode_json`: `fn encode_json(self, out: write str)`
+- `codec.Encode.encode_json`: `fn encode_json(self, out: mut str)`
 - `codec.Encode`: `@lang(encode) pub trait Encode`
 
 ## compress
@@ -110,7 +110,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `crypto.digest.Digest.create`: `fn create() -> Self`
 - `crypto.digest.Digest.finish`: `fn finish(own self) -> List[u8]`
 - `crypto.digest.Digest.size`: `fn size() -> int`
-- `crypto.digest.Digest.update`: `fn update(write self, data: Slice[u8])`
+- `crypto.digest.Digest.update`: `fn update(mut self, data: Slice[u8])`
 - `crypto.digest.Digest`: `pub trait Digest`
 - `crypto.digest.digest`: `pub fn digest[H: Digest](data: Slice[u8]) -> List[u8]`
 
@@ -138,7 +138,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 - `crypto.hmac.Hmac.finish`: `pub fn finish(own self) -> List[u8]`
 - `crypto.hmac.Hmac.new`: `pub fn new(key: Slice[u8]) -> Hmac[H]`
-- `crypto.hmac.Hmac.update`: `pub fn update(write self, data: Slice[u8])`
+- `crypto.hmac.Hmac.update`: `pub fn update(mut self, data: Slice[u8])`
 - `crypto.hmac.Hmac`: `pub struct Hmac[H: Digest] { }`
 - `crypto.hmac.hmac`: `pub fn hmac[H: Digest](key: Slice[u8], data: Slice[u8]) -> List[u8]`
 
@@ -334,20 +334,20 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `io.Errno`: `pub struct Errno { pub code: int; }`
 - `io.IOError`: `pub enum IOError { @display("not found: {path}") NotFound(path: str); @display("permission denied: {path}") PermissionDenied(path: str); @display("{message}") InvalidInput(message: str); @display("{operation} {path}: {code}") Os(operation: Operation, path: str, code: Errno); @display("{error}") Net(error: NetError); @display("{error}") Compress(error: CompressError); }`
 - `io.Operation`: `@derive(Eq) pub enum Operation { @display("open") Open; @display("create") Create; @display("close") Close; @display("read") Read; @display("write") Write; @display("remove") Remove; @display("rename") Rename; @display("stat") Stat; @display("list") List; @display("mkdir") Mkdir; @display("chmod") Chmod; @display("resolve") Resolve; @display("random") Random; @display("spawn") Spawn; @display("wait") Wait; }`
-- `io.Reader.read_all`: `fn read_all(write self) -> List[u8] ! IOError`
-- `io.Reader.read_line`: `fn read_line(write self) -> Option[str] ! IOError`
-- `io.Reader.read_to_str`: `fn read_to_str(write self) -> str ! IOError`
-- `io.Reader.read`: `fn read(write self, buffer: write List[u8], max: int) -> int ! IOError`
+- `io.Reader.read_all`: `fn read_all(mut self) -> List[u8] ! IOError`
+- `io.Reader.read_line`: `fn read_line(mut self) -> Option[str] ! IOError`
+- `io.Reader.read_to_str`: `fn read_to_str(mut self) -> str ! IOError`
+- `io.Reader.read`: `fn read(mut self, buffer: mut List[u8], max: int) -> int ! IOError`
 - `io.Reader`: `pub trait Reader`
 - `io.Stderr`: `pub struct Stderr {}`
 - `io.Stdin`: `pub struct Stdin { }`
 - `io.Stdout`: `pub struct Stdout {}`
-- `io.Writer.flush`: `fn flush(write self) ! IOError`
-- `io.Writer.write_all`: `fn write_all(write self, data: Slice[u8]) ! IOError`
-- `io.Writer.write_str`: `fn write_str(write self, text: str) ! IOError`
-- `io.Writer.write`: `fn write(write self, data: Slice[u8]) -> int ! IOError`
+- `io.Writer.flush`: `fn flush(mut self) ! IOError`
+- `io.Writer.write_all`: `fn write_all(mut self, data: Slice[u8]) ! IOError`
+- `io.Writer.write_str`: `fn write_str(mut self, text: str) ! IOError`
+- `io.Writer.write`: `fn write(mut self, data: Slice[u8]) -> int ! IOError`
 - `io.Writer`: `pub trait Writer`
-- `io.copy_stream`: `pub fn copy_stream[R: Reader, W: Writer](reader: write R, writer: write W) -> int ! IOError`
+- `io.copy_stream`: `pub fn copy_stream[R: Reader, W: Writer](reader: mut R, writer: mut W) -> int ! IOError`
 - `io.stderr`: `pub fn stderr() -> Stderr`
 - `io.stdin`: `pub fn stdin() -> Stdin`
 - `io.stdout`: `pub fn stdout() -> Stdout`
@@ -380,21 +380,21 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## list
 
-- `List.at_mut`: `pub fn at_mut(write self, index: int) -> Option[write ref T]`
+- `List.at_mut`: `pub fn at_mut(mut self, index: int) -> Option[mut ref T]`
 - `List.at`: `@noalloc pub fn at(self, index: int) -> Option[ref T]`
 - `List.capacity`: `@noalloc pub fn capacity(self) -> int`
-- `List.clear`: `pub fn clear(write self)`
-- `List.extend`: `pub fn extend(write self, other: own List[T])`
+- `List.clear`: `pub fn clear(mut self)`
+- `List.extend`: `pub fn extend(mut self, other: own List[T])`
 - `List.filled`: `pub fn filled(count: int, value: T) -> List[T]`
-- `List.insert`: `pub fn insert(write self, index: int, value: own T)`
+- `List.insert`: `pub fn insert(mut self, index: int, value: own T)`
 - `List.is_empty`: `@noalloc pub fn is_empty(self) -> bool`
 - `List.len`: `@noalloc pub fn len(self) -> int`
-- `List.pop`: `pub fn pop(write self) -> Option[T]`
-- `List.push`: `pub fn push(write self, value: own T)`
-- `List.remove`: `pub fn remove(write self, index: int) -> T`
-- `List.reserve`: `pub fn reserve(write self, count: int)`
-- `List.set`: `pub fn set(write self, index: int, value: own T)`
-- `List.take`: `pub fn take(write self) -> List[T]`
+- `List.pop`: `pub fn pop(mut self) -> Option[T]`
+- `List.push`: `pub fn push(mut self, value: own T)`
+- `List.remove`: `pub fn remove(mut self, index: int) -> T`
+- `List.reserve`: `pub fn reserve(mut self, count: int)`
+- `List.set`: `pub fn set(mut self, index: int, value: own T)`
+- `List.take`: `pub fn take(mut self) -> List[T]`
 - `List.with_capacity`: `pub fn with_capacity(count: int) -> List[T]`
 
 ## log
@@ -412,34 +412,34 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## map
 
-- `map.Map.at_mut`: `pub fn at_mut(write self, key: K) -> ref(self) Option[write ref V]`
-- `map.Map.at_or_insert`: `pub fn at_or_insert(write self, key: own K, fallback: own V) -> write ref V`
+- `map.Map.at_mut`: `pub fn at_mut(mut self, key: K) -> ref(self) Option[mut ref V]`
+- `map.Map.at_or_insert`: `pub fn at_or_insert(mut self, key: own K, fallback: own V) -> mut ref V`
 - `map.Map.at`: `pub fn at(self, key: K) -> ref(self) Option[ref V]`
-- `map.Map.clear`: `pub fn clear(write self)`
+- `map.Map.clear`: `pub fn clear(mut self)`
 - `map.Map.contains`: `pub fn contains(self, key: K) -> bool`
 - `map.Map.from`: `pub fn from(pairs: own List[(K, V)]) -> Map[K, V]`
-- `map.Map.insert`: `pub fn insert(write self, key: own K, value: own V) -> Option[V]`
+- `map.Map.insert`: `pub fn insert(mut self, key: own K, value: own V) -> Option[V]`
 - `map.Map.is_empty`: `@noalloc pub fn is_empty(self) -> bool`
 - `map.Map.keys`: `pub fn keys(self) -> SliceIter[K]`
 - `map.Map.len`: `@noalloc pub fn len(self) -> int`
-- `map.Map.remove`: `pub fn remove(write self, key: K) -> Option[V]`
+- `map.Map.remove`: `pub fn remove(mut self, key: K) -> Option[V]`
 - `map.Map.values`: `pub fn values(self) -> SliceIter[V]`
 - `map.MapIter`: `pub struct MapIter[K, V] { }`
 - `map.Map`: `pub struct Map[K: Hash + Eq, V] { }`
-- `map.Set.clear`: `pub fn clear(write self)`
+- `map.Set.clear`: `pub fn clear(mut self)`
 - `map.Set.contains`: `pub fn contains(self, item: T) -> bool`
 - `map.Set.from`: `pub fn from(items: own List[T]) -> Set[T]`
-- `map.Set.insert`: `pub fn insert(write self, item: own T) -> bool`
+- `map.Set.insert`: `pub fn insert(mut self, item: own T) -> bool`
 - `map.Set.is_empty`: `@noalloc pub fn is_empty(self) -> bool`
 - `map.Set.len`: `@noalloc pub fn len(self) -> int`
-- `map.Set.remove`: `pub fn remove(write self, item: T) -> bool`
+- `map.Set.remove`: `pub fn remove(mut self, item: T) -> bool`
 - `map.Set`: `pub struct Set[T: Hash + Eq] { }`
 
 ## net
 
 - `net.Conn.close`: `pub fn close(own self) ! NetError`
-- `net.Conn.set_read_timeout`: `pub fn set_read_timeout(write self, timeout: Option[Duration])`
-- `net.Conn.set_write_timeout`: `pub fn set_write_timeout(write self, timeout: Option[Duration])`
+- `net.Conn.set_read_timeout`: `pub fn set_read_timeout(mut self, timeout: Option[Duration])`
+- `net.Conn.set_write_timeout`: `pub fn set_write_timeout(mut self, timeout: Option[Duration])`
 - `net.Conn`: `pub struct Conn { }`
 - `net.Datagram`: `pub struct Datagram { pub size: int; pub host: str; pub port: int; }`
 - `net.Listener.accept`: `pub fn accept(self) -> Conn ! NetError`
@@ -451,10 +451,10 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `net.UdpSocket.bind`: `pub fn bind(host: str, port: int) -> UdpSocket ! NetError`
 - `net.UdpSocket.close`: `pub fn close(own self) ! NetError`
 - `net.UdpSocket.port`: `pub fn port(self) -> int`
-- `net.UdpSocket.recv_from`: `pub fn recv_from(self, buffer: write List[u8], max: int) -> Datagram ! NetError`
+- `net.UdpSocket.recv_from`: `pub fn recv_from(self, buffer: mut List[u8], max: int) -> Datagram ! NetError`
 - `net.UdpSocket.send_to`: `pub fn send_to(self, data: Slice[u8], host: str, port: int) -> int ! NetError`
-- `net.UdpSocket.set_read_timeout`: `pub fn set_read_timeout(write self, timeout: Option[Duration])`
-- `net.UdpSocket.set_write_timeout`: `pub fn set_write_timeout(write self, timeout: Option[Duration])`
+- `net.UdpSocket.set_read_timeout`: `pub fn set_read_timeout(mut self, timeout: Option[Duration])`
+- `net.UdpSocket.set_write_timeout`: `pub fn set_write_timeout(mut self, timeout: Option[Duration])`
 - `net.UdpSocket`: `pub struct UdpSocket { }`
 - `net.connect_unix`: `pub fn connect_unix(path: str, timeout: Option[Duration]) -> Conn ! NetError`
 - `net.connect`: `pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError`
@@ -469,7 +469,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `option.Option.is_some`: `@noalloc pub fn is_some(self) -> bool`
 - `option.Option.map`: `pub fn map[U](self, f: fn(T) -> U) -> Option[U]`
 - `option.Option.ok_or`: `pub fn ok_or[E](self, error: own E) -> Result[T, E]`
-- `option.Option.take`: `pub fn take(write self) -> Option[T]`
+- `option.Option.take`: `pub fn take(mut self) -> Option[T]`
 - `option.Option.unwrap_or`: `pub fn unwrap_or(own self, fallback: own T) -> T`
 - `option.Option`: `@lang(option) pub enum Option[T] { None; Some(value: T); }`
 
@@ -490,29 +490,29 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `prelude.Copy`: `@lang(copy) pub trait Copy`
 - `prelude.Display.display`: `fn display(self) -> str`
 - `prelude.Display`: `@lang(display) pub trait Display`
-- `prelude.Drop.drop`: `fn drop(write self)`
+- `prelude.Drop.drop`: `fn drop(mut self)`
 - `prelude.Drop`: `@lang(drop) pub trait Drop`
 - `prelude.From.from`: `fn from(value: own E) -> Self`
 - `prelude.From`: `@lang(from) pub trait From[E]`
 - `prelude.Index.index`: `fn index(self, key: K) -> V`
-- `prelude.IndexSet.set_index`: `fn set_index(write self, key: own K, value: own V)`
+- `prelude.IndexSet.set_index`: `fn set_index(mut self, key: own K, value: own V)`
 - `prelude.IndexSet`: `@lang(index_set) pub trait IndexSet[K, V]`
 - `prelude.Index`: `@lang(index) pub trait Index[K, V]`
 - `prelude.Iterable.iter`: `fn iter(self) -> I`
 - `prelude.Iterable`: `@lang(iterable) pub trait Iterable[I]`
-- `prelude.Iterator.all`: `fn all(write self, test: fn(T) -> bool) -> bool`
-- `prelude.Iterator.any`: `fn any(write self, test: fn(T) -> bool) -> bool`
-- `prelude.Iterator.count`: `fn count(write self) -> int`
+- `prelude.Iterator.all`: `fn all(mut self, test: fn(T) -> bool) -> bool`
+- `prelude.Iterator.any`: `fn any(mut self, test: fn(T) -> bool) -> bool`
+- `prelude.Iterator.count`: `fn count(mut self) -> int`
 - `prelude.Iterator.enumerate`: `fn enumerate(own self) -> Enumerated[Self, T]`
 - `prelude.Iterator.filter`: `fn filter(own self, keep: own (fn(T) -> bool)) -> Filtered[Self, T]`
-- `prelude.Iterator.find`: `fn find(write self, test: fn(T) -> bool) -> ref(self) Option[T]`
-- `prelude.Iterator.fold`: `fn fold[A](write self, initial: own A, f: fn(A, T) -> A) -> A`
-- `prelude.Iterator.join`: `fn join(write self, separator: str) -> str`
+- `prelude.Iterator.find`: `fn find(mut self, test: fn(T) -> bool) -> ref(self) Option[T]`
+- `prelude.Iterator.fold`: `fn fold[A](mut self, initial: own A, f: fn(A, T) -> A) -> A`
+- `prelude.Iterator.join`: `fn join(mut self, separator: str) -> str`
 - `prelude.Iterator.map`: `fn map[U](own self, f: own (fn(T) -> U)) -> Mapped[Self, T, U]`
-- `prelude.Iterator.next`: `fn next(write self) -> Option[T]`
-- `prelude.Iterator.position`: `fn position(write self, test: fn(T) -> bool) -> Option[int]`
+- `prelude.Iterator.next`: `fn next(mut self) -> Option[T]`
+- `prelude.Iterator.position`: `fn position(mut self, test: fn(T) -> bool) -> Option[int]`
 - `prelude.Iterator.take`: `fn take(own self, count: int) -> Taken[Self, T]`
-- `prelude.Iterator.to_list`: `fn to_list(write self) -> List[T]`
+- `prelude.Iterator.to_list`: `fn to_list(mut self) -> List[T]`
 - `prelude.Iterator.zip`: `fn zip[J: Iterator[U], U](own self, other: own J) -> ref(self, other) Zipped[Self, J, T, U]`
 - `prelude.Iterator`: `@lang(iterator) pub trait Iterator[T]`
 - `prelude.List`: `@lang(list) pub struct List {}`
@@ -581,12 +581,12 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `Slice.is_empty`: `@noalloc pub fn is_empty(self) -> bool`
 - `Slice.last`: `@noalloc pub fn last(self) -> Option[ref T]`
 - `Slice.len`: `@noalloc pub fn len(self) -> int`
-- `Slice.reverse`: `@noalloc pub fn reverse(write self)`
+- `Slice.reverse`: `@noalloc pub fn reverse(mut self)`
 - `Slice.slice`: `@noalloc pub fn slice(self, start: int, end: int) -> Slice[T]`
-- `Slice.sort_by_key`: `pub fn sort_by_key[K](write self, key: fn(T) -> K)`
-- `Slice.sort_by`: `pub fn sort_by(write self, compare: fn(T, T) -> Ordering)`
-- `Slice.sort`: `pub fn sort(write self)`
-- `Slice.swap`: `@noalloc pub fn swap(write self, first: int, second: int)`
+- `Slice.sort_by_key`: `pub fn sort_by_key[K](mut self, key: fn(T) -> K)`
+- `Slice.sort_by`: `pub fn sort_by(mut self, compare: fn(T, T) -> Ordering)`
+- `Slice.sort`: `pub fn sort(mut self)`
+- `Slice.swap`: `@noalloc pub fn swap(mut self, first: int, second: int)`
 - `Slice.to_list`: `pub fn to_list(self) -> List[T]`
 
 ## sqlite
@@ -598,11 +598,11 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sqlite.Db.exec`: `pub fn exec(self, sql: str) ! SqliteError`
 - `sqlite.Db.last_insert_rowid`: `pub fn last_insert_rowid(self) -> int`
 - `sqlite.Db.prepare`: `pub fn prepare(self, sql: str) -> Stmt ! SqliteError`
-- `sqlite.Db.transaction`: `pub fn transaction[T](write self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError`
+- `sqlite.Db.transaction`: `pub fn transaction[T](mut self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError`
 - `sqlite.Db`: `pub struct Db { }`
 - `sqlite.Operation`: `pub enum Operation { @display("open {path}") Open(path: str); @display("close") Close; @display("exec") Exec; @display("prepare") Prepare; @display("bind") Bind; @display("step") Step; @display("reset") Reset; }`
 - `sqlite.SqliteError`: `pub enum SqliteError { @display("{operation}: {message}") Sqlite(operation: Operation, code: int, message: str); }`
-- `sqlite.Stmt.bind`: `pub fn bind[T: Bind](write self, index: int, value: T) ! SqliteError`
+- `sqlite.Stmt.bind`: `pub fn bind[T: Bind](mut self, index: int, value: T) ! SqliteError`
 - `sqlite.Stmt.close`: `pub fn close(own self) ! SqliteError`
 - `sqlite.Stmt.column_count`: `pub fn column_count(self) -> int`
 - `sqlite.Stmt.column_float`: `pub fn column_float(self, index: int) -> f64`
@@ -610,8 +610,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sqlite.Stmt.column_name`: `pub fn column_name(self, index: int) -> str`
 - `sqlite.Stmt.column_null`: `pub fn column_null(self, index: int) -> bool`
 - `sqlite.Stmt.column_str`: `pub fn column_str(self, index: int) -> str`
-- `sqlite.Stmt.reset`: `pub fn reset(write self) ! SqliteError`
-- `sqlite.Stmt.step`: `pub fn step(write self) -> bool ! SqliteError`
+- `sqlite.Stmt.reset`: `pub fn reset(mut self) ! SqliteError`
+- `sqlite.Stmt.step`: `pub fn step(mut self) -> bool ! SqliteError`
 - `sqlite.Stmt`: `pub struct Stmt { }`
 - `sqlite.open`: `pub fn open(path: str) -> Db ! SqliteError`
 
@@ -620,13 +620,13 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `str.Builder.finish`: `pub fn finish(own self) -> str`
 - `str.Builder.len`: `@noalloc pub fn len(self) -> int`
 - `str.Builder.new`: `pub fn new() -> Builder`
-- `str.Builder.push_byte`: `pub fn push_byte(write self, byte: int)`
-- `str.Builder.push`: `pub fn push(write self, text: str)`
+- `str.Builder.push_byte`: `pub fn push_byte(mut self, byte: int)`
+- `str.Builder.push`: `pub fn push(mut self, text: str)`
 - `str.Builder`: `pub struct Builder { }`
 - `str.Chars`: `pub struct Chars { }`
 - `str.Lines`: `pub struct Lines { }`
 - `str.Split`: `pub struct Split { }`
-- `str.append`: `pub fn append(write self, suffix: str)`
+- `str.append`: `pub fn append(mut self, suffix: str)`
 - `str.byte`: `@noalloc pub fn byte(self, index: int) -> u8`
 - `str.bytes`: `@noalloc pub fn bytes(self) -> Slice[u8]`
 - `str.chars`: `@noalloc pub fn chars(self) -> Chars`
@@ -660,7 +660,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## sync
 
-- `sync.Guard.value`: `pub fn value(write self) -> write ref T`
+- `sync.Guard.value`: `pub fn value(mut self) -> mut ref T`
 - `sync.Guard`: `@not_send pub struct Guard[T] { }`
 - `sync.Mutex.lock`: `pub fn lock(self) -> Guard[T]`
 - `sync.Mutex.new`: `pub fn new(value: own T) -> Mutex[T]`
@@ -677,7 +677,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sync.Shared.share`: `pub fn share(self) -> Shared[T]`
 - `sync.Shared.value`: `pub fn value(self) -> ref T`
 - `sync.Shared`: `pub struct Shared[T] { }`
-- `sync.WriteGuard.value`: `pub fn value(write self) -> write ref T`
+- `sync.WriteGuard.value`: `pub fn value(mut self) -> mut ref T`
 - `sync.WriteGuard`: `@not_send pub struct WriteGuard[T] { }`
 
 ## term
@@ -709,7 +709,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `thread.Channel`: `pub struct Channel[T] { }`
 - `thread.Thread.join`: `pub fn join(own self)`
 - `thread.Thread`: `pub struct Thread { }`
-- `thread.spawn`: `@send pub fn spawn(task: own own fn()) -> Thread`
+- `thread.spawn`: `@send pub fn spawn(task: own once fn()) -> Thread`
 
 ## time
 

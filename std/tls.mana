@@ -34,14 +34,14 @@ fn prepare(conn: own Conn, timeout: Option[Duration]) -> Conn {
     return owned;
 }
 
-fn client_handshake(session: write Session, host: str, roots: Option[str]) ! TlsFailure {
+fn client_handshake(session: mut Session, host: str, roots: Option[str]) ! TlsFailure {
     var server_name = copy(host);
     if is_ip_literal(host) {
         server_name = "";
     }
-    let pending = start_client(write session, server_name)?;
+    let pending = start_client(session, server_name)?;
     verify_peer(pending.certificates, host, roots)?;
-    finish_client(write session, pending)?;
+    finish_client(session, pending)?;
 }
 
 pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError {
@@ -51,7 +51,7 @@ pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError {
     }
     let ready = prepare(conn, copy(config.timeout));
     var session = new_session(ready, host);
-    match client_handshake(write session, host, copy(config.roots)) {
+    match client_handshake(mut session, host, copy(config.roots)) {
         .Ok => return Tls(session = session),
         .Err(error) => return .Err(session.fail(error, .TlsHandshake(peer = copy(host)))),
     }
@@ -65,7 +65,7 @@ pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError {
     };
     let ready = prepare(conn, copy(config.timeout));
     var session = new_session(ready, certificate);
-    match server_handshake(write session, identity) {
+    match server_handshake(mut session, identity) {
         .Ok => return Tls(session = session),
         .Err(error) => {
             let peer = session.peer();
@@ -74,13 +74,13 @@ pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError {
     }
 }
 
-fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! NetError {
+fn receive(connection: mut Tls, buffer: mut List[u8], limit: int) -> int ! NetError {
     if limit <= 0 {
         let operation = Operation.TlsRead(peer = connection.session.peer());
         return .Err(.Tls(operation = operation, message = "limit must be positive"));
     }
     if connection.plaintext.len() == 0 {
-        match read_data(write connection.session, write connection.plaintext) {
+        match read_data(connection.session, connection.plaintext) {
             .Ok(open) => {
                 if !open {
                     return 0;
@@ -101,7 +101,7 @@ fn receive(connection: write Tls, buffer: write List[u8], limit: int) -> int ! N
     return count;
 }
 
-fn transmit(connection: write Tls, data: Slice[u8]) -> int ! NetError {
+fn transmit(connection: mut Tls, data: Slice[u8]) -> int ! NetError {
     match connection.session.send_record(.ApplicationData, data) {
         .Ok => return data.len(),
         .Err(error) => {
@@ -112,14 +112,14 @@ fn transmit(connection: write Tls, data: Slice[u8]) -> int ! NetError {
 }
 
 impl Reader for Tls {
-    fn read(write self, buffer: write List[u8], max: int) -> int ! IOError {
-        return receive(write self, write buffer, max)?;
+    fn read(mut self, buffer: mut List[u8], max: int) -> int ! IOError {
+        return receive(self, buffer, max)?;
     }
 }
 
 impl Writer for Tls {
-    fn write(write self, data: Slice[u8]) -> int ! IOError {
-        return transmit(write self, data)?;
+    fn write(mut self, data: Slice[u8]) -> int ! IOError {
+        return transmit(self, data)?;
     }
 }
 
@@ -133,7 +133,7 @@ impl Tls {
 }
 
 impl Drop for Tls {
-    fn drop(write self) {
+    fn drop(mut self) {
         if !self.session.is_close_sent() {
             self.session.send_alert(.CloseNotify);
         }

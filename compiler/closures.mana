@@ -28,7 +28,7 @@ import places.{place, root_local, ROOT_FIELD};
 import loans.{end_loans};
 
 pub fn intern_fn(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     params: List[int],
     result: int,
     mode: Authority,
@@ -36,16 +36,16 @@ pub fn intern_fn(
     send: bool,
     token: Token,
 ) -> int ! FrontendError {
-    let range = arguments(write compiler.types, params);
+    let range = arguments(compiler.types, params);
     return intern_type(
-        write compiler.types,
+        compiler.types,
         TypeKind.Fn(params = range, result = result, mode = mode, views = views, send = send),
         token,
     )?;
 }
 
 pub fn function_type(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     id: int,
     owner: int,
     bindings: Range,
@@ -58,12 +58,12 @@ pub fn function_type(
             var index = 0;
             while index < parameters.count {
                 let item = child(compiler.tree, parameters, index);
-                let type_id = resolve_type(write compiler, item, owner, bindings)?;
+                let type_id = resolve_type(compiler, item, owner, bindings)?;
                 list_push(params, type_id);
                 index = index + 1;
             }
-            let output = resolve_type(write compiler, result, owner, bindings)?;
-            return intern_fn(write compiler, params, output, mode, false, true, token)?;
+            let output = resolve_type(compiler, result, owner, bindings)?;
+            return intern_fn(compiler, params, output, mode, false, true, token)?;
         },
         _ => diagnostic(Code.Type, token, "expected a function type")?,
     }
@@ -80,7 +80,7 @@ pub fn fn_mode(compiler: Compiler, type_id: int) -> Authority {
     }
 }
 
-fn clear_written(compiler: write Compiler) {
+fn clear_written(compiler: mut Compiler) {
     var index = 0;
     while index < list_len(compiler.flow.locals) {
         var local = list_get(compiler.flow.locals, index);
@@ -90,7 +90,7 @@ fn clear_written(compiler: write Compiler) {
     }
 }
 
-pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! FrontendError {
+pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
         .Closure(
@@ -112,7 +112,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                         var type_id = expected_param(compiler, index);
                         if type_name >= 0 {
                             let declared = resolve_type(
-                                write compiler,
+                                compiler,
                                 type_name,
                                 function.declaration,
                                 function.arguments,
@@ -131,15 +131,15 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
             }
             let saved = copy(compiler.flow.locals);
             let saved_frame = compiler.flow.frame;
-            let saved_defers = take_defers(write compiler);
+            let saved_defers = take_defers(compiler);
             compiler.flow.frame = list_len(saved);
             let saved_result = compiler.flow.result;
-            clear_written(write compiler);
+            clear_written(compiler);
             var param_bindings = List[int]();
             index = 0;
             while index < list_len(param_names) {
                 let binding = bind(
-                    write compiler,
+                    compiler,
                     list_get(param_names, index),
                     list_get(params, index),
                     false,
@@ -150,7 +150,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                 index = index + 1;
             }
             var names = List[int]();
-            capture_names(compiler, body, write names);
+            capture_names(compiler, body, mut names);
             var slots = List[int]();
             index = 0;
             while index < list_len(names) {
@@ -160,15 +160,10 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                 }
                 index = index + 1;
             }
-            let moved = moved_captures(write compiler, moves, slots, mode, token)?;
+            let moved = moved_captures(compiler, moves, slots, mode, token)?;
             var output = expected_result(compiler);
             if result >= 0 {
-                output = resolve_type(
-                    write compiler,
-                    result,
-                    function.declaration,
-                    function.arguments,
-                )?;
+                output = resolve_type(compiler, result, function.declaration, function.arguments)?;
             }
             compiler.flow.result = output;
             compiler.expected = Expected.from_type(output);
@@ -176,11 +171,11 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
             let body_diagnostics = list_len(compiler.diagnostics);
             match list_get(compiler.tree.nodes, body).kind {
                 .Block(_) => {
-                    let compiled = block(write compiler, body)?;
+                    let compiled = block(compiler, body)?;
                     body_id = compiled.id;
                 },
                 _ => {
-                    let value = expression(write compiler, body)?;
+                    let value = expression(compiler, body)?;
                     if output == 0 {
                         output = value.type_id;
                     }
@@ -189,10 +184,10 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                     }
                     var stored = value.id;
                     if !is_scalar(output, .Void) {
-                        stored = own_value(write compiler, value, token)?;
+                        stored = own_value(compiler, value, token)?;
                     }
                     body_id = append(
-                        write compiler,
+                        compiler,
                         Operation.Return(value = stored, drops = -1),
                         output,
                         token,
@@ -226,15 +221,15 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                     views = true;
                 }
                 let local_op = Operation.Local(name = binding);
-                let local = append(write compiler, local_op, outer.type_id, token);
-                let path = place(write compiler, binding, -1, ROOT_FIELD);
+                let local = append(compiler, local_op, outer.type_id, token);
+                let path = place(compiler, binding, -1, ROOT_FIELD);
                 let cap = Expr(id = local, type_id = outer.type_id, path = path, borrowed = true);
                 var granted = captured_authority(
                     list_get(compiler.flow.locals, slot),
                     list_get(used, slot),
                 );
                 if list_get(used, slot).moved && !list_get(compiler.flow.locals, slot).moved
-                    && holds_drop(write compiler, outer.type_id) {
+                    && holds_drop(compiler, outer.type_id) {
                     diagnostic(
                         Code.Move,
                         token,
@@ -251,41 +246,35 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
                     }
                 }
                 if granted != Authority.Own {
-                    pass_value(write compiler, cap, granted, token)?;
+                    pass_value(compiler, cap, granted, token)?;
                 }
                 if granted == Authority.Write || granted == Authority.Read && !copied {
                     views = true;
                 }
-                require_capture(write compiler, mode, granted, outer.name, token);
+                require_capture(compiler, mode, granted, outer.name, token);
                 capture_mode = stronger(capture_mode, granted);
                 list_push(capture_nodes, local);
                 index = index + 1;
             }
-            merge_moves(write compiler, used);
+            merge_moves(compiler, used);
             let type_id = intern_fn(
-                write compiler,
-                params,
-                output,
-                capture_mode,
-                views,
-                can_send,
-                token,
+                compiler, params, output, capture_mode, views, can_send, token,
             )?;
             if list_len(capture_nodes) > 0 && error_since(compiler, body_diagnostics) {
-                record_alloc(write compiler, token, .ClosureEnvironment);
+                record_alloc(compiler, token, .ClosureEnvironment);
             } else if list_len(capture_nodes) > 0 {
-                note_alloc(write compiler, token, .ClosureEnvironment)?;
+                note_alloc(compiler, token, .ClosureEnvironment)?;
             }
-            let captures = edges(write compiler, capture_nodes);
-            let param_range = edges(write compiler, param_bindings);
-            let moved_range = edges(write compiler, moved);
+            let captures = edges(compiler, capture_nodes);
+            let param_range = edges(compiler, param_bindings);
+            let moved_range = edges(compiler, moved);
             let kind = Operation.Closure(
                 body = body_id,
                 captures = captures,
                 params = param_range,
                 moves = moved_range,
             );
-            return checked(write compiler, kind, type_id, token);
+            return checked(compiler, kind, type_id, token);
         },
         _ => diagnostic(Code.Type, token, "expected a closure")?,
     }
@@ -293,7 +282,7 @@ pub fn closure_value(compiler: write Compiler, id: int, token: Token) -> Expr ! 
 }
 
 pub fn invoke_fn(
-    compiler: write Compiler,
+    compiler: mut Compiler,
     callee: Expr,
     argument_range: Range,
     token: Token,
@@ -310,10 +299,10 @@ pub fn invoke_fn(
             if mode == Authority.Own && root >= 0 {
                 var local = list_get(compiler.flow.locals, root);
                 if local.moved {
-                    diagnostic(Code.CallOnce, token, "own fn is callable once")?;
+                    diagnostic(Code.CallOnce, token, "a once fn is callable once")?;
                 }
                 if list_get(compiler.bindings, local.binding).mode != Authority.Own {
-                    let message = "own fn is callable once; call it through an owned binding";
+                    let message = "a once fn is callable once; call it through an owned binding";
                     diagnostic(Code.CallOnce, token, message)?;
                 }
                 local.moved = true;
@@ -330,16 +319,16 @@ pub fn invoke_fn(
                 let value_id = argument_value(compiler.tree, node);
                 let want = argument(compiler.types, params, index);
                 compiler.expected = Expected.from_type(want);
-                let value = expression(write compiler, value_id)?;
+                let value = expression(compiler, value_id)?;
                 compiler.expected = Expected.None;
                 if !types_match(compiler, value.type_id, want) {
                     diagnostic(Code.Call, token, "argument has the wrong type")?;
                 }
                 let read = Authority.Read;
-                check_spelling(write compiler, node, spelled, read, -1, want, value, token)?;
-                let stored = pass_value(write compiler, value, Authority.Read, token)?;
+                check_spelling(compiler, node, spelled, read, -1, want, value, token)?;
+                let stored = pass_value(compiler, value, Authority.Read, token)?;
                 let item = append(
-                    write compiler,
+                    compiler,
                     Operation.Argument(value = stored, mode = Authority.Read, field = index),
                     value.type_id,
                     token,
@@ -348,11 +337,11 @@ pub fn invoke_fn(
                 list_push(values, value);
                 index = index + 1;
             }
-            end_loans(write compiler, base);
-            let source = invoke_source(write compiler, params, result, values, token);
-            let range = edges(write compiler, checked_arguments);
+            end_loans(compiler, base);
+            let source = invoke_source(compiler, params, result, values, token);
+            let range = edges(compiler, checked_arguments);
             let kind = Operation.Invoke(value = callee.id, arguments = range);
-            var invoked = checked(write compiler, kind, result, token);
+            var invoked = checked(compiler, kind, result, token);
             invoked.path = source;
             return invoked;
         },

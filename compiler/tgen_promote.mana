@@ -94,16 +94,16 @@ fn save_line(cpu: Isa, reg: Loc, off: int, load: bool) -> Ins {
     return make(Op.Mov, [frame_slot(cpu, off), reg_arg(reg)], cpu);
 }
 
-fn add(lines: write List[Ins], out: write List[int], ins: own Ins) {
+fn add(lines: mut List[Ins], out: mut List[int], ins: own Ins) {
     lines.push(ins);
     out.push(lines.len() - 1);
 }
 
-fn saves(lines: write List[Ins], out: write List[int], plan: Plan, cpu: Isa, load: bool) {
+fn saves(lines: mut List[Ins], out: mut List[int], plan: Plan, cpu: Isa, load: bool) {
     var index = 0;
     while index < plan.chosen.len() {
         let save = save_line(cpu, plan.regs[index], plan.frame + 8 * index, load);
-        add(write lines, write out, save);
+        add(lines, out, save);
         index += 1;
     }
 }
@@ -132,7 +132,7 @@ fn is_role(lines: List[Ins], at: int, role: InsRole) -> bool {
 }
 
 fn emit(
-    lines: write List[Ins],
+    lines: mut List[Ins],
     parsed: Parsed,
     cpu: Isa,
     plan: Plan,
@@ -171,7 +171,7 @@ fn emit(
             },
             .Replace(ins) => {
                 if !skip {
-                    add(write lines, write out, copy(ins));
+                    add(lines, mut out, copy(ins));
                 }
                 skip = true;
             },
@@ -185,10 +185,10 @@ fn emit(
             .Reg(loc) => {
                 if access.kind == AccessKind.Load && access.reg != loc {
                     let moved = make(Op.Mov, [reg_arg(access.reg), reg_arg(loc)], cpu);
-                    add(write lines, write out, moved);
+                    add(lines, mut out, moved);
                 } else if access.kind == AccessKind.Store && access.reg != loc {
                     let moved = make(Op.Mov, [reg_arg(loc), reg_arg(access.reg)], cpu);
-                    add(write lines, write out, moved);
+                    add(lines, mut out, moved);
                 }
                 at += 1;
                 continue;
@@ -202,19 +202,19 @@ fn emit(
         let anchored = is_role(lines, at, .FrameBase);
         if saving && opening {
             opened += 1;
-            add(write lines, write out, stack_step(cpu, Op.Sub, plan.bigger));
+            add(lines, mut out, stack_step(cpu, Op.Sub, plan.bigger));
         } else if saving && closing {
             closed += 1;
-            saves(write lines, write out, plan, cpu, true);
+            saves(lines, mut out, plan, cpu, true);
             if cpu == Isa.Arm64 {
-                add(write lines, write out, stack_step(cpu, Op.Add, plan.bigger));
+                add(lines, mut out, stack_step(cpu, Op.Add, plan.bigger));
             } else {
                 out.push(at);
             }
         } else {
             out.push(at);
             if saving && anchored {
-                saves(write lines, write out, plan, cpu, false);
+                saves(lines, mut out, plan, cpu, false);
             }
         }
         at += 1;
@@ -225,14 +225,14 @@ fn emit(
     return out;
 }
 
-fn plain(lines: write List[Ins], edits: List[Edit]) -> List[int] {
+fn plain(lines: mut List[Ins], edits: List[Edit]) -> List[int] {
     var out: List[int] = [];
     let count = edits.len();
     var at = 0;
     while at < count {
         match edits[at] {
             .Keep => out.push(at),
-            .Replace(ins) => add(write lines, write out, copy(ins)),
+            .Replace(ins) => add(lines, mut out, copy(ins)),
             .Drop => {},
         }
         at += 1;
@@ -240,8 +240,8 @@ fn plain(lines: write List[Ins], edits: List[Edit]) -> List[int] {
     return out;
 }
 
-pub fn promote(g: write Tgen, frame: int) {
-    optimize(write g, frame);
+pub fn promote(g: mut Tgen, frame: int) {
+    optimize(g, frame);
     g.out = shrink(g.out.take(), g.target.isa);
     if frame >= 4096 && g.target.isa == Isa.Arm64 {
         g.out = a64.legalize(g.out.take());
@@ -251,15 +251,15 @@ pub fn promote(g: write Tgen, frame: int) {
     }
 }
 
-fn optimize(g: write Tgen, frame: int) {
+fn optimize(g: mut Tgen, frame: int) {
     let cpu = g.target.isa;
     var lines = g.out.take();
     let parsed = analyze(lines, cpu);
     let limit = frame + 8;
     let edits = fusions(lines, parsed, cpu, limit);
     if !parsed.known {
-        let order = plain(write lines, edits);
-        g.out = tidy(write lines, order, cpu);
+        let order = plain(mut lines, edits);
+        g.out = tidy(mut lines, order, cpu);
         return;
     }
     let objects = frame_objects(g, limit);
@@ -294,10 +294,10 @@ fn optimize(g: write Tgen, frame: int) {
         bigger = frame;
     }
     var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger, saved = !small);
-    var order = emit(write lines, parsed, cpu, plan, owner, edits);
+    var order = emit(mut lines, parsed, cpu, plan, owner, edits);
     if order.len() == 0 {
         plan.chosen = [];
-        order = emit(write lines, parsed, cpu, plan, owner, edits);
+        order = emit(mut lines, parsed, cpu, plan, owner, edits);
     }
-    g.out = tidy(write lines, order, cpu);
+    g.out = tidy(mut lines, order, cpu);
 }

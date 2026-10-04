@@ -8,17 +8,17 @@ import syntax.{Authority, Declaration, Range, Syntax, child, children};
 
 const NEEDS_JSON: str = "the Decode and Encode derives need the std json module";
 
-pub fn derive_codec(compiler: write Compiler) ! FrontendError {
+pub fn derive_codec(compiler: mut Compiler) ! FrontendError {
     let total = list_len(compiler.declarations);
     var index = 0;
     while index < total {
         let decode = derive_node(compiler, index, LangItem.Decode);
         if decode >= 0 {
-            decode_impl(write compiler, index, decode)?;
+            decode_impl(compiler, index, decode)?;
         }
         let encode = derive_node(compiler, index, LangItem.Encode);
         if encode >= 0 {
-            encode_impl(write compiler, index, encode)?;
+            encode_impl(compiler, index, encode)?;
         }
         index = index + 1;
     }
@@ -47,145 +47,139 @@ fn required(compiler: Compiler, items: List[LangItem], token: Token) ! FrontendE
     }
 }
 
-fn direct_type(compiler: write Compiler, item: LangItem, at: int) -> int {
+fn direct_type(compiler: mut Compiler, item: LangItem, at: int) -> int {
     let kind = Syntax.DirectType(declaration = lang_decl(compiler, item));
-    return node(write compiler, kind, at);
+    return node(compiler, kind, at);
 }
 
-fn text_type(compiler: write Compiler, at: int) -> int {
-    return synth.name(write compiler, intern(write compiler.symbols, "str"), at);
+fn text_type(compiler: mut Compiler, at: int) -> int {
+    return synth.name(compiler, intern(compiler.symbols, "str"), at);
 }
 
-fn read_name(compiler: write Compiler, label: int, at: int) -> int {
-    let value = synth.name(write compiler, label, at);
-    return synth.argument(write compiler, -1, value, Authority.Read, at);
+fn read_name(compiler: mut Compiler, label: int, at: int) -> int {
+    let value = synth.name(compiler, label, at);
+    return synth.argument(compiler, -1, value, Authority.Read, at);
 }
 
-fn decode_member(compiler: write Compiler, member: int, value: int, path: int, at: int) -> int {
+fn decode_member(compiler: mut Compiler, member: int, value: int, path: int, at: int) -> int {
     match list_get(compiler.tree.nodes, member).kind {
         .Member(name, type_name = _, default, exported = _) => {
-            let label = synth.text(write compiler, spelling(compiler.symbols, name), at);
-            var parts = [read_name(write compiler, value, at), read_name(write compiler, path, at)];
+            let label = synth.text(compiler, spelling(compiler.symbols, name), at);
+            var parts = [read_name(compiler, value, at), read_name(compiler, path, at)];
             parts.push(label);
             var helper = lang_decl(compiler, LangItem.DecodeField);
             if default >= 0 {
                 helper = lang_decl(compiler, LangItem.DecodeFieldOr);
                 parts.push(default);
             }
-            let call = synth.direct(write compiler, helper, parts, at);
-            let tried = node(write compiler, Syntax.Propagate(value = call), at);
-            return synth.argument(write compiler, name, tried, Authority.Read, at);
+            let call = synth.direct(compiler, helper, parts, at);
+            let tried = node(compiler, Syntax.Propagate(value = call), at);
+            return synth.argument(compiler, name, tried, Authority.Read, at);
         },
         _ => return -1,
     }
 }
 
-fn decode_impl(compiler: write Compiler, owner: int, derived: int) ! FrontendError {
+fn decode_impl(compiler: mut Compiler, owner: int, derived: int) ! FrontendError {
     let item = copy(list_get(compiler.declarations, owner));
     let at = item.name_token;
     let token = list_get(compiler.tokens, at);
     let needed = [LangItem.JsonValue, .JsonError, .DecodeField, .DecodeFieldOr];
     required(compiler, needed, token)?;
     let fields = members(compiler, item, token)?;
-    let value = synth.hidden(write compiler, "json", "value");
-    let path = synth.hidden(write compiler, "json", "path");
+    let value = synth.hidden(compiler, "json", "value");
+    let path = synth.hidden(compiler, "json", "path");
     var values = List[int]();
     var index = 0;
     while index < fields.count {
         let member = child(compiler.tree, fields, index);
-        let argument = decode_member(write compiler, member, value, path, at);
+        let argument = decode_member(compiler, member, value, path, at);
         if argument >= 0 {
             values.push(argument);
         }
         index = index + 1;
     }
-    let owner_name = synth.name(write compiler, item.name, at);
-    let build = synth.call(write compiler, owner_name, values, at);
-    let body = synth.block(write compiler, [synth.returns(write compiler, build, at)], at);
-    let value_type = direct_type(write compiler, .JsonValue, at);
+    let owner_name = synth.name(compiler, item.name, at);
+    let build = synth.call(compiler, owner_name, values, at);
+    let body = synth.block(compiler, [synth.returns(compiler, build, at)], at);
+    let value_type = direct_type(compiler, .JsonValue, at);
     let parameters = [
-        synth.parameter(write compiler, value, value_type, at),
-        synth.parameter(write compiler, path, text_type(write compiler, at), at),
+        synth.parameter(compiler, value, value_type, at),
+        synth.parameter(compiler, path, text_type(compiler, at), at),
     ];
-    let result = synth.name(write compiler, item.name, at);
-    let error = direct_type(write compiler, .JsonError, at);
+    let result = synth.name(compiler, item.name, at);
+    let error = direct_type(compiler, .JsonError, at);
     let kind = Syntax.Function(
-        parameters = children(write compiler.tree, parameters),
+        parameters = children(compiler.tree, parameters),
         result = result,
         error = error,
         body = body,
     );
-    let function = node(write compiler, kind, at);
-    let method_name = intern(write compiler.symbols, "decode");
-    let method = synth.method_item(write compiler, method_name, function, at);
-    let target = synth.name(write compiler, item.name, at);
+    let function = node(compiler, kind, at);
+    let method_name = intern(compiler.symbols, "decode");
+    let method = synth.method_item(compiler, method_name, function, at);
+    let target = synth.name(compiler, item.name, at);
     let none = Range(start = 0, count = 0);
-    synth.push_impl(write compiler, item, target, derived, [method], none, at);
+    synth.push_impl(compiler, item, target, derived, [method], none, at);
 }
 
-fn append_text(compiler: write Compiler, out: int, text: str, at: int) -> int {
-    let base = synth.name(write compiler, out, at);
-    let method = intern(write compiler.symbols, "append");
-    let call = synth.method(
-        write compiler,
-        base,
-        method,
-        [synth.text(write compiler, text, at)],
-        at,
-    );
-    return synth.evaluate(write compiler, call, at);
+fn append_text(compiler: mut Compiler, out: int, text: str, at: int) -> int {
+    let base = synth.name(compiler, out, at);
+    let method = intern(compiler.symbols, "append");
+    let call = synth.method(compiler, base, method, [synth.text(compiler, text, at)], at);
+    return synth.evaluate(compiler, call, at);
 }
 
-fn encode_member(compiler: write Compiler, member: int, out: int, first: bool, at: int) -> int {
+fn encode_member(compiler: mut Compiler, member: int, out: int, first: bool, at: int) -> int {
     match list_get(compiler.tree.nodes, member).kind {
         .Member(name, type_name = _, default = _, exported = _) => {
-            let target = synth.name(write compiler, out, at);
-            let writer = synth.argument(write compiler, -1, target, Authority.Write, at);
-            let label = synth.text(write compiler, spelling(compiler.symbols, name), at);
-            let receiver = synth.name(write compiler, synth.receiver_name(), at);
-            let field = synth.field(write compiler, receiver, name, at);
-            let flag = synth.boolean(write compiler, first, at);
+            let target = synth.name(compiler, out, at);
+            let writer = synth.argument(compiler, -1, target, Authority.Write, at);
+            let label = synth.text(compiler, spelling(compiler.symbols, name), at);
+            let receiver = synth.name(compiler, synth.receiver_name(), at);
+            let field = synth.field(compiler, receiver, name, at);
+            let flag = synth.boolean(compiler, first, at);
             let helper = lang_decl(compiler, LangItem.EncodeField);
-            let call = synth.direct(write compiler, helper, [writer, label, field, flag], at);
-            return synth.evaluate(write compiler, call, at);
+            let call = synth.direct(compiler, helper, [writer, label, field, flag], at);
+            return synth.evaluate(compiler, call, at);
         },
         _ => return -1,
     }
 }
 
-fn encode_impl(compiler: write Compiler, owner: int, derived: int) ! FrontendError {
+fn encode_impl(compiler: mut Compiler, owner: int, derived: int) ! FrontendError {
     let item = copy(list_get(compiler.declarations, owner));
     let at = item.name_token;
     let token = list_get(compiler.tokens, at);
     required(compiler, [LangItem.EncodeField], token)?;
     let fields = members(compiler, item, token)?;
-    let out = synth.hidden(write compiler, "json", "out");
-    var statements = [append_text(write compiler, out, "{", at)];
+    let out = synth.hidden(compiler, "json", "out");
+    var statements = [append_text(compiler, out, "{", at)];
     var index = 0;
     while index < fields.count {
         let member = child(compiler.tree, fields, index);
-        let statement = encode_member(write compiler, member, out, index == 0, at);
+        let statement = encode_member(compiler, member, out, index == 0, at);
         if statement >= 0 {
             statements.push(statement);
         }
         index = index + 1;
     }
-    statements.push(append_text(write compiler, out, "}", at));
-    let body = synth.block(write compiler, statements, at);
+    statements.push(append_text(compiler, out, "}", at));
+    let body = synth.block(compiler, statements, at);
     let writer = Syntax.Parameter(
         name = out,
-        type_name = text_type(write compiler, at),
+        type_name = text_type(compiler, at),
         mode = Authority.Write,
         receiver = false,
     );
     let parameters = [
-        synth.parameter(write compiler, synth.receiver_name(), -1, at),
-        node(write compiler, writer, at),
+        synth.parameter(compiler, synth.receiver_name(), -1, at),
+        node(compiler, writer, at),
     ];
-    let function = synth.function(write compiler, parameters, -1, body, at);
-    let method_name = intern(write compiler.symbols, "encode_json");
-    let method = synth.method_item(write compiler, method_name, function, at);
-    let target = synth.name(write compiler, item.name, at);
+    let function = synth.function(compiler, parameters, -1, body, at);
+    let method_name = intern(compiler.symbols, "encode_json");
+    let method = synth.method_item(compiler, method_name, function, at);
+    let target = synth.name(compiler, item.name, at);
     let none = Range(start = 0, count = 0);
-    synth.push_impl(write compiler, item, target, derived, [method], none, at);
+    synth.push_impl(compiler, item, target, derived, [method], none, at);
 }
