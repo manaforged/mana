@@ -2,7 +2,7 @@ import os.sys.{env_value, sys_write};
 import rt.cells.{Cell, cell};
 import rt.io.{release_output};
 import rt.pool.{pool_free};
-import rt.sites.{site_alloc, site_free, site_move, site_report};
+import rt.sites.{site_alloc, site_begin_move, site_free, site_live, site_move, site_report};
 import rt.text.{text_len};
 
 @derive(Eq, Variants)
@@ -41,37 +41,37 @@ fn mode_on() -> StatsMode {
 }
 
 pub(std) fn count_alloc(address: int) {
-    unsafe {
-        if word_read(cell(.StatsOn)) == 0 {
-            return;
-        }
-        atomic_add(cell(.Allocs), 1);
+    let mode = mode_on();
+    if mode == StatsMode.Off {
+        return;
     }
-    if mode_on() == StatsMode.Sites {
-        site_alloc(address);
+    unsafe {
+        let id = atomic_add(cell(.Allocs), 1);
+        site_alloc(address, id, mode == StatsMode.Sites);
     }
 }
 
-pub(std) fn count_move(from: int, to: int) {
-    unsafe {
-        if word_read(cell(.StatsOn)) == 0 {
-            return;
-        }
+pub(std) fn begin_move(address: int) -> bool {
+    if address == 0 || mode_on() == StatsMode.Off {
+        return false;
     }
-    if mode_on() == StatsMode.Sites && from != to {
+    site_begin_move(address);
+    return true;
+}
+
+pub(std) fn count_move(from: int, to: int, tracking: bool) {
+    if tracking {
         site_move(from, to);
     }
 }
 
 pub(std) fn count_free(address: int) {
-    unsafe {
-        if word_read(cell(.StatsOn)) == 0 {
-            return;
-        }
-        atomic_add(cell(.Frees), 1);
+    if mode_on() == StatsMode.Off {
+        return;
     }
-    if mode_on() == StatsMode.Sites {
-        site_free(address);
+    site_free(address);
+    unsafe {
+        atomic_add(cell(.Frees), 1);
     }
 }
 
@@ -93,9 +93,10 @@ pub(std) fn stats_report() {
         site_report();
         return;
     }
-    var line = f"mana stats: allocs={allocs} frees={frees} live={allocs - frees}\n";
+    let live = site_live();
+    var line = f"mana stats: allocs={allocs} frees={frees} live={live}\n";
     if mode == StatsMode.Live {
-        line = f"mana stats: live={allocs - frees}\n";
+        line = f"mana stats: live={live}\n";
     }
     unsafe {
         sys_write(2, str_bytes(line), text_len(line));
