@@ -229,14 +229,23 @@ it, so an unpacked release archive runs from any directory. The root
 ### Allocation statistics
 
 Set `MANA_STATS` to get allocation counts when a program exits.
-`std/rt/stats.mana` owns these.
+`std/rt/stats.mana` owns these. With statistics enabled, the allocation
+registry in `std/rt/sites.mana` assigns each allocation an identity,
+preserves it across reallocation, and rejects release of an address
+that is no longer tracked. Live counts come from this registry.
 
 | Setting | Output to stderr at exit |
 | --- | --- |
 | `MANA_STATS=1` | `mana stats: allocs=N frees=N live=N` |
 | `MANA_STATS=live` | `mana stats: live=N`, the same on every OS |
+| `MANA_STATS=sites` | Live count followed by allocation source locations |
 
 ### Backend
+
+`std/rt/list.mana` owns list buffer reclamation. Mutation calls pass
+both element share and drop functions to a copy-on-write detach. The
+last release destroys the old elements and frees their buffer even
+when another thread releases its copy during the detach.
 
 `ir.assignment_type` reads the declared type of an assigned field,
 keeps a stored read view, and unwraps a writable view to its target.

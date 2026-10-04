@@ -5,12 +5,16 @@ import rt.where_format.{WHERE_LINE_UNIT};
 import rt.where.{Walk, WhereTable, etext, user_row, where_row, where_table, write_line};
 
 const HEADER: int = 16;
-const ENTRY: int = 16;
+const ENTRY: int = 24;
 const FIRST_CAPACITY: int = 1024;
 const HASH_MULTIPLIER: int = -7046029254386353131;
 const HASH_SHIFT: int = 4;
 const NO_SITE: int = -1;
-const UNTRACKED: int = -2;
+
+struct Allocation {
+    site: int;
+    id: int;
+}
 
 fn lock() {
     unsafe {
@@ -65,14 +69,15 @@ fn find(table: int, address: int) -> int {
     return slot;
 }
 
-fn put(table: int, address: int, site: int) {
+fn put(table: int, address: int, allocation: Allocation) {
     let slot = find(table, address);
     unsafe {
         if word_read(entry(table, slot)) == 0 {
             word_write(table + 8, word_read(table + 8) + 1);
         }
         word_write(entry(table, slot), address);
-        word_write(entry(table, slot) + 8, site);
+        word_write(entry(table, slot) + 8, allocation.site);
+        word_write(entry(table, slot) + 16, allocation.id);
     }
 }
 
@@ -93,7 +98,7 @@ fn grown(table: int) -> int {
         while slot < capacity(table) {
             let address = word_read(entry(table, slot));
             if address != 0 {
-                put(fresh, address, word_read(entry(table, slot) + 8));
+                put(fresh, address, record(table, slot));
             }
             slot = slot + 1;
         }
@@ -102,17 +107,26 @@ fn grown(table: int) -> int {
     }
 }
 
-fn take(table: int, address: int) -> int {
+fn record(table: int, slot: int) -> Allocation {
+    unsafe {
+        return Allocation(
+            site = word_read(entry(table, slot) + 8),
+            id = word_read(entry(table, slot) + 16),
+        );
+    }
+}
+
+fn take(table: int, address: int) -> Allocation {
     if table == 0 {
-        return UNTRACKED;
+        return Allocation(site = NO_SITE, id = 0);
     }
     let mask = capacity(table) - 1;
     var slot = find(table, address);
     unsafe {
         if word_read(entry(table, slot)) == 0 {
-            return UNTRACKED;
+            return Allocation(site = NO_SITE, id = 0);
         }
-        let site = word_read(entry(table, slot) + 8);
+        let allocation = record(table, slot);
         word_write(table + 8, word_read(table + 8) - 1);
         var next = (slot + 1) & mask;
         while word_read(entry(table, next)) != 0 {
@@ -121,12 +135,13 @@ fn take(table: int, address: int) -> int {
             if (next - wanted) & mask >= (next - slot) & mask {
                 word_write(entry(table, slot), moved);
                 word_write(entry(table, slot) + 8, word_read(entry(table, next) + 8));
+                word_write(entry(table, slot) + 16, word_read(entry(table, next) + 16));
                 slot = next;
             }
             next = (next + 1) & mask;
         }
         word_write(entry(table, slot), 0);
-        return site;
+        return allocation;
     }
 }
 
@@ -134,37 +149,68 @@ fn current_site() -> int {
     return user_row(where_table(), Walk(pc = 0, frame = frame_start()));
 }
 
-pub(std) fn site_alloc(address: int) {
-    let site = current_site();
+pub(std) fn site_alloc(address: int, id: int, located: bool) {
+    let site = if located { current_site() } else { NO_SITE };
     lock();
     unsafe {
         let table = grown(word_read(cell(.SiteTable)));
-        word_write(cell(.SiteTable), table);
-        if table != 0 {
-            put(table, address, site);
+        if table == 0 {
+            unlock();
+            panic("out of memory tracking allocations");
         }
+        word_write(cell(.SiteTable), table);
+        if word_read(entry(table, find(table, address))) != 0 {
+            unlock();
+            panic("allocation address is already live");
+        }
+        put(table, address, Allocation(site = site, id = id));
     }
     unlock();
 }
 
 pub(std) fn site_free(address: int) {
     lock();
+    var id = 0;
     unsafe {
-        take(word_read(cell(.SiteTable)), address);
+        id = take(word_read(cell(.SiteTable)), address).id;
+    }
+    unlock();
+    if id == 0 {
+        panic("allocation was already released or is not tracked");
+    }
+}
+
+pub(std) fn site_begin_move(address: int) {
+    lock();
+    unsafe {
+        let table = word_read(cell(.SiteTable));
+        if table == 0 || word_read(entry(table, find(table, address))) == 0 {
+            unlock();
+            panic("allocation was already released or is not tracked");
+        }
+    }
+}
+
+pub(std) fn site_move(from: int, to: int) {
+    unsafe {
+        let table = word_read(cell(.SiteTable));
+        let allocation = take(table, from);
+        put(table, to, allocation);
     }
     unlock();
 }
 
-pub(std) fn site_move(from: int, to: int) {
+pub(std) fn site_live() -> int {
     lock();
+    var live = 0;
     unsafe {
         let table = word_read(cell(.SiteTable));
-        let site = take(table, from);
-        if site != UNTRACKED {
-            put(table, to, site);
+        if table != 0 {
+            live = word_read(table + 8);
         }
     }
     unlock();
+    return live;
 }
 
 fn site_counts(table: int, rows: WhereTable) -> int {
@@ -215,10 +261,7 @@ pub(std) fn site_report() {
     let rows = where_table();
     unsafe {
         let table = word_read(cell(.SiteTable));
-        var live = 0;
-        if table != 0 {
-            live = word_read(table + 8);
-        }
+        let live = site_live();
         etext(f"mana stats: live={live}\n");
         let counts = site_counts(table, rows);
         if counts == 0 {

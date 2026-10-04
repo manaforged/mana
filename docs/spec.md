@@ -245,8 +245,11 @@ with the argument. A parameter is READ unless you spell it `mut` or
   `E_AUTHORITY`, and its fix removes it.
 - `write` in place of `mut` is `E_AUTHORITY`, and its fix respells it.
 - An argument to an OWN parameter passes bare.
-- A view passed to an OWN parameter materializes a copy. The copy is a
-  recorded allocation.
+- A view passed to an OWN parameter of its underlying value type
+  materializes a copy. The copy is a recorded allocation.
+- An OWN parameter whose type is a view takes the view without copying
+  its source. This includes a generic parameter instantiated as a view;
+  its source remains in use while the returned view is in use.
 
 ### Moves at the call, and `once fn`
 

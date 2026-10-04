@@ -31,6 +31,14 @@ promises.
 
 ### Fixes
 
+- A list copy-on-write detach releases the old elements and buffer when
+  another thread drops the last other copy during the detach.
+- Allocation statistics track live allocation identities and reject a
+  repeated release before calling the allocator.
+- A generic OWN parameter instantiated as a view preserves the view.
+  Passing it no longer leaks a string copy or rejects an otherwise
+  allocation-free call.
+
 - Calling a `once fn` requires an owned local or field. Calling through
   a view, including `Shared.value()`, now reports `E_CALL_ONCE` instead
   of allowing the same captured resource to be consumed twice.
