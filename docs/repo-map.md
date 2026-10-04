@@ -53,7 +53,7 @@ Source style is in [style.md](style.md), and process rules are in
 | Calls and intrinsic signatures | `calls.mana`, `call_checks.mana`, `intrinsics.mana`, `intrinsic_kind.mana`, `pointer_intrinsics.mana` |
 | Place paths and overlap | `places.mana` |
 | Loans and stored view provenance | `loans.mana` (`carry_view`, `assign_holder`), `deferred_loans.mana` |
-| Authority and moves | `authority.mana`, `field_moves.mana`, `origin.mana` |
+| Authority and moves | `authority.mana`, `field_moves.mana`, `move_state.mana`, `origin.mana` |
 | Drops and scope release | `drops.mana`, `scope_drops.mana` |
 | Regions, views, slices | `return_region.mana`, `return_values.mana`, `view_types.mana`, `view_stores.mana`, `slices.mana`, `slice_returns.mana` |
 | Thread boundaries | `sendable.mana` |
@@ -64,7 +64,7 @@ Source style is in [style.md](style.md), and process rules are in
 | Errors and error sets | `errors.mana`, `error_from.mana` |
 | Numbers, literals, operators | `numbers.mana`, `literals.mana`, `operators.mana`, `operator_kind.mana` |
 | Checked representation | `ir.mana` |
-| Code generation state and lowering | `tgen.mana`, `tgen_fn.mana`, `tgen_stmt.mana`, `tgen_expr.mana`, `tgen_flow.mana`, `tgen_call.mana`, `tgen_clos.mana`, `tgen_keep.mana`, `tgen_inline.mana`, `tgen_own.mana`, `tgen_list.mana`, `tgen_text.mana`, `tgen_show.mana`, `tgen_lit.mana`, `tgen_imm.mana`, `tgen_ops.mana`, `tgen_ops_x64.mana`, `tgen_isa.mana` |
+| Code generation state and lowering | `tgen.mana`, `tgen_fn.mana`, `tgen_stmt.mana`, `tgen_expr.mana`, `tgen_flow.mana`, `tgen_call.mana`, `tgen_clos.mana`, `tgen_keep.mana`, `tgen_inline.mana`, `tgen_own.mana`, `tgen_drop.mana`, `tgen_list.mana`, `tgen_text.mana`, `tgen_show.mana`, `tgen_lit.mana`, `tgen_imm.mana`, `tgen_ops.mana`, `tgen_ops_x64.mana`, `tgen_isa.mana` |
 | Intrinsic lowering and CPU features | `tgen_intr.mana`, `tgen_seq.mana`, `tgen_scan.mana`, `tgen_pointer.mana`, `tgen_aes.mana`, `tgen_routines.mana`, `tgen_probe.mana` |
 | Stack frames and slots | `tgen_frame.mana`, `tgen_slots.mana`, `tgen_loc.mana`, `tgen_webs.mana` (value ownership webs) |
 | Registers, condition codes, call convention, binary operators | `tgen_reg.mana`, `tgen_gpr.mana`, `tgen_cond.mana`, `tgen_conv.mana`, `tgen_binop.mana` |
@@ -94,6 +94,11 @@ Source style is in [style.md](style.md), and process rules are in
 | OS layer (C ABI, heap, sockets, threads, file open flags in `open_mode.mana`, trust store) | `std/os/*` except `std/os/sqlite.mana`; platform files in `std/os/mac/os/*` and `std/os/win/os/*` |
 | Runtime (start, panic, cells, text, floats, pools, sort) | `std/rt/*` except `std/rt/stats.mana` |
 | Runtime allocation statistics | `std/rt/stats.mana` |
+
+`move_state.mana` defines the move and release states. Branch joins in
+`authority.mana` record when a value or one of its fields might move.
+`scope_drops.mana` emits conditional releases for those paths;
+`tgen_drop.mana` reserves and updates the corresponding slot flags.
 
 When you add behavior, extend its owner. Don't add a second parser,
 checker, type table, or emitter for a tool. The CLI, the editor, and

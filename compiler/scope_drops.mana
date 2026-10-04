@@ -8,16 +8,25 @@ import places.{root_local};
 import origin.{moved_value};
 import symbols.{spelling};
 import syntax.{Authority};
+import move_state.{MoveState, ReleaseMode};
+import types.{view_type};
 
-fn release_local(compiler: mut Compiler, binding: int, token: Token) -> int ! FrontendError {
+fn release_local(
+    compiler: mut Compiler,
+    binding: int,
+    token: Token,
+    mode: ReleaseMode,
+) -> int ! FrontendError {
     let type_id = list_get(compiler.bindings, binding).type_id;
     let place = append(compiler, Operation.Local(name = binding), type_id, token);
-    return release_place(compiler, place, type_id, token)?;
+    return release_place(compiler, place, type_id, token, mode)?;
 }
 
 pub fn release_owned(compiler: mut Compiler, local: Local, token: Token) -> int ! FrontendError {
     if local.moved_fields == 0 {
-        return release_local(compiler, local.binding, token)?;
+        let mode = if local.moved
+            == MoveState.Maybe { ReleaseMode.Conditional } else { ReleaseMode.Direct };
+        return release_local(compiler, local.binding, token, mode)?;
     }
     let type_id = list_get(compiler.bindings, local.binding).type_id;
     let fields = list_get(compiler.types.values, type_id).fields;
@@ -25,7 +34,10 @@ pub fn release_owned(compiler: mut Compiler, local: Local, token: Token) -> int 
     var slot = 0;
     while slot < fields.count {
         let member = list_get(compiler.types.fields, fields.start + slot);
-        if !moved_slot(local.moved_fields, slot) && holds_drop(compiler, member.type_id) {
+        let conditional = moved_slot(local.maybe_fields, slot);
+        let present = !moved_slot(local.moved_fields, slot) || conditional;
+        if present && !view_type(compiler, member.type_id)
+            && !list_get(compiler.types.values, member.type_id).trivial {
             let local_op = Operation.Local(name = local.binding);
             let root = append(compiler, local_op, type_id, token);
             let field = append(
@@ -34,7 +46,8 @@ pub fn release_owned(compiler: mut Compiler, local: Local, token: Token) -> int 
                 member.type_id,
                 token,
             );
-            let released = release_place(compiler, field, member.type_id, token)?;
+            let mode = if conditional { ReleaseMode.Conditional } else { ReleaseMode.Direct };
+            let released = release_place(compiler, field, member.type_id, token, mode)?;
             list_push(statements, released);
         }
         slot = slot + 1;
@@ -51,6 +64,7 @@ fn release_place(
     place: int,
     type_id: int,
     token: Token,
+    mode: ReleaseMode,
 ) -> int ! FrontendError {
     check_noalloc_drop(compiler, type_id, token)?;
     let arg = append(
@@ -64,7 +78,7 @@ fn release_place(
     let call_args = edges(compiler, args);
     let call_id = append(
         compiler,
-        Operation.Intrinsic(kind = Intrinsic.Release, arguments = call_args),
+        Operation.Intrinsic(kind = Intrinsic.Release(mode), arguments = call_args),
         0,
         token,
     );
@@ -84,8 +98,9 @@ pub fn deferred_moves(compiler: mut Compiler, before: List[Local]) -> List[Local
         let now = list_get(compiler.flow.locals, index);
         var moved = copy(list_get(before, index));
         let fields = now.moved_fields ^ moved.moved_fields;
-        moved.moved = now.moved && !moved.moved;
+        moved.moved = if !moved.moved.unavailable() { copy(now.moved) } else { MoveState.Live };
         moved.moved_fields = fields;
+        moved.maybe_fields = now.maybe_fields & fields;
         moved.moved_at = now.moved_at;
         list_push(moves, moved);
         index = index + 1;
@@ -104,9 +119,10 @@ fn run_deferred(
     var index = 0;
     while index < list_len(entry.moves) && index < list_len(state) {
         let moved = list_get(entry.moves, index);
-        if moved.moved || moved.moved_fields != 0 {
+        if moved.moved.unavailable() || moved.moved_fields != 0 {
             var local = list_get(state, index);
-            if local.moved || index == skip || (local.moved_fields & moved.moved_fields) != 0 {
+            if local.moved.unavailable() || index == skip
+                || (local.moved_fields & moved.moved_fields) != 0 {
                 let binding = list_get(compiler.bindings, local.binding);
                 var at = copy(token);
                 if moved.moved_at.source >= 0 {
@@ -114,8 +130,11 @@ fn run_deferred(
                 }
                 moved_value(compiler, index, spelling(compiler.symbols, binding.name), at)?;
             }
-            local.moved = local.moved || moved.moved;
+            if moved.moved.unavailable() {
+                local.moved = moved.moved;
+            }
             local.moved_fields = local.moved_fields | moved.moved_fields;
+            local.maybe_fields = local.maybe_fields | moved.maybe_fields;
             list_set(state, index, local);
         }
         index = index + 1;
@@ -159,7 +178,7 @@ pub fn drops_from(
         }
         let local = list_get(state, index);
         let binding = list_get(compiler.bindings, local.binding);
-        if index != skip && binding.mode == Authority.Own && !local.moved
+        if index != skip && binding.mode == Authority.Own && local.moved != MoveState.Moved
             && holds_drop(compiler, binding.type_id) {
             let released = release_owned(compiler, local, token)?;
             if released >= 0 {
