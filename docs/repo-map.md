@@ -135,7 +135,7 @@ new compiler to that exact path first. Otherwise the snapshot is stale.
 | `./mana allocs file.mana` | List the allocation sites in user files. |
 | `./mana inspect file.mana --json` | Syntax, types, bindings, IR, spans. |
 | `./mana fmt file.mana [--check]` | Format in place. `--check` only reports. |
-| `./mana check-style` | Width, indentation, whitespace, and file length over authored files. |
+| `./mana check-style` | Source layout and plain wording in messages, the README, and the guide. |
 | `./mana doc [--check] [-o dir] [--callers path]...` | Document the public std surface. See below. |
 
 `./mana doc` does four things:
