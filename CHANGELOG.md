@@ -31,6 +31,9 @@ promises.
 
 ### Fixes
 
+- Diagnostics describe changes and moves in plain words and give a
+  repair. An invalid argument prefix no longer suggests writing `own`
+  at a call.
 - Assigning a variant or an empty list through a `mut ref`
   (`slot.value = .Some(7)`, `slot.names = []`) no longer fails with
   `E_TYPE`, and assigning to a field of a call's `mut ref` result

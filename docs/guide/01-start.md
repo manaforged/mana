@@ -116,4 +116,4 @@ Two more commands keep your code tidy and correct as you go:
 - `mana fmt file.mana` formats a file in place.
 - `mana check file.mana` reports errors without building.
 
-Next: [Data and authority](02-data.md).
+Next: [Data and functions](02-data.md).
