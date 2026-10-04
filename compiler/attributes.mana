@@ -1,13 +1,20 @@
-import model.{Compiler};
+import diagnostics.{Code};
+import model.{Compiler, Token, fail, node_token};
+import names.{std_scope};
 import option.{Option};
 import symbols.{spelling};
-import syntax.{Range, argument_value, child};
+import syntax.{Range, Syntax, argument_value, child};
 
 @derive(Eq)
 pub enum Attribute {
     Noalloc;
     Send;
     NotSend;
+    Sync;
+    NotSync;
+    Frozen;
+    Handle;
+    ScopedSend;
     Lang;
     Export;
     Link;
@@ -19,55 +26,129 @@ pub enum Attribute {
     Align;
 }
 
-fn kinds() -> List[Attribute] {
+fn attributes() -> List[(str, Attribute)] {
     return [
-        .Noalloc,
-        .Send,
-        .NotSend,
-        .Lang,
-        .Export,
-        .Link,
-        .Os,
-        .Derive,
-        .Display,
-        .Repr,
-        .Packed,
-        .Align,
-    ];
-}
-
-fn spellings() -> List[str] {
-    return [
-        "noalloc", "send", "not_send", "lang", "export", "link", "os", "derive", "display", "repr",
-        "packed", "align",
+        ("noalloc", .Noalloc),
+        ("send", .Send),
+        ("not_send", .NotSend),
+        ("sync", .Sync),
+        ("not_sync", .NotSync),
+        ("frozen", .Frozen),
+        ("handle", .Handle),
+        ("scoped_send", .ScopedSend),
+        ("lang", .Lang),
+        ("export", .Export),
+        ("link", .Link),
+        ("os", .Os),
+        ("derive", .Derive),
+        ("display", .Display),
+        ("repr", .Repr),
+        ("packed", .Packed),
+        ("align", .Align),
     ];
 }
 
 pub fn attribute_text(kind: Attribute) -> str {
-    let names = spellings();
-    let all = kinds();
-    var index = 0;
-    while index < all.len() {
-        if all[index] == kind {
-            return copy(names[index]);
+    for (text, found) in attributes() {
+        if found == kind {
+            return copy(text);
         }
-        index = index + 1;
     }
     return "";
 }
 
 pub fn attribute_of(compiler: Compiler, name: int) -> Option[Attribute] {
     let text = spelling(compiler.symbols, name);
-    let names = spellings();
-    let all = kinds();
-    var index = 0;
-    while index < names.len() {
-        if names[index] == text {
-            return .Some(all[index]);
+    for (candidate, kind) in attributes() {
+        if candidate == text {
+            return .Some(kind);
         }
-        index = index + 1;
     }
     return .None;
+}
+
+pub fn check_markers(compiler: mut Compiler, index: int, token: Token) {
+    let item = list_get(compiler.declarations, index);
+    if item.std_only && !std_scope(compiler, item.scope) {
+        fail(compiler, Code.Module, token, "pub(std) is restricted to the standard library");
+    }
+    let kind = list_get(compiler.tree.nodes, item.value).kind;
+    check_range(compiler, item.attributes, kind, item.scope);
+    let members = match kind {
+        .Enumeration(variants) => variants,
+        .TraitBody(methods) => methods,
+        .Impl(target = _, trait_name = _, methods) => methods,
+        _ => Range(start = 0, count = 0),
+    };
+    var position = 0;
+    while position < members.count {
+        let node = list_get(compiler.tree.nodes, child(compiler.tree, members, position));
+        match node.kind {
+            .Variant(name = _, fields = _, attributes) => {
+                check_range(compiler, attributes, node.kind, item.scope);
+            },
+            .Method(name = _, value, exported = _, parameters = _, bounds = _, attributes) => {
+                let function = list_get(compiler.tree.nodes, value).kind;
+                check_range(compiler, attributes, function, item.scope);
+            },
+            _ => {},
+        }
+        position += 1;
+    }
+}
+
+fn check_range(compiler: mut Compiler, marks: Range, owner: Syntax, scope: int) {
+    var index = 0;
+    while index < marks.count {
+        let id = child(compiler.tree, marks, index);
+        match list_get(compiler.tree.nodes, id).kind {
+            .Attribute(name, arguments) => {
+                if let .Some(kind) = attribute_of(compiler, name) {
+                    check_marker(compiler, kind, arguments, owner, scope, node_token(compiler, id));
+                }
+            },
+            _ => {},
+        }
+        index += 1;
+    }
+}
+
+fn check_marker(
+    compiler: mut Compiler,
+    kind: Attribute,
+    arguments: Range,
+    owner: Syntax,
+    scope: int,
+    token: Token,
+) {
+    let restricted = kind == Attribute.Lang || kind == Attribute.Sync || kind == Attribute.Frozen
+        || kind == Attribute.ScopedSend;
+    if restricted && !std_scope(compiler, scope) {
+        var message = "@" + attribute_text(kind) + " is restricted to the standard library";
+        if kind != Attribute.Lang {
+            message += "; remove this attribute";
+        }
+        fail(compiler, Code.Module, token, message);
+        return;
+    }
+    let capability = kind == Attribute.Sync || kind == Attribute.NotSync || kind == Attribute.Frozen
+        || kind == Attribute.Handle || kind == Attribute.ScopedSend;
+    if !capability {
+        return;
+    }
+    let valid = match owner {
+        .Record(_) => kind != Attribute.ScopedSend,
+        .Enumeration(_) => kind != Attribute.ScopedSend,
+        .Function(parameters = _, result = _, error = _, body = _) => kind == Attribute.ScopedSend,
+        _ => false,
+    };
+    if !valid {
+        let message = "@" + attribute_text(kind) + " does not apply here; remove this attribute";
+        fail(compiler, Code.Type, token, message);
+    } else if arguments.count > 0 {
+        let message = "@" + attribute_text(kind) + " takes no arguments; remove its arguments";
+        fail(compiler, Code.Type, token, message);
+    }
 }
 
 fn attribute_ranges(compiler: Compiler, declaration: int, kind: Attribute) -> List[Range] {

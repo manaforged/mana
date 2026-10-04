@@ -49,13 +49,22 @@ fn key_hash(types: Types, kind: TypeKind) -> int {
             }
             return hash % 1024;
         },
-        .Fn(params, result, mode, views, send) => {
+        .Fn(params, result, mode, views, capabilities) => {
             var hash = result * 31 + rank(mode) * 7 + 53;
             if views {
                 hash = hash + 11;
             }
-            if send {
+            if capabilities.send {
                 hash = hash + 17;
+            }
+            if capabilities.sync {
+                hash += 19;
+            }
+            if capabilities.independent {
+                hash += 23;
+            }
+            if capabilities.frozen {
+                hash += 29;
             }
             var index = 0;
             while index < params.count {
@@ -173,10 +182,16 @@ fn same_kind(types: Types, left: TypeKind, right: TypeKind) -> bool {
                 _ => return false,
             }
         },
-        .Fn(params, result, mode, views, send) => {
+        .Fn(params, result, mode, views, capabilities) => {
             match right {
-                .Fn(params = other, result = out, mode = held, views = flag, send = safe) => {
-                    return result == out && mode == held && views == flag && send == safe
+                .Fn(
+                    params = other,
+                    result = out,
+                    mode = held,
+                    views = flag,
+                    capabilities = safe,
+                ) => {
+                    return result == out && mode == held && views == flag && capabilities == safe
                         && same_arguments(types, params, other);
                 },
                 _ => return false,
@@ -261,17 +276,63 @@ pub fn intern_type(types: mut Types, kind: own TypeKind, token: Token) -> int ! 
     return id;
 }
 
-pub fn borrowed_fn(types: Types, arg: int, want: int) -> bool {
+pub fn compatible_fn(types: Types, arg: int, want: int, allow_views: bool) -> bool {
+    if arg < 0 || want < 0 {
+        return false;
+    }
     match list_get(types.values, arg).kind {
-        .Fn(params, result, mode, views, send) => {
+        .Fn(params, result, mode, views, capabilities) => {
             match list_get(types.values, want).kind {
-                .Fn(params = other, result = out, mode = level, views = flag, send = safe) => {
-                    return views && !flag && result == out && mode == level && send == safe
-                        && same_arguments(types, params, other);
+                .Fn(
+                    params = other,
+                    result = out,
+                    mode = level,
+                    views = flag,
+                    capabilities = safe,
+                ) => {
+                    return (!views || flag || allow_views) && result == out && mode == level
+                        && capabilities.provides(safe) && same_arguments(types, params, other);
                 },
                 _ => return false,
             }
         },
         _ => return false,
     }
+}
+
+pub fn join_type(types: mut Types, left: int, right: int, token: Token) -> int ! FrontendError {
+    if left < 0 || left == never_id() {
+        return right;
+    }
+    if left == right || right == never_id() {
+        return left;
+    }
+    match list_get(types.values, left).kind {
+        .Fn(params, result, mode, views, capabilities) => {
+            match list_get(types.values, right).kind {
+                .Fn(
+                    params = other,
+                    result = out,
+                    mode = level,
+                    views = flag,
+                    capabilities = held,
+                ) => {
+                    if result == out && mode == level && views == flag
+                        && same_arguments(types, params, other) {
+                        let common = TypeKind.Fn(
+                            params = params,
+                            result = result,
+                            mode = mode,
+                            views = views,
+                            capabilities = capabilities.intersect(held),
+                        );
+                        return intern_type(types, common, token)?;
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return -1;
 }
