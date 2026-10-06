@@ -1,0 +1,237 @@
+import attributes.{Attribute, attribute_values, values_in};
+import diagnostics.{Code, FrontendError};
+import model.{Compiler, Token, diagnostic, fail, node_token};
+import symbols.{spelling};
+import syntax.{Range, Syntax, argument_value, child};
+
+fn members() -> List[(str, int)] {
+    return [
+        ("fs", 1),
+        ("network", 2),
+        ("process", 4),
+        ("blocking", 8),
+        ("clock", 16),
+        ("random", 32),
+        ("unsafe", 64),
+    ];
+}
+
+fn bit_of(name: str) -> int {
+    for (text, bit) in members() {
+        if text == name {
+            return bit;
+        }
+    }
+    return 0;
+}
+
+fn member_text(compiler: Compiler, value: int) -> str {
+    match list_get(compiler.tree.nodes, value).kind {
+        .Name(symbol) => return spelling(compiler.symbols, symbol),
+        _ => return "",
+    }
+}
+
+fn row_of(compiler: Compiler, values: List[int]) -> int {
+    var row = 0;
+    for value in values {
+        row = row | bit_of(member_text(compiler, value));
+    }
+    return row;
+}
+
+pub fn effect_row(compiler: Compiler, declaration: int) -> int {
+    if declaration < 0 {
+        return 0;
+    }
+    return row_of(compiler, attribute_values(compiler, declaration, Attribute.Effects));
+}
+
+pub fn effect_row_in(compiler: Compiler, attributes: Range) -> int {
+    return row_of(compiler, values_in(compiler, attributes, Attribute.Effects));
+}
+
+pub fn push_closure_effects(compiler: mut Compiler) {
+    list_push(compiler.flow.closure_effects, 0);
+}
+
+pub fn pop_closure_effects(compiler: mut Compiler) -> int {
+    let count = list_len(compiler.flow.closure_effects);
+    if count == 0 {
+        return 0;
+    }
+    let row = list_get(compiler.flow.closure_effects, count - 1);
+    list_pop(compiler.flow.closure_effects);
+    return row;
+}
+
+fn note_closure_effect(compiler: mut Compiler, row: int) {
+    let count = list_len(compiler.flow.closure_effects);
+    if count == 0 || row == 0 {
+        return;
+    }
+    let index = count - 1;
+    let current = list_get(compiler.flow.closure_effects, index);
+    list_set(compiler.flow.closure_effects, index, current | row);
+}
+
+pub fn named_effects(compiler: Compiler, names: Range) -> int ! FrontendError {
+    var row = 0;
+    var index = 0;
+    while index < names.count {
+        let id = child(compiler.tree, names, index);
+        let name = member_text(compiler, id);
+        let bit = bit_of(name);
+        if bit == 0 {
+            var message = "an effect is a name";
+            if name != "" {
+                message = "unknown effect '" + name + "'";
+            }
+            diagnostic(Code.Effect, node_token(compiler, id), message)?;
+        }
+        row = row | bit;
+        index = index + 1;
+    }
+    return row;
+}
+
+fn missing_names(needed: int, have: int) -> str {
+    var text = "";
+    var count = 0;
+    for (name, bit) in members() {
+        if (needed & bit) != 0 && (have & bit) == 0 {
+            if count > 0 {
+                text = text + ", ";
+            }
+            text = text + name;
+            count = count + 1;
+        }
+    }
+    return text;
+}
+
+pub fn check_effect_attribute(
+    compiler: mut Compiler,
+    arguments: Range,
+    owner: Syntax,
+    token: Token,
+) {
+    match owner {
+        .Function(parameters = _, result = _, error = _, body = _) => {},
+        .Example(target = _, error = _, body = _) => {},
+        _ => {
+            let message = "@effects does not apply here; put it on a function";
+            fail(compiler, Code.Effect, token, message);
+            return;
+        },
+    }
+    var index = 0;
+    while index < arguments.count {
+        let argument = child(compiler.tree, arguments, index);
+        if let .Argument(name, value = _, mode = _) = list_get(compiler.tree.nodes, argument).kind {
+            if name >= 0 {
+                fail(compiler, Code.Effect, token, "@effects arguments are names, not assignments");
+                return;
+            }
+        }
+        let value = argument_value(compiler.tree, argument);
+        let name = member_text(compiler, value);
+        if bit_of(name) == 0 {
+            var message = "an effect is a name";
+            if name != "" {
+                message = "unknown effect '" + name + "'";
+            }
+            fail(compiler, Code.Effect, node_token(compiler, value), message);
+        }
+        index += 1;
+    }
+}
+
+pub fn check_effect_call(compiler: mut Compiler, function_id: int, token: Token) ! FrontendError {
+    if function_id < 0 {
+        return;
+    }
+    let callee = list_get(compiler.types.functions, function_id);
+    check_effect_row(compiler, effect_row(compiler, callee.declaration), token)?;
+}
+
+pub fn check_effect_row(compiler: mut Compiler, needed: int, token: Token) ! FrontendError {
+    note_closure_effect(compiler, needed);
+    if list_len(compiler.flow.closure_effects) > 0 {
+        return;
+    }
+    if compiler.flow.function < 0 {
+        return;
+    }
+    let caller = list_get(compiler.types.functions, compiler.flow.function);
+    let have = effect_row(compiler, caller.declaration);
+    if (needed & have) != needed {
+        let names = missing_names(needed, have);
+        diagnostic(
+            Code.Effect,
+            token,
+            "this call performs " + names + "; declare them with @effects",
+        )?;
+    }
+}
+
+fn fn_row(compiler: Compiler, type_id: int) -> int {
+    if type_id < 0 {
+        return -1;
+    }
+    match list_get(compiler.types.values, type_id).kind {
+        .Fn(params = _, result = _, mode = _, views = _, capabilities) => {
+            return capabilities.effects;
+        },
+        _ => return -1,
+    }
+}
+
+pub fn reject_fn_effects(compiler: Compiler, arg: int, want: int, token: Token) ! FrontendError {
+    let needed = fn_row(compiler, arg);
+    let allowed = fn_row(compiler, want);
+    if needed < 0 || allowed < 0 || (needed & allowed) == needed {
+        return;
+    }
+    let names = missing_names(needed, allowed);
+    diagnostic(
+        Code.Effect,
+        token,
+        "this function performs " + names + "; the fn type does not allow them",
+    )?;
+}
+
+pub fn check_effect_impl(
+    compiler: Compiler,
+    impl_declaration: int,
+    trait_attributes: Range,
+    label: str,
+    token: Token,
+) ! FrontendError {
+    let impl_row = effect_row(compiler, impl_declaration);
+    let trait_row = effect_row_in(compiler, trait_attributes);
+    if (impl_row & trait_row) != impl_row {
+        let extra = missing_names(impl_row, trait_row);
+        diagnostic(
+            Code.Effect,
+            token,
+            "impl method " + label + " performs " + extra
+                + ", which the trait method does not declare",
+        )?;
+    }
+}
+
+pub fn effect_names(row: int) -> str {
+    var text = "";
+    var count = 0;
+    for (name, bit) in members() {
+        if (row & bit) != 0 {
+            if count > 0 {
+                text = text + ",";
+            }
+            text = text + name;
+            count = count + 1;
+        }
+    }
+    return text;
+}

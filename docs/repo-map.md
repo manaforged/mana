@@ -58,6 +58,7 @@ Source style is in [style.md](style.md), and process rules are in
 | Regions, views, slices | `return_region.mana`, `return_values.mana`, `view_types.mana`, `view_stores.mana`, `slices.mana`, `slice_returns.mana` |
 | Thread boundaries | `sendable.mana` |
 | Unsafe operations | `unsafe_context.mana` |
+| Declared effects and function rows | `effects.mana`, `closures.mana`, `type_intern.mana` |
 | Allocation checks and report | `noalloc.mana`, `alloc_report.mana` |
 | Record layout order | `layouts.mana` |
 | Canonical formatting (`mana fmt`) | `format.mana`, `format_*.mana` |

@@ -1,0 +1,40 @@
+import cli_support.{fails, invoke, workspace};
+import fs;
+import io.{IOError};
+
+@effects(fs, process)
+fn reject(root: str, program: str, message: str) ! IOError {
+    fs.write_str(root + "/src/main.mana", program)?;
+    fails(invoke(root, ["check"])?, 1, message);
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("effects")?;
+    let work = "@effects(fs)\nfn work() {}\n";
+    reject(root, work + "fn main() { work(); }\n", "E_EFFECT: this call performs fs")?;
+    reject(root, work + "fn factory() -> @effects(fs) fn() { return fn() work(); }\n"
+        + "fn main() { let task = factory(); task(); }\n", "E_EFFECT: this call performs fs")?;
+    print("direct and returned callbacks require their declared effects");
+
+    reject(root, work + "fn main() {\n"
+        + "    let accept: fn(fn()) = fn(task: fn()) { task(); };\n"
+        + "    accept(work);\n}\n", "the fn type does not allow them")?;
+    reject(root, work + "fn main() { let tasks: List[fn()] = [work]; }\n",
+        "E_TYPE: list element expects fn() -> void, got @effects(fs) fn() -> void")?;
+    reject(root, work + "fn erase() -> fn() { return work; }\nfn main() {}\n",
+        "E_EFFECT: this function performs fs; the fn type does not allow them")?;
+    print("callback arguments, containers, and returns retain effect rows");
+
+    reject(root, work + "fn keep[T](task: own T) -> T { return task; }\n"
+        + "fn main() { let task = keep(work); task(); }\n",
+        "E_EFFECT: this call performs fs")?;
+    print("generic results preserve callback effects");
+
+    reject(root, "trait Task { @effects(unknown) fn run(self); }\nfn main() {}\n",
+        "E_EFFECT: unknown effect 'unknown'")?;
+    reject(root, "struct Marked { value: @effects(fs) int; }\nfn main() {}\n",
+        "E_PARSE: @effects applies to an fn type")?;
+    print("invalid effect declarations reject");
+    fs.remove_all(root)?;
+}
