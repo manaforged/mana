@@ -484,6 +484,31 @@ fn save(config: Config) ! IOError { ... }
 - An error set names enums only. `! str` is `E_ERROR_SET`.
 - To fail `main` with a message, `eprint` it and `process.exit(1)`.
 
+### Effect rows
+
+```mana
+@effects(fs)
+fn load(path: str) -> Config ! IOError { ... }
+
+fn double(value: int) -> int {
+    return value + value;
+}
+```
+
+- Members are `fs`, `network`, `process`, `blocking`, `clock`,
+  `random`, and `unsafe`.
+- No `@effects` means the function has none of them.
+- Allocation is `@noalloc`, not a member of the row.
+
+Function values retain the row in their type: `@effects(fs) fn() -> str`,
+or `once @effects(fs) fn()` for a consuming closure. Closures infer their
+effects from their bodies. Creating one is allowed in a function with an
+empty row; invoking it requires its effects in the caller's row.
+
+Rejected: a mark between the error set and the body. `@effects` uses
+the attribute form `@noalloc` already uses, and a pure function writes
+nothing.
+
 ### Handling a result
 
 ```mana

@@ -739,8 +739,8 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
 - A keyword changes what a caller may write: `unsafe`, `pub`, `own`,
   `mut`, `once`.
 - An attribute states a checked property or a linkage that callers do
-  not spell: `@noalloc`, `@export`, `@link`, `@os`, `@lang`, `@derive`,
-  `@display`, `@send`, `@repr`, `@packed`, `@align`.
+  not spell: `@noalloc`, `@effects`, `@export`, `@link`, `@os`, `@lang`,
+  `@derive`, `@display`, `@send`, `@repr`, `@packed`, `@align`.
 - A new marker follows the same rule.
 - `pub(std)`, `@lang`, `@sync`, `@frozen`, and `@scoped_send` are for
   the standard library. Outside the std sysroot each is `E_MODULE`.
@@ -749,6 +749,7 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
 | --- | --- |
 | `@derive` | Generates impls. See section 9. |
 | `@noalloc` | A signature budget and a requirement on callees. |
+| `@effects` | The effect row. Omission is the empty row. Members are `fs`, `network`, `process`, `blocking`, `clock`, `random`, and `unsafe`. Allocation stays `@noalloc`. |
 | `@renamed` | A workspace-written alias. Calls are `W_RENAMED`. |
 | `@send` | A function whose arguments move to another thread. |
 | `@not_send` | A type that stays on its thread. |
@@ -757,6 +758,15 @@ types, `f64`, `Ptr[T]`, and `extern fn(...) -> R`.
 | `@sync` | A std record or enum that protects access to its payload. |
 | `@frozen` | A std record or enum whose storage preserves deep immutability. |
 | `@scoped_send` | A std function marker reserved for scoped worker arguments. |
+
+Function types carry effect rows: `@effects(fs) fn() -> str` and
+`once @effects(fs) fn()` retain their declared effects through arguments,
+returns, containers, and generic substitution. A function with an empty row
+can fill an effectful function slot. The reverse is rejected.
+
+A closure infers its row from calls in its body. Constructing the closure
+does not perform those calls; invoking it requires its row in the caller.
+Trait implementations cannot add effects beyond the required method's row.
 
 ### `unsafe`
 

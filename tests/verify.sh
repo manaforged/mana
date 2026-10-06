@@ -180,6 +180,6 @@ grep -q "area.mana: no .expect file" "$mana_proj/orphan.txt"
 grep -q "^16$" "$mana_lib/tests/accept/area.expect"
 grep -q "^true$" "$mana_lib/tests/accept/area.expect"
 echo "pass: library projects, new cases, and the case working directory"
-"$mana_output/stage2" test --repeat
 "$mana_output/stage2" test --self
+"$mana_output/stage2" test --repeat
 echo "verification passed"
