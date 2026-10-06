@@ -8,6 +8,9 @@ import captures.{
     moved_captures, parameter_type, require_capture,
 };
 import diagnostics.{Code, FrontendError};
+import effects.{
+    check_effect_row, named_effects, pop_closure_effects, push_closure_effects, reject_fn_effects,
+};
 import drops.{holds_drop};
 import expressions.{expression};
 import ir.{Operation, append, checked, edges, is_place};
@@ -59,7 +62,7 @@ pub fn function_type(
 ) -> int ! FrontendError {
     let node = list_get(compiler.tree.nodes, id);
     match node.kind {
-        .FunctionType(parameters, result, authority = mode) => {
+        .FunctionType(parameters, result, authority = mode, effects) => {
             var params = List[int]();
             var index = 0;
             while index < parameters.count {
@@ -69,15 +72,9 @@ pub fn function_type(
                 index = index + 1;
             }
             let output = resolve_type(compiler, result, owner, bindings)?;
-            return intern_fn(
-                compiler,
-                params,
-                output,
-                mode,
-                false,
-                FnCapabilities.signature(),
-                token,
-            )?;
+            var capabilities = FnCapabilities.signature();
+            capabilities.effects = named_effects(compiler, effects)?;
+            return intern_fn(compiler, params, output, mode, false, capabilities, token)?;
         },
         _ => diagnostic(Code.Type, token, "expected a function type")?,
     }
@@ -102,6 +99,30 @@ fn clear_written(compiler: mut Compiler) {
         list_set(compiler.flow.locals, index, local);
         index = index + 1;
     }
+}
+
+fn closure_body(
+    compiler: mut Compiler,
+    body: int,
+    expected: int,
+    token: Token,
+) -> (int, int) ! FrontendError {
+    if let .Block(_) = list_get(compiler.tree.nodes, body).kind {
+        let compiled = block(compiler, body)?;
+        return (fall_off_drops(compiler, compiled, token)?.id, expected);
+    }
+    let value = expression(compiler, body)?;
+    let output = if expected == 0 { value.type_id } else { expected };
+    if !types_match(compiler, value.type_id, output) && !is_scalar(output, .Void) {
+        diagnostic(Code.Type, token, "closure body has the wrong type")?;
+    }
+    var stored = value.id;
+    if !is_scalar(output, .Void) {
+        stored = own_value(compiler, value, token)?;
+    }
+    let drops = exit_drops(compiler, token, -1)?;
+    let body_id = append(compiler, Operation.Return(value = stored, drops = drops), output, token);
+    return (body_id, output);
 }
 
 pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! FrontendError {
@@ -181,34 +202,10 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             }
             compiler.flow.result = output;
             compiler.expected = Expected.from_type(output);
-            var body_id = -1;
+            push_closure_effects(compiler);
             let body_diagnostics = list_len(compiler.diagnostics);
-            match list_get(compiler.tree.nodes, body).kind {
-                .Block(_) => {
-                    let compiled = block(compiler, body)?;
-                    body_id = fall_off_drops(compiler, compiled, token)?.id;
-                },
-                _ => {
-                    let value = expression(compiler, body)?;
-                    if output == 0 {
-                        output = value.type_id;
-                    }
-                    if !types_match(compiler, value.type_id, output) && !is_scalar(output, .Void) {
-                        diagnostic(Code.Type, token, "closure body has the wrong type")?;
-                    }
-                    var stored = value.id;
-                    if !is_scalar(output, .Void) {
-                        stored = own_value(compiler, value, token)?;
-                    }
-                    let drops = exit_drops(compiler, token, -1)?;
-                    body_id = append(
-                        compiler,
-                        Operation.Return(value = stored, drops = drops),
-                        output,
-                        token,
-                    );
-                },
-            }
+            let compiled = closure_body(compiler, body, output, token);
+            let performed = pop_closure_effects(compiler);
             compiler.expected = Expected.None;
             compiler.flow.result = saved_result;
             var used = copy(compiler.flow.locals);
@@ -218,6 +215,8 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             compiler.flow.locals = saved;
             compiler.flow.frame = saved_frame;
             compiler.flow.defers = saved_defers;
+            let (body_id, inferred_output) = compiled?;
+            output = inferred_output;
             var views = false;
             var capture_mode = mode;
             var capture_nodes = List[int]();
@@ -270,7 +269,8 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             }
             merge_moves(compiler, used, false);
             let captures = edges(compiler, capture_nodes);
-            let capabilities = capture_capabilities(compiler, captures);
+            var capabilities = capture_capabilities(compiler, captures);
+            capabilities.effects = performed;
             let type_id = intern_fn(
                 compiler, params, output, capture_mode, views, capabilities, token,
             )?;
@@ -307,7 +307,8 @@ pub fn invoke_fn(
         diagnostic(Code.Type, token, "value is not callable")?;
     }
     match list_get(compiler.types.values, callee.type_id).kind {
-        .Fn(params, result, mode, views = _, capabilities = _) => {
+        .Fn(params, result, mode, views = _, capabilities) => {
+            check_effect_row(compiler, capabilities.effects, token)?;
             var callable = callee.id;
             let root = root_local(compiler, callee.path);
             if mode == Authority.Own {
@@ -346,6 +347,7 @@ pub fn invoke_fn(
                 compiler.expected = Expected.from_type(want);
                 let value = expression(compiler, value_id)?;
                 compiler.expected = Expected.None;
+                reject_fn_effects(compiler, value.type_id, want, token)?;
                 if !types_match(compiler, value.type_id, want) {
                     diagnostic(Code.Call, token, "argument has the wrong type")?;
                 }

@@ -5,6 +5,6 @@ case "$2" in
     chmod +x "$4"
     ;;
 *)
-    exec "$MANA_TEST_COMPILER" "$@"
+    exec "$MANA_ENGINE_COMPILER" "$@"
     ;;
 esac

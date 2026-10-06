@@ -8,6 +8,10 @@ promises.
 
 ### Language
 
+- Function types retain declared effects. Calls check the caller's effect
+  row, callbacks preserve their effects through returns and generic values,
+  and trait implementations cannot add undeclared effects.
+
 - `Sync`, `Independent`, and `Frozen` describe safe shared access,
   transfer without mutable aliases, and deeply immutable data.
   `Shared.new` requires `Frozen`; mutable data uses `Mutex` directly.
@@ -39,6 +43,8 @@ promises.
 
 ### Fixes
 
+- Windows directory cleanup proceeds directly to directory removal instead
+  of retrying file deletion for every directory.
 - Rebuilding a macOS executable replaces its file instead of overwriting
   signed code in place, avoiding stale kernel signature checks.
 - A list copy-on-write detach releases the old elements and buffer when

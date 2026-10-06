@@ -196,6 +196,6 @@ if (-not ($blessed -contains "16") -or -not ($blessed -contains "true")) {
 }
 Write-Output "pass: library projects, new cases, and the case working directory"
 
-Invoke-Mana $stage2 @("test", "--repeat")
 Invoke-Mana $stage2 @("test", "--self")
+Invoke-Mana $stage2 @("test", "--repeat")
 Write-Output "verification passed"
