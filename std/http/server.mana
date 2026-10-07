@@ -61,7 +61,12 @@ fn chunked_body[S: Reader](
 ) -> (List[u8], int) ! Reject {
     while true {
         match decode_chunked(data.slice(end, data.len())) {
-            .Decoded(body, used) => return (body, end + used),
+            .Decoded(body, used) => {
+                if body.len() > max_body {
+                    return .Err(reject(413));
+                }
+                return (body, end + used);
+            },
             .Invalid => return .Err(reject(400)),
             .Incomplete => {
                 if data.len() - end > max_body + MAX_HEAD {
@@ -177,18 +182,38 @@ fn compress(request: Request, reply: mut Response, settings: ServerConfig) {
     }
 }
 
+fn release_producer(reply: mut Response) {
+    if let .Some(chunks) = reply.chunks {
+        while chunks.recv().is_some() {}
+    }
+    if let .Some(thread) = reply.producer.take() {
+        thread.join();
+    }
+}
+
 fn send_stream[S: Writer](stream: mut S, first: str, reply: mut Response, keep: bool) -> bool {
     if stream.write_all(write_head(first, reply.headers, keep)).is_err() {
+        release_producer(reply);
         return false;
     }
+    var failed = false;
     if let .Some(chunks) = reply.chunks {
         while let .Some(chunk) = chunks.recv() {
             if !chunk.is_empty() && stream.write_all(write_chunk(chunk)).is_err() {
-                return false;
+                failed = true;
+                break;
             }
         }
     }
-    return stream.write_all("0\r\n\r\n".bytes()).is_ok();
+    if failed {
+        release_producer(reply);
+        return false;
+    }
+    if stream.write_all("0\r\n\r\n".bytes()).is_err() {
+        release_producer(reply);
+        return false;
+    }
+    return true;
 }
 
 fn respond[S: Writer](stream: mut S, reply: mut Response, keep: bool, head: bool) -> bool {

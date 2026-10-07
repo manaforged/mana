@@ -1,0 +1,32 @@
+import http;
+import http.{HttpError, Request, Response, ServerConfig, Status};
+import net;
+import thread;
+import time.{Duration};
+import utf8.{decode_lossy};
+
+fn reply(request: Request) -> Response {
+    return Response.plain(Status(code = 200), request.body.len().to_str());
+}
+
+@effects(network)
+fn main() ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let port = server.port();
+    let worker = thread.spawn(once fn() {
+        let settings = ServerConfig(workers = 1, max_requests = .Some(1), max_body = 4);
+        match server.serve(reply, settings) {
+            .Ok => {},
+            .Err(error) => print(f"serve: {error}"),
+        }
+    });
+    var conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
+    let head = "POST /echo HTTP/1.1\r\nhost: local\r\ntransfer-encoding: chunked\r\n";
+    let body = "connection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+    conn.write_all((head + body).bytes())?;
+    var raw: List[u8] = [];
+    while conn.read(mut raw, 4096)? != 0 {}
+    print(decode_lossy(raw).contains("HTTP/1.1 413"));
+    worker.join();
+    return .Ok;
+}
