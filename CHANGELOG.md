@@ -71,6 +71,8 @@ promises.
   status. Mutation proofs reject setup failures instead of counting them as kills.
 - Windows directory cleanup proceeds directly to directory removal instead
   of retrying file deletion for every directory.
+- Windows `fs.remove_all` clears a read-only file attribute before
+  deleting the file. A Git object directory can be removed.
 - Windows `fs.set_permissions` changes the read-only file attribute and
   reports missing paths. The owner write bit controls this attribute;
   Unix group, other, and execute bits do not change Windows access rules.
@@ -150,8 +152,9 @@ promises.
   `values[pick()] += 1` called `pick` twice.
 - `mana add` rejects a dependency name that is not one path segment, a
   name already listed in `mana.toml`, and a flag with no value. A CRLF
-  manifest keeps its line endings. A rejected add leaves the project
-  files and the first checkout in place.
+  manifest keeps its line endings. A checkout keeps the bytes committed
+  in the repository. A rejected add leaves the project files and the
+  first checkout in place.
 - The build cache keys each source by the digest of its path, and `diff`
   compares a function body by the digest of its text. Distinct sources
   that share a shorter hash keep separate cache entries, and an edit to
