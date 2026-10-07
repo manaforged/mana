@@ -1,0 +1,35 @@
+import http;
+import http.{HttpError, Request, Response, ServerConfig, Status};
+import net;
+import process;
+import thread;
+import time.{Duration};
+import tls;
+import tls.{TlsConfig};
+
+fn reply(request: Request) -> Response {
+    return Response.plain(Status(code = 200), "late");
+}
+
+@effects(fs, network, process, clock, random)
+fn main() ! HttpError {
+    let fixture = process.sysroot() + "/tests/accept/tls_localhost";
+    let server = http.listen_tls("127.0.0.1", 0, fixture + ".pem", fixture + ".key")?;
+    let port = server.port();
+    let worker = thread.spawn(once fn() {
+        let settings = ServerConfig(
+            workers = 1,
+            max_requests = .Some(1),
+            timeout = Duration.seconds(1),
+        );
+        match server.serve(reply, settings) {
+            .Ok => {},
+            .Err(error) => print(f"serve: {error}"),
+        }
+    });
+    let raw = net.connect("127.0.0.1", port, .Some(Duration.seconds(2)))?;
+    let _session = tls.connect(raw, "localhost", TlsConfig(roots = .Some(fixture + ".pem")))?;
+    worker.join();
+    print("finished");
+    return .Ok;
+}
