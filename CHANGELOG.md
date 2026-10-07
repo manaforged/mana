@@ -14,6 +14,9 @@ promises.
   checks, and concurrent commands serialize cache writes.
 - Dependency setup and builds share native locks, and manifest and lockfile
   updates publish atomically. Warm builds restore executable permissions.
+- Mutation proofs record source, compiler, scope, and complete results.
+  `test --merge-proof` combines matching receipts from all native targets
+  so platform-specific behavior can be proved on its owning platform.
 - `context` and `diff` report checked references and declaration changes.
   Their output states its coverage; it is not an exact semantic read set.
 - Transaction commands use native file locks and atomic journal replacement.
@@ -63,6 +66,8 @@ promises.
 
 ### Fixes
 
+- POSIX process calls report launch errors separately from a program's exit
+  status. Mutation proofs reject setup failures instead of counting them as kills.
 - Windows directory cleanup proceeds directly to directory removal instead
   of retrying file deletion for every directory.
 - Windows `fs.set_permissions` changes the read-only file attribute and

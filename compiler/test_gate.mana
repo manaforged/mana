@@ -118,10 +118,25 @@ fn mode(compiler: str, words: List[str], status: int, needle: str) -> bool {
     let timeout = Duration.seconds(if proving { PROVE_LIMIT } else { ENGINE_LIMIT });
     match process_output(invocation, ProcessConfig(timeout = .Some(timeout))) {
         .Ok(result) => {
-            return result.status == ExitStatus.Exited(code = status)
-                && (result.stdout + result.stderr).contains(needle);
+            let actual = result.stdout + result.stderr;
+            let caught = result.status == ExitStatus.Exited(code = status)
+                && actual.contains(needle);
+            if !caught {
+                let observed = match result.status {
+                    .Exited(code) => "exit " + code.to_str(),
+                    .Signaled(signal) => "signal " + signal.to_str(),
+                    .TimedOut => "timeout",
+                };
+                print("self: command " + " ".join(words) + ": " + observed + "; expected exit "
+                    + status.to_str());
+                print(actual);
+            }
+            return caught;
         },
-        .Err(_) => return false,
+        .Err(error) => {
+            print("self: command " + " ".join(words) + f": {error}");
+            return false;
+        },
     }
 }
 
@@ -185,6 +200,10 @@ pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
     missed += mode_check("spawn failure refused", !mode("", ["float_width"], 0, ""));
     missed += mode_check("plain", mode(compiler, ["float_width"], 0, "1 test cases passed"));
     missed += mode_check(
+        "merge native proofs",
+        mode(compiler, ["test_proof_test"], 0, "1 test cases passed"),
+    );
+    missed += mode_check(
         "missing value",
         mode(compiler, ["--prove"], 2, "option --prove requires a value"),
     );
@@ -245,7 +264,7 @@ pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
         "expect-fail fail",
         mode(
             compiler,
-            ["--with", "/bin/false", "--expect-fail", "float_width"],
+            ["--with", root + "/.mana/test/accept/float_width", "--expect-fail", "view_map_value"],
             0,
             "1 cases fail at base",
         ),
@@ -254,7 +273,13 @@ pub fn mode_checks(compiler: str, root: str) -> int ! IOError {
         "prove baseline",
         mode(
             compiler,
-            ["--with", "/bin/false", "--prove", "compiler/test_gate.mana:1-1", "float_width"],
+            [
+                "--with",
+                root + "/.mana/test/accept/float_width",
+                "--prove",
+                "compiler/test_gate.mana:1-1",
+                "view_map_value",
+            ],
             1,
             "baseline fails",
         ),

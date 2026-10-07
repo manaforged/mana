@@ -3,12 +3,18 @@ set -eu
 mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 export MANA_HOME="$mana_root"
 cd "$mana_root"
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "usage: sh tests/gate.sh <base> [jobs]" >&2
+if [ "$#" -lt 1 ]; then
+    echo "usage: sh tests/gate.sh <base> [jobs] [native-receipt...]" >&2
     exit 2
 fi
 gate_base=$1
-gate_jobs=${2:-$(getconf _NPROCESSORS_ONLN)}
+shift
+if [ "$#" -gt 0 ]; then
+    gate_jobs=$1
+    shift
+else
+    gate_jobs=$(getconf _NPROCESSORS_ONLN)
+fi
 gate_dir="$mana_root/.mana/gate"
 gate_status=0
 mkdir -p "$gate_dir"
@@ -26,7 +32,7 @@ echo "gate: fail-first"
 gate_cases=$(git diff --name-only --diff-filter=AM "$gate_base" -- tests \
     | sed -E -n 's#^tests/([a-z]+)/([a-z0-9_]+)\.(mana|expect)$#\1/\2#p' \
     | grep -v '^engine/' | grep -v '_support$' | sort -u || true)
-if git log --format=%s "$gate_base"..HEAD | grep -q '^fix'; then
+if git log --format=%s "$gate_base"..HEAD | grep -Eq '(^fix|^[^:]+: fix )'; then
     if [ -z "$gate_cases" ]; then
         echo "gate: the range fixes a bug but adds or changes no case"
         gate_status=1
@@ -62,8 +68,27 @@ gate_targets=$(git diff -U0 "$gate_base" -- compiler std \
         }')
 if [ -n "$gate_targets" ]; then
     gate_mutation=0
-    ./mana test --jobs "$gate_jobs" $gate_targets > "$gate_dir/mutation.log" 2>&1 \
-        || gate_mutation=$?
+    if [ "$#" -gt 0 ]; then
+        gate_count=$#
+        while [ "$gate_count" -gt 0 ]; do
+            gate_receipt=$1
+            shift
+            set -- "$@" --merge-proof "$gate_receipt"
+            gate_count=$((gate_count - 1))
+        done
+        ./mana test $gate_targets "$@" > "$gate_dir/mutation.log" 2>&1 \
+            || gate_mutation=$?
+    else
+        ./mana test --jobs "$gate_jobs" $gate_targets > "$gate_dir/mutation.log" 2>&1 \
+            || gate_mutation=$?
+        rm -f "$gate_dir/mutations.json"
+        if [ -s .mana/test/mutations.json ]; then
+            cp .mana/test/mutations.json "$gate_dir/mutations.json"
+        else
+            echo "gate: no complete native mutation receipt"
+            gate_status=1
+        fi
+    fi
     tail -1 "$gate_dir/mutation.log"
     if [ "$gate_mutation" -ne 0 ] && ! grep -q '^survivor: ' "$gate_dir/mutation.log"; then
         echo "gate: mutation run failed"

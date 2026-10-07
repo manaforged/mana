@@ -163,6 +163,9 @@ A child process reports a typed `ExitStatus`, which is `Exited(code)`,
 asks whether it exited with 0. `code()` returns the exit code when there
 is one.
 
+Failure to launch a program returns `IOError`. It is separate from a
+program that starts and returns a nonzero exit code, including 127.
+
 ## 6. Argument order and ranges
 
 Arguments, ranges, and time values follow one order and one set of
