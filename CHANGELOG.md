@@ -26,6 +26,7 @@ promises.
   and a sibling PDB on Windows. Debuggers stopped on a Mana line can
   print numbers, records, and tuples. Strings and lists show their types
   only. Windows archives include the compiler's PDB.
+- Code generation emits functions across the available cores.
 
 ### Language
 
@@ -147,6 +148,31 @@ promises.
   that call holds.
 - A compound assignment evaluates its index once:
   `values[pick()] += 1` called `pick` twice.
+- `mana add` rejects a dependency name that is not one path segment, a
+  name already listed in `mana.toml`, and a flag with no value. A CRLF
+  manifest keeps its line endings. A rejected add leaves the project
+  files and the first checkout in place.
+- The build cache keys each source by the digest of its path, and `diff`
+  compares a function body by the digest of its text. Distinct sources
+  that share a shorter hash keep separate cache entries, and an edit to
+  one of them is reported as a body change.
+- A closure that does not return on every path is `E_RETURN`. `?` inside
+  a closure requires that closure's own error set.
+- A type argument is checked against the bounds on its parameter,
+  including `Send` and trait arguments.
+- A repeat expression whose element type differs from the array element
+  type is `E_TYPE`. `break` and `continue` outside a loop are `E_TYPE`.
+- An HTTP body past the configured limit is rejected for chunked
+  encoding as well as `Content-Length`. A failed stream write drains
+  the producer and joins it, so a client reset lets the server finish.
+- Accepting a TLS connection keeps a read timeout that was set on the
+  server.
+- A process deadline kills the child from the parent. A child that
+  ignores `SIGALRM` still stops at that deadline.
+- Linux keeps a separate errno page for each thread, so a failed call
+  past 128 threads keeps its own error.
+- `Db.close` fails while a statement on that database is open and leaves
+  the connection open. Drop still closes it.
 
 ### Known limitations
 
