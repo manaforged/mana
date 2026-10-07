@@ -1,0 +1,43 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import json;
+import json.{Json};
+
+fn fact(report: Json, name: str) -> Json {
+    match report["facts"] {
+        .Array(items) => {
+            for item in items {
+                if item["name"].as_str().expect("text") == copy(name) {
+                    return copy(item);
+                }
+            }
+        },
+        _ => panic("facts must be an array"),
+    }
+    panic("missing fact: " + name);
+}
+
+fn unchanged(report: Json, name: str, text: str) {
+    let item = fact(report, name);
+    require(item["interface"].as_str().expect("text") == "unchanged", text);
+    require(item["body"].as_str().expect("text") == "unchanged", text);
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("path-identity")?;
+    let first = root + "/src/0938790155.mana";
+    let second = root + "/src/1011867836.mana";
+    fs.write_str(first, "fn first() -> int { return 1; }\nfn main() { print(first()); }\n")?;
+    fs.write_str(second, "fn second() -> int { return 2; }\nfn main() { print(second()); }\n")?;
+    succeeds(invoke(root, ["check", copy(first)])?);
+    succeeds(invoke(root, ["check", copy(second)])?);
+    let result = invoke(root, ["diff", copy(first), "--json"])?;
+    succeeds(result);
+    let report = json.parse(result.stdout).expect("diff must emit JSON");
+    unchanged(report, "first", result.stdout);
+    unchanged(report, "main", result.stdout);
+    print("distinct paths keep distinct build caches");
+    fs.remove_all(root)?;
+}
