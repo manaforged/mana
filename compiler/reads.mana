@@ -1,0 +1,350 @@
+import entity.{hash_range, hash_text, item_name};
+import effects.{effect_row};
+import facts.{fact_line, mix};
+import fs.{lock, mkdir as fs_mkdir, write_atomic};
+import io.{IOError};
+import ir.{edge};
+import model.{Compiler};
+import path.{parent as path_parent};
+import syntax.{Range, child};
+import type_model.{type_children};
+
+struct Walk {
+    declarations: Map[int, bool];
+    nodes: Map[int, bool];
+    types: Map[int, bool];
+    found: List[int];
+}
+
+fn push_id(compiler: Compiler, walk: mut Walk, id: int) {
+    if id < 0 || id >= compiler.declarations.len() || walk.declarations.contains(id) {
+        return;
+    }
+    walk.declarations.insert(id, true);
+    walk.found.push(id);
+}
+
+fn note_type(compiler: Compiler, type_id: int, walk: mut Walk) {
+    var pending = [type_id];
+    while pending.len() > 0 {
+        let current = pending.pop() ?? -1;
+        if current < 0 || current >= compiler.types.values.len() || walk.types.contains(current) {
+            continue;
+        }
+        walk.types.insert(current, true);
+        let value = compiler.types.values[current];
+        match value.kind {
+            .Named(declaration, arguments = _) => push_id(compiler, walk, declaration),
+            .Parameter(declaration, index = _) => push_id(compiler, walk, declaration),
+            _ => {},
+        }
+        pending.extend(type_children(compiler.types, current));
+    }
+}
+
+fn push_node(stack: mut List[int], id: int) {
+    if id >= 0 {
+        stack.push(id);
+    }
+}
+
+fn push_range(compiler: Compiler, stack: mut List[int], range: Range) {
+    var index = 0;
+    while index < range.count {
+        push_node(stack, edge(compiler, range, index));
+        index = index + 1;
+    }
+}
+
+fn push_children(compiler: Compiler, stack: mut List[int], id: int) {
+    match compiler.checked.nodes[id].kind {
+        .Field(value, name = _, owned = _) => push_node(stack, value),
+        .Argument(value, mode = _, field = _) => push_node(stack, value),
+        .Call(function = _, arguments) => push_range(compiler, stack, arguments),
+        .Intrinsic(kind = _, arguments) => push_range(compiler, stack, arguments),
+        .Construct(variant = _, arguments) => push_range(compiler, stack, arguments),
+        .Unary(operator = _, value) => push_node(stack, value),
+        .Binary(operator = _, left, right) => {
+            push_node(stack, left);
+            push_node(stack, right);
+        },
+        .Move(value) => push_node(stack, value),
+        .Copy(value) => push_node(stack, value),
+        .Cast(value) => push_node(stack, value),
+        .ShiftCount(value) => push_node(stack, value),
+        .Propagate(value, variant = _, drops = _) => push_node(stack, value),
+        .Block(statements) => push_range(compiler, stack, statements),
+        .Sequence(statements, value, drops = _) => {
+            push_range(compiler, stack, statements);
+            push_node(stack, value);
+        },
+        .Bind(name = _, value) => push_node(stack, value),
+        .Assign(target, value, release = _) => {
+            push_node(stack, target);
+            push_node(stack, value);
+        },
+        .Return(value, drops = _) => push_node(stack, value),
+        .Failure(value, variant = _, drops = _) => push_node(stack, value),
+        .If(condition, yes, no) => {
+            push_node(stack, condition);
+            push_node(stack, yes);
+            push_node(stack, no);
+        },
+        .Guard(value, variant = _, bindings = _, fallback) => {
+            push_node(stack, value);
+            push_node(stack, fallback);
+        },
+        .Coalesce(value, fallback, variant = _, field = _) => {
+            push_node(stack, value);
+            push_node(stack, fallback);
+        },
+        .Conditional(condition, yes, no) => {
+            push_node(stack, condition);
+            push_node(stack, yes);
+            push_node(stack, no);
+        },
+        .While(condition, body, step) => {
+            push_node(stack, condition);
+            push_node(stack, body);
+            push_node(stack, step);
+        },
+        .Match(value, mode = _, arms) => {
+            push_node(stack, value);
+            push_range(compiler, stack, arms);
+        },
+        .Arm(variant = _, bindings = _, body, valued = _) => push_node(stack, body),
+        .Evaluate(value) => push_node(stack, value),
+        .Todo(value) => push_node(stack, value),
+        .Defer(body) => push_node(stack, body),
+        .Closure(body, captures = _, params = _, moves = _) => push_node(stack, body),
+        .Invoke(value, arguments) => {
+            push_node(stack, value);
+            push_range(compiler, stack, arguments);
+        },
+        _ => {},
+    }
+}
+
+fn note_call(compiler: Compiler, id: int, walk: mut Walk) {
+    match compiler.checked.nodes[id].kind {
+        .Call(function, arguments = _) => {
+            if function >= 0 && function < compiler.types.functions.len() {
+                push_id(compiler, walk, compiler.types.functions[function].declaration);
+            }
+        },
+        _ => {},
+    }
+    note_type(compiler, compiler.checked.nodes[id].type_id, walk);
+}
+
+fn reads_of(compiler: Compiler, body: int, walk: mut Walk) {
+    var stack = List[int]();
+    push_node(mut stack, body);
+    while stack.len() > 0 {
+        let id = stack.pop() ?? -1;
+        if id < 0 || id >= compiler.checked.nodes.len() || walk.nodes.contains(id) {
+            continue;
+        }
+        walk.nodes.insert(id, true);
+        note_call(compiler, id, walk);
+        push_children(compiler, mut stack, id);
+    }
+}
+
+fn range_hash(compiler: Compiler, range: Range, start: int) -> int {
+    var hash = start;
+    var at = 0;
+    while at < range.count {
+        let node = compiler.tree.nodes[child(compiler.tree, range, at)];
+        if node.span.source >= 0 && node.span.source < compiler.sources.len() {
+            let text = compiler.sources[node.span.source].text;
+            hash = mix(hash, at, hash_range(text, node.span.start, node.span.end));
+        }
+        at += 1;
+    }
+    return hash;
+}
+
+fn signature_hash(compiler: Compiler, index: int) -> (int, int) {
+    if index < 0 || index >= compiler.declarations.len() {
+        return (0, 0);
+    }
+    let declaration = compiler.declarations[index];
+    if declaration.value < 0 || declaration.value >= compiler.tree.nodes.len() {
+        return (0, 0);
+    }
+    let node = compiler.tree.nodes[declaration.value];
+    let source = node.span.source;
+    if source < 0 || source >= compiler.sources.len() {
+        return (0, 0);
+    }
+    let text = compiler.sources[source].text;
+    var body_at = node.span.end;
+    match node.kind {
+        .Function(parameters = _, result = _, error = _, body) => {
+            if body >= 0 && body < compiler.tree.nodes.len() {
+                body_at = compiler.tree.nodes[body].span.start;
+            }
+        },
+        _ => {},
+    }
+    var signature = hash_range(text, node.span.start, body_at);
+    signature = mix(signature, 0, hash_text(item_name(compiler, index)));
+    signature = range_hash(compiler, declaration.attributes, signature);
+    signature = range_hash(compiler, declaration.parameters, signature);
+    signature = range_hash(compiler, declaration.bounds, signature);
+    signature = mix(signature, 0, effect_row(compiler, index));
+    if declaration.scope >= 0 && declaration.scope < compiler.modules.len() {
+        for imported in compiler.modules[declaration.scope].imports {
+            if imported.target >= 0 && imported.target < compiler.modules.len() {
+                signature = mix(signature, 0, hash_text(compiler.modules[imported.target].file));
+            }
+            signature = mix(signature, 0, hash_range(text, imported.span.start, imported.span.end));
+        }
+    }
+    let body = hash_range(text, body_at, node.span.end);
+    return (signature, body);
+}
+
+fn join_ids(ids: List[int], reads: List[int]) -> str {
+    var text = "";
+    var index = 0;
+    while index < reads.len() {
+        if index > 0 {
+            text = text + ",";
+        }
+        text = text + ids[reads[index]].to_str();
+        index = index + 1;
+    }
+    return text;
+}
+
+fn fact_found(start: int, found: List[int], ids: List[int], signature: List[int]) -> int {
+    var fact = start;
+    var index = 0;
+    while index < found.len() {
+        let read = found[index];
+        if read >= 0 && read < ids.len() && read < signature.len() {
+            fact = mix(fact, ids[read], signature[read]);
+        }
+        index = index + 1;
+    }
+    return fact;
+}
+
+pub fn declaration_reads(compiler: Compiler, index: int) -> List[int] {
+    return walk_declaration(compiler, index);
+}
+
+pub fn declaration_hashes(compiler: Compiler, index: int) -> (int, int) {
+    return signature_hash(compiler, index);
+}
+
+fn walk_declaration(compiler: Compiler, index: int) -> List[int] {
+    var walk = Walk(
+        declarations = Map[int, bool](),
+        nodes = Map[int, bool](),
+        types = Map[int, bool](),
+        found = [],
+    );
+    for function in compiler.types.functions {
+        if function.declaration == index {
+            note_type(compiler, function.result, mut walk);
+            note_type(compiler, function.error, mut walk);
+            var parameter = 0;
+            while parameter < function.params.count {
+                let value = compiler.types.parameters[function.params.start + parameter];
+                note_type(compiler, value.type_id, mut walk);
+                parameter += 1;
+            }
+        }
+    }
+    var type_id = 0;
+    while type_id < compiler.types.values.len() {
+        let value = compiler.types.values[type_id];
+        match value.kind {
+            .Named(declaration, arguments = _) => {
+                if declaration == index {
+                    for dependency in type_children(compiler.types, type_id) {
+                        note_type(compiler, dependency, mut walk);
+                    }
+                    var field = 0;
+                    while field < value.fields.count {
+                        let member = compiler.types.fields[value.fields.start + field];
+                        note_type(compiler, member.type_id, mut walk);
+                        field += 1;
+                    }
+                    var variant = 0;
+                    while variant < value.variants.count {
+                        let member = compiler.types.variants[value.variants.start + variant];
+                        var field = 0;
+                        while field < member.fields.count {
+                            let item = compiler.types.fields[member.fields.start + field];
+                            note_type(compiler, item.type_id, mut walk);
+                            field += 1;
+                        }
+                        variant += 1;
+                    }
+                }
+            },
+            _ => {},
+        }
+        type_id += 1;
+    }
+    for constant in compiler.constants {
+        if constant.declaration == index {
+            note_type(compiler, constant.type_id, mut walk);
+            reads_of(compiler, constant.initializer, mut walk);
+        }
+    }
+    var at = 0;
+    while at < compiler.checked.functions.len() {
+        let function = compiler.checked.functions[at];
+        if function.body >= 0 && function.function >= 0 {
+            if function.function < compiler.types.functions.len() {
+                let declaration = compiler.types.functions[function.function].declaration;
+                if declaration == index {
+                    reads_of(compiler, function.body, mut walk);
+                }
+            }
+        }
+        at = at + 1;
+    }
+    return walk.found;
+}
+
+fn fact_lines(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
+    var signature = List[int].filled(compiler.declarations.len(), 0);
+    var body = List[int].filled(compiler.declarations.len(), 0);
+    var at = 0;
+    while at < compiler.declarations.len() {
+        let hashes = signature_hash(compiler, at);
+        signature[at] = hashes.0;
+        body[at] = hashes.1;
+        at = at + 1;
+    }
+    var lines = List[str]();
+    at = 0;
+    while at < compiler.declarations.len() && at < ids.len() {
+        let found = walk_declaration(compiler, at);
+        let fact = fact_found(signature[at], found, ids, signature);
+        let reads = join_ids(ids, found);
+        lines.push(fact_line(ids[at], body[at], signature[at], fact, reads));
+        at += 1;
+    }
+    return lines;
+}
+
+pub fn fresh_facts(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
+    return fact_lines(compiler, ids)?;
+}
+
+@effects(fs)
+pub fn write_facts(compiler: Compiler, path: str, ids: List[int]) ! IOError {
+    let lines = fact_lines(compiler, ids)?;
+    if let .Some(dir) = path_parent(path) {
+        fs_mkdir(dir)?;
+    }
+    let _guard = lock(path + ".lock", true)?;
+    write_atomic(path, path + ".pending", ("\n".join(lines) + "\n").bytes())?;
+}

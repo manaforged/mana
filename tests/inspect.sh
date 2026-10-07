@@ -5,7 +5,7 @@ mana_dir=$2
 mana_limit=30
 rm -rf "$mana_dir"
 mkdir -p "$mana_dir"
-printf 'import fs;\n\nfn main() {\n    print(fs.exists("notes.txt") ?? false);\n}\n' \
+printf 'import fs;\n\n@effects(fs)\nfn main() {\n    print(fs.exists("notes.txt") ?? false);\n}\n' \
     > "$mana_dir/probe.mana"
 "$mana_compiler" inspect "$mana_dir/probe.mana" --json > "$mana_dir/probe.json" 2>&1 &
 mana_pid=$!

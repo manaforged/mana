@@ -80,7 +80,11 @@ fn apply_relocs(
     table: ImportTable,
     rela: mut List[u8],
 ) {
-    let plt = outs[find_part(outs, .Plt)].addr;
+    var plt = 0;
+    let plt_at = find_part(outs, .Plt);
+    if plt_at >= 0 {
+        plt = outs[plt_at].addr;
+    }
     var errors = List[str]();
     var r = 0;
     while r < g.relocs.len() {
@@ -101,6 +105,10 @@ fn apply_relocs(
                 put_rela(rela, site, slot + 1, R_64, reloc.addend);
                 continue;
             }
+            if plt_at < 0 {
+                errors.push("undefined symbol " + g.syms[reloc.symbol].name);
+                continue;
+            }
             target = plt + slot * PLT_STUB;
         } else if target < 0 {
             errors.push("reference into a discarded section: " + g.syms[reloc.symbol].name);
@@ -117,6 +125,9 @@ fn apply_relocs(
 }
 
 fn fill_imports(outs: mut List[OutSec], count: int, data: List[u8]) {
+    if find_part(outs, .Got) < 0 {
+        return;
+    }
     let got = find_part(outs, .Got);
     let plt = find_part(outs, .Plt);
     let rela = find_part(outs, .RelaDyn);
@@ -136,6 +147,9 @@ fn fill_imports(outs: mut List[OutSec], count: int, data: List[u8]) {
 }
 
 fn fill_dynamic(outs: mut List[OutSec], tables: DynTables) {
+    if find_part(outs, .Dynamic) < 0 {
+        return;
+    }
     let entries = dynamic_entries(outs, tables);
     let at = find_part(outs, .Dynamic);
     for entry in entries {
@@ -162,6 +176,7 @@ fn fill_symbols(g: Asm, outs: mut List[OutSec], placed: List[int], symbols: Symb
     outs[at].info = symbols.locals;
 }
 
+@effects(fs)
 pub fn write_elf_image(g: mut Asm, entry: str, libraries: List[SharedLibrary]) -> List[u8] {
     let table = collect_imports(g, libraries);
     if !g.errors.is_empty() {

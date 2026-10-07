@@ -1,0 +1,397 @@
+import asm_bytes.{put, put_sleb, put_uleb};
+import layouts.{Layouts, field_offset, size_of};
+import model.{Compiler};
+import scalars.{is_bool, is_char, is_float, is_signed, is_unsigned};
+import symbols.{spelling};
+import tgen_dwarf.{DebugFunction, DebugLocal};
+import type_display.{type_name};
+import types.{record_type};
+
+const FUNCTION_CODE: int = 2;
+const PARAMETER_CODE: int = 3;
+const VARIABLE_CODE: int = 4;
+const BASE_CODE: int = 5;
+const POINTER_CODE: int = 6;
+const STRUCT_CODE: int = 7;
+const MEMBER_CODE: int = 8;
+const ARRAY_CODE: int = 9;
+const SUBRANGE_CODE: int = 10;
+const DW_TAG_ARRAY_TYPE: int = 1;
+const DW_TAG_FORMAL_PARAMETER: int = 5;
+const DW_TAG_MEMBER: int = 13;
+const DW_TAG_POINTER_TYPE: int = 15;
+const DW_TAG_STRUCTURE_TYPE: int = 19;
+const DW_TAG_SUBRANGE_TYPE: int = 33;
+const DW_TAG_BASE_TYPE: int = 36;
+const DW_TAG_SUBPROGRAM: int = 46;
+const DW_TAG_VARIABLE: int = 52;
+const DW_CHILDREN_NO: int = 0;
+const DW_CHILDREN_YES: int = 1;
+const DW_AT_LOCATION: int = 2;
+const DW_AT_NAME: int = 3;
+const DW_AT_BYTE_SIZE: int = 11;
+const DW_AT_LOW_PC: int = 17;
+const DW_AT_HIGH_PC: int = 18;
+const DW_AT_COUNT: int = 55;
+const DW_AT_DATA_MEMBER_LOCATION: int = 56;
+const DW_AT_ENCODING: int = 62;
+const DW_AT_FRAME_BASE: int = 64;
+const DW_AT_TYPE: int = 73;
+const DW_FORM_ADDR: int = 1;
+const DW_FORM_DATA4: int = 6;
+const DW_FORM_STRING: int = 8;
+const DW_FORM_DATA1: int = 11;
+const DW_FORM_REF4: int = 19;
+const DW_FORM_EXPRLOC: int = 24;
+const DW_OP_DEREF: int = 6;
+const DW_OP_REG0: int = 80;
+const DW_OP_BREG0: int = 112;
+const DW_OP_FBREG: int = 145;
+const DW_ATE_BOOLEAN: int = 2;
+const DW_ATE_FLOAT: int = 4;
+const DW_ATE_SIGNED: int = 5;
+const DW_ATE_UNSIGNED: int = 7;
+const DW_ATE_UTF: int = 16;
+const POINTER_SIZE: int = 8;
+const LENGTH_FIELD: int = 4;
+
+pub enum DwarfPiece {
+    Bytes(data: List[int]);
+    Symbol(name: str);
+}
+
+struct Patch {
+    at: int;
+    type_id: int;
+}
+
+pub fn pieces_len(pieces: List[DwarfPiece]) -> int {
+    var size = 0;
+    for piece in pieces {
+        match piece {
+            .Bytes(data) => {
+                size += data.len();
+            },
+            .Symbol(_) => {
+                size += POINTER_SIZE;
+            },
+        }
+    }
+    return size;
+}
+
+pub fn debug_abbrevs() -> List[int] {
+    var abbrev = [FUNCTION_CODE, DW_TAG_SUBPROGRAM, DW_CHILDREN_YES];
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_LOW_PC, DW_FORM_ADDR]);
+    abbrev.extend([DW_AT_HIGH_PC, DW_FORM_ADDR, DW_AT_FRAME_BASE, DW_FORM_EXPRLOC, 0, 0]);
+    abbrev.extend([PARAMETER_CODE, DW_TAG_FORMAL_PARAMETER, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4]);
+    abbrev.extend([DW_AT_LOCATION, DW_FORM_EXPRLOC, 0, 0]);
+    abbrev.extend([VARIABLE_CODE, DW_TAG_VARIABLE, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4]);
+    abbrev.extend([DW_AT_LOCATION, DW_FORM_EXPRLOC, 0, 0]);
+    abbrev.extend([BASE_CODE, DW_TAG_BASE_TYPE, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_ENCODING, DW_FORM_DATA1]);
+    abbrev.extend([DW_AT_BYTE_SIZE, DW_FORM_DATA4, 0, 0]);
+    abbrev.extend([POINTER_CODE, DW_TAG_POINTER_TYPE, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_TYPE, DW_FORM_REF4, DW_AT_BYTE_SIZE, DW_FORM_DATA1, 0, 0]);
+    abbrev.extend([STRUCT_CODE, DW_TAG_STRUCTURE_TYPE, DW_CHILDREN_YES]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_BYTE_SIZE, DW_FORM_DATA4, 0, 0]);
+    abbrev.extend([MEMBER_CODE, DW_TAG_MEMBER, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_TYPE, DW_FORM_REF4]);
+    abbrev.extend([DW_AT_DATA_MEMBER_LOCATION, DW_FORM_DATA4, 0, 0]);
+    abbrev.extend([ARRAY_CODE, DW_TAG_ARRAY_TYPE, DW_CHILDREN_YES]);
+    abbrev.extend([DW_AT_TYPE, DW_FORM_REF4, 0, 0]);
+    abbrev.extend([SUBRANGE_CODE, DW_TAG_SUBRANGE_TYPE, DW_CHILDREN_NO]);
+    abbrev.extend([DW_AT_COUNT, DW_FORM_DATA4, 0, 0]);
+    return abbrev;
+}
+
+fn put_cstr(out: mut List[int], value: str) {
+    var index = 0;
+    while index < value.len() {
+        out.push(int(value.byte(index)));
+        index += 1;
+    }
+    out.push(0);
+}
+
+fn put_u32(out: mut List[int], value: int) {
+    out.push(value & 255);
+    out.push((value >> 8) & 255);
+    out.push((value >> 16) & 255);
+    out.push((value >> 24) & 255);
+}
+
+fn from_u8(bytes: List[u8]) -> List[int] {
+    var out = List[int].with_capacity(bytes.len());
+    for byte in bytes {
+        out.push(int(byte));
+    }
+    return out;
+}
+
+fn die_name(compiler: Compiler, id: int) -> str {
+    let name = type_name(compiler, id);
+    if name.len() == 0 {
+        return "type" + id.to_str();
+    }
+    return name;
+}
+
+fn field_label(compiler: Compiler, name: int, index: int) -> str {
+    let spelled = spelling(compiler.symbols, name);
+    if spelled.len() == 0 {
+        return index.to_str();
+    }
+    return spelled;
+}
+
+fn laid_size(lay: Layouts, id: int) -> int {
+    let size = size_of(lay, id);
+    if size < 0 {
+        return 0;
+    }
+    return size;
+}
+
+fn number_base(id: int) -> bool {
+    return is_bool(id) || is_char(id) || is_float(id) || is_signed(id) || is_unsigned(id);
+}
+
+fn encoding(id: int) -> int {
+    if is_bool(id) {
+        return DW_ATE_BOOLEAN;
+    }
+    if is_float(id) {
+        return DW_ATE_FLOAT;
+    }
+    if is_char(id) {
+        return DW_ATE_UTF;
+    }
+    if is_signed(id) {
+        return DW_ATE_SIGNED;
+    }
+    return DW_ATE_UNSIGNED;
+}
+
+fn reserve_ref(out: mut List[int], patches: mut List[Patch], id: int) {
+    patches.push(Patch(at = out.len(), type_id = id));
+    put_u32(out, 0);
+}
+
+fn require(compiler: Compiler, mark: mut List[int], id: int) {
+    if id < 0 || id >= mark.len() || mark[id] != 0 {
+        return;
+    }
+    list_set(mark, id, 1);
+    match list_get(compiler.types.values, id).kind {
+        .Pointer(element) => {
+            require(compiler, mark, element);
+            return;
+        },
+        .Array(element, count = _) => {
+            require(compiler, mark, element);
+            return;
+        },
+        _ => {},
+    }
+    if !record_type(compiler, id) {
+        return;
+    }
+    let fields = list_get(compiler.types.values, id).fields;
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        require(compiler, mark, field.type_id);
+        index += 1;
+    }
+}
+
+fn emit_base(compiler: Compiler, lay: Layouts, out: mut List[int], id: int) {
+    out.push(BASE_CODE);
+    put_cstr(out, die_name(compiler, id));
+    out.push(encoding(id));
+    put_u32(out, laid_size(lay, id));
+}
+
+fn emit_pointer(out: mut List[int], patches: mut List[Patch], element: int) {
+    out.push(POINTER_CODE);
+    reserve_ref(out, patches, element);
+    out.push(POINTER_SIZE);
+}
+
+fn emit_array(out: mut List[int], patches: mut List[Patch], element: int, count: int) {
+    out.push(ARRAY_CODE);
+    reserve_ref(out, patches, element);
+    out.push(SUBRANGE_CODE);
+    put_u32(out, count);
+    out.push(0);
+}
+
+fn emit_struct(
+    compiler: Compiler,
+    lay: Layouts,
+    out: mut List[int],
+    patches: mut List[Patch],
+    id: int,
+) {
+    out.push(STRUCT_CODE);
+    put_cstr(out, die_name(compiler, id));
+    put_u32(out, laid_size(lay, id));
+    let fields = list_get(compiler.types.values, id).fields;
+    var index = 0;
+    while index < fields.count {
+        let field_id = fields.start + index;
+        let field = list_get(compiler.types.fields, field_id);
+        out.push(MEMBER_CODE);
+        put_cstr(out, field_label(compiler, field.name, index));
+        reserve_ref(out, patches, field.type_id);
+        put_u32(out, field_offset(lay, field_id));
+        index += 1;
+    }
+    out.push(0);
+}
+
+fn emit_one(
+    compiler: Compiler,
+    lay: Layouts,
+    out: mut List[int],
+    patches: mut List[Patch],
+    id: int,
+) {
+    match list_get(compiler.types.values, id).kind {
+        .Pointer(element) => emit_pointer(out, patches, element),
+        .Array(element, count) => emit_array(out, patches, element, count),
+        .Primitive(_) => {
+            if number_base(id) {
+                emit_base(compiler, lay, out, id);
+            } else {
+                emit_struct(compiler, lay, out, patches, id);
+            }
+        },
+        _ => emit_struct(compiler, lay, out, patches, id),
+    }
+}
+
+fn patch_refs(bytes: mut List[int], patches: List[Patch], origin: int, starts: List[int]) {
+    for patch in patches {
+        if patch.type_id < 0 || patch.type_id >= starts.len() {
+            continue;
+        }
+        let start = starts[patch.type_id];
+        if start < 0 {
+            continue;
+        }
+        let rel = origin + start;
+        list_set(bytes, patch.at, rel & 255);
+        list_set(bytes, patch.at + 1, (rel >> 8) & 255);
+        list_set(bytes, patch.at + 2, (rel >> 16) & 255);
+        list_set(bytes, patch.at + 3, (rel >> 24) & 255);
+    }
+}
+
+fn type_bytes(
+    compiler: Compiler,
+    lay: Layouts,
+    functions: List[DebugFunction],
+    origin: int,
+) -> (List[int], List[int]) {
+    let count = compiler.types.values.len();
+    var mark = List[int].filled(count, 0);
+    for function in functions {
+        for local in function.locals {
+            require(compiler, mut mark, local.type_id);
+        }
+    }
+    var starts = List[int].filled(count, -1);
+    var bytes = List[int]();
+    var patches = List[Patch]();
+    var id = 0;
+    while id < count {
+        if mark[id] == 1 {
+            list_set(starts, id, bytes.len());
+            emit_one(compiler, lay, mut bytes, mut patches, id);
+        }
+        id += 1;
+    }
+    patch_refs(mut bytes, patches, origin, starts);
+    return (bytes, starts);
+}
+
+fn frame_expr(register: int) -> List[int] {
+    return [1, DW_OP_REG0 + register];
+}
+
+fn location(offset: int, reference: bool, register: int) -> List[int] {
+    var body = List[u8]();
+    if register >= 0 {
+        let operation = if reference { DW_OP_BREG0 } else { DW_OP_REG0 };
+        put(mut body, operation + register);
+        if reference {
+            put_sleb(mut body, 0);
+        }
+    } else {
+        put(mut body, DW_OP_FBREG);
+        put_sleb(mut body, offset);
+        if reference {
+            put(mut body, DW_OP_DEREF);
+        }
+    }
+    var encoded = List[u8]();
+    put_uleb(mut encoded, body.len());
+    var out = from_u8(encoded);
+    out.extend(from_u8(body));
+    return out;
+}
+
+fn local_die(local: DebugLocal, origin: int, starts: List[int]) -> List[int] {
+    var out = List[int]();
+    if local.parameter {
+        out.push(PARAMETER_CODE);
+    } else {
+        out.push(VARIABLE_CODE);
+    }
+    put_cstr(mut out, local.name);
+    var rel = 0;
+    if local.type_id >= 0 && local.type_id < starts.len() && starts[local.type_id] >= 0 {
+        rel = origin + starts[local.type_id];
+    }
+    put_u32(mut out, rel);
+    out.extend(location(local.offset, local.reference, local.register));
+    return out;
+}
+
+fn function_pieces(function: DebugFunction, origin: int, starts: List[int]) -> List[DwarfPiece] {
+    var head = List[int]();
+    head.push(FUNCTION_CODE);
+    put_cstr(mut head, function.name);
+    var pieces = List[DwarfPiece]();
+    pieces.push(.Bytes(data = head));
+    pieces.push(.Symbol(name = copy(function.start)));
+    pieces.push(.Symbol(name = copy(function.end)));
+    pieces.push(.Bytes(data = frame_expr(function.base)));
+    for local in function.locals {
+        pieces.push(.Bytes(data = local_die(local, origin, starts)));
+    }
+    pieces.push(.Bytes(data = [0]));
+    return pieces;
+}
+
+pub fn child_pieces(
+    compiler: Compiler,
+    lay: Layouts,
+    header: int,
+    functions: List[DebugFunction],
+) -> List[DwarfPiece] {
+    let origin = LENGTH_FIELD + header;
+    let built = type_bytes(compiler, lay, functions, origin);
+    var pieces = List[DwarfPiece]();
+    if built.0.len() > 0 {
+        pieces.push(.Bytes(data = built.0));
+    }
+    for function in functions {
+        pieces.extend(function_pieces(function, origin, built.1));
+    }
+    return pieces;
+}

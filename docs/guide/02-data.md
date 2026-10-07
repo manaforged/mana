@@ -143,7 +143,7 @@ in a field of such a variable. If a function returns one, write
 
 Mana has no garbage collector, and you never call `free`. Each value has
 one owner, and the value is freed when its owner goes out of scope.
-String and list storage is reference counted, so it's freed when the
-last value that uses it goes out of scope.
+Assignment of a list or string moves it. `copy` allocates a new one.
+A string literal is not freed.
 
 Next: [Errors](03-errors.md).

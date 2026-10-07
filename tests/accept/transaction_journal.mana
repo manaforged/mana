@@ -1,0 +1,55 @@
+import cli_support.{fails, invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+
+@effects(fs, process)
+fn begin(root: str, reads: str, writes: str) -> str ! IOError {
+    let result = invoke(root, ["transactions", "begin", "--base", "0", "--goal", "proof",
+        "--reads", copy(reads), "--writes", copy(writes)])?;
+    succeeds(result);
+    return result.stdout;
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("journal")?;
+    require(begin(root, "", "1")? == "OPEN 1\n", "first transaction id");
+    require(begin(root, "", "2")? == "OPEN 2\n", "second transaction id");
+    let open = root + "/.mana/tx/open/2";
+    let request = fs.read_str(open)?;
+    let second = invoke(root, ["transactions", "commit", "2"])?;
+    succeeds(second);
+    require(second.stdout == "INDEPENDENT\nrevision 1\n", second.stdout);
+    let first = invoke(root, ["transactions", "commit", "1"])?;
+    succeeds(first);
+    require(first.stdout == "INDEPENDENT\nrevision 2\n", first.stdout);
+    print("commit revisions follow commit order");
+
+    require(begin(root, "", "2")? == "OPEN 3\n", "third transaction id");
+    let conflict = invoke(root, ["transactions", "commit", "3"])?;
+    fails(conflict, 1, "WRITE_CONFLICT\nbase 0\nwinner 1\nwinner-writes 2\nwrites 2\n");
+    require(begin(root, "1", "3")? == "OPEN 4\n", "fourth transaction id");
+    let read = invoke(root, ["transactions", "commit", "4"])?;
+    fails(read, 1, "STALE_READ\nbase 0\nwinner 2\nwinner-writes 1\nwrites 3\n");
+    print("stale reads and overlapping writes reject");
+
+    fs.write_str(open, request)?;
+    let journal = root + "/.mana/tx/journal";
+    let committed = fs.read_str(journal)?;
+    fails(invoke(root, ["transactions", "commit", "2"])?, 2, "already committed");
+    require(fs.read_str(journal)? == committed, "repeated commit changed history");
+    print("published commits cannot append twice");
+
+    fs.write_str(journal, committed + "3\t2")?;
+    fails(invoke(root, ["transactions", "begin", "--base", "0", "--goal", "bad"])?, 2,
+        "journal is incomplete");
+    fs.write_str(journal, "2\t0\t\t7\twrong revision\t8\n")?;
+    fails(invoke(root, ["transactions", "begin", "--base", "0", "--goal", "bad"])?, 2,
+        "journal is damaged");
+    fs.remove(journal)?;
+    fs.mkdir(journal)?;
+    let unreadable = invoke(root, ["transactions", "begin", "--base", "0", "--goal", "bad"])?;
+    require(!unreadable.status.success(), "unreadable journal became empty history");
+    print("damaged and unreadable history reject");
+    fs.remove_all(root)?;
+}

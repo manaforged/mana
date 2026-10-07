@@ -1,4 +1,3 @@
-import ir.{is_place};
 import tgen_where.{rt_call_at};
 import intrinsic_kind.{Intrinsic, slicing};
 import layouts.{size_of};
@@ -9,10 +8,11 @@ import sequence_types.{array_count, slice_type};
 import tgen.{Tgen, emit_where, rt_call, tfst, toff, value_ty, view_ptr};
 import tgen_isa as isa;
 import tgen_call.{arg_mode, arg_node, ty_of};
-import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue};
-import tgen_list.{element_size, element_view};
+import tgen_expr.{copy_in, operand, operand_addr, operand_done, rvalue};
+import tgen_list.{element_size};
+import tgen_places.{computed_address};
 import tgen_keep.{keep_value};
-import tgen_own.{fn_pointer};
+import tgen_own.{fn_pointer, zero_pointer};
 import types.{element_type, list_type};
 import tgen_reg.{Reg};
 import scalars.{scalar_id};
@@ -63,42 +63,40 @@ fn element_at(compiler: Compiler, g: mut Tgen, source: int, lt: int, it: int, si
     rt_call_at(compiler, g, .ArrayAt);
 }
 
-fn kept_header(compiler: Compiler, g: mut Tgen, source: int, lt: int, dst: int) {
+fn header(compiler: Compiler, g: mut Tgen, source: int, lt: int, dst: int, base: int) {
     let container = value_ty(compiler, ty_of(compiler, source));
-    keep_value(compiler, g, lt, container);
-    isa.result_mov(g, Reg.X10);
+    if computed_address(compiler, g, source, lt, base, arg_mode(compiler, source)) {
+        isa.load(g, Reg.X10, lt, scalar_id(.Int));
+    } else {
+        operand(compiler, g, source, lt, base);
+        if slice_type(compiler, container) {
+            operand_addr(compiler, g, source, lt, Reg.X10);
+        } else {
+            keep_value(compiler, g, lt, container);
+            isa.result_mov(g, Reg.X10);
+        }
+    }
+    if list_type(compiler, container) && arg_mode(compiler, source) == Authority.Write {
+        isa.store(g, lt, Reg.X10, scalar_id(.Int));
+        isa.mov(g, Reg.X0, Reg.X10);
+        isa.li(g, Reg.X1, element_size(compiler, g, source));
+        let element = element_type(compiler, container);
+        fn_pointer(compiler, g, Reg.X2, element, false);
+        fn_pointer(compiler, g, Reg.X3, element, true);
+        rt_call_at(compiler, g, .ListUnique);
+        isa.load(g, Reg.X10, lt, scalar_id(.Int));
+    }
     let count = array_count(compiler, container);
     if count >= 0 {
         isa.store(g, dst, Reg.X10, scalar_id(.Int));
         isa.li(g, Reg.X9, count);
         isa.store(g, dst + 8, Reg.X9, scalar_id(.Int));
-        return;
+    } else {
+        isa.pload(g, Reg.X9, Reg.X10, 8, scalar_id(.Int));
+        isa.store(g, dst + 8, Reg.X9, scalar_id(.Int));
+        isa.pload(g, Reg.X9, Reg.X10, 0, scalar_id(.Int));
+        isa.store(g, dst, Reg.X9, scalar_id(.Int));
     }
-    isa.pload(g, Reg.X9, Reg.X10, 8, scalar_id(.Int));
-    isa.store(g, dst + 8, Reg.X9, scalar_id(.Int));
-    isa.pload(g, Reg.X9, Reg.X10, 0, scalar_id(.Int));
-    isa.store(g, dst, Reg.X9, scalar_id(.Int));
-}
-
-fn header(compiler: Compiler, g: mut Tgen, source: int, lt: int, mode: Authority, dst: int) {
-    let container = value_ty(compiler, ty_of(compiler, source));
-    if !is_place(compiler, source) && !slice_type(compiler, container)
-        && element_view(compiler, source) < 0 {
-        kept_header(compiler, g, source, lt, dst);
-        return;
-    }
-    if list_type(compiler, container) && mode == Authority.Write {
-        let element = element_type(compiler, container);
-        place_addr(compiler, g, source, Reg.X0);
-        isa.li(g, Reg.X1, element_size(compiler, g, source));
-        fn_pointer(compiler, g, Reg.X2, element, false);
-        fn_pointer(compiler, g, Reg.X3, element, true);
-        rt_call_at(compiler, g, .ListUnique);
-    }
-    load_count(compiler, g, source, lt, Reg.X9);
-    isa.store(g, dst + 8, Reg.X9, scalar_id(.Int));
-    data_pointer(compiler, g, source, lt, Reg.X9, Reg.X9);
-    isa.store(g, dst, Reg.X9, scalar_id(.Int));
 }
 
 fn fill(compiler: Compiler, g: mut Tgen, source: int, ty: int, dst: int, base: int) {
@@ -140,24 +138,26 @@ pub fn sequence_op(
     let lt = toff(g, base);
     let inner = base + args.count + 1;
     let mode = arg_mode(compiler, source);
-    if mode == Authority.Read {
-        operand(compiler, g, source, lt, inner);
-    }
-    match kind {
-        .SliceOf => header(compiler, g, source, lt, mode, dst),
-        .SliceRange => {
+    if slicing(kind) {
+        header(compiler, g, source, lt, dst, inner);
+        if kind == Intrinsic.SliceRange {
             let at = toff(g, base + 1);
             let end = toff(g, base + 2);
             rvalue(compiler, g, arg_node(compiler, args, 1), at, inner);
             rvalue(compiler, g, arg_node(compiler, args, 2), end, inner);
-            header(compiler, g, source, lt, mode, dst);
             emit_where(compiler, g, span);
             isa.addr(g, Reg.X0, dst);
             isa.load(g, Reg.X1, at, scalar_id(.Int));
             isa.load(g, Reg.X2, end, scalar_id(.Int));
             isa.li(g, Reg.X3, size);
             rt_call(g, .SliceRange);
-        },
+        }
+        return;
+    }
+    if mode == Authority.Read {
+        operand(compiler, g, source, lt, inner);
+    }
+    match kind {
         .ListLen => {
             load_count(compiler, g, source, lt, Reg.X9);
             tfst(g, dst, scalar_id(.Int));
@@ -169,6 +169,11 @@ pub fn sequence_op(
             element_at(compiler, g, source, lt, it, size);
             if view_ptr(compiler, ty) {
                 isa.result_to(g, dst, scalar_id(.Int));
+            } else if mode == Authority.Own
+                && array_count(compiler, value_ty(compiler, ty_of(compiler, source))) >= 0 {
+                isa.result_mov(g, Reg.X10);
+                isa.copy_in(g, dst, size);
+                zero_pointer(g, size);
             } else {
                 isa.result_mov(g, Reg.X10);
                 copy_in(compiler, g, dst, element);
@@ -202,27 +207,7 @@ pub fn sequence_op(
         },
         _ => {},
     }
-    let kept = slicing(kind) && !is_place(compiler, source)
-        && !slice_type(compiler, value_ty(compiler, ty_of(compiler, source)));
-    if mode == Authority.Read && !kept {
+    if mode == Authority.Read {
         operand_done(compiler, g, source, lt);
     }
-}
-
-pub fn element_address(
-    compiler: Compiler,
-    g: mut Tgen,
-    args: Range,
-    dst: int,
-    base: int,
-    span: Span,
-) {
-    let source = arg_node(compiler, args, 0);
-    let size = element_size(compiler, g, source);
-    let lt = toff(g, base);
-    let it = toff(g, base + 1);
-    rvalue(compiler, g, arg_node(compiler, args, 1), it, base + args.count + 1);
-    emit_where(compiler, g, span);
-    element_at(compiler, g, source, lt, it, size);
-    isa.result_to(g, dst, scalar_id(.Int));
 }

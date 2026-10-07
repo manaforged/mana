@@ -135,8 +135,5 @@ out.
 - **Async.** One IO surface with no colored functions needs a scheduler
   and managed stacks. That design has to fit "no runtime install" and
   views that point into a stack.
-- **Effects.** Declared effect sets at every boundary have to stay cheap
-  to write. If they don't, the third rule in the table under What a signature guarantees
-  changes.
 - **Generic compile cost.** Mana specializes generics, so the content
   cache has to be measured against the build budget.

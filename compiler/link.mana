@@ -11,7 +11,6 @@ import os.target.{Os};
 import target.{host_target};
 
 const HOMEBREW_KEGS: str = "/opt/homebrew/opt";
-const LIBC: str = "c";
 const ELF_ENTRY: str = "_start";
 const PE_ENTRY: str = "mainCRTStartup";
 const MACHO_ENTRY: str = "_main";
@@ -20,6 +19,7 @@ const SYSTEM_LIBRARIES: str = "/usr/lib";
 const FRAMEWORKS: str = "/System/Library/Frameworks";
 const EXECUTABLE_MODE: int = 493;
 
+@effects(fs)
 fn keg_dir(library: str) -> str ! IOError {
     if !is_dir(HOMEBREW_KEGS) {
         return "";
@@ -37,6 +37,7 @@ fn keg_dir(library: str) -> str ! IOError {
 const FAILURE: int = 1;
 const MAX_EXIT_CODE: int = 255;
 
+@effects(fs, process)
 pub fn run_or_exit(arguments: List[str]) ! IOError {
     let status = process_run(arguments)?;
     if status.success() {
@@ -49,13 +50,21 @@ pub fn run_or_exit(arguments: List[str]) ! IOError {
     process_exit(FAILURE);
 }
 
+@effects(fs)
+pub fn executable_mode(output: str, os: Os) ! IOError {
+    if os != Os.Windows {
+        fs.set_permissions(output, EXECUTABLE_MODE)?;
+    }
+}
+
+@effects(fs)
 pub fn link_windows(output: str, lines: List[Ins]) ! IOError {
     assemble_lines(lines, output, .PeImage, PE_ENTRY)?;
 }
 
-fn link_elf(output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
+@effects(fs)
+pub fn link_elf(output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
     var shared = List[SharedLibrary]();
-    shared.push(find_library(LIBC)?);
     for entry in libraries {
         if entry.kind == LibraryKind.Framework {
             return .Err(IOError.InvalidInput(message = "@link kind = framework needs macOS"));
@@ -63,9 +72,10 @@ fn link_elf(output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
         shared.push(find_library(entry.name)?);
     }
     assemble_lines(lines, output, .ElfImage(shared), ELF_ENTRY)?;
-    fs.set_permissions(output, EXECUTABLE_MODE)?;
+    executable_mode(output, Os.Linux)?;
 }
 
+@effects(fs)
 fn dylib_path(entry: Library) -> str ! IOError {
     let name = entry.name;
     if entry.kind == LibraryKind.Framework {
@@ -79,15 +89,17 @@ fn dylib_path(entry: Library) -> str ! IOError {
     return path_join(SYSTEM_LIBRARIES, file);
 }
 
+@effects(fs)
 fn link_macho(output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
     var dylibs = [LIB_SYSTEM];
     for entry in libraries {
         dylibs.push(dylib_path(entry)?);
     }
     assemble_lines(lines, output, .MachImage(dylibs), MACHO_ENTRY)?;
-    fs.set_permissions(output, EXECUTABLE_MODE)?;
+    executable_mode(output, Os.Macos)?;
 }
 
+@effects(fs)
 pub fn link_native(root: str, output: str, libraries: List[Library], lines: List[Ins]) ! IOError {
     if host_target().os == Os.Macos {
         link_macho(output, libraries, lines)?;

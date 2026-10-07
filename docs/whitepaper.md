@@ -163,7 +163,7 @@ that uses `sqlite` links the system SQLite library.
 | Linux executables | Own ELF writer, linked against the system glibc |
 | macOS executables | Own Mach-O writer with an ad hoc code signature, linked against `libSystem` |
 | Windows executables | Own PE writer, no C runtime |
-| Debug information | DWARF line tables on Linux and macOS, COFF symbols on Windows |
+| Debug information | DWARF lines and locals on Linux and macOS, COFF symbols on Windows |
 
 The repository carries the compiler as generated assembly for Linux and
 macOS in `bootstrap/`. `./mana bootstrap` assembles that file with

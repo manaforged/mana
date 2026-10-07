@@ -2,8 +2,9 @@ import asm.{Asm, RelocKind, SecKind, asm_error};
 import pe.{
     IMAGE_BASE, IMPORT_SECTION, PeDll, PeImport, PeSec, RELOC_SECTION, SCN_CODE, SCN_DATA,
     SCN_DISCARD, SCN_READ, SCN_WRITE, build_idata, collect_imports, discardable, find_import,
-    has_raw, pe_group, pe_groups, pe_head, sec_named, sym_rva
+    has_raw, image_group, pe_group, pe_groups, pe_head, sec_named, sym_rva
 };
+import pdb_file.{attach_codeview, patch_debug_directory};
 import asm_bytes.{align_up, put16, put32, set32, set64};
 import pe_coff.{coff_symbols, new_coff_table, put_symbol_table, section_field};
 
@@ -46,7 +47,7 @@ fn sort_ints(list: mut List[int]) {
     }
 }
 
-pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
+pub fn write_pe(g: mut Asm, entry: str, pdb_name: str) -> List[u8] {
     var imports = List[PeImport]();
     var dlls = List[PeDll]();
     collect_imports(g, mut dlls, mut imports);
@@ -72,13 +73,14 @@ pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
     var s = 0;
     while s < list_len(g.secs) {
         let kind = copy(list_get(g.secs, s).kind);
-        if kind == SecKind.Discard {
+        let grouped = image_group(kind);
+        if grouped < 0 {
             list_push(pe_of, -1);
             list_push(pe_base, 0);
         } else {
             let align = list_get(g.secs, s).align;
             let size = list_get(g.secs, s).size;
-            let k = pe_group(kind);
+            let k = grouped;
             list_push(pe_of, k);
             let at = align_up(list_len(list_get(pes, k).bytes), 1 << align);
             list_push(pe_base, at);
@@ -87,11 +89,13 @@ pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
                     while list_len(ps.bytes) < at {
                         ps.bytes.push(u8(0));
                     }
-                    var b = 0;
-                    let blen = list_len(list_get(g.secs, s).bytes);
-                    while b < blen {
-                        ps.bytes.push(list_get(list_get(g.secs, s).bytes, b));
-                        b = b + 1;
+                    match g.secs.at(s) {
+                        .Some(section) => {
+                            for byte in section.bytes {
+                                ps.bytes.push(byte);
+                            }
+                        },
+                        .None => {},
                     }
                     if kind == SecKind.Bss && size > ps.vsize {
                         ps.vsize = size;
@@ -139,7 +143,7 @@ pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
     pes = pes2;
     let text_pad = list_len(imports) * 6;
     var rva = 4096;
-    let hdrlen = 128 + 4 + 20 + 240 + 40 * (list_len(pes) + 2);
+    let hdrlen = 128 + 4 + 20 + 240 + 40 * (list_len(pes) + 3);
     var foff = align_up(hdrlen, 4096);
     var dsec = 0;
     while dsec < list_len(pes) {
@@ -273,6 +277,9 @@ pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
         rva = align_up(rva + list_len(rbytes), 4096);
         foff = foff + align_up(list_len(rbytes), 4096);
     }
+    let placed = attach_codeview(g, mut pes, pe_of, pe_base, rva, foff, pdb_name);
+    rva = placed.0;
+    foff = placed.1;
     var entry_rva = -1;
     match g.symat.at(entry) {
         .Some(index) => {
@@ -296,24 +303,21 @@ pub fn write_pe(g: mut Asm, entry: str) -> List[u8] {
         idesc = 0;
     }
     pe_head(mut out, pes, rva, align_up(hdrlen, 4096), entry_rva, idesc, idata.iat, idata.iat_size);
-    var q = 0;
-    while q < list_len(pes) {
-        let want = list_get(pes, q).foff;
+    patch_debug_directory(mut out, pes);
+    for section in pes {
+        let want = section.foff;
         while list_len(out) < want {
             list_push(out, u8(0));
         }
-        var b = 0;
-        while b < list_len(list_get(pes, q).bytes) {
-            list_push(out, list_get(list_get(pes, q).bytes, b));
-            b = b + 1;
+        for byte in section.bytes {
+            list_push(out, byte);
         }
-        if has_raw(list_get(pes, q)) {
-            let tail = want + align_up(list_get(pes, q).vsize, 4096);
+        if has_raw(section) {
+            let tail = want + align_up(section.vsize, 4096);
             while list_len(out) < tail {
                 list_push(out, u8(0));
             }
         }
-        q = q + 1;
     }
     put_symbol_table(mut out, mut coff);
     return out;

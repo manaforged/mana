@@ -1,0 +1,54 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import process.{ProcessConfig, output};
+import time.{Duration};
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("debug-scope")?;
+    let source = "fn show(value: int) {\n" + "    let text = \"scope\";\n"
+        + "    print(value + text.len());\n" + "}\nfn recur(kept: int) -> int {\n"
+        + "    return recur(kept);\n" + "}\nfn main() {\n" + "    show(41);\n"
+        + "    print(recur(41));\n}\n";
+    fs.write_str(root + "/src/main.mana", source)?;
+    let binary = root + "/program";
+    succeeds(invoke(root, ["build", "-o", copy(binary)])?);
+    let result = output(
+        [
+            "gdb",
+            "--batch",
+            "--nx",
+            "-ex",
+            "set confirm off",
+            "-ex",
+            "break main.mana:3",
+            "-ex",
+            "break main.mana:6",
+            "-ex",
+            "run",
+            "-ex",
+            "info args",
+            "-ex",
+            "info locals",
+            "-ex",
+            "continue",
+            "-ex",
+            "info args",
+            "-ex",
+            "quit",
+            copy(binary),
+        ],
+        ProcessConfig(dir = .Some(copy(root)), timeout = .Some(Duration.seconds(30))),
+    )?;
+    succeeds(result);
+    require(result.stdout.contains("value = 41"), result.stdout);
+    require(result.stdout.contains("text = "), result.stdout);
+    require(result.stdout.contains("kept = 41"), result.stdout);
+    require(
+        !result.stdout.contains("self ="),
+        "inlined parameter appears in caller scope\n" + result.stdout,
+    );
+    print("debugger preserves caller and recursive parameters without inline temporaries");
+    fs.remove_all(root)?;
+}

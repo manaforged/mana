@@ -1,0 +1,37 @@
+import thread;
+import thread.{Channel};
+
+@link("c", "linux")
+extern "__errno_location" fn errno_location() -> Ptr[i32];
+
+fn main() {
+    let entered = Channel[int].new();
+    let finish = Channel[int].new();
+    let result = Channel[int].new();
+    var workers = List[thread.Thread]();
+    for number in [17, 29] {
+        let ready = entered.share();
+        let wait = finish.share();
+        let send = result.share();
+        workers.push(thread.spawn(once fn() {
+            unsafe {
+                let address = errno_location();
+                ptr_write(address, i32(number));
+                ready.send(int(usize(address)));
+                wait.recv().expect("finish");
+                send.send(int(ptr_read(address)));
+            }
+        }));
+    }
+    let first = entered.recv().expect("first address");
+    let second = entered.recv().expect("second address");
+    finish.send(1);
+    finish.send(1);
+    let left = result.recv().expect("first value");
+    let right = result.recv().expect("second value");
+    for worker in own workers {
+        worker.join();
+    }
+    print(f"distinct native thread state {first != second}");
+    print(f"thread values preserved {left + right == 46}");
+}

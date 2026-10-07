@@ -10,7 +10,7 @@ source-level breakpoints in a debugger.
 with the source line and a caret under the span:
 
 ```text
-tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'write'
+tasks.mana:38:5: E_AUTHORITY: argument 'tasks' needs 'mut'
     add(tasks, "Water the plants", .Low);
     ^^^
 ```
@@ -72,8 +72,14 @@ Breakpoint 1: where = crash`crash.average + 296 at crash.mana:6:5
 ```
 
 Function names in the debugger have the form `module.function`, such as
-`crash.average`. The debug information does not describe local
-variables yet.
+`crash.average`. Locals are described as well. `frame variable` in
+lldb, or `info locals` in gdb, prints a number, a record, or a tuple.
+A string or a list prints its type only. Its characters and elements
+are not in the debug information yet.
+
+Windows builds write a PDB file next to the executable. Keep both files
+together. LLDB can use the PDB for source breakpoints, stepping, and the
+same supported local values.
 
 ## Memory statistics
 
@@ -101,3 +107,5 @@ These commands show you what the compiler sees in your code:
   allocates.
 - `mana holes file.mana` lists the `todo` holes that the program still
   has.
+
+Next: [Graphs and stable ids](10-graphs.md).

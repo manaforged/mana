@@ -53,10 +53,10 @@ mana build hello.mana -o hello
 ./hello
 ```
 
-The executable links only the system C library (glibc on Linux,
-`libSystem` on macOS), so you can copy it to another machine with the
-same OS and run it there. On Windows, name the output
-`hello.exe`.
+On Linux the executable is static and does not link a C library, so
+you can copy it to another Linux machine, including a musl
+distribution, and run it there. On macOS it links `libSystem`. On
+Windows, name the output `hello.exe`.
 
 Even this small program shows you a few things:
 

@@ -13,6 +13,7 @@ import http;
 import http.{ClientConfig, Request};
 import process;
 
+@effects(fs, network, process, clock, random)
 fn main() {
     let args = process.args();
     let config = ClientConfig(roots = .Some(copy(args[1])));

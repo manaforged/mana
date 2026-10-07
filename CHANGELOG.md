@@ -6,12 +6,32 @@ promises.
 
 ## Unreleased
 
+### Toolchain
+
+- `check`, `build`, and `run` validate cached results against the compiler,
+  target, source tree, standard library, manifest, and dependency lock.
+  Modified or missing output is rebuilt. Warnings remain visible on repeated
+  checks, and concurrent commands serialize cache writes.
+- Dependency setup and builds share native locks, and manifest and lockfile
+  updates publish atomically. Warm builds restore executable permissions.
+- `context` and `diff` report checked references and declaration changes.
+  Their output states its coverage; it is not an exact semantic read set.
+- Transaction commands use native file locks and atomic journal replacement.
+  Open IDs and committed revisions are separate. Duplicate commits and
+  damaged journals fail explicitly.
+- Executables describe local variables in DWARF on Linux and macOS,
+  and a sibling PDB on Windows. Debuggers stopped on a Mana line can
+  print numbers, records, and tuples. Strings and lists show their types
+  only. Windows archives include the compiler's PDB.
+
 ### Language
 
-- Function types retain declared effects. Calls check the caller's effect
-  row, callbacks preserve their effects through returns and generic values,
-  and trait implementations cannot add undeclared effects.
-
+- Function types retain effect rows through callbacks and trait signatures.
+  Closure creation infers its row; invoking the closure checks that row.
+- `arena.Arena[T]` owns graph and cache values behind generational ids.
+  Removed ids stay invalid when a slot is reused; cycles of ids do not
+  retain their values. The guide includes a cyclic graph example.
+- Public structs can hold private types in private fields.
 - `Sync`, `Independent`, and `Frozen` describe safe shared access,
   transfer without mutable aliases, and deeply immutable data.
   `Shared.new` requires `Frozen`; mutable data uses `Mutex` directly.
@@ -45,15 +65,59 @@ promises.
 
 - Windows directory cleanup proceeds directly to directory removal instead
   of retrying file deletion for every directory.
+- Windows `fs.set_permissions` changes the read-only file attribute and
+  reports missing paths. The owner write bit controls this attribute;
+  Unix group, other, and execute bits do not change Windows access rules.
+- Changing a dependency's Git URL updates its cached origin and default
+  branch before resolving a new lock entry.
+- Linux small allocations share size-class slabs instead of consuming one
+  memory mapping each. Foreign-library programs use native POSIX threads,
+  and freestanding worker stacks keep the native call alignment.
+- Process spawning prepares arguments and environment before fork. Linux
+  preserves inherited environments with more than 256 entries.
+- Windows child environments apply repeated overrides in order and sort
+  names using the native case-insensitive comparison.
+- Register allocation preserves live values across implicit instruction
+  clobbers, including Linux system calls.
+- Inlined parameters no longer appear as caller variables in debuggers.
+- Mutation checks use one copied source tree for cases, imports, and
+  diagnostic paths.
+- Linux panic reports walk native stack frames. Signal notification no
+  longer gives the kernel an undersized result buffer.
+- Windows worker stacks reserve their capacity and commit pages on demand.
+  Thread creation failures include the native error code.
+- Patterns over indexed enum fields borrow their original storage, so
+  writes persist and payloads are not dropped early. Read patterns no
+  longer retain heap fields that their bindings do not own.
+- Read iteration borrows its collection, and iterators created by `for`
+  drop on normal completion, `break`, and return. Values returned by
+  `next()` stay owned by the loop body until it exits.
+- Reading string elements in a loop no longer creates undropped copies.
+- Owning list and array iteration transfers each element once. Early exits
+  destroy the current value and remaining elements without repeating a drop.
+- Tuple destructuring transfers each owned field once, without dropping
+  it again through the source tuple.
+- Writable slices of nested arrays use the original elements.
+- Option predicates accept writable views without reporting a conflict
+  against their own pattern borrow.
 - Rebuilding a macOS executable replaces its file instead of overwriting
   signed code in place, avoiding stale kernel signature checks.
-- A list copy-on-write detach releases the old elements and buffer when
-  another thread drops the last other copy during the detach.
+- Strings and lists own their buffers. An explicit copy duplicates storage;
+  cleanup releases each owned buffer once.
 - Allocation statistics track live allocation identities and reject a
   repeated release before calling the allocator.
 - A generic OWN parameter instantiated as a view preserves the view.
   Passing it no longer leaks a string copy or rejects an otherwise
   allocation-free call.
+
+### Standard library
+
+- `fs.lock(path, blocking)` owns an exclusive native file lock until close or
+  drop. `File.sync` flushes file data. `fs.write_atomic(path, stage, data)`
+  writes and synchronizes an exclusively owned stage before replacing its
+  destination; callers must provide a different stage in the same directory.
+- `fs.walk` now takes excluded directory paths. Replace `fs.walk(path)` with
+  `fs.walk(path, [])` to keep the previous traversal behavior.
 
 - Calling a `once fn` requires an owned local or field. Calling through
   a view, including `Shared.value()`, now reports `E_CALL_ONCE` instead
@@ -78,6 +142,16 @@ promises.
   that call holds.
 - A compound assignment evaluates its index once:
   `values[pick()] += 1` called `pick` twice.
+
+### Known limitations
+
+- Windows process and file APIs use the system ANSI code page. Non-ASCII
+  paths, arguments, and environment entries are not preserved reliably.
+- Debugger values are limited to numbers, records, and tuples. Strings and
+  lists expose their types. Native macOS local-value inspection remains
+  unverified.
+- TLS and cryptography still require external review. See
+  [SECURITY.md](SECURITY.md).
 
 ## 0.1.0 - 2026-10-01
 

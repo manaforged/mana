@@ -1,0 +1,352 @@
+import os.call.{syscall};
+import os.ffi.{c_text, cstr, free};
+import os.heap.{raw_alloc, raw_copy, raw_free, raw_realloc};
+import option.{Option};
+import rt.cells.{Cell, cell};
+import rt.text.{text_byte, text_len, text_slice};
+
+const AT_FDCWD: int = -100;
+const ENV_INITIAL: int = 256;
+const ENV_HEADER: int = 16;
+const POINTER_BYTES: int = 8;
+const DIR_BUF: int = 4096;
+const ENV_FILE: str = "/proc/self/environ";
+const FALLBACK_PATH: str = "/bin:/usr/bin";
+const PATH_NAME: str = "PATH";
+const ASCII_UPPER_FIRST: int = 65;
+const ASCII_UPPER_LAST: int = 90;
+const ASCII_CASE_DELTA: int = 32;
+
+fn load_byte(address: int) -> int {
+    unsafe {
+        let byte: Ptr[u8] = ptr_cast(address);
+        return int(ptr_read(byte));
+    }
+}
+
+fn store_byte(address: int, value: int) {
+    unsafe {
+        let byte: Ptr[u8] = ptr_cast(address);
+        ptr_write(byte, u8(value));
+    }
+}
+
+fn address_of(value: Ptr[u8]) -> int {
+    unsafe {
+        return int(usize(value));
+    }
+}
+
+fn c_len(text: Ptr[u8]) -> int {
+    var count = 0;
+    while load_byte(address_of(text) + count) != 0 {
+        count = count + 1;
+    }
+    return count;
+}
+
+fn env_push(table: int, item: int) -> int {
+    unsafe {
+        let count = word_read(table);
+        var grown = table;
+        if count == word_read(table + 8) {
+            let capacity = count * 2;
+            grown = raw_realloc(table, ENV_HEADER + capacity * POINTER_BYTES);
+            if grown == 0 {
+                panic("out of memory growing environment");
+            }
+            word_write(grown + 8, capacity);
+        }
+        word_write(grown + ENV_HEADER + count * POINTER_BYTES, item);
+        word_write(grown, count + 1);
+        return grown;
+    }
+}
+
+fn take_text(source: int, start: int, end: int) -> int {
+    unsafe {
+        let count = end - start;
+        let item = raw_alloc(count + 1);
+        if item == 0 {
+            panic("out of memory loading environment entry");
+        }
+        raw_copy(item, source + start, count);
+        store_byte(item + count, 0);
+        return item;
+    }
+}
+
+fn read_file(fd: int) -> (int, int) {
+    unsafe {
+        var cap = DIR_BUF;
+        var buf = raw_alloc(cap);
+        if buf == 0 {
+            panic("out of memory reading environment");
+        }
+        var len = 0;
+        var n = 1;
+        while n > 0 {
+            if len == cap {
+                cap = cap * 2;
+                let next = raw_realloc(buf, cap);
+                if next == 0 {
+                    panic("out of memory reading environment");
+                } else {
+                    buf = next;
+                }
+            }
+            if n > 0 {
+                n = syscall(0, fd, buf + len, cap - len, 0, 0, 0);
+                if n < 0 {
+                    panic("cannot read inherited environment");
+                }
+                if n > 0 {
+                    len = len + n;
+                }
+            }
+        }
+        return (buf, len);
+    }
+}
+
+fn load_environ(table: int) -> int {
+    unsafe {
+        let path = cstr(ENV_FILE);
+        let fd = syscall(257, AT_FDCWD, address_of(path), 0, 0, 0, 0);
+        free(path);
+        if fd < 0 {
+            panic("cannot open inherited environment");
+        }
+        let (buf, len) = read_file(fd);
+        syscall(3, fd, 0, 0, 0, 0, 0);
+        var at = 0;
+        var loaded = table;
+        while at < len {
+            let start = at;
+            while at < len && load_byte(buf + at) != 0 {
+                at = at + 1;
+            }
+            loaded = env_push(loaded, take_text(buf, start, at));
+            at = at + 1;
+        }
+        raw_free(buf);
+        return loaded;
+    }
+}
+
+fn env_table() -> int {
+    unsafe {
+        let slot = cell(.EnvBlock);
+        let have = atomic_load(slot);
+        if have != 0 {
+            return have;
+        }
+        let block = raw_alloc(ENV_HEADER + ENV_INITIAL * POINTER_BYTES);
+        if block == 0 {
+            panic("out of memory loading environment");
+        }
+        word_write(block, 0);
+        word_write(block + 8, ENV_INITIAL);
+        let loaded = load_environ(block);
+        let prior = atomic_cas(slot, 0, loaded);
+        if prior == 0 {
+            return loaded;
+        }
+        var index = 0;
+        while index < word_read(loaded) {
+            raw_free(word_read(loaded + ENV_HEADER + index * POINTER_BYTES));
+            index += 1;
+        }
+        raw_free(loaded);
+        return prior;
+    }
+}
+
+fn name_byte(byte: int, case_sensitive: bool) -> int {
+    if case_sensitive || byte < ASCII_UPPER_FIRST || byte > ASCII_UPPER_LAST {
+        return byte;
+    }
+    return byte + ASCII_CASE_DELTA;
+}
+
+fn key_match(entry: int, name: Ptr[u8], case_sensitive: bool) -> bool {
+    var index = 0;
+    while load_byte(entry + index) != 0 {
+        let left = load_byte(entry + index);
+        let right = load_byte(address_of(name) + index);
+        if left == 61 {
+            return right == 0;
+        }
+        if name_byte(left, case_sensitive) != name_byte(right, case_sensitive) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn value_at(entry: int) -> int {
+    var index = 0;
+    while load_byte(entry + index) != 61 {
+        index = index + 1;
+    }
+    return entry + index + 1;
+}
+
+pub(std) fn read_var(name: Ptr[u8]) -> usize {
+    unsafe {
+        let table = env_table();
+        let count = word_read(table);
+        var index = 0;
+        while index < count {
+            let entry = word_read(table + 16 + index * 8);
+            if key_match(entry, name, true) {
+                return usize(value_at(entry));
+            }
+            index = index + 1;
+        }
+        return usize(0);
+    }
+}
+
+pub(std) fn read_env(name: str) -> Option[str] {
+    unsafe {
+        let text = cstr(name);
+        let found = read_var(text);
+        free(text);
+        if found == usize(0) {
+            return .None;
+        }
+        return .Some(c_text(ptr_cast(found)));
+    }
+}
+
+fn join_pair(name: Ptr[u8], value: Ptr[u8]) -> int {
+    unsafe {
+        let left = c_len(name);
+        let right = c_len(value);
+        let item = raw_alloc(left + right + 2);
+        if item == 0 {
+            panic("out of memory updating environment entry");
+        }
+        raw_copy(item, address_of(name), left);
+        store_byte(item + left, 61);
+        raw_copy(item + left + 1, address_of(value), right);
+        store_byte(item + left + right + 1, 0);
+        return item;
+    }
+}
+
+pub(std) fn write_var(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int {
+    unsafe {
+        let table = env_table();
+        let count = word_read(table);
+        let item = join_pair(name, value);
+        var index = 0;
+        while index < count {
+            let entry = word_read(table + 16 + index * 8);
+            if key_match(entry, name, true) {
+                if overwrite == 0 {
+                    raw_free(item);
+                    return 0;
+                }
+                raw_free(entry);
+                word_write(table + 16 + index * 8, item);
+                return 0;
+            }
+            index = index + 1;
+        }
+        let grown = env_push(table, item);
+        atomic_store(cell(.EnvBlock), grown);
+        return 0;
+    }
+}
+
+pub(std) fn inherited_env() -> List[str] {
+    unsafe {
+        let table = env_table();
+        let count = word_read(table);
+        var entries = List[str]();
+        var index = 0;
+        while index < count {
+            entries.push(c_text(ptr_cast(word_read(table + 16 + index * 8))));
+            index = index + 1;
+        }
+        return entries;
+    }
+}
+
+pub(std) fn child_env(
+    inherited: List[str],
+    variables: List[(str, str)],
+    case_sensitive: bool,
+) -> List[str] {
+    var entries = copy(inherited);
+    for (name, value) in variables {
+        let key = cstr(name);
+        var index = 0;
+        var found = false;
+        while index < entries.len() {
+            let entry = cstr(entries[index]);
+            let matches = key_match(address_of(entry), key, case_sensitive);
+            unsafe {
+                free(entry);
+            }
+            if matches {
+                entries.set(index, name + "=" + value);
+                found = true;
+            }
+            index += 1;
+        }
+        unsafe {
+            free(key);
+        }
+        if !found {
+            entries.push(name + "=" + value);
+        }
+    }
+    return entries;
+}
+
+pub(std) fn exec_candidates(file: str, entries: List[str]) -> List[str] {
+    if file.contains("/") {
+        return [copy(file)];
+    }
+    var text = FALLBACK_PATH;
+    let key = cstr(PATH_NAME);
+    for entry in entries {
+        let raw = cstr(entry);
+        let matches = key_match(address_of(raw), key, true);
+        unsafe {
+            free(raw);
+        }
+        if matches {
+            text = copy(entry.slice(text_len(PATH_NAME) + 1, entry.len()));
+            break;
+        }
+    }
+    unsafe {
+        free(key);
+    }
+    var candidates = List[str]();
+    let count = text_len(text);
+    var start = 0;
+    var index = 0;
+    while index <= count {
+        var boundary = index == count;
+        if index < count && text_byte(text, index) == 58 {
+            boundary = true;
+        }
+        if boundary {
+            let dir = text_slice(text, start, index);
+            var full = copy(file);
+            if text_len(dir) > 0 {
+                full = dir + "/" + file;
+            }
+            candidates.push(full);
+            start = index + 1;
+        }
+        index += 1;
+    }
+    return candidates;
+}

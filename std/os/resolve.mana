@@ -1,0 +1,222 @@
+import os.call.{last_errno, syscall};
+import os.ffi.{free};
+import os.hosts.{Host, known_host, nameserver_host};
+import os.mem.{alloc, fill_bytes};
+import os.socket.{resolver_message};
+import rt.text.{text_byte, text_len};
+
+const DNS_CAP: int = 512;
+const AF_INET: int = 2;
+const SOCK_DGRAM: int = 2;
+const CLOSE: int = 3;
+const SOCKET: int = 41;
+const SENDTO: int = 44;
+const RECVFROM: int = 45;
+
+pub(std) enum Hosts {
+    Found(rows: List[Host]);
+    System(code: int);
+    Resolver(message: str);
+}
+
+struct Packet {
+    data: int;
+    size: int;
+}
+
+fn byte_of(address: int, index: int) -> int {
+    unsafe {
+        let p: Ptr[u8] = ptr_cast(address + index);
+        return int(ptr_read(p));
+    }
+}
+
+fn zeroed(size: int) -> Ptr[u8] {
+    unsafe {
+        let block = alloc(size);
+        fill_bytes(block, 0, size);
+        let p: Ptr[u8] = ptr_cast(block);
+        return p;
+    }
+}
+
+fn release(address: int) {
+    if address == 0 {
+        return;
+    }
+    unsafe {
+        let p: Ptr[u8] = ptr_cast(address);
+        free(p);
+    }
+}
+
+fn push_byte(out: mut List[u8], value: int) {
+    out.push(u8(value & 255));
+}
+
+fn dns_query(host: str) -> List[u8] {
+    var out = List[u8]();
+    push_byte(mut out, 77);
+    push_byte(mut out, 65);
+    push_byte(mut out, 1);
+    push_byte(mut out, 0);
+    push_byte(mut out, 0);
+    push_byte(mut out, 1);
+    var zero = 0;
+    while zero < 6 {
+        push_byte(mut out, 0);
+        zero = zero + 1;
+    }
+    var label = 0;
+    var i = 0;
+    let n = text_len(host);
+    while i <= n {
+        var split = i == n;
+        if i < n && text_byte(host, i) == 46 {
+            split = true;
+        }
+        if split {
+            push_byte(mut out, i - label);
+            var j = label;
+            while j < i {
+                push_byte(mut out, text_byte(host, j));
+                j = j + 1;
+            }
+            label = i + 1;
+        }
+        i = i + 1;
+    }
+    push_byte(mut out, 0);
+    push_byte(mut out, 0);
+    push_byte(mut out, 1);
+    push_byte(mut out, 0);
+    push_byte(mut out, 1);
+    return out;
+}
+
+fn sockaddr(ip: Host, port: int) -> List[u8] {
+    var out = List[u8]();
+    push_byte(mut out, AF_INET);
+    push_byte(mut out, 0);
+    push_byte(mut out, port / 256);
+    push_byte(mut out, port % 256);
+    push_byte(mut out, ip.a);
+    push_byte(mut out, ip.b);
+    push_byte(mut out, ip.c);
+    push_byte(mut out, ip.d);
+    var pad = 0;
+    while pad < 8 {
+        push_byte(mut out, 0);
+        pad = pad + 1;
+    }
+    return out;
+}
+
+fn exchange(server: Host, query: List[u8]) -> Packet {
+    unsafe {
+        let fd = syscall(SOCKET, AF_INET, SOCK_DGRAM, 0, 0, 0, 0);
+        if fd < 0 {
+            return Packet(data = 0, size = -1);
+        }
+        let dest = sockaddr(server, 53);
+        let query_ptr = int(usize(slice_ptr(slice_of(query))));
+        let dest_ptr = int(usize(slice_ptr(slice_of(dest))));
+        let sent = syscall(SENDTO, fd, query_ptr, query.len(), 0, dest_ptr, dest.len());
+        if sent < 0 {
+            syscall(CLOSE, fd, 0, 0, 0, 0, 0);
+            return Packet(data = 0, size = -1);
+        }
+        let buf = zeroed(DNS_CAP);
+        let got = syscall(RECVFROM, fd, int(usize(buf)), DNS_CAP, 0, 0, 0);
+        syscall(CLOSE, fd, 0, 0, 0, 0, 0);
+        if got < 12 {
+            free(buf);
+            return Packet(data = 0, size = 0);
+        }
+        return Packet(data = int(usize(buf)), size = got);
+    }
+}
+
+fn skip_name(buf: int, n: int, at: int) -> int {
+    var i = at;
+    while i < n {
+        let len = byte_of(buf, i);
+        if len == 0 {
+            return i + 1;
+        }
+        if len & 192 == 192 {
+            return i + 2;
+        }
+        i = i + 1 + len;
+    }
+    return -1;
+}
+
+fn be16(buf: int, at: int) -> int {
+    return byte_of(buf, at) * 256 + byte_of(buf, at + 1);
+}
+
+fn answers(packet: Packet) -> Hosts {
+    let buf = packet.data;
+    let n = packet.size;
+    let rcode = byte_of(buf, 3) & 15;
+    if rcode != 0 {
+        release(buf);
+        return .Resolver(message = resolver_message(rcode));
+    }
+    var i = skip_name(buf, n, 12);
+    if i < 0 || i + 4 > n {
+        release(buf);
+        return .Resolver(message = resolver_message(2));
+    }
+    i = i + 4;
+    let count = be16(buf, 6);
+    var seen = 0;
+    var rows = List[Host]();
+    while seen < count && i >= 0 && i < n {
+        let next = skip_name(buf, n, i);
+        if next < 0 || next + 10 > n {
+            break;
+        }
+        let kind = be16(buf, next);
+        let rdlen = be16(buf, next + 8);
+        let data = next + 10;
+        if kind == 1 && rdlen == 4 && data + 4 <= n {
+            rows.push(Host(
+                a = byte_of(buf, data),
+                b = byte_of(buf, data + 1),
+                c = byte_of(buf, data + 2),
+                d = byte_of(buf, data + 3),
+            ));
+        }
+        i = data + rdlen;
+        seen = seen + 1;
+    }
+    release(buf);
+    if rows.len() == 0 {
+        return .Resolver(message = resolver_message(3));
+    }
+    return .Found(rows = rows);
+}
+
+pub(std) fn resolve(host: str, flags: int) -> Hosts {
+    if let .Some(ip) = known_host(host, flags) {
+        return .Found(rows = [ip]);
+    }
+    if text_len(host) == 0 {
+        return .Resolver(message = resolver_message(1));
+    }
+    match nameserver_host() {
+        .None => return .Resolver(message = "no nameserver"),
+        .Some(server) => {
+            let packet = exchange(server, dns_query(host));
+            if packet.size < 0 {
+                return .System(code = last_errno());
+            }
+            if packet.size == 0 {
+                return .Resolver(message = resolver_message(2));
+            }
+            return answers(packet);
+        },
+    }
+}

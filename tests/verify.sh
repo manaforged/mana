@@ -74,7 +74,8 @@ for mana_bench in bench/*.mana; do
     "$mana_output/stage2" build "$mana_bench" -o "$mana_output/bench-$mana_name"
     echo "pass: bench/$mana_name"
 done
-find std -name '*.mana' ! -path 'std/os/win/*' ! -name prelude.mana | sort > "$mana_output/std.txt"
+find std -type d -path 'std/os/*' -prune -o -type f -name '*.mana' ! -name prelude.mana \
+    -print | sort > "$mana_output/std.txt"
 {
     while read -r mana_std; do
         if ! test -f "$(dirname "$mana_std").mana"; then
@@ -165,6 +166,7 @@ cat > "$mana_lib/tests/accept/area.mana" <<'MANA'
 import fs;
 import square;
 
+@effects(fs)
 fn main() {
     print(square.area(square.SIDES));
     print(fs.is_file("mana.toml"));

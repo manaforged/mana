@@ -1,13 +1,13 @@
 import os.ffi.{U32_MASK, c_text, cstr, free};
 import os.heap.{raw_alloc, raw_free};
 import os.mem.{alloc, free as release};
+import os.file.{chmod as file_chmod, lock_file, stat as file_stat, sync_file};
 import option.{Option};
 import os.platform.{
-    APPEND_DATA, ATTRIBUTE_DATA_SIZE, ATTRIBUTE_SIZE_HIGH, ATTRIBUTE_SIZE_LOW, ATTRIBUTE_WRITE_TIME,
-    CONTEXT_RBP, CONTEXT_SIZE, CREATE_ALWAYS, FILETIME_TICKS_PER_SECOND, FILE_ATTRIBUTE_DIRECTORY,
-    FIND_DATA_AT, FIND_NAME_AT, FIND_STATE_SIZE, GENERIC_READ, GENERIC_WRITE,
-    INVALID_FILE_ATTRIBUTES, NORMAL, OPEN_ALWAYS, OPEN_EXISTING, SHARE_ALL, STD_INPUT_HANDLE,
-    filetime_seconds, last_error, removed, transfer, win_attrs,
+    APPEND_DATA, CONTEXT_RBP, CONTEXT_SIZE, CREATE_ALWAYS, FILETIME_TICKS_PER_SECOND, FIND_DATA_AT,
+    FIND_NAME_AT, FIND_STATE_SIZE, GENERIC_READ, GENERIC_WRITE, INVALID_FILE_ATTRIBUTES, NORMAL,
+    OPEN_ALWAYS, OPEN_EXISTING, SHARE_ALL, STD_INPUT_HANDLE, filetime_seconds, last_error, removed,
+    transfer, win_attrs,
 };
 import os.open_mode.{OpenMode};
 import rt.cells.{Cell, cell};
@@ -65,9 +65,6 @@ extern "FindNextFileA" fn win_find_next(handle: int, data: int) -> int;
 @link("kernel32")
 extern "FindClose" fn win_find_close(handle: int) -> int;
 @link("kernel32")
-extern "GetFileAttributesExA" fn win_file_info(path: Ptr[u8], level: int, out: int) -> int;
-
-@link("kernel32")
 extern "RtlCaptureContext" fn win_capture_context(context: int);
 
 pub(std) fn frame_start() -> int {
@@ -106,25 +103,15 @@ pub(std) fn exit_now(code: int) -> int {
 }
 
 pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
-    unsafe {
-        let info = alloc(ATTRIBUTE_DATA_SIZE);
-        if win_file_info(path, 0, info) == 0 {
-            release(info);
-            return last_error();
-        }
-        let high = word_read(info + ATTRIBUTE_SIZE_HIGH) & U32_MASK;
-        let low = word_read(info + ATTRIBUTE_SIZE_LOW) & U32_MASK;
-        let ticks = word_read(info + ATTRIBUTE_WRITE_TIME);
-        var kind = 1;
-        if word_read(info) & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            kind = 2;
-        }
-        release(info);
-        ptr_write(out, i64((high << 32) | low));
-        ptr_write(ptr_add(out, 1), i64(kind));
-        ptr_write(ptr_add(out, 2), i64(filetime_seconds(ticks)));
-        return 0;
-    }
+    return file_stat(path, out);
+}
+
+pub(std) fn file_lock(fd: int, blocking: bool) -> int {
+    return lock_file(handle(fd), blocking);
+}
+
+pub(std) fn file_sync(fd: int) -> int {
+    return sync_file(handle(fd));
 }
 
 pub(std) fn errno_text(code: int) -> str {
@@ -149,6 +136,7 @@ pub(std) fn open(path: Ptr[u8], mode: OpenMode) -> int {
             .Read => return create_file(path, GENERIC_READ, OPEN_EXISTING),
             .Truncate => return create_file(path, GENERIC_WRITE, CREATE_ALWAYS),
             .Append => return create_file(path, APPEND_DATA, OPEN_ALWAYS),
+            .Lock => return create_file(path, GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS),
         }
     }
 }
@@ -282,7 +270,7 @@ pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
 }
 
 pub(std) fn chmod(path: Ptr[u8], mode: int) -> int {
-    return 0;
+    return file_chmod(path, mode);
 }
 
 pub(std) fn opendir(path: Ptr[u8]) -> usize {
@@ -353,5 +341,44 @@ pub fn dup2(old: int, new: int) -> int {
             return 0 - 1;
         }
         return new;
+    }
+}
+
+const ALL_PROCESSOR_GROUPS: int = 65535;
+
+@link("kernel32")
+extern "GetActiveProcessorCount" fn win_processors(group: int) -> int;
+
+pub fn processors() -> int {
+    unsafe {
+        let count = win_processors(ALL_PROCESSOR_GROUPS);
+        if count < 1 {
+            return 1;
+        }
+        return count;
+    }
+}
+
+@link("kernel32")
+extern "OpenProcess" fn win_open_process(access: int, inherit: int, pid: int) -> int;
+@link("kernel32")
+extern "GetExitCodeProcess" fn win_code(handle: int, code: int) -> int;
+
+pub(std) fn process_alive(pid: int) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    unsafe {
+        let handle = win_open_process(4096, 0, pid);
+        if handle == 0 {
+            return last_error() == 5;
+        }
+        let code = alloc(8);
+        word_write(code, 0);
+        let read = win_code(handle, code);
+        let value = word_read(code);
+        release(code);
+        win_close(handle);
+        return read == 0 || value == 259;
     }
 }

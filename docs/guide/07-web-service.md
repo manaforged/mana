@@ -94,6 +94,7 @@ fn route(request: Request) -> Response {
     }
 }
 
+@effects(fs, network, process, random)
 fn main() {
     let port = (process.env("PORT") ?? "8080").to_int() ?? 8080;
     let signals = signal.notify([Signal.Interrupt, Signal.Terminate]) ?? panic("no signals");
@@ -220,6 +221,7 @@ import http;
 import http.{ClientConfig, HttpError, Method, Request};
 import process;
 
+@effects(fs, network, clock, random)
 fn show(method: Method, url: str, body: str) ! HttpError {
     let request = Request(method = method, url = url, body = body.bytes().to_list());
     let response = http.send(request, ClientConfig())?;
@@ -227,6 +229,7 @@ fn show(method: Method, url: str, body: str) ! HttpError {
     return .Ok;
 }
 
+@effects(fs, network, process, clock, random)
 fn main() ! HttpError {
     let base = "http://127.0.0.1:" + (process.env("PORT") ?? "8080") + "/notes";
     show(.Post, base, "{\"text\":\"buy milk\"}")?;
