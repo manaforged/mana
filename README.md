@@ -180,13 +180,11 @@ test cases. The style and snapshot checks stay on Linux and macOS.
 With 1.0, the language and the standard library's public API stop
 changing within a major version. Before then:
 
-- functions declare their effects, as they declare errors today;
-- the compiler tracks ownership of strings and lists in place of
-  reference counts;
-- builds become incremental;
-- the compiler reports which declarations an edit reads, for people and
-  agents;
-- the TLS and cryptography code gets an external audit.
+- an effect on every standard-library boundary that 1.0 freezes;
+- reuse of a list or string buffer that has one owner;
+- a rebuild of one changed declaration;
+- the exact declarations an edit must read;
+- an external audit of the TLS and cryptography code.
 
 [docs/roadmap.md](docs/roadmap.md) gives the order.
 

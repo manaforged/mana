@@ -17,12 +17,7 @@ known limitations.
 
 ## Next
 
-### 1. Debugging
-
-- PDB files on Windows, so WinDbg and Visual Studio stop on Mana lines
-  and show locals. This work reuses the type model from the DWARF work.
-
-### 2. Platforms
+### 1. Platforms
 
 - Linux without the C library. This needs system calls in `std/os`, a
   thread start in the runtime, and a DNS resolver written in Mana.
@@ -32,36 +27,35 @@ known limitations.
   comes from the release archive or a cross build, because Windows has
   no assembler to build the bootstrap snapshot.
 
-### 3. Speed
+### 2. Speed
 
-- Ownership from data flow in place of reference counts on lists and
-  strings.
-- Code generation in parallel, one module per worker.
-- Incremental builds, built from stable ids for declarations, the set
-  of facts each declaration read, and a cache that rebuilds only what
-  changed.
+- A copy of a list or string still duplicates its buffer. The remaining
+  work reuses a buffer that has one owner, using data flow.
+- The build cache skips a rebuild when the compiler, the source tree,
+  the check status, and the output digest match. The remaining work
+  rebuilds one changed declaration from its id and the facts it read.
 
 The speed targets are in [pillars.md](pillars.md), Pillar 5. Any speed
 claim ships with its measurement in `bench/`.
 
-### 4. Effects
+### 3. Effects
 
-Every function boundary will declare its effects (file system,
-network, allocation, and others) the way it declares its errors today.
-The design comes first, on [pillars.md](pillars.md), then the checker,
-then the annotations in the standard library.
+Function types carry effect rows through callbacks and trait
+signatures. Modules such as `fs`, `process`, and `http` declare
+effects on their operations. The remaining work is an effect on every
+boundary that 1.0 will freeze. The design stays on
+[pillars.md](pillars.md).
 
-### 5. Tools for agents
+### 4. Tools for agents
 
-These tools need the stable ids from step 3, and
-[agents.md](agents.md) describes them.
+`context` and `diff` report the references and declaration changes a
+check recorded, and the report states its coverage. Transactions commit
+an edit through a native lock and an atomic journal. What remains is
+the exact set of declarations an edit must read. That needs the
+per-declaration ids from step 2. [agents.md](agents.md) describes the
+design.
 
-- `mana context`: the exact declarations an edit needs to read.
-- `mana diff`: the interface facts that changed between two revisions.
-- Transactions: several agents edit one tree, and each commit is
-  checked for independence from the others.
-
-### 6. Library and packages
+### 5. Library and packages
 
 - More modules: CSV, zip reading, WebSocket, SQL beyond SQLite, and
   HTTP/2.
@@ -89,8 +83,7 @@ signatures, error variants, and effects within a major version
 ([api-contract.md](api-contract.md), section 12; release rules in
 [versioning.md](versioning.md)). Before 1.0 ships:
 
-- effects and the standard library annotations are in place;
-- a deprecation attribute keeps a renamed item working with a warning;
+- an effect on every standard-library boundary that 1.0 freezes;
 - every target passes the verify gate from a release archive;
 - the cryptography audit is published.
 
