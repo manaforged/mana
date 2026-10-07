@@ -168,7 +168,9 @@ function Write-Text {
 }
 function Invoke-Git {
     param([string[]]$Arguments)
-    & git -C $lib -c user.email=verify@localhost -c user.name=verify @Arguments | Out-Null
+    $ErrorActionPreference = "Continue"
+    & git -C $lib -c user.email=verify@localhost -c user.name=verify `
+        -c core.autocrlf=false @Arguments 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "failed: git $($Arguments -join ' ')" }
 }
 $manifest = '[package]\nname = "NAME"\nversion = "0.1.0"\nentry = "src/ENTRY.mana"\n'
