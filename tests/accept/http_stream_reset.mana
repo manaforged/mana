@@ -1,0 +1,45 @@
+import http;
+import http.{HttpError, Request, Response, ServerConfig, Status};
+import net;
+import thread;
+import thread.{Channel};
+import time.{Duration};
+
+fn reply(request: Request) -> Response {
+    let chunks = Channel[List[u8]].bounded(1);
+    let sender = chunks.share();
+    let producer = thread.spawn(once fn() {
+        for _index in 0..4096 {
+            sender.send(List[u8].filled(4096, u8(65)));
+        }
+        sender.close();
+    });
+    return Response.stream(Status(code = 200), "text/plain", chunks, producer);
+}
+
+@effects(network)
+fn reset(port: int) ! HttpError {
+    var conn = net.connect("127.0.0.1", port, .Some(Duration.millis(2000)))?;
+    conn.set_read_timeout(.Some(Duration.millis(2000)));
+    let request = "GET / HTTP/1.1\r\nhost: local\r\nconnection: close\r\n\r\n";
+    conn.write_all(request.bytes())?;
+    var raw: List[u8] = [];
+    let _read = conn.read(mut raw, 128)?;
+    return .Ok;
+}
+
+@effects(fs, network, clock, random)
+fn main() ! HttpError {
+    let server = http.listen("127.0.0.1", 0)?;
+    let port = server.port();
+    let worker = thread.spawn(once fn() {
+        match server.serve(reply, ServerConfig(workers = 1, max_requests = .Some(1))) {
+            .Ok => {},
+            .Err(error) => print(f"serve: {error}"),
+        }
+    });
+    reset(port)?;
+    worker.join();
+    print("finished");
+    return .Ok;
+}
