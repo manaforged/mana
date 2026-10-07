@@ -17,6 +17,8 @@ import tgen_loc.{frame_pointer, link_register, stack_pointer, zero};
 import tgen_gpr.{Gpr};
 
 const WINDOWS_CALL_SPACE: int = 40;
+const LINUX_CLONE: int = 56;
+const LINUX_THREAD_EXIT: int = 60;
 
 pub struct Wheres {
     pub table: int;
@@ -86,6 +88,53 @@ pub fn exports_fault(compiler: Compiler) -> bool {
         }
     }
     return false;
+}
+
+fn linux_thread(g: mut Tgen) {
+    if g.target.os != Os.Linux || g.target.isa != Isa.X64 {
+        return;
+    }
+    let rax = Gpr.Rax.loc(8);
+    let eax = Gpr.Rax.loc(4);
+    let rdi = Gpr.Rdi.loc(8);
+    let edi = Gpr.Rdi.loc(4);
+    let rbp = Gpr.Rbp.loc(8);
+    let rsp = Gpr.Rsp.loc(8);
+    let r9 = Gpr.R9.loc(8);
+    let r10 = Gpr.R10.loc(8);
+    let r12 = Gpr.R12.loc(8);
+    let rcx = Gpr.Rcx.loc(8);
+    let frame_start = g.target.symbol(RtSym.FrameStart.name());
+    tdirective(g, .Globl, [name_arg(frame_start)]);
+    tlabel(g, frame_start);
+    temit(g, Op.Mov, [reg_arg(rax), sized(mem(rbp, 0), 8)]);
+    temit(g, Op.Ret, []);
+    tdirective(g, .Globl, [name_arg("tgen_thread_entry_address")]);
+    tlabel(g, "tgen_thread_entry_address");
+    temit(g, Op.Lea, [reg_arg(rax), rip("tgen_thread_entry")]);
+    temit(g, Op.Ret, []);
+    tdirective(g, .Globl, [name_arg("tgen_clone")]);
+    tlabel(g, "tgen_clone");
+    temit(g, Op.Push, [reg_arg(rbp)]);
+    temit(g, Op.Mov, [reg_arg(rbp), reg_arg(rsp)]);
+    temit(g, Op.Push, [reg_arg(r12)]);
+    temit(g, Op.Mov, [reg_arg(r12), sized(mem(rbp, 16), 8)]);
+    temit(g, Op.Mov, [reg_arg(r10), reg_arg(rcx)]);
+    temit(g, Op.Mov, [reg_arg(eax), imm(LINUX_CLONE)]);
+    temit(g, Op.Syscall, []);
+    temit(g, Op.Test, [reg_arg(rax), reg_arg(rax)]);
+    temit_alias(g, Op.Jcc, "nz", [sym_arg("2f", Isa.X64)]);
+    temit(g, Op.Mov, [reg_arg(rdi), reg_arg(r12)]);
+    temit(g, Op.Call, [reg_arg(r9)]);
+    tlabel(g, "3");
+    temit(g, Op.Xor, [reg_arg(edi), reg_arg(edi)]);
+    temit(g, Op.Mov, [reg_arg(eax), imm(LINUX_THREAD_EXIT)]);
+    temit(g, Op.Syscall, []);
+    temit(g, Op.Jmp, [sym_arg("3b", Isa.X64)]);
+    tlabel(g, "2");
+    temit(g, Op.Pop, [reg_arg(r12)]);
+    temit(g, Op.Pop, [reg_arg(rbp)]);
+    temit(g, Op.Ret, []);
 }
 
 pub fn entry_stub(
@@ -188,6 +237,7 @@ pub fn entry_stub(
         let note = [name_arg(SecKind.Discard.name()), string_arg(""), name_arg("@progbits")];
         tdirective(g, .Section, note);
         tdirective(g, .Text, []);
+        linux_thread(g);
         tdirective(g, .Globl, [name_arg("_start")]);
         tlabel(g, "_start");
         if starts {

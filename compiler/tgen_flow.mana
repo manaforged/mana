@@ -1,32 +1,33 @@
-import ir.{edge, is_place};
+import ir.{edge};
 import layouts.{field_offset, size_of};
 import model.{Compiler};
 import symbols.{find};
-import syntax.{Range, rank};
+import syntax.{Authority, Range, rank};
 import scalars.{is_scalar, scalar_id};
 import tgen.{
     Tgen, bslot, tdiestr, teplabel, tfresh, tjump, tlabel, toff, tunimpl, value_ty, view_ptr,
 };
 import tgen_isa as isa;
 import tgen_call.{ty_of};
-import tgen_expr.{copy_in, place_addr, slot_address, slot_off, value};
+import tgen_expr.{copy_in, slot_address, slot_off, value};
 import tgen_own.{drop_at, holds};
+import tgen_places.{computed_address};
 import tgen_stmt.{stmt};
 import types.{variant_index, view_type};
 import tgen_cond.{Cond};
 import tgen_reg.{Reg};
 import tgen_drop.{set_live};
 
-fn subject_addr(compiler: Compiler, g: mut Tgen, v: int, at: int, placed: bool) {
+fn subject_addr(g: mut Tgen, at: int, placed: bool) {
     if placed {
-        place_addr(compiler, g, v, Reg.X10);
+        isa.load(g, Reg.X10, at, scalar_id(.Int));
     } else {
         isa.addr(g, Reg.X10, at);
     }
 }
 
-fn subject(compiler: Compiler, g: mut Tgen, v: int, at: int, base: int) -> bool {
-    if is_place(compiler, v) {
+fn subject(compiler: Compiler, g: mut Tgen, v: int, at: int, base: int, mode: Authority) -> bool {
+    if computed_address(compiler, g, v, at, base, mode) {
         return true;
     }
     value(compiler, g, v, at, base);
@@ -110,7 +111,7 @@ fn release_arm(
     }
 }
 
-fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, v: int, at: int, placed: bool) {
+fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, at: int, placed: bool) {
     match list_get(compiler.checked.nodes, pid).kind {
         .Pattern(name = name, field = field, mode = mode) => {
             let slot = bslot(compiler, g, name);
@@ -118,7 +119,7 @@ fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, v: int, at: int, placed: 
             let fo = field_offset(g.lay, field);
             let ty = list_get(compiler.bindings, name).type_id;
             if view_ptr(compiler, ty) || slot_address(g, slot) {
-                subject_addr(compiler, g, v, at, placed);
+                subject_addr(g, at, placed);
                 add_x10(g, fo);
                 if view_ptr(compiler, ty) {
                     isa.deref(g, Reg.X10);
@@ -129,7 +130,7 @@ fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, v: int, at: int, placed: 
             if !holds(compiler, ty) {
                 drop_at(compiler, g, off, ty);
             }
-            subject_addr(compiler, g, v, at, placed);
+            subject_addr(g, at, placed);
             add_x10(g, fo);
             if !placed && rank(mode) == 2 {
                 let size = size_of(g.lay, ty);
@@ -143,21 +144,29 @@ fn bind_one(compiler: Compiler, g: mut Tgen, pid: int, v: int, at: int, placed: 
     }
 }
 
-fn bind_all(compiler: Compiler, g: mut Tgen, binds: Range, v: int, at: int, placed: bool) {
+fn bind_all(compiler: Compiler, g: mut Tgen, binds: Range, at: int, placed: bool) {
     var i = 0;
     while i < binds.count {
-        bind_one(compiler, g, edge(compiler, binds, i), v, at, placed);
+        bind_one(compiler, g, edge(compiler, binds, i), at, placed);
         i = i + 1;
     }
 }
 
-pub fn emit_match(compiler: Compiler, g: mut Tgen, v: int, arms: Range, dst: int, base: int) {
+pub fn emit_match(
+    compiler: Compiler,
+    g: mut Tgen,
+    v: int,
+    arms: Range,
+    dst: int,
+    base: int,
+    mode: Authority,
+) {
     let at = toff(g, base);
-    let placed = subject(compiler, g, v, at, base + 1);
+    let placed = subject(compiler, g, v, at, base + 1, mode);
     let done = tfresh(g);
     var labels = List[str]();
     var wild = -1;
-    subject_addr(compiler, g, v, at, placed);
+    subject_addr(g, at, placed);
     var i = 0;
     while i < arms.count {
         let lab = tfresh(g);
@@ -184,7 +193,7 @@ pub fn emit_match(compiler: Compiler, g: mut Tgen, v: int, arms: Range, dst: int
         match list_get(compiler.checked.nodes, edge(compiler, arms, i)).kind {
             .Arm(variant = variant, bindings = binds, body = body, valued = valued) => {
                 tlabel(g, list_get(labels, i));
-                bind_all(compiler, g, binds, v, at, placed);
+                bind_all(compiler, g, binds, at, placed);
                 release_arm(compiler, g, v, at, placed, variant, binds);
                 if valued && dst < 0 {
                     tunimpl(g, "valued match arm in a statement");
@@ -212,14 +221,14 @@ pub fn emit_guard(
     base: int,
 ) {
     let at = toff(g, base);
-    let placed = subject(compiler, g, v, at, base + 1);
+    let placed = subject(compiler, g, v, at, base + 1, Authority.Read);
     let bind = tfresh(g);
-    subject_addr(compiler, g, v, at, placed);
+    subject_addr(g, at, placed);
     branch_tag(g, variant, Cond.Eq, bind);
     release(compiler, g, v, at, placed);
     stmt(compiler, g, fallback, base + 1);
     tlabel(g, bind);
-    bind_all(compiler, g, binds, v, at, placed);
+    bind_all(compiler, g, binds, at, placed);
     release_arm(compiler, g, v, at, placed, variant, binds);
 }
 
@@ -235,10 +244,10 @@ pub fn emit_coalesce(
     base: int,
 ) {
     let at = toff(g, base);
-    let placed = subject(compiler, g, v, at, base + 1);
+    let placed = subject(compiler, g, v, at, base + 1, Authority.Read);
     let other = tfresh(g);
     let done = tfresh(g);
-    subject_addr(compiler, g, v, at, placed);
+    subject_addr(g, at, placed);
     branch_tag(g, variant, Cond.Ne, other);
     let fo = field_offset(g.lay, field);
     add_x10(g, fo);

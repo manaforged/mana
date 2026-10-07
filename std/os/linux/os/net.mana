@@ -1,0 +1,212 @@
+import os.call.{syscall};
+import os.ffi.{free};
+import os.mem.{alloc, fill_bytes};
+import os.hosts.{Host};
+import os.resolve.{Hosts, resolve};
+import os.socket.{net_start};
+import os.socket_abi.{socket_abi};
+import rt.text.{text_byte, text_len};
+
+const SOCKET: int = 41;
+const CONNECT: int = 42;
+const ACCEPT: int = 43;
+const SENDTO: int = 44;
+const RECVFROM: int = 45;
+const BIND: int = 49;
+const LISTEN: int = 50;
+const GETSOCKNAME: int = 51;
+const SETSOCKOPT: int = 54;
+const GETSOCKOPT: int = 55;
+const AF_INET: int = 2;
+
+pub(std) struct Endpoint {
+    pub family: int;
+    pub kind: int;
+    pub protocol: int;
+    pub address: List[u8];
+}
+
+pub(std) enum Lookup {
+    Found(endpoints: List[Endpoint]);
+    System(code: int);
+    Resolver(message: str);
+}
+
+fn raw(address: Ptr[u8]) -> int {
+    unsafe {
+        return int(usize(address));
+    }
+}
+
+pub(std) fn socket(domain: int, kind: int, protocol: int) -> int {
+    return syscall(SOCKET, domain, kind, protocol, 0, 0, 0);
+}
+
+pub(std) fn connect(fd: int, address: Ptr[u8], length: int) -> int {
+    return syscall(CONNECT, fd, raw(address), length, 0, 0, 0);
+}
+
+pub(std) fn bind(fd: int, address: Ptr[u8], length: int) -> int {
+    return syscall(BIND, fd, raw(address), length, 0, 0, 0);
+}
+
+pub(std) fn listen(fd: int, backlog: int) -> int {
+    return syscall(LISTEN, fd, backlog, 0, 0, 0, 0);
+}
+
+pub(std) fn accept(fd: int, address: Ptr[u8], length: Ptr[u8]) -> int {
+    return syscall(ACCEPT, fd, raw(address), raw(length), 0, 0, 0);
+}
+
+pub(std) fn send(fd: int, buf: Ptr[u8], n: int, flags: int) -> int {
+    return syscall(SENDTO, fd, raw(buf), n, flags, 0, 0);
+}
+
+pub(std) fn sendto(
+    fd: int,
+    buf: Ptr[u8],
+    n: int,
+    flags: int,
+    address: Ptr[u8],
+    length: int,
+) -> int {
+    return syscall(SENDTO, fd, raw(buf), n, flags, raw(address), length);
+}
+
+pub(std) fn recvfrom(
+    fd: int,
+    buf: Ptr[u8],
+    n: int,
+    flags: int,
+    address: Ptr[u8],
+    length: Ptr[u8],
+) -> int {
+    return syscall(RECVFROM, fd, raw(buf), n, flags, raw(address), raw(length));
+}
+
+pub(std) fn zeroed(size: int) -> Ptr[u8] {
+    unsafe {
+        let block = alloc(size);
+        fill_bytes(block, 0, size);
+        let p: Ptr[u8] = ptr_cast(block);
+        return p;
+    }
+}
+
+pub(std) fn set_flag(fd: int, level: int, name: int) -> int {
+    unsafe {
+        let one = zeroed(4);
+        let p: Ptr[i32] = ptr_cast(one);
+        ptr_write(p, i32(1));
+        let result = syscall(SETSOCKOPT, fd, level, name, raw(one), 4, 0);
+        free(one);
+        return result;
+    }
+}
+
+pub(std) fn socket_error(fd: int) -> int {
+    unsafe {
+        let value = zeroed(4);
+        let length = zeroed(4);
+        let size: Ptr[u32] = ptr_cast(length);
+        ptr_write(size, u32(4));
+        let abi = socket_abi();
+        var code = -1;
+        let got = syscall(GETSOCKOPT, fd, abi.sol_socket, abi.so_error, raw(value), raw(length), 0);
+        if got == 0 {
+            let p: Ptr[i32] = ptr_cast(value);
+            code = int(ptr_read(p));
+        }
+        free(value);
+        free(length);
+        return code;
+    }
+}
+
+pub(std) fn local_port(fd: int) -> int {
+    unsafe {
+        let address = zeroed(128);
+        let length = zeroed(4);
+        let size: Ptr[u32] = ptr_cast(length);
+        ptr_write(size, u32(128));
+        var port = -1;
+        if syscall(GETSOCKNAME, fd, raw(address), raw(length), 0, 0, 0) == 0 {
+            let hi = int(ptr_read(ptr_add(address, 2)));
+            let lo = int(ptr_read(ptr_add(address, 3)));
+            port = hi * 256 + lo;
+        }
+        free(address);
+        free(length);
+        return port;
+    }
+}
+
+fn push_byte(out: mut List[u8], value: int) {
+    out.push(u8(value & 255));
+}
+
+fn address_of(ip: Host, port: int) -> List[u8] {
+    var out = List[u8]();
+    push_byte(mut out, AF_INET);
+    push_byte(mut out, 0);
+    push_byte(mut out, port / 256);
+    push_byte(mut out, port % 256);
+    push_byte(mut out, ip.a);
+    push_byte(mut out, ip.b);
+    push_byte(mut out, ip.c);
+    push_byte(mut out, ip.d);
+    var pad = 0;
+    while pad < 8 {
+        push_byte(mut out, 0);
+        pad = pad + 1;
+    }
+    return out;
+}
+
+fn endpoint_of(ip: Host, port: int, kind: int) -> Endpoint {
+    return Endpoint(family = AF_INET, kind = kind, protocol = 0, address = address_of(ip, port));
+}
+
+fn port_of(service: str) -> int {
+    var port = 0;
+    var i = 0;
+    let n = text_len(service);
+    while i < n {
+        let b = text_byte(service, i);
+        if b < 48 || b > 57 {
+            return 0;
+        }
+        port = port * 10 + (b - 48);
+        i = i + 1;
+    }
+    return port;
+}
+
+fn octet(address: List[u8], index: int) -> str {
+    return int(list_get(address, index)).to_str();
+}
+
+pub(std) fn endpoint_text(endpoint: Endpoint) -> str {
+    if endpoint.family == socket_abi().inet6 || endpoint.address.len() < 8 {
+        return "";
+    }
+    let address = endpoint.address;
+    return octet(address, 4) + "." + octet(address, 5) + "." + octet(address, 6) + "."
+        + octet(address, 7);
+}
+
+pub(std) fn addresses(host: str, service: str, flags: int, kind: int) -> Lookup {
+    net_start();
+    let port = port_of(service);
+    match resolve(host, flags) {
+        .Found(rows) => {
+            var endpoints = List[Endpoint]();
+            for row in rows {
+                endpoints.push(endpoint_of(row, port, kind));
+            }
+            return .Found(endpoints = endpoints);
+        },
+        .System(code) => return .System(code = code),
+        .Resolver(message) => return .Resolver(message = message),
+    }
+}

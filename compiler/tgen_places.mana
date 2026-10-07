@@ -2,6 +2,7 @@ import intrinsic_kind.{Intrinsic};
 import layouts.{field_offset};
 import model.{Compiler};
 import scalars.{scalar_id};
+import sequence_types.{array_count};
 import syntax.{Authority};
 import tgen.{Tgen, bslot, emit_where, rt_call, toff, tunimpl, value_ty, view_ptr};
 import tgen_call.{arg_mode, arg_node, ty_of};
@@ -11,7 +12,6 @@ import tgen_own.{fn_pointer};
 import tgen_pointer.{inline_list_at};
 import tgen_reg.{Reg};
 import tgen_list.{element_size};
-import tgen_seq.{element_address};
 import types.{element_type, list_type};
 
 pub fn root_depth(compiler: Compiler, t: int) -> int {
@@ -61,34 +61,28 @@ pub fn write_address(compiler: Compiler, g: mut Tgen, arg: int, at: int, base: i
     if !computed_write(compiler, arg) {
         return false;
     }
-    let target = unwrap_argument(compiler, arg);
-    let root = root_of(compiler, target);
-    if view_ptr(compiler, list_get(compiler.checked.nodes, root).type_id) {
-        value(compiler, g, root, at, base);
-    } else {
-        get_addr(compiler, g, root, at, base);
-    }
-    chain_addr(compiler, g, target, at);
-    isa.store(g, at, Reg.X10, scalar_id(.Int));
-    return true;
+    return computed_address(compiler, g, unwrap_argument(compiler, arg), at, base, Authority.Write);
 }
 
-fn computed_address(compiler: Compiler, g: mut Tgen, id: int, slot: int, base: int) -> bool {
+pub fn computed_address(
+    compiler: Compiler,
+    g: mut Tgen,
+    id: int,
+    slot: int,
+    base: int,
+    mode: Authority,
+) -> bool {
     if place_addr(compiler, g, id, Reg.X10) {
         isa.store(g, slot, Reg.X10, scalar_id(.Int));
         return true;
     }
     let node = list_get(compiler.checked.nodes, id);
-    if view_ptr(compiler, node.type_id) {
-        value(compiler, g, id, slot, base);
-        return true;
-    }
     match node.kind {
         .Argument(value = v, mode = _, field = _) => {
-            return computed_address(compiler, g, v, slot, base);
+            return computed_address(compiler, g, v, slot, base, mode);
         },
         .Field(value = v, name = field, owned = _) => {
-            if !computed_address(compiler, g, v, slot, base + 1) {
+            if !computed_address(compiler, g, v, slot, base + 1, mode) {
                 return false;
             }
             isa.load(g, Reg.X10, slot, scalar_id(.Int));
@@ -103,18 +97,21 @@ fn computed_address(compiler: Compiler, g: mut Tgen, id: int, slot: int, base: i
             return true;
         },
         .Intrinsic(kind = kind, arguments = _) => {
-            if kind != Intrinsic.ListGet {
-                return false;
+            if kind == Intrinsic.ListGet {
+                return get_addr(compiler, g, id, slot, base, mode);
             }
-            get_addr(compiler, g, id, slot, base);
-            return true;
         },
-        _ => return false,
+        _ => {},
     }
+    if view_ptr(compiler, node.type_id) {
+        value(compiler, g, id, slot, base);
+        return true;
+    }
+    return false;
 }
 
 pub fn list_address(compiler: Compiler, g: mut Tgen, list: int, slot: int, base: int) {
-    if !computed_address(compiler, g, list, slot, base) {
+    if !computed_address(compiler, g, list, slot, base, Authority.Write) {
         tunimpl(g, "address of a computed list");
     }
 }
@@ -129,34 +126,61 @@ pub fn write_get(compiler: Compiler, id: int) -> bool {
     }
 }
 
-pub fn get_addr(compiler: Compiler, g: mut Tgen, id: int, dst: int, base: int) {
+pub fn get_addr(
+    compiler: Compiler,
+    g: mut Tgen,
+    id: int,
+    dst: int,
+    base: int,
+    mode: Authority,
+) -> bool {
     let node = list_get(compiler.checked.nodes, id);
     match node.kind {
         .Intrinsic(kind = _, arguments = args) => {
-            let container = value_ty(compiler, ty_of(compiler, arg_node(compiler, args, 0)));
-            if !list_type(compiler, container) {
-                element_address(compiler, g, args, dst, base, node.span);
-                return;
-            }
-            let list = arg_node(compiler, args, 0);
-            let element = element_type(compiler, value_ty(compiler, ty_of(compiler, list)));
-            let size = element_size(compiler, g, list);
+            let source = arg_node(compiler, args, 0);
+            let container = value_ty(compiler, ty_of(compiler, source));
+            let size = element_size(compiler, g, source);
             let holder = toff(g, base);
             let it = toff(g, base + 1);
-            rvalue(compiler, g, arg_node(compiler, args, 1), it, base + args.count + 1);
-            list_address(compiler, g, list, holder, base + args.count + 1);
+            let inner = base + args.count + 1;
+            var access = mode;
+            if arg_mode(compiler, source) == Authority.Write {
+                access = Authority.Write;
+            }
+            if !computed_address(compiler, g, source, holder, inner, access) {
+                return false;
+            }
+            rvalue(compiler, g, arg_node(compiler, args, 1), it, inner);
             emit_where(compiler, g, node.span);
-            isa.load(g, Reg.X0, holder, scalar_id(.Int));
-            isa.li(g, Reg.X1, size);
-            fn_pointer(compiler, g, Reg.X2, element, false);
-            fn_pointer(compiler, g, Reg.X3, element, true);
-            rt_call(g, .ListUnique);
-            isa.load(g, Reg.X0, holder, scalar_id(.Int));
-            isa.load(g, Reg.X1, it, scalar_id(.Int));
-            inline_list_at(g, size);
+            if list_type(compiler, container) {
+                if access == Authority.Write {
+                    let element = element_type(compiler, container);
+                    isa.load(g, Reg.X0, holder, scalar_id(.Int));
+                    isa.li(g, Reg.X1, size);
+                    fn_pointer(compiler, g, Reg.X2, element, false);
+                    fn_pointer(compiler, g, Reg.X3, element, true);
+                    rt_call(g, .ListUnique);
+                }
+                isa.load(g, Reg.X0, holder, scalar_id(.Int));
+                isa.load(g, Reg.X1, it, scalar_id(.Int));
+                inline_list_at(g, size);
+            } else {
+                isa.load(g, Reg.X0, holder, scalar_id(.Int));
+                let count = array_count(compiler, container);
+                if count >= 0 {
+                    isa.li(g, Reg.X2, count);
+                } else {
+                    isa.pload(g, Reg.X2, Reg.X0, 8, scalar_id(.Int));
+                    isa.pload(g, Reg.X0, Reg.X0, 0, scalar_id(.Int));
+                }
+                isa.load(g, Reg.X1, it, scalar_id(.Int));
+                isa.li(g, Reg.X3, size);
+                rt_call(g, .ArrayAt);
+            }
             isa.result_to(g, dst, scalar_id(.Int));
+            return true;
         },
-        _ => {},
+        _ => return false,
     }
 }
 

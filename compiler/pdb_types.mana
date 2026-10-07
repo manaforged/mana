@@ -1,0 +1,208 @@
+import asm_bytes.{put, put16, put32, put_text};
+import layouts.{Layouts, field_offset, size_of};
+import model.{Compiler};
+import symbols.{spelling};
+import type_display.{type_name};
+import types.{record_type};
+
+const POINTER_ATTR: int = 65548;
+const LF_POINTER: int = 4098;
+const LF_PROCEDURE: int = 4104;
+const LF_ARGLIST: int = 4609;
+const LF_FIELDLIST: int = 4611;
+const LF_ARRAY: int = 5379;
+const LF_STRUCTURE: int = 5381;
+const LF_MEMBER: int = 5389;
+const LF_ULONG: int = 32772;
+const PAD0: int = 240;
+const T_VOID: int = 3;
+const T_UINT8: int = 119;
+const MEMBER_PUBLIC: int = 3;
+const NEAR_C: int = 0;
+
+fn set16(bytes: mut List[u8], at: int, value: int) {
+    list_set(bytes, at, u8(value & 255));
+    list_set(bytes, at + 1, u8((value >> 8) & 255));
+}
+
+fn begin(out: mut List[u8], kind: int) -> int {
+    let start = out.len();
+    put16(out, 0);
+    put16(out, kind);
+    return start;
+}
+
+fn finish(out: mut List[u8], start: int) {
+    let pad = (4 - (out.len() - start) % 4) % 4;
+    if pad > 0 {
+        put(out, PAD0 + pad);
+        var extra = 1;
+        while extra < pad {
+            put(out, 0);
+            extra += 1;
+        }
+    }
+    set16(out, start, out.len() - start - 2);
+}
+
+fn put_cstr(out: mut List[u8], text: str) {
+    put_text(out, text);
+    put(out, 0);
+}
+
+fn pad4(out: mut List[u8], start: int) {
+    let pad = (4 - (out.len() - start) % 4) % 4;
+    if pad == 0 {
+        return;
+    }
+    put(out, PAD0 + pad);
+    var extra = 1;
+    while extra < pad {
+        put(out, 0);
+        extra += 1;
+    }
+}
+
+fn put_numeric(out: mut List[u8], value: int) {
+    if value >= 0 && value < 32768 {
+        put16(out, value);
+        return;
+    }
+    put16(out, LF_ULONG);
+    put32(out, value);
+}
+
+fn laid(lay: Layouts, id: int) -> int {
+    let size = size_of(lay, id);
+    if size < 0 {
+        return 0;
+    }
+    return size;
+}
+
+fn cv_name(compiler: Compiler, id: int) -> str {
+    let name = type_name(compiler, id);
+    if name.len() == 0 {
+        return "type" + id.to_str();
+    }
+    return name;
+}
+
+fn field_label(compiler: Compiler, name: int, index: int) -> str {
+    let spelled = spelling(compiler.symbols, name);
+    if spelled.len() == 0 {
+        return index.to_str();
+    }
+    return spelled;
+}
+
+pub fn emit_pointer(out: mut List[u8], pointee: int) {
+    let start = begin(out, LF_POINTER);
+    put32(out, pointee);
+    put32(out, POINTER_ATTR);
+    finish(out, start);
+}
+
+fn emit_array(out: mut List[u8], element_index: int, size: int, index_type: int) {
+    let start = begin(out, LF_ARRAY);
+    put32(out, element_index);
+    put32(out, index_type);
+    put_numeric(out, size);
+    put_cstr(out, "");
+    finish(out, start);
+}
+
+fn emit_fields(compiler: Compiler, lay: Layouts, out: mut List[u8], indexes: List[int], id: int) {
+    let start = begin(out, LF_FIELDLIST);
+    if !record_type(compiler, id) {
+        finish(out, start);
+        return;
+    }
+    let fields = list_get(compiler.types.values, id).fields;
+    var index = 0;
+    while index < fields.count {
+        let field_id = fields.start + index;
+        let field = list_get(compiler.types.fields, field_id);
+        put16(out, LF_MEMBER);
+        put16(out, MEMBER_PUBLIC);
+        var type_index = 0;
+        if field.type_id >= 0 && field.type_id < indexes.len() && indexes[field.type_id] >= 0 {
+            type_index = indexes[field.type_id];
+        }
+        put32(out, type_index);
+        var offset = field_offset(lay, field_id);
+        if offset < 0 {
+            offset = 0;
+        }
+        put_numeric(out, offset);
+        put_cstr(out, field_label(compiler, field.name, index));
+        pad4(out, start);
+        index += 1;
+    }
+    finish(out, start);
+}
+
+fn emit_struct(
+    compiler: Compiler,
+    lay: Layouts,
+    out: mut List[u8],
+    indexes: List[int],
+    lists: List[int],
+    id: int,
+) {
+    emit_fields(compiler, lay, out, indexes, id);
+    let start = begin(out, LF_STRUCTURE);
+    var count = 0;
+    if record_type(compiler, id) {
+        count = list_get(compiler.types.values, id).fields.count;
+    }
+    put16(out, count);
+    put16(out, 0);
+    put32(out, lists[id]);
+    put32(out, 0);
+    put32(out, 0);
+    put_numeric(out, laid(lay, id));
+    put_cstr(out, cv_name(compiler, id));
+    finish(out, start);
+}
+
+pub fn emit_record(
+    compiler: Compiler,
+    lay: Layouts,
+    out: mut List[u8],
+    indexes: List[int],
+    lists: List[int],
+    id: int,
+) {
+    match list_get(compiler.types.values, id).kind {
+        .Pointer(element) => {
+            var pointee = T_VOID;
+            if element >= 0 && element < indexes.len() && indexes[element] >= 0 {
+                pointee = indexes[element];
+            }
+            emit_pointer(out, pointee);
+        },
+        .Array(element, count = _) => {
+            var inner = T_VOID;
+            if element >= 0 && element < indexes.len() && indexes[element] >= 0 {
+                inner = indexes[element];
+            }
+            emit_array(out, inner, laid(lay, id), T_UINT8);
+        },
+        _ => emit_struct(compiler, lay, out, indexes, lists, id),
+    }
+}
+
+pub fn emit_procedure(out: mut List[u8], arglist: int) -> int {
+    let args = begin(out, LF_ARGLIST);
+    put32(out, 0);
+    finish(out, args);
+    let start = begin(out, LF_PROCEDURE);
+    put32(out, T_VOID);
+    put(out, NEAR_C);
+    put(out, 0);
+    put16(out, 0);
+    put32(out, arglist);
+    finish(out, start);
+    return arglist + 1;
+}

@@ -1,0 +1,95 @@
+import cli_support.{git, invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import process.{ExitStatus, Output, ProcessConfig, env, output};
+import thread;
+import thread.{Channel};
+import time.{Duration};
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("writers")?;
+    let dependency = root + "/dependency";
+    fs.mkdir(dependency + "/src")?;
+    fs.write_str(
+        dependency + "/mana.toml",
+        "[package]\nname = \"value\"\n" + "version = \"0.1.0\"\nentry = \"src/value.mana\"\n",
+    )?;
+    fs.write_str(dependency + "/src/value.mana", "pub const VALUE: int = 29;\n")?;
+    git(dependency, ["init", "--quiet"])?;
+    git(dependency, ["add", "."])?;
+    git(dependency, ["commit", "--quiet", "-m", "fixture"])?;
+    let manifest = fs.read_str(root + "/mana.toml")?;
+    fs.write_str(
+        root + "/mana.toml",
+        manifest + "\n[dependencies]\nvalue = { git = " + dependency.quote() + " }\n",
+    )?;
+    fs.write_str(
+        root + "/src/main.mana",
+        "import value;\n" + "fn main() { print(value.VALUE); }\n",
+    )?;
+    let binary = root + "/shared.exe";
+    fs.mkdir(root + "/.mana")?;
+    let held = fs.lock(root + "/.mana/deps.lock", true)?;
+    let blocked = output(
+        [env("MANA_TEST_COMPILER").expect("compiler"), "build", "-o", copy(binary)],
+        ProcessConfig(dir = .Some(copy(root)), timeout = .Some(Duration.seconds(1))),
+    )?;
+    require(blocked.status == ExitStatus.TimedOut, "dependency setup entered a held lock");
+    require(!fs.exists(root + "/.mana/deps/value")?, "held lock allowed a dependency clone");
+    held.close()?;
+    print("dependency setup waits for its native lock");
+    let ready = Channel[int].new();
+    let start = Channel[int].new();
+    let results = Channel[Output].new();
+    var workers: List[thread.Thread] = [];
+    for number in [1, 2] {
+        let announce = ready.share();
+        let wait = start.share();
+        let send = results.share();
+        let directory = copy(root);
+        let target = copy(binary);
+        workers.push(thread.spawn(once fn() {
+            announce.send(number);
+            wait.recv().expect("start");
+            let built = invoke(directory, ["build", "-o", target]).expect("build");
+            send.send(built);
+        }));
+    }
+    ready.recv().expect("first worker");
+    ready.recv().expect("second worker");
+    start.send(1);
+    start.send(2);
+    succeeds(results.recv().expect("first build"));
+    succeeds(results.recv().expect("second build"));
+    for worker in own workers {
+        worker.join();
+    }
+    let result = output([copy(binary)], ProcessConfig())?;
+    succeeds(result);
+    require(result.stdout == "29\n", result.stdout);
+    succeeds(invoke(root, ["build", "-o", copy(binary)])?);
+    let warm = output([copy(binary)], ProcessConfig())?;
+    succeeds(warm);
+    require(warm.stdout == "29\n", warm.stdout);
+    print("concurrent writers publish a reusable complete program");
+    fs.write_str(root + "/src/leaf.mana", "fn main() { print(31); }\n")?;
+    fs.write_str(
+        root + "/src/main.mana",
+        "import process;\nimport time.{Duration};\n" + "@effects(fs, process)\nfn main() {\n"
+            + "    let compiler = process.env(\"MANA_TEST_COMPILER\").expect(\"compiler\");\n"
+            + "    let child = process.output([compiler, \"check\", \"src/leaf.mana\"],\n"
+            + "        process.ProcessConfig(timeout = .Some(Duration.seconds(2))))"
+            + ".expect(\"child check\");\n" + "    print(child.status.success());\n}\n",
+    )?;
+    for _ in [1, 2] {
+        let nested = invoke(root, ["run"])?;
+        succeeds(nested);
+        require(nested.stdout == "true\n", "run held the dependency lock during user code");
+    }
+    print("cold and warm runs release dependency locks before user code");
+    for file in fs.walk(root, [])? {
+        fs.set_permissions(file, 384)?;
+    }
+    fs.remove_all(root)?;
+}

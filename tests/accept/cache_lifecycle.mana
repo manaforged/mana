@@ -1,0 +1,52 @@
+import cli_support.{fails, invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import process.{ProcessConfig, output};
+
+@effects(fs, process)
+fn build_and_run(root: str, expected: str) ! IOError {
+    let binary = root + "/program.exe";
+    succeeds(invoke(root, ["build", "-o", copy(binary)])?);
+    let result = output([copy(binary)], ProcessConfig())?;
+    succeeds(result);
+    require(result.stdout == expected, result.stdout);
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("cache")?;
+    let source = root + "/src/main.mana";
+    let imported = root + "/src/value.mana";
+    fs.write_str(source, "import value;\nfn main() { print(value.number()); }\n")?;
+    fs.write_str(imported, "pub fn number() -> int { return 1; }\n")?;
+    build_and_run(root, "1\n")?;
+    build_and_run(root, "1\n")?;
+    fs.write_str(imported, "pub fn number() -> int { return 2; }\n")?;
+    succeeds(invoke(root, ["check"])?);
+    build_and_run(root, "2\n")?;
+    print("check after an imported edit cannot validate old output");
+
+    fs.write_str(imported, "pub fn number() -> int { return missing; }\n")?;
+    fails(invoke(root, ["check"])?, 1, "E_NAME");
+    fails(invoke(root, ["run"])?, 1, "E_NAME");
+    fs.write_str(imported, "pub fn number() -> int { return 3; }\n")?;
+    build_and_run(root, "3\n")?;
+    print("failed checks cannot run old output");
+
+    let binary = root + "/program.exe";
+    fs.remove(binary)?;
+    build_and_run(root, "3\n")?;
+    fs.write_str(binary, "interrupted output")?;
+    build_and_run(root, "3\n")?;
+    print("missing and replaced output is rebuilt");
+
+    fs.write_str(source, "fn main() { var number = 4; print(number); }\n")?;
+    let first = invoke(root, ["check"])?;
+    let second = invoke(root, ["check"])?;
+    succeeds(first);
+    succeeds(second);
+    require(first.stderr.contains("W_VAR"), first.stderr);
+    require(second.stderr == first.stderr, second.stderr);
+    print("warm checks preserve warnings");
+    fs.remove_all(root)?;
+}

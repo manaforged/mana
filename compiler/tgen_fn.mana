@@ -3,6 +3,7 @@ import source.{Span};
 import exports.{exported_functions};
 import tgen_foreign.{export_shims, exported_alias};
 import tgen_debug.{function_symbol};
+import os.sys.{processors};
 import os.target.{Os};
 import target.{Isa, Target, host_target};
 import io.{IOError};
@@ -30,9 +31,8 @@ import tgen_entry.{Wheres};
 import tgen_entry as stub;
 import tgen_isa as isa;
 import tgen_expr.{slot_address, slot_off};
-import tgen_own.{emit_helpers};
+import tgen_par.{parallel_emit};
 import tgen_drop.{clear_owned, release_owned};
-import tgen_clos.{closure_fn};
 import tgen_scan.{tscan};
 import view_types.{holds_view};
 import tgen_show.{show_symbol, showable};
@@ -105,7 +105,7 @@ fn stack_param(compiler: Compiler, g: mut Tgen, slot: int, off: int, ty: int, k:
     }
 }
 
-fn function(compiler: Compiler, g: mut Tgen, fid: int, cf: CheckedFunction) {
+pub fn function(compiler: Compiler, g: mut Tgen, fid: int, cf: CheckedFunction) {
     let f = list_get(compiler.types.functions, fid);
     reset(g);
     g.fnname = function_symbol(g, fid);
@@ -156,12 +156,12 @@ fn function(compiler: Compiler, g: mut Tgen, fid: int, cf: CheckedFunction) {
         isa.result_from(g, at, rt);
     }
     asm.teardown(g, frame);
-    end_body(g, saved, frame);
+    end_body(compiler, g, saved, frame);
 }
 
-pub fn end_body(g: mut Tgen, saved: own List[Ins], frame: int) {
+pub fn end_body(compiler: Compiler, g: mut Tgen, saved: own List[Ins], frame: int) {
     promote(g, frame);
-    frame_rules(g);
+    frame_rules(compiler, g);
     let body = g.out.take();
     g.out = saved;
     g.out.extend(body);
@@ -243,7 +243,7 @@ fn pools(g: mut Tgen) {
     pool_lines(g, copy(g.floats), .Float);
 }
 
-fn lookup(compiler: Compiler) -> List[int] {
+pub fn lookup(compiler: Compiler) -> List[int] {
     var lut = List[int]();
     var ci = 0;
     while ci < list_len(compiler.checked.functions) {
@@ -306,7 +306,6 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
         at = Span(source = -1, start = 0, end = 0),
         debug = debug_state(compiler),
     );
-    let lut = copy(g.lut);
     let entry = compiler.entry;
     entry_stub(compiler, mut g, entry);
     while list_len(g.reach) <= entry {
@@ -323,24 +322,9 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
             list_push(g.queue, exported);
         }
     }
-    var qi = 0;
-    while qi < list_len(g.queue) {
-        let fid = list_get(g.queue, qi);
-        if fid < 0 {
-            closure_fn(compiler, mut g, -1 - fid);
-        } else {
-            let f = list_get(compiler.types.functions, fid);
-            if !f.external && fid < list_len(lut) && list_get(lut, fid) >= 0 {
-                let cf = list_get(compiler.checked.functions, list_get(lut, fid));
-                function(compiler, mut g, fid, cf);
-            }
-        }
-        qi = qi + 1;
-        if qi == list_len(g.queue) {
-            where_row(mut g, WhereRow(source = -1, pos = 0, title = ""));
-            emit_helpers(compiler, mut g);
-        }
-    }
+    var later = List[Ins]();
+    let cores = processors();
+    parallel_emit(compiler, mut g, cores, mut later);
     for routine in copy(g.routines) {
         emit_routine(mut g, routine);
     }
@@ -348,6 +332,7 @@ pub fn typed_ins(compiler: Compiler, chosen: Option[Target]) -> List[Ins] ! IOEr
     where_row(mut g, WhereRow(source = -1, pos = 0, title = ""));
     text_end(mut g);
     pools(mut g);
+    g.out.extend(later);
     match lang_variant_count(compiler, LangItem.StaticCells) {
         .Some(cells) => asm.statics(mut g, cells),
         .None => tunimpl(mut g, "static cells lang item"),

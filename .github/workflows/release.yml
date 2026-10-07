@@ -17,15 +17,15 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: linux-x86_64
-          - runner: macos-14
+          - runner: macos-15
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Install the SQLite library
+      - name: Install verification dependencies
         if: matrix.target == 'linux-x86_64'
-        run: sudo apt-get install -y libsqlite3-dev
+        run: sudo apt-get install -y libsqlite3-dev gdb
       - name: Verify
         run: |
           ./mana bootstrap
@@ -38,22 +38,33 @@ jobs:
       - name: Archive
         env:
           NAME: mana-${{ github.ref_name }}-${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "dist/$NAME"
           cp .mana/verify/stage2 "dist/$NAME/mana"
-          cp -R std "dist/$NAME/std"
-          cp LICENSE README.md CHANGELOG.md SECURITY.md "dist/$NAME/"
-          cp -R docs api examples "dist/$NAME/"
+          git archive HEAD std LICENSE README.md CHANGELOG.md SECURITY.md docs api examples \
+            | tar -x -C "dist/$NAME"
+          source_commit=$(git rev-parse HEAD)
+          compiler_sha=$(shasum -a 256 "dist/$NAME/mana")
+          compiler_sha=${compiler_sha%% *}
+          printf 'commit=%s\ntarget=%s\ncompiler_sha256=%s\n' \
+            "$source_commit" "$TARGET" "$compiler_sha" > "dist/$NAME/BUILD.txt"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && shasum -a 256 "$NAME.tar.gz") > "dist/$NAME.tar.gz.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.target == 'linux-x86_64'
         with:
           name: windows-compiler
           path: .mana/dist/mana.exe
+          include-hidden-files: true
+          if-no-files-found: error
 
   windows:
     needs: unix
@@ -73,18 +84,36 @@ jobs:
         shell: pwsh
         env:
           NAME: mana-${{ github.ref_name }}-windows-x86_64
+          TARGET: windows-x86_64
         run: |
           $dir = "dist\$env:NAME"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item .mana\verify\stage2.exe "$dir\mana.exe"
-          Copy-Item -Recurse std "$dir\std"
-          Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md $dir
-          Copy-Item -Recurse docs, api, examples $dir
-          Compress-Archive -Path $dir -DestinationPath "dist\$env:NAME.zip"
+          Copy-Item .mana\verify\stage2\mana.exe "$dir\mana.exe"
+          Copy-Item .mana\verify\stage2\mana.pdb "$dir\mana.pdb"
+          $sources = "dist\sources.tar"
+          & git archive --format=tar --output=$sources HEAD `
+            std LICENSE README.md CHANGELOG.md SECURITY.md docs api examples
+          if ($LASTEXITCODE -ne 0) { throw "cannot archive the source files" }
+          & tar -xf $sources -C $dir
+          if ($LASTEXITCODE -ne 0) { throw "cannot extract the source files" }
+          Remove-Item $sources
+          $sourceCommit = (& git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "cannot identify the source commit" }
+          $compilerSha = (Get-FileHash "$dir\mana.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $identity = "commit=$sourceCommit`ntarget=$env:TARGET`ncompiler_sha256=$compilerSha`n"
+          [IO.File]::WriteAllText("$dir\BUILD.txt", $identity, [Text.Encoding]::ASCII)
+          $archive = "$env:NAME.zip"
+          Compress-Archive -Path $dir -DestinationPath "dist\$archive"
+          $archiveSha = (Get-FileHash "dist\$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum = "$archiveSha  $archive`n"
+          [IO.File]::WriteAllText("dist\$archive.sha256", $checksum, [Text.Encoding]::ASCII)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x86_64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
 
   draft:
     needs: [unix, windows]
@@ -112,4 +141,6 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" --draft --title "Mana $version" --notes-file notes.md \
-            dist/linux-x86_64/*.tar.gz dist/macos-arm64/*.tar.gz dist/windows-x86_64/*.zip
+            dist/linux-x86_64/*.tar.gz dist/linux-x86_64/*.tar.gz.sha256 \
+            dist/macos-arm64/*.tar.gz dist/macos-arm64/*.tar.gz.sha256 \
+            dist/windows-x86_64/*.zip dist/windows-x86_64/*.zip.sha256

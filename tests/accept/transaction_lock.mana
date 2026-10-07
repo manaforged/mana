@@ -1,0 +1,40 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import process.{ExitStatus, ProcessConfig, output};
+import time.{Duration};
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("lock")?;
+    let words = ["transactions", "begin", "--base", "0", "--goal", "locked"];
+    let first = invoke(root, words)?;
+    succeeds(first);
+    let lock_path = root + "/.mana/tx/commit.lock";
+    let held = fs.lock(lock_path, false)?;
+    let contender = invoke(root, words)?;
+    require(!contender.status.success(), "a contender entered while the lock was held");
+    let another = invoke(root, words)?;
+    require(!another.status.success(), "a contender removed the winner's lock");
+    held.close()?;
+    succeeds(invoke(root, words)?);
+    print("held locks exclude contenders until close");
+
+    let source = "import fs;\nimport process;\nimport time.{Duration, sleep};\n"
+        + "@effects(fs, process, blocking)\nfn main() {\n"
+        + "    let _guard = fs.lock(process.args()[1], false).expect(\"lock\");\n"
+        + "    print(\"locked\");\n    sleep(Duration.seconds(60));\n}\n";
+    fs.write_str(root + "/src/main.mana", source)?;
+    let binary = root + "/holder.exe";
+    succeeds(invoke(root, ["build", "-o", copy(binary)])?);
+    let killed = output([copy(binary), copy(lock_path)], ProcessConfig(
+        timeout = .Some(Duration.seconds(2)),
+    ))?;
+    require(killed.status == ExitStatus.TimedOut, killed.stdout + killed.stderr);
+    require(killed.stdout == "locked\n", killed.stdout + killed.stderr);
+    let recovered = invoke(root, words)?;
+    succeeds(recovered);
+    require(recovered.stdout == "OPEN 3\n", "crash recovery changed transaction history");
+    print("process death releases the native lock");
+    fs.remove_all(root)?;
+}

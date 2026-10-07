@@ -1,0 +1,188 @@
+import os.call.{map_bytes, protect_bytes, syscall};
+import os.heap.{raw_alloc, raw_fill, raw_free};
+import os.posix_abi.{SIGNAL_STACK_SIZE, context_registers, posix_abi};
+import rt.cells.{Cell, cell};
+import rt.fault.{stack_overflow};
+
+extern "tgen_fault_entry_address" fn fault_entry_address() -> int;
+
+const STACK_FAULT_REACH: int = 1048576;
+const ACTION_BYTES: int = 32;
+const SET_BYTES: int = 8;
+const SIGACTION: int = 13;
+const SIGALTSTACK: int = 131;
+const SIGPROCMASK: int = 14;
+const SIGTIMEDWAIT: int = 128;
+const SA_RESTORER: int = 0x04000000;
+const RESTORED: int = 7;
+const READ_EXEC: int = 5;
+const PAGE: int = 4096;
+const INT32_MASK: int = 4294967295;
+
+fn write_byte(address: int, value: int) {
+    unsafe {
+        let byte: Ptr[u8] = ptr_cast(address);
+        ptr_write(byte, u8(value));
+    }
+}
+
+fn restorer() -> int {
+    unsafe {
+        let slot = cell(.Restorer);
+        let have = word_read(slot);
+        if have != 0 {
+            return have;
+        }
+        let page = map_bytes(PAGE);
+        if page == 0 {
+            return 0;
+        }
+        let bytes = [0xb8, 0x0f, 0x00, 0x00, 0x00, 0x0f, 0x05];
+        var index = 0;
+        while index < RESTORED {
+            write_byte(page + index, bytes[index]);
+            index = index + 1;
+        }
+        if protect_bytes(page, PAGE, READ_EXEC) < 0 {
+            return 0;
+        }
+        word_write(slot, page);
+        return page;
+    }
+}
+
+fn install(signal: int, code: int) {
+    unsafe {
+        let action = raw_alloc(ACTION_BYTES);
+        if action == 0 {
+            return;
+        }
+        raw_fill(action, 0, ACTION_BYTES);
+        word_write(action, code);
+        let abi = posix_abi();
+        let flags = abi.sa_siginfo | abi.sa_onstack | abi.sa_resethand | SA_RESTORER;
+        word_write(action + 8, flags);
+        word_write(action + 16, restorer());
+        syscall(SIGACTION, signal, action, 0, SET_BYTES, 0, 0);
+        raw_free(action);
+    }
+}
+
+@export("tgen_fault")
+fn rt_fault(signal: int, info: int, context: int) {
+    let abi = posix_abi();
+    unsafe {
+        let address = word_read(info + abi.siginfo_address_at);
+        let registers = context_registers(context);
+        let stack = word_read(registers + abi.register_stack_at);
+        if address < stack - STACK_FAULT_REACH || address > stack + STACK_FAULT_REACH {
+            return;
+        }
+        let pc = word_read(registers + abi.register_pc_at);
+        stack_overflow(pc, word_read(registers + abi.register_frame_at));
+    }
+}
+
+pub(std) fn guard_install() {
+    let abi = posix_abi();
+    unsafe {
+        let code = fault_entry_address();
+        install(abi.sigsegv, code);
+        install(abi.sigbus, code);
+    }
+}
+
+fn set_signal_stack(stack: int, flags: int) {
+    let abi = posix_abi();
+    unsafe {
+        let record = raw_alloc(abi.stack_record_size);
+        if record == 0 {
+            return;
+        }
+        raw_fill(record, 0, abi.stack_record_size);
+        word_write(record, stack);
+        word_write(record + abi.stack_size_at, SIGNAL_STACK_SIZE);
+        let field: Ptr[u32] = ptr_cast(record + abi.stack_flags_at);
+        ptr_write(field, u32(flags));
+        syscall(SIGALTSTACK, record, 0, 0, 0, 0, 0);
+        raw_free(record);
+    }
+}
+
+pub(std) fn signal_stack_start() -> int {
+    unsafe {
+        let stack = raw_alloc(SIGNAL_STACK_SIZE);
+        if stack != 0 {
+            set_signal_stack(stack, 0);
+        }
+        return stack;
+    }
+}
+
+pub(std) fn signal_stack_end(stack: int) {
+    if stack == 0 {
+        return;
+    }
+    set_signal_stack(0, posix_abi().ss_disable);
+    unsafe {
+        raw_free(stack);
+    }
+}
+
+fn posix_signals() -> List[int] {
+    return [2, 15, 1];
+}
+
+fn set_bit(mask: int, signal: int) {
+    unsafe {
+        let bit = signal - 1;
+        word_write(mask, word_read(mask) | (1 << bit));
+    }
+}
+
+fn default_action(signal: int) {
+    unsafe {
+        let action = raw_alloc(ACTION_BYTES);
+        if action == 0 {
+            return;
+        }
+        raw_fill(action, 0, ACTION_BYTES);
+        syscall(SIGACTION, signal, action, 0, SET_BYTES, 0, 0);
+        raw_free(action);
+    }
+}
+
+pub(std) fn signals_block(codes: List[int]) -> int {
+    unsafe {
+        let set = raw_alloc(SET_BYTES);
+        if set == 0 {
+            return 0;
+        }
+        raw_fill(set, 0, SET_BYTES);
+        for code in codes {
+            let number = posix_signals()[code];
+            default_action(number);
+            set_bit(set, number);
+        }
+        if syscall(SIGPROCMASK, posix_abi().sig_block, set, 0, SET_BYTES, 0, 0) != 0 {
+            raw_free(set);
+            return 0;
+        }
+        return set;
+    }
+}
+
+pub(std) fn signals_wait(set: int) -> int {
+    unsafe {
+        let number = syscall(SIGTIMEDWAIT, set, 0, 0, SET_BYTES, 0, 0);
+        let known = posix_signals();
+        var code = 0;
+        while code < known.len() {
+            if known[code] == (number & INT32_MASK) {
+                return code;
+            }
+            code = code + 1;
+        }
+        return 0;
+    }
+}

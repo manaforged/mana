@@ -39,6 +39,7 @@ fn parse_line(text: str, line: int) -> Setting ! ConfigError {
     return Setting(key = key, value = value);
 }
 
+@effects(fs)
 fn load(path: str) -> List[Setting] ! IOError | ConfigError {
     let text = fs.read_str(path)?;
     var settings: List[Setting] = [];
@@ -53,6 +54,7 @@ fn load(path: str) -> List[Setting] ! IOError | ConfigError {
     return settings;
 }
 
+@effects(fs, process)
 fn main() {
     let args = process.args();
     let path = args.at(1) ?? "limits.conf";
@@ -80,6 +82,10 @@ bad.conf: line 2: timeout must be a number
 $ ./config missing.conf
 missing.conf: not found: missing.conf
 ```
+
+`@effects(fs)` declares filesystem calls. A caller includes the effects
+of the functions it calls, so `main` declares both `fs` and `process`.
+Error sets describe failures separately.
 
 ## Error sets
 

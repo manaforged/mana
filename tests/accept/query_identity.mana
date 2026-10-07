@@ -1,0 +1,182 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import json;
+import json.{Json};
+
+@effects(fs, process)
+fn query(root: str, arguments: List[str]) -> Json ! IOError {
+    let result = invoke(root, arguments)?;
+    succeeds(result);
+    return json.parse(result.stdout).expect("query must emit JSON");
+}
+
+fn fact(report: Json, name: str) -> Json {
+    match report["facts"] {
+        .Array(items) => {
+            for item in items {
+                if item["name"].as_str().expect("text") == copy(name) {
+                    return copy(item);
+                }
+            }
+        },
+        _ => panic("facts must be an array"),
+    }
+    panic("missing fact: " + name);
+}
+
+fn interface_change(report: Json, name: str, body: str) -> Json {
+    let item = fact(report, name);
+    require(item["interface"].as_str().expect("text") == "changed", "interface change missed");
+    require(item["body"].as_str().expect("text") == copy(body), "wrong body change");
+    return item;
+}
+
+fn removed(report: Json, id: int) {
+    match report["facts"] {
+        .Array(items) => {
+            for item in items {
+                if item["id"].as_int().expect("id") == id {
+                    require(item["interface"].as_str().expect("text") == "removed", "old id kept");
+                    return;
+                }
+            }
+        },
+        _ => panic("facts must be an array"),
+    }
+    panic("missing removed id");
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("query")?;
+    let source = root + "/src/main.mana";
+    let record = "struct Point { x: int; }\n";
+    let function = "fn measure(point: Point) -> int { return point.x; }\n";
+    let entry = "fn main() { print(measure(Point(x = 7))); }\n";
+    fs.write_str(source, record + function + entry)?;
+    succeeds(invoke(root, ["check"])?);
+    let first = query(root, ["context", "measure", "--json"])?;
+    let id = first["entity"].as_int().expect("entity id");
+    require(id > 0, "entity id must be positive");
+    require(first["coverage"].as_str().expect("text") == "checked-references", "coverage");
+    fact(first, "Point");
+    print("context uses the project entry and includes referenced types");
+
+    let changed = "fn measure(point: Point) -> int { return point.x + 1; }\n";
+    fs.write_str(source, entry + "fn extra() {}\n" + changed + record)?;
+    let by_id = query(root, ["context", id.to_str(), "--json"])?;
+    require(by_id["name"].as_str().expect("text") == "measure", "id changed after reorder");
+    let difference = query(root, ["diff", "--json"])?;
+    let method = fact(difference, "measure");
+    require(method["id"].as_int().expect("id") == id, "diff changed the entity id");
+    require(method["interface"].as_str().expect("text") == "unchanged", "body changed interface");
+    require(method["body"].as_str().expect("text") == "changed", "body edit was missed");
+    print("declaration ids survive body edits and declaration reordering");
+
+    succeeds(invoke(root, ["check"])?);
+    let widened = "struct Point { x: int; y: int = 0; }\n";
+    fs.write_str(source, entry + "fn extra() {}\n" + changed + widened)?;
+    let affected = query(root, ["diff", "--json"])?;
+    let dependent = fact(affected, "measure");
+    require(dependent["interface"].as_str().expect("text") == "changed", "type edit was missed");
+    require(dependent["body"].as_str().expect("text") == "unchanged", "type edit changed body");
+    print("diff refreshes dependencies when a referenced type changes");
+
+    succeeds(invoke(root, ["check"])?);
+    let signature = "fn measure(point: Point) -> i64 { return i64(point.x); }\n";
+    fs.write_str(source, widened + signature + entry)?;
+    let signatures = query(root, ["diff", "--json"])?;
+    let resized = interface_change(signatures, "measure", "changed");
+    require(resized["id"].as_int().expect("id") == id, "signature changed identity");
+    interface_change(signatures, "main", "unchanged");
+    print("signature edits preserve ids and invalidate callers");
+
+    let capable = "@effects(fs, network)\n" + entry;
+    fs.write_str(source, widened + "@effects(fs)\n" + function + capable)?;
+    succeeds(invoke(root, ["check"])?);
+    fs.write_str(source, widened + "@effects(fs, network)\n" + function + capable)?;
+    let effects = query(root, ["diff", "--json"])?;
+    let effectful = interface_change(effects, "measure", "unchanged");
+    require(effectful["id"].as_int().expect("id") == id, "effect changed identity");
+    interface_change(effects, "main", "unchanged");
+    let caller = query(root, ["context", "main", "--json"])?;
+    require(fact(caller, "measure")["effects"].as_str().expect("row") == "fs,network", "row");
+    let edit = query(root, ["context", "measure", "--for", "edit", "--json"])?;
+    fact(edit, "main");
+    print("effect edits update context and dependent interfaces");
+
+    let generic = "fn measure[T](point: T) -> int { return 1; }\n";
+    let bounded = "fn measure[T: Eq](point: T) -> int { return 1; }\n";
+    let call = "fn main() { print(measure(7)); }\n";
+    fs.write_str(source, generic + call)?;
+    succeeds(invoke(root, ["check"])?);
+    fs.write_str(source, bounded + call)?;
+    let generics = query(root, ["diff", "--json"])?;
+    let bound = interface_change(generics, "measure", "unchanged");
+    require(bound["id"].as_int().expect("id") == id, "generic bound changed identity");
+    interface_change(generics, "main", "unchanged");
+
+    let wrapper = "struct Wrapper[T] { value: T; }\n";
+    let size = "struct Size { width: int; }\n";
+    let point_use = "fn main() { let item = Wrapper(value = Point(x = 7));"
+        + " print(item.value.x); }\n";
+    let size_use = "fn main() { let item = Wrapper(value = Size(width = 7));"
+        + " print(item.value.width); }\n";
+    fs.write_str(source, wrapper + record + size + point_use)?;
+    succeeds(invoke(root, ["check"])?);
+    fs.write_str(source, wrapper + record + size + size_use)?;
+    let arguments = query(root, ["context", "main", "--json"])?;
+    fact(arguments, "Wrapper");
+    fact(arguments, "Size");
+    interface_change(query(root, ["diff", "--json"])?, "main", "changed");
+    print("generic bounds and type arguments refresh query facts");
+
+    let imported = "pub fn measure() -> int { return 7; }\n";
+    fs.write_str(root + "/src/left.mana", imported)?;
+    fs.write_str(root + "/src/right.mana", imported)?;
+    let imported_call = "fn main() { print(measure()); }\n";
+    fs.write_str(source, "import left.{measure};\n" + imported_call)?;
+    succeeds(invoke(root, ["check"])?);
+    let left = query(root, ["context", "main", "--json"])?;
+    let left_id = fact(left, "measure")["id"].as_int().expect("id");
+    fs.write_str(source, "import right.{measure};\n" + imported_call)?;
+    let right = query(root, ["context", "main", "--json"])?;
+    let right_id = fact(right, "measure")["id"].as_int().expect("id");
+    require(left_id != right_id, "import kept the previous declaration");
+    interface_change(query(root, ["diff", "--json"])?, "main", "unchanged");
+    print("import changes resolve the new declaration and invalidate callers");
+
+    succeeds(invoke(root, ["check"])?);
+    fs.write_str(root + "/src/right.mana", "pub fn renamed() -> int { return 7; }\n")?;
+    fs.write_str(source, "import right.{renamed};\nfn main() { print(renamed()); }\n")?;
+    let renamed = query(root, ["context", "renamed", "--json"])?;
+    let renamed_id = renamed["entity"].as_int().expect("id");
+    require(renamed_id != right_id, "raw rename preserved identity");
+    let renamed_diff = query(root, ["diff", "--json"])?;
+    removed(renamed_diff, right_id);
+    require(
+        fact(renamed_diff, "renamed")["interface"].as_str().expect("text") == "added",
+        "renamed declaration not added",
+    );
+    succeeds(invoke(root, ["check"])?);
+    fs.rename(root + "/src/right.mana", root + "/src/moved.mana")?;
+    fs.write_str(source, "import moved.{renamed};\nfn main() { print(renamed()); }\n")?;
+    let moved = query(root, ["context", "renamed", "--json"])?;
+    let moved_id = moved["entity"].as_int().expect("id");
+    require(moved_id != renamed_id, "source move preserved identity");
+    removed(query(root, ["diff", "--json"])?, renamed_id);
+    print("raw renames and source moves remove old ids and allocate new ids");
+
+    succeeds(invoke(root, ["check"])?);
+    fs.remove_all(root + "/.mana/cache")?;
+    let retained = query(root, ["context", moved_id.to_str(), "--json"])?;
+    require(retained["name"].as_str().expect("name") == "renamed", "cache removal lost id");
+    let cold = query(root, ["diff", "--json"])?;
+    require(
+        fact(cold, "renamed")["interface"].as_str().expect("text") == "added",
+        "cache removal kept the old facts baseline",
+    );
+    print("removing disposable cache preserves declaration ids");
+    fs.remove_all(root)?;
+}

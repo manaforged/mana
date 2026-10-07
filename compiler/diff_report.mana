@@ -1,0 +1,168 @@
+import entity.{assign, field_at, item_name, kind_name};
+import fs.{read_str as fs_read};
+import incremental.{facts_path, ids_path};
+import io.{IOError};
+import model.{Compiler};
+import reads.{fresh_facts};
+
+struct Change {
+    interface: str;
+    body: str;
+    fact: int;
+    prior: int;
+}
+
+fn dash(text: str) -> str {
+    if text.len() == 0 {
+        return "-";
+    }
+    return text;
+}
+
+fn take_lines(text: str) -> Map[int, str] {
+    var index = Map[int, str]();
+    for line in text.lines() {
+        if line.len() == 0 {
+            continue;
+        }
+        let id = field_at(line, 0).to_int() ?? 0;
+        if id > 0 {
+            index.insert(id, line.to_str());
+        }
+    }
+    return index;
+}
+
+fn take_list(lines: List[str]) -> Map[int, str] {
+    var index = Map[int, str]();
+    for line in lines {
+        if line.len() == 0 {
+            continue;
+        }
+        let id = field_at(line, 0).to_int() ?? 0;
+        if id > 0 {
+            index.insert(id, copy(line));
+        }
+    }
+    return index;
+}
+
+fn union_ids(current: Map[int, str], prior: Map[int, str]) -> List[int] {
+    var keys = List[int]();
+    for (id, _) in current {
+        keys.push(id);
+    }
+    for (id, _) in prior {
+        if !current.contains(id) {
+            keys.push(id);
+        }
+    }
+    keys.sort();
+    return keys;
+}
+
+fn names_of(compiler: Compiler, ids: List[int]) -> Map[int, str] {
+    var index = Map[int, str]();
+    var at = 0;
+    while at < ids.len() && at < compiler.declarations.len() {
+        let kind = dash(kind_name(compiler, at));
+        let name = dash(item_name(compiler, at));
+        index.insert(ids[at], kind + "\t" + name);
+        at = at + 1;
+    }
+    return index;
+}
+
+fn classify(now: str, old: str) -> Change {
+    if now.len() == 0 {
+        return Change(
+            interface = "removed",
+            body = "removed",
+            fact = -1,
+            prior = field_at(old, 3).to_int() ?? 0,
+        );
+    }
+    if old.len() == 0 {
+        return Change(
+            interface = "added",
+            body = "added",
+            fact = field_at(now, 3).to_int() ?? 0,
+            prior = -1,
+        );
+    }
+    let fact = field_at(now, 3).to_int() ?? 0;
+    let prior = field_at(old, 3).to_int() ?? 0;
+    var interface = "unchanged";
+    if fact != prior {
+        interface = "changed";
+    }
+    let body_now = field_at(now, 1).to_int() ?? 0;
+    let body_old = field_at(old, 1).to_int() ?? 0;
+    var body = "unchanged";
+    if body_now != body_old {
+        body = "changed";
+    }
+    return Change(interface = interface, body = body, fact = fact, prior = prior);
+}
+
+fn cell(index: Map[int, str], id: int) -> str {
+    match index.at(id) {
+        .Some(found) => return copy(found),
+        .None => return "",
+    }
+}
+
+fn render(
+    keys: List[int],
+    current: Map[int, str],
+    prior: Map[int, str],
+    names: Map[int, str],
+    json: bool,
+) -> str {
+    if json {
+        var body = "";
+        var count = 0;
+        for id in keys {
+            let row = classify(cell(current, id), cell(prior, id));
+            var label = cell(names, id);
+            if label.len() == 0 {
+                label = "-\t-";
+            }
+            if count > 0 {
+                body = body + ",";
+            }
+            body = body + "{\"id\":" + id.to_str() + ",\"kind\":" + field_at(label, 0).quote()
+                + ",\"name\":" + field_at(label, 1).quote() + ",\"interface\":"
+                + row.interface.quote() + ",\"body\":" + row.body.quote() + ",\"fact\":"
+                + row.fact.to_str() + ",\"prior\":" + row.prior.to_str() + "}";
+            count = count + 1;
+        }
+        return "{\"schema\":1,\"coverage\":\"checked-references\",\"facts\":[" + body + "]}";
+    }
+    var lines = List[str]();
+    lines.push("DIFF " + keys.len().to_str());
+    for id in keys {
+        let row = classify(cell(current, id), cell(prior, id));
+        var label = cell(names, id);
+        if label.len() == 0 {
+            label = "-\t-";
+        }
+        lines.push(id.to_str() + "\t" + label + "\t" + row.interface + "\t" + row.body + "\t"
+            + row.fact.to_str() + "\t" + row.prior.to_str());
+    }
+    return "\n".join(lines);
+}
+
+@effects(fs)
+pub fn diff_report(compiler: Compiler, source: str, json: bool) -> str ! IOError {
+    let ids = assign(compiler, ids_path(source)?)?;
+    let path = facts_path(source)?;
+    let current = take_list(fresh_facts(compiler, ids)?);
+    let previous = match fs_read(path) {
+        .Ok(found) => found,
+        .Err(_) => "",
+    };
+    let prior = take_lines(previous);
+    let keys = union_ids(current, prior);
+    return render(keys, current, prior, names_of(compiler, ids), json);
+}

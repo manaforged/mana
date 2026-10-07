@@ -72,6 +72,7 @@ mana_has "api/std.md is stale"
 mana_has '+ - `fs.fixture_late`: `pub fn fixture_late() -> int`'
 cat >> "$mana_fixture/std/fs.mana" << 'EOF'
 
+@effects(fs)
 pub fn read_text(path: str) -> str ! IOError {
     return read_str(path)?;
 }
@@ -86,6 +87,7 @@ impl char {
 EOF
 cat >> "$mana_fixture/examples/std/fs_examples.mana" << 'EOF'
 
+@effects(fs)
 example read_text for fs.read_text ! IOError {
     print(fs.read_text("notes.txt")?);
 }

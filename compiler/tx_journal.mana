@@ -1,0 +1,115 @@
+import entity.{field_at};
+import fs.{read_str as fs_read};
+import io.{IOError};
+
+pub struct Tx {
+    pub revision: int;
+    pub base: int;
+    pub reads: List[int];
+    pub writes: List[int];
+    pub goal: str;
+    pub id: int;
+}
+
+pub fn parse_ids(text: str) -> List[int] ! IOError {
+    var ids = List[int]();
+    if text.len() == 0 {
+        return ids;
+    }
+    var at = 0;
+    var from = 0;
+    while at <= text.len() {
+        if at == text.len() || text.byte(at) == 44 {
+            let part = text.slice(from, at).to_str();
+            let id = part.to_int() ?? 0;
+            if id <= 0 {
+                let message = "entity id must be a positive integer";
+                return .Err(IOError.InvalidInput(message = message));
+            }
+            ids.push(id);
+            from = at + 1;
+        }
+        at = at + 1;
+    }
+    return ids;
+}
+
+pub fn join_ids(ids: List[int]) -> str {
+    var text = "";
+    var index = 0;
+    while index < ids.len() {
+        if index > 0 {
+            text = text + ",";
+        }
+        text = text + ids[index].to_str();
+        index = index + 1;
+    }
+    return text;
+}
+
+pub fn first_line(text: str) -> str {
+    var at = 0;
+    while at < text.len() {
+        if text.byte(at) == 10 {
+            return text.slice(0, at).to_str();
+        }
+        at = at + 1;
+    }
+    return copy(text);
+}
+
+@effects(fs)
+pub fn read_optional(path: str) -> str ! IOError {
+    match fs_read(path) {
+        .Ok(text) => return text,
+        .Err(error) => match error {
+            .NotFound(_) => return "",
+            _ => return .Err(error),
+        },
+    }
+}
+
+@effects(fs)
+pub fn load_journal(path: str) -> List[Tx] ! IOError {
+    let text = read_optional(path)?;
+    var rows = List[Tx]();
+    if text.len() > 0 && !text.ends_with("\n") {
+        return .Err(IOError.InvalidInput(message = "transaction journal is incomplete"));
+    }
+    var ids = Map[int, int]();
+    for line in text.lines() {
+        if line.len() == 0 {
+            return .Err(IOError.InvalidInput(message = "transaction journal has an empty row"));
+        }
+        var fields = 1;
+        for byte in line.bytes() {
+            if byte == 9 {
+                fields = fields + 1;
+            }
+        }
+        let revision = field_at(line, 0).to_int() ?? 0;
+        let base = field_at(line, 1).to_int() ?? -1;
+        let goal = field_at(line, 4);
+        var id = 0;
+        if fields == 6 {
+            id = field_at(line, 5).to_int() ?? 0;
+        }
+        if (fields != 5 && fields != 6) || revision != rows.len() + 1 || base < 0
+            || base >= revision || goal.len() == 0 || goal.contains("\r")
+            || (fields == 6 && (id <= 0 || ids.contains(id))) {
+            return .Err(IOError.InvalidInput(message = "transaction journal is damaged"));
+        }
+        if id > 0 {
+            ids.insert(id, 1);
+        }
+        rows.push(Tx(
+            revision = revision,
+            base = base,
+            reads = parse_ids(field_at(line, 2))?,
+            writes = parse_ids(field_at(line, 3))?,
+            goal = goal,
+            id = id,
+        ));
+    }
+    return rows;
+}

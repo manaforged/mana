@@ -28,14 +28,14 @@ Source style is in [style.md](style.md), and process rules are in
 | `tests/<kind>/<name>.mana` and `.expect` | Test cases. `.expect` pins exit status, stdout, and stderr exactly. |
 | `tests/verify.sh` | The full verification chain. |
 | `tests/gate.sh` | The merge gate. |
-| `.mana/` | Build output, caches, and local scripts. Disposable, except `.mana/ids` once it exists. |
+| `.mana/` | Build output, caches, and local scripts. Keep `.mana/ids` for declaration identity and `.mana/tx/` for transaction history. |
 | `docs/` | Design pages. The owner of each topic is in section Documentation. |
 
 ## Owners
 
 | Responsibility | Owner under `compiler/` unless stated |
 | --- | --- |
-| Commands and build invocation | `driver.mana`, `command_line.mana`, `project.mana`, `build.mana`, `runtime.mana` (std file lookup), root `mana` |
+| Commands and build invocation | `driver.mana`, `driver_run.mana`, `command_line.mana`, `project.mana`, `build.mana`, `runtime.mana` (std file lookup), root `mana` |
 | Target ISA, OS, and object format | `target.mana` |
 | Files, tokens, source locations | `modules.mana`, `lexer.mana`, `source.mana`, `span_index.mana`, `identifiers.mana`, `symbols.mana` |
 | Keywords (lexer, parser, names, formatter) | `keywords.mana` |
@@ -69,7 +69,7 @@ Source style is in [style.md](style.md), and process rules are in
 | Intrinsic lowering and CPU features | `tgen_intr.mana`, `tgen_seq.mana`, `tgen_scan.mana`, `tgen_pointer.mana`, `tgen_aes.mana`, `tgen_routines.mana`, `tgen_probe.mana` |
 | Stack frames and slots | `tgen_frame.mana`, `tgen_slots.mana`, `tgen_loc.mana`, `tgen_webs.mana` (value ownership webs) |
 | Registers, condition codes, call convention, binary operators | `tgen_reg.mana`, `tgen_gpr.mana`, `tgen_cond.mana`, `tgen_conv.mana`, `tgen_binop.mana` |
-| Typed instructions and operands for backend passes | `tgen_ins.mana`, `tgen_operand.mana`, `tgen_op.mana`, `tgen_mnemonic.mana`, `tgen_directive.mana` |
+| Typed instructions and operands for backend passes | `tgen_ins.mana` (`Ins.touches` includes explicit and implicit registers), `tgen_operand.mana`, `tgen_op.mana`, `tgen_mnemonic.mana`, `tgen_directive.mana` |
 | Per-ISA load and store selection | `tgen_x64.mana`, `tgen_a64.mana` |
 | Peephole, folding, register promotion | `tgen_peep.mana`, `tgen_fold.mana`, `tgen_promote.mana`, `tgen_lines.mana` (access analysis) |
 | Assembly output, entry, data pool | `tgen_asm.mana`, `tgen_emit.mana`, `tgen_entry.mana`, `tgen_pool.mana`, `tgen_w64.mana` (Windows imports) |
@@ -79,9 +79,11 @@ Source style is in [style.md](style.md), and process rules are in
 | Object files and linking | `elf.mana`, `obj.mana` (ELF object), `elf_so.mana` (shared library reader), `elf_dyn.mana`, `elf_plan.mana`, `elf_layout.mana`, `elf_image.mana` (ELF executable), `macho.mana`, `macho_layout.mana`, `macho_link.mana`, `macho_image.mana`, `macho_sign.mana` (Mach-O executable and ad-hoc signature), `pe.mana`, `pe_link.mana` (PE), `link.mana` |
 | Diagnostics and warnings | `diagnostics.mana`, `warnings.mana` |
 | Inspection output | `inspection.mana`, `inspect_*.mana` |
+| Agent context, diff, and transactions | `context.mana`, `context_show.mana`, `diff_report.mana`, `transactions.mana`, `tx_journal.mana`, `tx_lock.mana` |
 | Repeatable proof | `test_*.mana`, `type_intern_test.mana`, `tests/verify.sh` |
 | Prelude and core types | `std/prelude.mana`, `std/option.mana`, `std/result.mana`, `std/cmp.mana`, `std/hash.mana`, `std/iter.mana`, `std/int.mana`, `std/uint.mana`, `std/char.mana` |
 | Collections, slices, text | `std/list.mana`, `std/map.mana`, `std/slice.mana`, `std/str.mana`, `std/utf8.mana`, `std/encoding.mana` |
+| Arena storage and generational ids | `std/arena.mana` |
 | Files, paths, processes, time, logging | `std/fs.mana`, `std/path.mana`, `std/io.mana`, `std/process.mana`, `std/time.mana`, `std/log.mana` |
 | Threads and synchronization | `std/thread.mana`, `std/sync.mana` |
 | Command-line parsing | `std/cli.mana`, `std/cli/*` |
@@ -104,6 +106,17 @@ Source style is in [style.md](style.md), and process rules are in
 When you add behavior, extend its owner. Don't add a second parser,
 checker, type table, or emitter for a tool. The CLI, the editor, and
 agents all read the same semantic results.
+
+`parse_types.named_list` parses identifier lists for regions and effect
+rows. Declaration attributes and function types use that same parser.
+`synth.method_item` accepts the generated method's attribute range.
+Derived commands copy that range from the required trait method.
+
+`packages.dependency_sources` returns search paths and the native dependency
+lock. `project.Target` retains that lock while callers read dependency source.
+`driver_run.run_program` releases compiler locks before starting user code.
+`command_line.usage` owns the top-level usage text.
+`link.executable_mode` sets permissions for new and cached programs.
 
 ## Commands
 
@@ -182,10 +195,12 @@ and project directories that count as callers, such as
 | `./mana test --compare a b` | Compare two `.mana/test/digests.txt` files, one per target. Any difference fails. |
 | `./mana test --prove file:from-to` | Swap operators and literals on those lines. Each mutant that builds must fail a case. |
 | `./mana test --expect-fail --with base` | Every selected case must fail with the base compiler. |
-| `sh tests/gate.sh <base>` | Merge gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit. |
+| `sh tests/gate.sh <base> [jobs]` | Merge gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit. Optional `jobs` limits concurrent mutation builds. |
 | `./mana verify` | The gate: style, bootstrap, three stages, snapshot comparison, examples, cases. |
 
 ### What verify runs
+
+Linux verification requires GDB for the native debugger conformance case.
 
 `verify` runs these steps in order:
 
@@ -243,26 +258,40 @@ that is no longer tracked. Live counts come from this registry.
 
 ### Backend
 
-`std/rt/list.mana` owns list buffer reclamation. Mutation calls pass
-both element share and drop functions to a copy-on-write detach. The
-last release destroys the old elements and frees their buffer even
-when another thread releases its copy during the detach.
+`std/rt/list.mana` owns list buffer reclamation. A list owns its buffer;
+copying it allocates another buffer and copies its elements. Owned
+iteration transfers each element and releases only the remaining suffix
+on an early exit. `scope_drops.mana` owns that cleanup in the checked program.
+
+On Linux, `os.call` owns thread-local pages and releases each worker's page
+at runtime thread completion. Freestanding workers use raw Linux threads;
+programs linked to foreign libraries use the existing POSIX thread owner
+so those libraries receive native thread-local storage. `program.mana`
+selects that owner through `modules.mana`. The Linux heap uses size-class
+slabs for small allocations and direct mappings for large allocations.
+`os.spawn` prepares child arguments, environment, and executable paths
+before forking.
 
 `ir.assignment_type` reads the declared type of an assigned field,
 keeps a stored read view, and unwraps a writable view to its target.
 The checker and backend use it for assignment checks, provenance, and
 cleanup.
 
+`tgen_places.computed_address` resolves borrowed storage through fields
+and indices. It carries write access through parent containers, and
+`get_addr` emits indexed addresses. Read access keeps the original storage.
+
 The backend (`compiler/tgen*.mana`) lowers checked IR to arm64 (macOS)
 and x86-64 (Linux) assembly with typed layouts.
 
 - Scalars live in frame slots.
 - Records and enums are inline.
-- Strings, lists, and closure environments are refcounted heap buffers.
+- Strings and lists own heap buffers. Explicit copies duplicate their
+  contents. Closure environments retain reference counts.
 - Read views do not retain or release those buffers. String slices use
   `rt.str.text_view` through `rt.text.text_slice`. `rt.str` copies a
-  slice's bytes when it becomes an owned string and retains an existing
-  owned buffer when it is shared.
+  slice's bytes when it becomes an owned string and duplicates an existing
+  owned buffer when it is copied.
 - `tgen_keep.keep_value` keeps temporary view sources in `rt.pool`.
   A function that returns a view passes those sources to its caller's
   pool scope.

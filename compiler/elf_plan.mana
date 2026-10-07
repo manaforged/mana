@@ -139,6 +139,7 @@ pub fn dynamic_entries(outs: List[OutSec], tables: DynTables) -> List[(int, int)
     return entries;
 }
 
+@effects(fs)
 pub fn plan_sections(
     g: Asm,
     table: ImportTable,
@@ -146,31 +147,38 @@ pub fn plan_sections(
     symbols: SymbolPlan,
 ) -> List[OutSec] {
     let imports = table.imports.len();
-    var interp = List[u8]();
-    put_str(mut interp, dynamic_linker());
+    let linked = imports > 0 || tables.needed.len() > 0;
     var outs = List[OutSec]();
-    outs.push(filled(.Interp, ".interp", SHT_PROGBITS, interp, 0));
-    outs.push(filled(.Hash, ".hash", SHT_HASH, tables.hash, HASH_ENTRY));
-    outs.push(filled(.DynSym, ".dynsym", SHT_DYNSYM, tables.dynsym, SYM_SIZE));
-    outs.push(filled(.DynStr, ".dynstr", SHT_STRTAB, tables.dynstr, 0));
-    if tables.verneed_count > 0 {
-        outs.push(filled(.VerSym, ".gnu.version", SHT_GNU_VERSYM, tables.versym, VERSYM_ENTRY));
-        outs.push(filled(.VerNeed, ".gnu.version_r", SHT_GNU_VERNEED, tables.verneed, 0));
+    if linked {
+        var interp = List[u8]();
+        put_str(mut interp, dynamic_linker());
+        outs.push(filled(.Interp, ".interp", SHT_PROGBITS, interp, 0));
+        outs.push(filled(.Hash, ".hash", SHT_HASH, tables.hash, HASH_ENTRY));
+        outs.push(filled(.DynSym, ".dynsym", SHT_DYNSYM, tables.dynsym, SYM_SIZE));
+        outs.push(filled(.DynStr, ".dynstr", SHT_STRTAB, tables.dynstr, 0));
+        if tables.verneed_count > 0 {
+            outs.push(filled(.VerSym, ".gnu.version", SHT_GNU_VERSYM, tables.versym, VERSYM_ENTRY));
+            outs.push(filled(.VerNeed, ".gnu.version_r", SHT_GNU_VERNEED, tables.verneed, 0));
+        }
+        let relocs = (imports + table.data_relocs) * RELA_SIZE;
+        var rela = synthetic(.RelaDyn, ".rela.dyn", SHT_RELA, SHF_ALLOC, relocs, .Read);
+        rela.entsize = RELA_SIZE;
+        outs.push(rela);
     }
-    let relocs = (imports + table.data_relocs) * RELA_SIZE;
-    var rela = synthetic(.RelaDyn, ".rela.dyn", SHT_RELA, SHF_ALLOC, relocs, .Read);
-    rela.entsize = RELA_SIZE;
-    outs.push(rela);
     add_assembled(mut outs, g, [.Rodata]);
     add_assembled(mut outs, g, [.Text]);
-    let code = SHF_ALLOC | SHF_EXECINSTR;
-    outs.push(synthetic(.Plt, ".plt", SHT_PROGBITS, code, imports * PLT_STUB, .Exec));
+    if linked {
+        let code = SHF_ALLOC | SHF_EXECINSTR;
+        outs.push(synthetic(.Plt, ".plt", SHT_PROGBITS, code, imports * PLT_STUB, .Exec));
+    }
     add_assembled(mut outs, g, [.RelRo]);
     add_assembled(mut outs, g, [.Data]);
-    let data = SHF_ALLOC | SHF_WRITE;
-    let dynamic = dynamic_entries(outs, tables).len() * DYN_SIZE;
-    outs.push(synthetic(.Dynamic, ".dynamic", SHT_DYNAMIC, data, dynamic, .Write));
-    outs.push(synthetic(.Got, ".got", SHT_PROGBITS, data, imports * GOT_SLOT, .Write));
+    if linked {
+        let data = SHF_ALLOC | SHF_WRITE;
+        let dynamic = dynamic_entries(outs, tables).len() * DYN_SIZE;
+        outs.push(synthetic(.Dynamic, ".dynamic", SHT_DYNAMIC, data, dynamic, .Write));
+        outs.push(synthetic(.Got, ".got", SHT_PROGBITS, data, imports * GOT_SLOT, .Write));
+    }
     add_assembled(mut outs, g, [.Bss]);
     add_assembled(mut outs, g, [.DebugAbbrev, .DebugInfo, .DebugLine, .DebugFrame]);
     let symtab = (symbols.order.len() + 1) * SYM_SIZE;
@@ -182,7 +190,10 @@ pub fn plan_sections(
     var names = synthetic(.ShStrTab, ".shstrtab", SHT_STRTAB, 0, 0, .Unloaded);
     names.align = 1;
     outs.push(names);
-    outs[find_part(outs, .Plt)].align = CODE_ALIGN;
+    let plt = find_part(outs, .Plt);
+    if plt >= 0 {
+        outs[plt].align = CODE_ALIGN;
+    }
     link_sections(mut outs, tables.verneed_count);
     return outs;
 }

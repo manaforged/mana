@@ -4,9 +4,9 @@ import tgen_x64 as x64;
 import tgen_a64 as a64;
 import tgen.{Tgen};
 import tgen_gpr.{Gpr};
-import tgen_ins.{Ins, InsRole, mentions};
+import tgen_ins.{Ins, InsRole};
 import tgen_emit.{make};
-import tgen_loc.{Loc, bit, stack_pointer};
+import tgen_loc.{Loc, RegKind, stack_pointer};
 import tgen_operand.{Operand, imm, imm_hash, imm_mem, mem, reg_arg, sized};
 import tgen_op.{Op};
 import tgen_lines.{AccessKind, Parsed, analyze};
@@ -15,6 +15,12 @@ import tgen_slots.{classify, frame_objects};
 import tgen_webs.{Owner, Webs, assign, scan};
 import tgen_frame.{leaf, shrink};
 import tgen_reg.{Reg, leaf_pool, promotable};
+
+const HOME_EMPTY: int = -2;
+const HOME_NONE: int = -1;
+const DWARF_LAST: int = 31;
+const X64_DIRECT: int = 8;
+const X64_LAST: int = 15;
 
 struct Plan {
     chosen: List[int];
@@ -26,13 +32,8 @@ struct Plan {
 
 fn used(lines: List[Ins], wanted: Loc, cpu: Isa) -> bool {
     for ins in lines {
-        if mentions(ins.args, 0, wanted) {
+        if ins.touches(wanted, cpu) {
             return true;
-        }
-        for gpr in ins.op.implicit(cpu) {
-            if bit(gpr.loc(8)) & bit(wanted) != 0 {
-                return true;
-            }
         }
     }
     return false;
@@ -131,6 +132,71 @@ fn is_role(lines: List[Ins], at: int, role: InsRole) -> bool {
     return at < lines.len() && lines[at].role == role;
 }
 
+fn x64_dwarf(ordinal: int) -> int {
+    if ordinal < 0 || ordinal > X64_LAST {
+        return HOME_NONE;
+    }
+    if ordinal >= X64_DIRECT {
+        return ordinal;
+    }
+    match ordinal {
+        0 => return 0,
+        1 => return 2,
+        2 => return 1,
+        3 => return 3,
+        4 => return 7,
+        5 => return 6,
+        6 => return 4,
+        _ => return 5,
+    }
+}
+
+fn dwarf_reg(loc: Loc, cpu: Isa) -> int {
+    if loc.kind != RegKind.General || loc.num < 0 || loc.num > DWARF_LAST {
+        return HOME_NONE;
+    }
+    if cpu == Isa.Arm64 {
+        return loc.num;
+    }
+    return x64_dwarf(loc.num);
+}
+
+fn remember(homes: mut List[int], off: int, register: int) {
+    if off < 0 || off >= homes.len() {
+        return;
+    }
+    let current = homes[off];
+    if register < 0 {
+        if current != HOME_EMPTY {
+            list_set(homes, off, HOME_NONE);
+        }
+        return;
+    }
+    if current == HOME_EMPTY {
+        list_set(homes, off, register);
+        return;
+    }
+    if current != register {
+        list_set(homes, off, HOME_NONE);
+    }
+}
+
+fn empty_homes(limit: int) -> List[int] {
+    var homes = List[int].with_capacity(limit);
+    while homes.len() < limit {
+        homes.push(HOME_EMPTY);
+    }
+    return homes;
+}
+
+fn clear_homes(homes: mut List[int]) {
+    var index = 0;
+    while index < homes.len() {
+        list_set(homes, index, HOME_EMPTY);
+        index += 1;
+    }
+}
+
 fn emit(
     lines: mut List[Ins],
     parsed: Parsed,
@@ -138,6 +204,7 @@ fn emit(
     plan: Plan,
     owner: List[Owner],
     edits: List[Edit],
+    homes: mut List[int],
 ) -> List[int] {
     let promoting = plan.chosen.len() > 0;
     let saving = promoting && plan.saved;
@@ -183,6 +250,7 @@ fn emit(
         }
         match reg {
             .Reg(loc) => {
+                remember(homes, access.off, dwarf_reg(loc, cpu));
                 if access.kind == AccessKind.Load && access.reg != loc {
                     let moved = make(Op.Mov, [reg_arg(access.reg), reg_arg(loc)], cpu);
                     add(lines, mut out, moved);
@@ -252,6 +320,7 @@ pub fn promote(g: mut Tgen, frame: int) {
 }
 
 fn optimize(g: mut Tgen, frame: int) {
+    g.debug.homes = List[int]();
     let cpu = g.target.isa;
     var lines = g.out.take();
     let parsed = analyze(lines, cpu);
@@ -294,10 +363,13 @@ fn optimize(g: mut Tgen, frame: int) {
         bigger = frame;
     }
     var plan = Plan(chosen = chosen, regs = regs, frame = frame, bigger = bigger, saved = !small);
-    var order = emit(mut lines, parsed, cpu, plan, owner, edits);
+    var homes = empty_homes(limit);
+    var order = emit(mut lines, parsed, cpu, plan, owner, edits, mut homes);
     if order.len() == 0 {
+        clear_homes(mut homes);
         plan.chosen = [];
-        order = emit(mut lines, parsed, cpu, plan, owner, edits);
+        order = emit(mut lines, parsed, cpu, plan, owner, edits, mut homes);
     }
+    g.debug.homes = homes;
     g.out = tidy(mut lines, order, cpu);
 }

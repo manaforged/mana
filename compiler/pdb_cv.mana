@@ -1,0 +1,270 @@
+import asm_bytes.{put, put32, put_text};
+import layouts.{Layouts, size_of};
+import model.{Compiler};
+import pdb_types.{emit_pointer, emit_procedure, emit_record};
+import scalars.{is_bool, is_char, is_float, is_scalar, is_signed, is_unsigned};
+import tgen_dwarf.{DebugFunction, DebugLocal};
+import types.{record_type};
+
+const TYPE_BASE: int = 4096;
+const T_VOID: int = 3;
+const T_BOOL08: int = 48;
+const T_REAL32: int = 64;
+const T_REAL64: int = 65;
+const T_CHAR32: int = 123;
+const T_INT2: int = 114;
+const T_UINT2: int = 115;
+const T_INT4: int = 116;
+const T_UINT4: int = 117;
+const T_INT8: int = 118;
+const T_UINT8: int = 119;
+const T_SBYTE: int = 104;
+const T_BYTE: int = 105;
+const PDB_MAGIC: int = 0x4244504D;
+
+fn put_cstr(out: mut List[u8], text: str) {
+    put_text(out, text);
+    put(out, 0);
+}
+
+fn filled(count: int, value: int) -> List[int] {
+    var out = List[int].with_capacity(count);
+    while out.len() < count {
+        out.push(value);
+    }
+    return out;
+}
+
+fn laid(lay: Layouts, id: int) -> int {
+    let size = size_of(lay, id);
+    if size < 0 {
+        return 0;
+    }
+    return size;
+}
+
+fn int_code(size: int, signed: bool) -> int {
+    if signed {
+        if size <= 1 {
+            return T_SBYTE;
+        }
+        if size <= 2 {
+            return T_INT2;
+        }
+        if size <= 4 {
+            return T_INT4;
+        }
+        return T_INT8;
+    }
+    if size <= 1 {
+        return T_BYTE;
+    }
+    if size <= 2 {
+        return T_UINT2;
+    }
+    if size <= 4 {
+        return T_UINT4;
+    }
+    return T_UINT8;
+}
+
+fn simple_code(lay: Layouts, id: int) -> int {
+    if is_bool(id) {
+        return T_BOOL08;
+    }
+    if is_char(id) {
+        return T_CHAR32;
+    }
+    if is_scalar(id, .Void) || is_scalar(id, .Never) {
+        return T_VOID;
+    }
+    if is_float(id) {
+        if laid(lay, id) <= 4 {
+            return T_REAL32;
+        }
+        return T_REAL64;
+    }
+    if is_signed(id) {
+        return int_code(laid(lay, id), true);
+    }
+    if is_unsigned(id) {
+        return int_code(laid(lay, id), false);
+    }
+    return -1;
+}
+
+fn require(compiler: Compiler, mark: mut List[int], id: int) {
+    if id < 0 || id >= mark.len() || mark[id] != 0 {
+        return;
+    }
+    list_set(mark, id, 1);
+    match list_get(compiler.types.values, id).kind {
+        .Pointer(element) => require(compiler, mark, element),
+        .Array(element, count = _) => require(compiler, mark, element),
+        _ => {},
+    }
+    if !record_type(compiler, id) {
+        return;
+    }
+    let fields = list_get(compiler.types.values, id).fields;
+    var index = 0;
+    while index < fields.count {
+        let field = list_get(compiler.types.fields, fields.start + index);
+        require(compiler, mark, field.type_id);
+        index += 1;
+    }
+}
+
+fn mark_used(compiler: Compiler, functions: List[DebugFunction]) -> List[int] {
+    var mark = filled(compiler.types.values.len(), 0);
+    for function in functions {
+        for local in function.locals {
+            require(compiler, mut mark, local.type_id);
+        }
+    }
+    return mark;
+}
+
+struct TypeSlot {
+    index: int;
+    list: int;
+    next: int;
+}
+
+fn assign_one(compiler: Compiler, lay: Layouts, mark: List[int], id: int, next: int) -> TypeSlot {
+    if mark[id] == 0 {
+        return TypeSlot(index = -1, list = -1, next = next);
+    }
+    let simple = simple_code(lay, id);
+    if simple >= 0 {
+        return TypeSlot(index = simple, list = -1, next = next);
+    }
+    match list_get(compiler.types.values, id).kind {
+        .Pointer(_) => return TypeSlot(index = next, list = -1, next = next + 1),
+        .Array(element = _, count = _) => return TypeSlot(index = next, list = -1, next = next + 1),
+        _ => return TypeSlot(index = next + 1, list = next, next = next + 2),
+    }
+}
+
+fn index_of(indexes: List[int], id: int) -> int {
+    if id < 0 || id >= indexes.len() || indexes[id] < 0 {
+        return T_VOID;
+    }
+    return indexes[id];
+}
+
+fn remember_pointer(pointed: mut List[int], order: mut List[int], id: int, next: int) -> int {
+    if id < 0 || id >= pointed.len() {
+        return next;
+    }
+    if pointed[id] >= 0 {
+        return next;
+    }
+    list_set(pointed, id, next);
+    order.push(id);
+    return next + 1;
+}
+
+fn put_i32(out: mut List[u8], value: int) {
+    var bits = value;
+    if value < 0 {
+        bits = value + 4294967296;
+    }
+    put32(out, bits);
+}
+
+fn local_type(indexes: List[int], pointed: List[int], local: DebugLocal) -> int {
+    if !local.reference || local.type_id < 0 || local.type_id >= pointed.len() {
+        return index_of(indexes, local.type_id);
+    }
+    if pointed[local.type_id] >= 0 {
+        return pointed[local.type_id];
+    }
+    return index_of(indexes, local.type_id);
+}
+
+fn write_local(out: mut List[u8], indexes: List[int], pointed: List[int], local: DebugLocal) {
+    put_cstr(out, local.name);
+    put32(out, local_type(indexes, pointed, local));
+    put_i32(out, local.offset);
+    put_i32(out, local.register);
+    if local.parameter {
+        put(out, 1);
+    } else {
+        put(out, 0);
+    }
+}
+
+fn write_function(
+    out: mut List[u8],
+    indexes: List[int],
+    pointed: List[int],
+    function: DebugFunction,
+) {
+    put_cstr(out, function.start);
+    put_cstr(out, function.end);
+    put_cstr(out, function.name);
+    put32(out, function.locals.len());
+    for local in function.locals {
+        write_local(out, indexes, pointed, local);
+    }
+}
+
+fn append(out: mut List[u8], data: List[u8]) {
+    var byte = 0;
+    while byte < data.len() {
+        out.push(data[byte]);
+        byte += 1;
+    }
+}
+
+pub fn pdb_bytes(compiler: Compiler, lay: Layouts, functions: List[DebugFunction]) -> List[u8] {
+    if functions.len() == 0 {
+        return List[u8]();
+    }
+    let count = compiler.types.values.len();
+    let mark = mark_used(compiler, functions);
+    var indexes = filled(count, -1);
+    var lists = filled(count, -1);
+    var next = TYPE_BASE;
+    var id = 0;
+    while id < count {
+        let assigned = assign_one(compiler, lay, mark, id, next);
+        list_set(indexes, id, assigned.index);
+        list_set(lists, id, assigned.list);
+        next = assigned.next;
+        id += 1;
+    }
+    var pointed = filled(count, -1);
+    var order = List[int]();
+    for function in functions {
+        for local in function.locals {
+            if local.reference {
+                next = remember_pointer(mut pointed, mut order, local.type_id, next);
+            }
+        }
+    }
+    var records = List[u8]();
+    id = 0;
+    while id < count {
+        if mark[id] != 0 && simple_code(lay, id) < 0 {
+            emit_record(compiler, lay, mut records, indexes, lists, id);
+        }
+        id += 1;
+    }
+    for pointed_id in order {
+        emit_pointer(mut records, index_of(indexes, pointed_id));
+    }
+    let arglist = next;
+    let procedure = emit_procedure(mut records, arglist);
+    var blob = List[u8]();
+    put32(mut blob, PDB_MAGIC);
+    put32(mut blob, records.len());
+    append(mut blob, records);
+    put32(mut blob, procedure);
+    put32(mut blob, functions.len());
+    for function in functions {
+        write_function(mut blob, indexes, pointed, function);
+    }
+    return blob;
+}

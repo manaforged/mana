@@ -1,0 +1,205 @@
+import source.{Span};
+import layouts.{Layouts};
+import model.{Compiler};
+import target.{Target};
+import tgen.{Tgen, Unsupported, WhereRow};
+import tgen_clos.{closure_fn};
+import tgen_debug.{DebugState};
+import tgen_dwarf.{DebugFunction};
+import tgen_fn.{function};
+import tgen_ins.{Ins};
+import tgen_pool.{Pool, new_pool};
+import tgen_routines.{Routine};
+
+const SALT_STRIDE: int = 1048576;
+
+pub struct WorkerOut {
+    pub worker: int;
+    pub out: List[Ins];
+    pub texts: Pool;
+    pub doubles: Pool;
+    pub floats: Pool;
+    pub drops: List[int];
+    pub shares: List[int];
+    pub shows: List[int];
+    pub wheres: List[WhereRow];
+    pub routines: List[Routine];
+    pub unsupported: List[Unsupported];
+    pub functions: List[DebugFunction];
+    pub found: List[int];
+    pub emitted: List[int];
+}
+
+pub fn fresh(
+    target: own Target,
+    lay: own Layouts,
+    lut: own List[int],
+    reach: own List[int],
+    pass: int,
+    module: int,
+    modules: int,
+    debug: own DebugState,
+) -> Tgen {
+    let salt = (pass * modules + module + 1) * SALT_STRIDE;
+    let stem = "W" + salt.to_str();
+    return Tgen(
+        out = [],
+        target = target,
+        labels = 0,
+        lay = lay,
+        reach = reach,
+        queue = [],
+        texts = new_pool(stem + "Ls"),
+        doubles = new_pool(stem + "Ld"),
+        floats = new_pool(stem + "Lf"),
+        fnname = "",
+        breaks = List[str](),
+        continues = List[str](),
+        slots = [],
+        pstart = 0,
+        pcount = 0,
+        temps = [],
+        wheresrc = -1,
+        wlline = -1,
+        sret = false,
+        out_ty = 0,
+        frame = 0,
+        drops = List[int](),
+        shares = List[int](),
+        ret_off = 0,
+        ok_ty = 0,
+        shows = List[int](),
+        byref = List[int](),
+        helped = [0, 0, 0],
+        kept = false,
+        wheres = [],
+        closures = [],
+        lut = lut,
+        routines = [],
+        inline_depth = 0,
+        unsupported = [],
+        at = Span(source = -1, start = 0, end = 0),
+        debug = debug,
+        salt = salt,
+    );
+}
+
+pub fn module_of(compiler: Compiler, fid: int) -> int {
+    if fid < 0 || fid >= list_len(compiler.types.functions) {
+        return 0;
+    }
+    let decl = list_get(compiler.types.functions, fid).declaration;
+    if decl < 0 || decl >= list_len(compiler.declarations) {
+        return 0;
+    }
+    let token = list_get(compiler.declarations, decl).name_token;
+    if token < 0 || token >= list_len(compiler.tokens) {
+        return 0;
+    }
+    let source = list_get(compiler.tokens, token).span.source;
+    if source < 0 {
+        return 0;
+    }
+    return source;
+}
+
+fn emit_one(compiler: Compiler, g: mut Tgen, fid: int) -> bool {
+    if fid < 0 || fid >= list_len(compiler.types.functions) {
+        return false;
+    }
+    let f = list_get(compiler.types.functions, fid);
+    if f.external {
+        return false;
+    }
+    if fid >= list_len(g.lut) {
+        return false;
+    }
+    if list_get(g.lut, fid) < 0 {
+        return false;
+    }
+    let cf = list_get(compiler.checked.functions, list_get(g.lut, fid));
+    function(compiler, g, fid, cf);
+    return true;
+}
+
+fn take_new(g: mut Tgen, mark: int) -> List[int] {
+    var added = List[int]();
+    var index = mark;
+    while index < list_len(g.queue) {
+        added.push(list_get(g.queue, index));
+        index = index + 1;
+    }
+    while list_len(g.queue) > mark {
+        match g.queue.pop() {
+            .Some(_) => {},
+            .None => {},
+        }
+    }
+    return added;
+}
+
+fn drain(
+    compiler: Compiler,
+    g: mut Tgen,
+    batch: List[int],
+    module: int,
+    found: mut List[int],
+    emitted: mut List[int],
+) {
+    var work = copy(batch);
+    work.sort();
+    var qi = 0;
+    while qi < work.len() {
+        let fid = work[qi];
+        qi = qi + 1;
+        let mark = list_len(g.queue);
+        if fid < 0 {
+            closure_fn(compiler, g, -1 - fid);
+        } else if emit_one(compiler, g, fid) {
+            emitted.push(fid);
+        }
+        var mine = List[int]();
+        while list_len(g.queue) > mark {
+            let added = take_new(g, mark);
+            for id in added {
+                if id < 0 {
+                    closure_fn(compiler, g, -1 - id);
+                } else if module_of(compiler, id) == module {
+                    mine.push(id);
+                } else {
+                    found.push(id);
+                }
+            }
+        }
+        mine.sort();
+        for id in mine {
+            work.push(id);
+        }
+    }
+}
+
+pub fn worker_emit(addr: int, batch: own List[int], module: int, g: own Tgen) -> WorkerOut {
+    unsafe {
+        let boxed: Ptr[Compiler] = ptr_cast(usize(addr));
+        let compiler = ptr_ref(boxed);
+        var found = List[int]();
+        var emitted = List[int]();
+        drain(compiler, mut g, batch, module, mut found, mut emitted);
+        return WorkerOut(
+            worker = module,
+            out = g.out.take(),
+            texts = copy(g.texts),
+            doubles = copy(g.doubles),
+            floats = copy(g.floats),
+            drops = g.drops.take(),
+            shares = g.shares.take(),
+            shows = g.shows.take(),
+            wheres = g.wheres.take(),
+            routines = g.routines.take(),
+            unsupported = g.unsupported.take(),
+            functions = g.debug.functions.take(),
+            found = found,
+            emitted = emitted,
+        );
+    }
+}

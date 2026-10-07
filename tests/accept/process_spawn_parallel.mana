@@ -1,0 +1,37 @@
+import io.{IOError};
+import process;
+import thread;
+import thread.{AtomicInt};
+
+@effects(fs, process)
+fn main() ! IOError {
+    if process.args().len() > 1 {
+        print(process.env("MANA_SPAWN") ?? "missing");
+        return .Ok;
+    }
+    let executable = process.executable()?;
+    let failed = AtomicInt.new(0);
+    var workers = List[thread.Thread]();
+    for _ in [1, 2, 3, 4] {
+        let program = copy(executable);
+        let failures = failed.share();
+        workers.push(thread.spawn(once fn() {
+            var index = 0;
+            while index < 8 {
+                let result = process.output(
+                    [copy(program), "child"],
+                    process.ProcessConfig(env = [("MANA_SPAWN", "ready")]),
+                ).expect("spawn");
+                if !result.status.success() || result.stdout != "ready\n" {
+                    failures.add(1);
+                }
+                index += 1;
+            }
+        }));
+    }
+    for worker in own workers {
+        worker.join();
+    }
+    print(f"parallel children completed {failed.load() == 0}");
+    return .Ok;
+}

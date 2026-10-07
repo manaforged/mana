@@ -248,6 +248,7 @@ fn load_captures(
     caps: Range,
     moves: Range,
     byref: bool,
+    borrow: bool,
     env_off: int,
 ) {
     var i = 0;
@@ -259,6 +260,11 @@ fn load_captures(
         if byref {
             isa.pload(g, Reg.X9, Reg.X10, off, scalar_id(.Int));
             isa.store(g, at, Reg.X9, scalar_id(.Int));
+        } else if borrow {
+            if off > 0 {
+                isa.add_imm(g, Reg.X10, off);
+            }
+            isa.store(g, at, Reg.X10, scalar_id(.Int));
         } else {
             if off > 0 {
                 isa.add_imm(g, Reg.X10, off);
@@ -291,7 +297,9 @@ pub fn closure_fn(compiler: Compiler, g: mut Tgen, id: int) {
         },
         _ => {},
     }
-    let byref = fn_mode(compiler, node.type_id) == 1;
+    let mode = fn_mode(compiler, node.type_id);
+    let byref = mode == 1;
+    let borrow = mode != 2;
     reset(g);
     g.fnname = closure_symbol(closure_number(g, id).to_str());
     g.pstart = -1;
@@ -304,10 +312,12 @@ pub fn closure_fn(compiler: Compiler, g: mut Tgen, id: int) {
     g.out_ty = result;
     var i = 0;
     while i < caps.count {
-        if byref {
-            list_push(g.byref, cap_name(compiler, caps, i));
+        let name = cap_name(compiler, caps, i);
+        if borrow {
+            list_push(g.byref, name);
+            bslot(compiler, g, name);
         } else {
-            value_slot(compiler, g, cap_name(compiler, caps, i));
+            value_slot(compiler, g, name);
         }
         i = i + 1;
     }
@@ -337,7 +347,7 @@ pub fn closure_fn(compiler: Compiler, g: mut Tgen, id: int) {
     }
     isa.store(g, laid + 8, reg_at(env), scalar_id(.Int));
     spill(compiler, g, env + 1);
-    load_captures(compiler, g, caps, moves, byref, laid + 8);
+    load_captures(compiler, g, caps, moves, byref, borrow, laid + 8);
     if moves.count > 0 {
         isa.load(g, Reg.X10, laid + 8, scalar_id(.Int));
         isa.li(g, Reg.X9, 1);
@@ -353,8 +363,7 @@ pub fn closure_fn(compiler: Compiler, g: mut Tgen, id: int) {
         isa.result_from(g, laid, repr_ty(compiler, result));
     }
     asm.teardown(g, frame);
-    end_body(g, saved, frame);
-    let mode = fn_mode(compiler, node.type_id);
+    end_body(compiler, g, saved, frame);
     if !byref && owns_captures(compiler, caps, mode) {
         cdrop(compiler, g, id, caps, moves, mode);
     }

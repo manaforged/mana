@@ -54,6 +54,7 @@ fn ranked(counts: Map[str, int]) -> List[Count] {
     return list;
 }
 
+@effects(fs, process)
 fn run(args: Args) ! IOError {
     var counts: Map[str, int] = Map();
     for path in args.files {
@@ -72,6 +73,7 @@ fn run(args: Args) ! IOError {
     return .Ok;
 }
 
+@effects(fs, process)
 fn main() {
     let args = Args.parse();
     if args.files.is_empty() {

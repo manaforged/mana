@@ -1,4 +1,6 @@
 import io.{IOError, code_failure, os_failure};
+import cmp.{Ordering};
+import os.environ.{child_env};
 import os.mem.{alloc, copy_bytes, fill_bytes, free as release, set_byte};
 import os.ffi.{c_text, cstr, free};
 import os.open_mode.{OpenMode};
@@ -11,6 +13,36 @@ import rt.text.{text_byte, text_len, text_slice};
 const TERMINATE_CODE: int = 1;
 const EXIT_CODE_MASK: int = 0xffffffff;
 const MILLIS_PER_SECOND: int = 1000;
+const CP_ACP: int = 0;
+const WCHAR_BYTES: int = 2;
+const IGNORE_CASE: int = 1;
+const CSTR_EQUAL: int = 2;
+const ENV_CONVERSION_ERROR: str = "cannot convert process environment name: ";
+const ENV_COMPARISON_ERROR: str = "cannot compare process environment names: ";
+
+struct EnvironmentEntry {
+    text: str;
+    name: int;
+    count: int;
+}
+
+@link("kernel32")
+extern "MultiByteToWideChar" fn win_wide(
+    code_page: int,
+    flags: int,
+    text: Ptr[u8],
+    count: int,
+    output: int,
+    size: int,
+) -> int;
+@link("kernel32")
+extern "CompareStringOrdinal" fn win_compare(
+    left: int,
+    left_count: int,
+    right: int,
+    right_count: int,
+    ignore_case: int,
+) -> int;
 
 @link("kernel32")
 extern "CreateProcessA" fn win_spawn(
@@ -61,28 +93,6 @@ fn inherited() -> List[str] {
     }
 }
 
-fn lower(byte: int) -> int {
-    if byte >= 65 && byte <= 90 {
-        return byte + 32;
-    }
-    return byte;
-}
-
-fn names(entry: str, name: str) -> bool {
-    let n = text_len(name);
-    if text_len(entry) <= n || text_byte(entry, n) != 61 {
-        return false;
-    }
-    var i = 0;
-    while i < n {
-        if lower(text_byte(entry, i)) != lower(text_byte(name, i)) {
-            return false;
-        }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn put_entry(at: int, entry: str) -> int {
     unsafe {
         let n = text_len(entry);
@@ -92,32 +102,51 @@ fn put_entry(at: int, entry: str) -> int {
     }
 }
 
+fn environment_entry(entry: str) -> EnvironmentEntry {
+    unsafe {
+        let bytes = entry.find_from("=", 1) ?? text_len(entry);
+        let size = win_wide(CP_ACP, 0, str_bytes(entry), bytes, 0, 0);
+        if size == 0 {
+            panic(ENV_CONVERSION_ERROR + sys_errno().to_str());
+        }
+        let name = alloc(size * WCHAR_BYTES);
+        let count = win_wide(CP_ACP, 0, str_bytes(entry), bytes, name, size);
+        if count == 0 {
+            panic(ENV_CONVERSION_ERROR + sys_errno().to_str());
+        }
+        return EnvironmentEntry(text = copy(entry), name = name, count = count);
+    }
+}
+
+fn environment_order(left: EnvironmentEntry, right: EnvironmentEntry) -> Ordering {
+    unsafe {
+        let result = win_compare(left.name, left.count, right.name, right.count, IGNORE_CASE);
+        if result == 0 {
+            panic(ENV_COMPARISON_ERROR + sys_errno().to_str());
+        }
+        return result.cmp(CSTR_EQUAL);
+    }
+}
+
 fn environment(variables: List[(str, str)]) -> int {
     if variables.len() == 0 {
         return 0;
     }
-    var entries = List[str]();
-    for entry in inherited() {
-        var kept = true;
-        for (name, _) in variables {
-            kept = kept && !names(entry, name);
-        }
-        if kept {
-            entries.push(entry);
-        }
-    }
-    for (name, value) in variables {
-        entries.push(name + "=" + value);
-    }
+    let snapshot = inherited();
+    let entries = child_env(snapshot, variables, false);
+    var prepared = List[EnvironmentEntry]();
     var size = 1;
     for entry in entries {
         size = size + text_len(entry) + 1;
+        prepared.push(environment_entry(entry));
     }
+    prepared.sort_by(environment_order);
     unsafe {
         let block = alloc(size);
         var at = block;
-        for entry in entries {
-            at = put_entry(at, entry);
+        for entry in prepared {
+            at = put_entry(at, entry.text);
+            release(entry.name);
         }
         set_byte(at, 0);
         return block;

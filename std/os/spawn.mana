@@ -1,9 +1,10 @@
 import os.errno.{interrupted};
+import os.environ.{child_env, exec_candidates};
 import io.{IOError, os_failure};
 import os.ffi.{cstr, free};
 import os.mem.{alloc};
 import os.open_mode.{OpenMode};
-import os.sys.{alarm, chdir, dup2, execvp, exit_now, fork, open, setenv, waitpid};
+import os.sys.{alarm, chdir, close, dup2, execve, exit_now, fork, inherited_env, open, waitpid};
 import process.{ExitStatus};
 import rt.text.{text_len};
 
@@ -18,7 +19,38 @@ fn redirect(path: Ptr[u8], fd: int) {
         if target < 0 {
             exit_now(126);
         }
-        dup2(target, fd);
+        if dup2(target, fd) < 0 {
+            exit_now(126);
+        }
+        if target != fd {
+            close(target);
+        }
+    }
+}
+
+fn vector(values: List[str]) -> Ptr[Ptr[u8]] {
+    unsafe {
+        let count = list_len(values);
+        let pointers: Ptr[Ptr[u8]] = ptr_cast(alloc((count + 1) * 8));
+        var index = 0;
+        while index < count {
+            ptr_write(ptr_add(pointers, index), cstr(list_get(values, index)));
+            index += 1;
+        }
+        let end: Ptr[u8] = ptr_cast(0);
+        ptr_write(ptr_add(pointers, count), end);
+        return pointers;
+    }
+}
+
+fn release_vector(pointers: Ptr[Ptr[u8]], count: int) {
+    unsafe {
+        var index = 0;
+        while index < count {
+            free(ptr_read(ptr_add(pointers, index)));
+            index += 1;
+        }
+        free(ptr_cast(pointers));
     }
 }
 
@@ -39,59 +71,58 @@ pub(std) fn spawn_wait(
         if text_len(first) == 0 {
             return .Err(.InvalidInput(message = "spawn: empty program name"));
         }
-        let block = alloc((n + 1) * 8);
-        let argv: Ptr[Ptr[u8]] = ptr_cast(block);
-        var i = 0;
-        while i < n {
-            ptr_write(ptr_add(argv, i), cstr(list_get(arguments, i)));
-            i = i + 1;
-        }
-        let nullp: Ptr[u8] = ptr_cast(0);
-        ptr_write(ptr_add(argv, n), nullp);
+        let environment = child_env(inherited_env(), variables, true);
+        let candidates = exec_candidates(first, environment);
+        let candidate_count = candidates.len();
+        let environment_count = environment.len();
+        let argv = vector(arguments);
+        let envp = vector(environment);
+        let files = vector(candidates);
+        let cwd_path = cstr(dir);
         let out_path = cstr(out);
         let err_path = cstr(err);
+        let redirect_out = text_len(out) > 0;
+        let redirect_err = text_len(err) > 0;
+        let change_dir = text_len(dir) > 0;
         let pid = fork();
         if pid < 0 {
+            let failure = os_failure(.Spawn, first);
             free(out_path);
             free(err_path);
-            i = 0;
-            while i < n {
-                free(ptr_read(ptr_add(argv, i)));
-                i = i + 1;
-            }
-            let av: Ptr[u8] = ptr_cast(argv);
-            free(av);
-            return .Err(os_failure(.Spawn, first));
+            free(cwd_path);
+            release_vector(argv, n);
+            release_vector(envp, environment_count);
+            release_vector(files, candidate_count);
+            return .Err(failure);
         }
         if pid == 0 {
-            if text_len(out) > 0 {
+            if redirect_out {
                 redirect(out_path, 1);
             }
-            if text_len(err) > 0 {
+            if redirect_err {
                 redirect(err_path, 2);
             }
-            if text_len(dir) > 0 && chdir(cstr(dir)) != 0 {
+            if change_dir && chdir(cwd_path) != 0 {
                 exit_now(127);
-            }
-            for (name, value) in variables {
-                setenv(cstr(name), cstr(value), 1);
             }
             if seconds > 0 {
                 alarm(seconds);
             }
             let av: Ptr[u8] = ptr_cast(argv);
-            execvp(ptr_read(ptr_add(argv, 0)), av);
+            let ev: Ptr[u8] = ptr_cast(envp);
+            var index = 0;
+            while index < candidate_count {
+                execve(ptr_read(ptr_add(files, index)), av, ev);
+                index += 1;
+            }
             exit_now(127);
         }
         free(out_path);
         free(err_path);
-        i = 0;
-        while i < n {
-            free(ptr_read(ptr_add(argv, i)));
-            i = i + 1;
-        }
-        let av: Ptr[u8] = ptr_cast(argv);
-        free(av);
+        free(cwd_path);
+        release_vector(argv, n);
+        release_vector(envp, environment_count);
+        release_vector(files, candidate_count);
         let block2 = alloc(8);
         let raw: Ptr[u8] = ptr_cast(block2);
         var waited = waitpid(pid, raw, 0);

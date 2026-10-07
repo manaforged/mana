@@ -1,0 +1,302 @@
+import os.call.{syscall};
+import os.ffi.{cstr, free};
+import os.mem.{alloc, fill_bytes};
+import option.{Option};
+import rt.text.{text_byte, text_len};
+
+const AT_FDCWD: int = -100;
+const FILE_CAP: int = 16384;
+const OPENAT: int = 257;
+const READ: int = 0;
+const CLOSE: int = 3;
+const NAME_LEN: int = 10;
+
+pub(std) struct Host {
+    pub a: int;
+    pub b: int;
+    pub c: int;
+    pub d: int;
+}
+
+struct V4 {
+    a: int;
+    b: int;
+    c: int;
+    d: int;
+    next: int;
+}
+
+struct Octet {
+    value: int;
+    next: int;
+}
+
+fn failed() -> V4 {
+    return V4(a = -1, b = 0, c = 0, d = 0, next = 0);
+}
+
+fn host_of(ip: V4) -> Host {
+    return Host(a = ip.a, b = ip.b, c = ip.c, d = ip.d);
+}
+
+fn byte_of(address: int, index: int) -> int {
+    unsafe {
+        let p: Ptr[u8] = ptr_cast(address + index);
+        return int(ptr_read(p));
+    }
+}
+
+fn zeroed(size: int) -> Ptr[u8] {
+    unsafe {
+        let block = alloc(size);
+        fill_bytes(block, 0, size);
+        let p: Ptr[u8] = ptr_cast(block);
+        return p;
+    }
+}
+
+fn release(address: int) {
+    if address == 0 {
+        return;
+    }
+    unsafe {
+        let p: Ptr[u8] = ptr_cast(address);
+        free(p);
+    }
+}
+
+fn load_file(path: str) -> int {
+    unsafe {
+        let name = cstr(path);
+        let fd = syscall(OPENAT, AT_FDCWD, int(usize(name)), 0, 0, 0, 0);
+        free(name);
+        if fd < 0 {
+            return 0;
+        }
+        let buf = zeroed(FILE_CAP);
+        let n = syscall(READ, fd, int(usize(buf)), FILE_CAP - 1, 0, 0, 0);
+        syscall(CLOSE, fd, 0, 0, 0, 0, 0);
+        if n < 0 {
+            free(buf);
+            return 0;
+        }
+        return int(usize(buf));
+    }
+}
+
+fn file_len(buf: int) -> int {
+    var i = 0;
+    while byte_of(buf, i) != 0 {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn is_space(value: int) -> bool {
+    return value == 32 || value == 9 || value == 13;
+}
+
+fn line_end(buf: int, n: int, at: int) -> int {
+    var i = at;
+    while i < n && byte_of(buf, i) != 10 {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn skip_space(buf: int, end: int, at: int) -> int {
+    var i = at;
+    while i < end && is_space(byte_of(buf, i)) {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn octet_at(buf: int, n: int, at: int) -> Octet {
+    var i = at;
+    var value = 0;
+    var digits = 0;
+    while i < n {
+        let b = byte_of(buf, i);
+        if b < 48 || b > 57 {
+            break;
+        }
+        value = value * 10 + (b - 48);
+        digits = digits + 1;
+        i = i + 1;
+        if digits > 3 {
+            return Octet(value = -1, next = at);
+        }
+    }
+    if digits == 0 || value > 255 {
+        return Octet(value = -1, next = at);
+    }
+    return Octet(value = value, next = i);
+}
+
+fn dotted(buf: int, n: int, at: int) -> V4 {
+    let first = octet_at(buf, n, at);
+    if first.value < 0 || first.next >= n || byte_of(buf, first.next) != 46 {
+        return failed();
+    }
+    let second = octet_at(buf, n, first.next + 1);
+    if second.value < 0 || second.next >= n || byte_of(buf, second.next) != 46 {
+        return failed();
+    }
+    let third = octet_at(buf, n, second.next + 1);
+    if third.value < 0 || third.next >= n || byte_of(buf, third.next) != 46 {
+        return failed();
+    }
+    let fourth = octet_at(buf, n, third.next + 1);
+    if fourth.value < 0 {
+        return failed();
+    }
+    return V4(
+        a = first.value,
+        b = second.value,
+        c = third.value,
+        d = fourth.value,
+        next = fourth.next,
+    );
+}
+
+fn same_token(buf: int, at: int, end: int, host: str) -> bool {
+    let n = text_len(host);
+    if at + n > end {
+        return false;
+    }
+    var i = 0;
+    while i < n {
+        if byte_of(buf, at + i) != text_byte(host, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    if at + n < end && !is_space(byte_of(buf, at + n)) {
+        return false;
+    }
+    return true;
+}
+
+fn match_line(buf: int, at: int, end: int, host: str) -> V4 {
+    let start = skip_space(buf, end, at);
+    if start >= end || byte_of(buf, start) == 35 {
+        return failed();
+    }
+    let ip = dotted(buf, end, start);
+    if ip.a < 0 {
+        return failed();
+    }
+    var i = skip_space(buf, end, ip.next);
+    while i < end {
+        if same_token(buf, i, end, host) {
+            return ip;
+        }
+        while i < end && !is_space(byte_of(buf, i)) {
+            i = i + 1;
+        }
+        i = skip_space(buf, end, i);
+    }
+    return failed();
+}
+
+fn hosts_find(buf: int, host: str) -> V4 {
+    let n = file_len(buf);
+    var i = 0;
+    while i < n {
+        let end = line_end(buf, n, i);
+        let found = match_line(buf, i, end, host);
+        if found.a >= 0 {
+            return found;
+        }
+        i = end + 1;
+    }
+    return failed();
+}
+
+fn word_at(buf: int, n: int, at: int, word: str) -> bool {
+    let len = text_len(word);
+    if at + len > n {
+        return false;
+    }
+    var i = 0;
+    while i < len {
+        if byte_of(buf, at + i) != text_byte(word, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn nameserver() -> V4 {
+    let buf = load_file("/etc/resolv.conf");
+    if buf == 0 {
+        return failed();
+    }
+    let n = file_len(buf);
+    var i = 0;
+    var found = failed();
+    while i < n && found.a < 0 {
+        let end = line_end(buf, n, i);
+        let start = skip_space(buf, end, i);
+        let after = start + NAME_LEN;
+        var named = false;
+        if word_at(buf, end, start, "nameserver") {
+            if after >= end || is_space(byte_of(buf, after)) {
+                named = true;
+            }
+        }
+        if named {
+            found = dotted(buf, end, skip_space(buf, end, after));
+        }
+        i = end + 1;
+    }
+    release(buf);
+    return found;
+}
+
+fn parse_host(host: str) -> V4 {
+    unsafe {
+        let raw = cstr(host);
+        let ip = dotted(int(usize(raw)), text_len(host), 0);
+        free(raw);
+        return ip;
+    }
+}
+
+fn known(host: str, flags: int) -> V4 {
+    if text_len(host) == 0 {
+        if flags & 1 != 0 {
+            return V4(a = 0, b = 0, c = 0, d = 0, next = 0);
+        }
+        return failed();
+    }
+    let numeric = parse_host(host);
+    if numeric.a >= 0 && numeric.next == text_len(host) {
+        return numeric;
+    }
+    let buf = load_file("/etc/hosts");
+    if buf == 0 {
+        return failed();
+    }
+    let found = hosts_find(buf, host);
+    release(buf);
+    return found;
+}
+
+pub(std) fn known_host(host: str, flags: int) -> Option[Host] {
+    let ip = known(host, flags);
+    if ip.a < 0 {
+        return .None;
+    }
+    return .Some(host_of(ip));
+}
+
+pub(std) fn nameserver_host() -> Option[Host] {
+    let ip = nameserver();
+    if ip.a < 0 {
+        return .None;
+    }
+    return .Some(host_of(ip));
+}

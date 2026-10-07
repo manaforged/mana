@@ -6,7 +6,13 @@ lifetime variables.
 
 It compiles to native executables for Linux, macOS, and Windows. Types
 are inferred inside functions, and the standard library includes HTTP,
-TLS, JSON, SQLite, and threads. Save this as `tasks.mana`:
+TLS, JSON, SQLite, and threads.
+
+The examples and installation instructions on this page use Mana 0.1.0.
+The default branch contains unreleased changes; its build instructions
+are under [Build from source](#build-from-source).
+
+Save this as `tasks.mana`:
 
 ```mana
 struct Task {
@@ -14,7 +20,7 @@ struct Task {
     done: bool = false;
 }
 
-fn finish(task: mut Task) {
+fn finish(task: write Task) {
     task.done = true;
 }
 
@@ -22,7 +28,7 @@ fn main() {
     var tasks: List[Task] = [];
     tasks.push(Task(title = "Write the parser"));
     tasks.push(Task(title = "Ship the release"));
-    finish(mut tasks[0]);
+    finish(write tasks[0]);
     for task in tasks {
         let mark = if task.done { "[x]" } else { "[ ]" };
         print(f"{mark} {task.title}");
@@ -39,21 +45,22 @@ mana run tasks.mana
 [ ] Ship the release
 ```
 
-Parameters are read-only unless the function marks them `mut`. When you
-pass a value of your own to a `mut` parameter, you write `mut` at the
-call too, so `finish(mut tasks[0])` shows that `tasks` changes without
+Parameters are read-only unless the function marks them `write`. When you
+pass a value of your own to a `write` parameter, you write `write` at the
+call too, so `finish(write tasks[0])` shows that `tasks` changes without
 you opening `finish`. Leave it out and `mana check` stops:
 
 ```text
-tasks.mana:14:5: E_AUTHORITY: argument 'task' needs 'mut'
+tasks.mana:14:5: E_AUTHORITY: argument 'task' needs 'write'
     finish(tasks[0]);
     ^^^^^^
 ```
 
-Values move instead of being copied. After `tasks.push(task)`, using
-`task` again is a compile error. Every error has a stable code, and
-`mana check --json` returns it with the edit that fixes it, so editors
-and coding agents can apply the fix directly.
+Use `own` at a call that takes a named value. After
+`tasks.push(own task)`, using `task` again is a compile error.
+
+Errors have stable codes. `mana check --json` returns diagnostics and
+available fixes, so editors can show them and apply supported edits.
 
 Mana is experimental. 0.1.0 is the first release, and the language will
 change before 1.0.
@@ -89,9 +96,9 @@ Each archive also includes the guide.
 
 | Target | Release archive | Build the compiler from source |
 | --- | --- | --- |
-| Linux x86-64 (glibc) | yes | yes |
+| Linux x86-64 | yes | yes |
 | macOS arm64 | yes | yes |
-| Windows x86-64 | yes | cross build from Linux or macOS with `--target windows` |
+| Windows x86-64 | yes | cross build, then rebuild on Windows |
 
 To build programs you only need `mana` and `std/`. No C compiler,
 assembler, or linker is involved. Projects with Git dependencies also
@@ -100,10 +107,16 @@ library.
 
 ## Build from source
 
+The default branch uses development syntax, including `mut` in place of
+0.1.0's `write`. Use the [development guide](docs/guide/README.md) with
+a compiler built from this branch.
+
 `./mana` at the repository root is a shell script. Its first step uses
-`cc` to assemble the compiler snapshot in `bootstrap/`, so you need
-Linux x86-64 or macOS arm64 with `cc` on your `PATH`. Windows has no
-snapshot, so use the release archive or a cross build there.
+`cc` to assemble the compiler snapshot in `bootstrap/`. That snapshot
+exists for Linux x86-64 and macOS arm64, so those hosts need `cc` on
+`PATH`. Windows has no snapshot and no assembler step.
+
+### Linux and macOS
 
 1. Build the first compiler from the snapshot:
 
@@ -120,21 +133,45 @@ snapshot, so use the release archive or a cross build there.
 
 Build output goes under `.mana/build/`.
 
+### Windows
+
+A Windows compiler starts as a cross build. On Linux or macOS, after
+the steps above:
+
+```sh
+./mana build mana.mana --target windows -o mana.exe
+```
+
+Copy `mana.exe` into a checkout of this repository and build the
+compiler on Windows:
+
+```powershell
+$env:MANA_HOME = (Get-Location).Path
+New-Item -ItemType Directory -Force -Path .mana\build | Out-Null
+Copy-Item mana.exe .mana\build\mana.exe
+.\.mana\build\mana.exe build mana.mana -o .mana\build\mana-next.exe
+.\.mana\build\mana-next.exe --version
+```
+
+`tests\verify.ps1` expects the compiler at `.mana\build\mana.exe` and
+runs the format check, fixpoint, examples, apps, guide programs, and
+test cases. The style and snapshot checks stay on Linux and macOS.
+
 ## Next steps
 
-- [The guide](docs/guide/README.md) teaches the language by building a
+- [The guide](https://github.com/manaforged/mana/blob/v0.1.0/docs/guide/README.md)
+  teaches the language by building a
   command-line tool, a web service, and a threaded program.
-- `examples/` has more programs.
+- The [0.1.0 examples](https://github.com/manaforged/mana/tree/v0.1.0/examples) have more programs.
 - `mana init NAME` starts a project with a `mana.toml`.
 
 ## Limits
 
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
-- Strings and lists are reference counted. Compile-time ownership for
-  them is planned before 1.0.
-- Linux executables link glibc, so musl distributions such as Alpine
-  cannot run them. Intel Macs are not supported.
+- The 0.1.0 runtime uses reference counts for string and list storage.
+- The 0.1.0 Linux archive requires glibc. Development builds produce static
+  Linux executables. Intel Macs are not supported.
 - The full list is in [CHANGELOG.md](CHANGELOG.md), section Known
   limitations.
 
@@ -159,16 +196,20 @@ Mana isn't taking external pull requests until its API settles. If you
 find a bug or want a feature, please open an
 [issue](https://github.com/manaforged/mana/issues). The maintainers'
 commands and the rules for changing source are in
-[docs/repo-map.md](docs/repo-map.md).
+[docs/repo-map.md](docs/repo-map.md). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the information to include in a report.
 
 ## Documentation
 
+The guide, language reference, and API links below describe 0.1.0.
+The roadmap and versioning policy describe ongoing development.
+
 | Page | Read it for |
 | --- | --- |
-| [docs/guide/README.md](docs/guide/README.md) | Learning Mana by building programs |
-| [docs/whitepaper.md](docs/whitepaper.md) | The design and what 0.1.0 implements |
-| [docs/spec.md](docs/spec.md) | The language rules |
-| [api/std.md](api/std.md) | Every public standard library item |
+| [docs/guide/README.md](https://github.com/manaforged/mana/blob/v0.1.0/docs/guide/README.md) | Learning Mana by building programs |
+| [docs/whitepaper.md](https://github.com/manaforged/mana/blob/v0.1.0/docs/whitepaper.md) | The design and what 0.1.0 implements |
+| [docs/spec.md](https://github.com/manaforged/mana/blob/v0.1.0/docs/spec.md) | The language rules |
+| [api/std.md](https://github.com/manaforged/mana/blob/v0.1.0/api/std.md) | Every public standard library item |
 | [docs/roadmap.md](docs/roadmap.md) | The work after 0.1.0, in order |
 | [docs/versioning.md](docs/versioning.md) | What a release promises |
 

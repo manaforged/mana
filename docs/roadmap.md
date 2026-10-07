@@ -19,9 +19,6 @@ known limitations.
 
 ### 1. Debugging
 
-- Local variables in DWARF on Linux and macOS, so a debugger shows
-  values as well as lines. Frame slots are fixed per function, so each
-  local has one frame offset, and its type comes from the layout table.
 - PDB files on Windows, so WinDbg and Visual Studio stop on Mana lines
   and show locals. This work reuses the type model from the DWARF work.
 

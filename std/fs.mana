@@ -8,7 +8,7 @@ import os.open_mode.{OpenMode};
 import os.path.{is_separator, root_len};
 import os.sys.{
     chmod, closedir, close as sys_close, dir_next, env_value, mkdir as sys_mkdir, open as sys_open,
-    opendir, rename as sys_rename, rmdir, stat as sys_stat, unlink,
+    opendir, rename as sys_rename, rmdir, stat as sys_stat, unlink, file_lock, file_sync,
 };
 import rt.text.{text_byte, text_len, text_slice};
 
@@ -31,15 +31,36 @@ fn open_file(path: str, mode: OpenMode, operation: Operation) -> File ! IOError 
     }
 }
 
+@effects(fs)
 pub fn open(path: str) -> File ! IOError {
     return open_file(path, .Read, .Open)?;
 }
 
+@effects(fs)
 pub fn create(path: str) -> File ! IOError {
     return open_file(path, .Truncate, .Create)?;
 }
 
+@effects(fs)
+pub fn lock(path: str, blocking: bool) -> File ! IOError {
+    let file = open_file(path, .Lock, .Open)?;
+    let code = file_lock(file.fd, blocking);
+    if code != 0 {
+        return .Err(code_failure(.Open, path, code));
+    }
+    return file;
+}
+
 impl File {
+    @effects(fs)
+    pub fn sync(self) ! IOError {
+        let code = file_sync(self.fd);
+        if code != 0 {
+            return .Err(code_failure(.Write, self.path, code));
+        }
+    }
+
+    @effects(fs)
     pub fn close(own self) ! IOError {
         let fd = self.fd;
         self.fd = -1;
@@ -75,11 +96,13 @@ impl Drop for File {
     }
 }
 
+@effects(fs)
 pub fn read(path: str) -> List[u8] ! IOError {
     var file = open(path)?;
     return file.read_all()?;
 }
 
+@effects(fs)
 pub fn read_str(path: str) -> str ! IOError {
     let data = read(path)?;
     return utf8_text(data, path)?;
@@ -98,26 +121,43 @@ fn write_file(path: str, data: Slice[u8], mode: OpenMode) ! IOError {
     return .Ok;
 }
 
+@effects(fs)
 pub fn write(path: str, data: Slice[u8]) ! IOError {
     write_file(path, data, .Truncate)?;
     return .Ok;
 }
 
+@effects(fs)
 pub fn write_str(path: str, text: str) ! IOError {
     write_file(path, text.bytes(), .Truncate)?;
     return .Ok;
 }
 
+@effects(fs)
+pub fn write_atomic(path: str, stage: str, data: Slice[u8]) ! IOError {
+    if path == stage {
+        return .Err(IOError.InvalidInput(message = "atomic write needs a separate staging path"));
+    }
+    var file = create(stage)?;
+    file.write_all(data)?;
+    file.sync()?;
+    file.close()?;
+    rename(stage, path)?;
+}
+
+@effects(fs)
 pub fn append(path: str, data: Slice[u8]) ! IOError {
     write_file(path, data, OpenMode.Append)?;
     return .Ok;
 }
 
+@effects(fs)
 pub fn append_str(path: str, text: str) ! IOError {
     write_file(path, text.bytes(), OpenMode.Append)?;
     return .Ok;
 }
 
+@effects(fs)
 pub fn is_file(path: str) -> bool {
     match stat(path) {
         .Ok(info) => return info.is_file,
@@ -125,6 +165,7 @@ pub fn is_file(path: str) -> bool {
     }
 }
 
+@effects(fs)
 pub fn is_dir(path: str) -> bool {
     match stat(path) {
         .Ok(info) => return info.is_dir,
@@ -132,6 +173,7 @@ pub fn is_dir(path: str) -> bool {
     }
 }
 
+@effects(fs)
 pub fn remove(path: str) ! IOError {
     unsafe {
         let c = cstr(path);
@@ -149,6 +191,7 @@ pub fn remove(path: str) ! IOError {
     }
 }
 
+@effects(fs)
 pub fn set_permissions(path: str, mode: int) ! IOError {
     unsafe {
         let c = cstr(path);
@@ -163,10 +206,12 @@ pub fn set_permissions(path: str, mode: int) ! IOError {
     }
 }
 
+@effects(fs)
 pub fn copy_file(from: str, to: str) ! IOError {
     write_file(to, read(from)?, .Truncate)?;
 }
 
+@effects(fs)
 pub fn remove_all(path: str) ! IOError {
     if is_dir(path) {
         for name in list(path)? {
@@ -178,6 +223,7 @@ pub fn remove_all(path: str) ! IOError {
     }
 }
 
+@effects(fs)
 pub fn rename(from: str, to: str) ! IOError {
     unsafe {
         let a = cstr(from);
@@ -195,6 +241,7 @@ pub fn rename(from: str, to: str) ! IOError {
     }
 }
 
+@effects(fs)
 pub fn exists(path: str) -> bool ! IOError {
     match stat(path) {
         .Ok(_) => return true,
@@ -220,6 +267,7 @@ pub struct Metadata {
     pub modified: SystemTime;
 }
 
+@effects(fs)
 pub fn stat(path: str) -> Metadata ! IOError {
     unsafe {
         let c = cstr(path);
@@ -242,13 +290,21 @@ pub fn stat(path: str) -> Metadata ! IOError {
     }
 }
 
-pub fn walk(root: str) -> List[str] ! IOError {
+@effects(fs)
+pub fn walk(root: str, excluded: List[str]) -> List[str] ! IOError {
+    var skipped = Map[str, bool]();
+    for path in excluded {
+        skipped.insert(copy(path), true);
+    }
     var found: List[str] = [];
-    var pending = [copy(root)];
+    var pending: List[str] = if skipped.contains(root) { List[str]() } else { [copy(root)] };
     while pending.len() > 0 {
         let dir = list_remove(mut pending, pending.len() - 1);
         for name in list(dir)? {
             let full = dir + "/" + name;
+            if skipped.contains(full) {
+                continue;
+            }
             if is_dir(full) {
                 pending.push(full);
             } else {
@@ -260,6 +316,7 @@ pub fn walk(root: str) -> List[str] ! IOError {
     return found;
 }
 
+@effects(fs)
 pub fn list(path: str) -> List[str] ! IOError {
     var names: List[str] = [];
     unsafe {
@@ -286,6 +343,7 @@ pub fn list(path: str) -> List[str] ! IOError {
     return names;
 }
 
+@effects(process)
 pub fn temp_dir() -> str {
     let found = env_value("TMPDIR") ?? (env_value("TEMP") ?? "/tmp");
     var end = found.len();
@@ -295,6 +353,7 @@ pub fn temp_dir() -> str {
     return found.slice(0, end).to_str();
 }
 
+@effects(fs)
 pub fn mkdir(path: str) ! IOError {
     unsafe {
         let n = text_len(path);
@@ -316,5 +375,25 @@ pub fn mkdir(path: str) ! IOError {
             i = i + 1;
         }
         return .Ok;
+    }
+}
+
+@effects(fs)
+pub fn create_dir(path: str) -> bool ! IOError {
+    unsafe {
+        if text_len(path) >= 4096 {
+            return .Err(.InvalidInput(message = "mkdir " + path + ": name too long"));
+        }
+        let c = cstr(path);
+        let made = sys_mkdir(c, 511);
+        let code = sys_errno();
+        free(c);
+        if made == 0 {
+            return true;
+        }
+        if error_kind(code) == ErrorKind.Exists {
+            return false;
+        }
+        return .Err(code_failure(.Mkdir, path, code));
     }
 }

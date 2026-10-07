@@ -1,0 +1,238 @@
+import fs.{lock, mkdir as fs_mkdir, read_str as fs_read, write_atomic};
+import io.{IOError};
+import model.{Compiler};
+import path.{parent as path_parent};
+import symbols.{spelling};
+
+pub fn hash_range(text: str, start: int, end: int) -> int {
+    var hash = 16777619;
+    var index = start;
+    var stop = end;
+    if index < 0 {
+        index = 0;
+    }
+    if stop > text.len() {
+        stop = text.len();
+    }
+    while index < stop {
+        hash = (hash * 131 + int(text.byte(index))) % 2147483647;
+        index = index + 1;
+    }
+    return hash;
+}
+
+pub fn hash_text(text: str) -> int {
+    return hash_range(text, 0, text.len());
+}
+
+pub fn source_text(compiler: Compiler, source: int, start: int, end: int) -> str {
+    if source < 0 || source >= compiler.sources.len() {
+        return "";
+    }
+    let text = compiler.sources[source].text;
+    var from = start;
+    var to = end;
+    if from < 0 {
+        from = 0;
+    }
+    if to > text.len() {
+        to = text.len();
+    }
+    if to < from {
+        return "";
+    }
+    return text.slice(from, to).to_str();
+}
+
+fn kind_of(compiler: Compiler, index: int) -> str {
+    let declaration = compiler.declarations[index];
+    let node = compiler.tree.nodes[declaration.value];
+    match node.kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return "fn",
+        .Record(_) => return "struct",
+        .Enumeration(_) => return "enum",
+        .Constant(type_name = _, value = _) => return "const",
+        .Impl(target = _, trait_name = _, methods = _) => return "impl",
+        .TraitBody(_) => return "trait",
+        .Example(target = _, error = _, body = _) => return "example",
+        _ => return "item",
+    }
+}
+
+fn scope_key(compiler: Compiler, index: int) -> str {
+    let declaration = compiler.declarations[index];
+    if declaration.self_impl < 0 {
+        return "";
+    }
+    let parent = compiler.declarations[declaration.self_impl];
+    let node = compiler.tree.nodes[parent.value];
+    match node.kind {
+        .Impl(target, trait_name, methods = _) => {
+            var trait_text = "";
+            if trait_name >= 0 && trait_name < compiler.tree.nodes.len() {
+                let trait_node = compiler.tree.nodes[trait_name];
+                trait_text = source_text(
+                    compiler,
+                    trait_node.span.source,
+                    trait_node.span.start,
+                    trait_node.span.end,
+                );
+            }
+            if target < 0 || target >= compiler.tree.nodes.len() {
+                return trait_text;
+            }
+            let target_node = compiler.tree.nodes[target];
+            let target_text = source_text(
+                compiler,
+                target_node.span.source,
+                target_node.span.start,
+                target_node.span.end,
+            );
+            return trait_text + " " + target_text;
+        },
+        _ => return "",
+    }
+}
+
+fn declaration_name(compiler: Compiler, index: int) -> str {
+    let name = compiler.declarations[index].name;
+    if name < 0 {
+        return "";
+    }
+    return spelling(compiler.symbols, name);
+}
+
+pub fn kind_name(compiler: Compiler, index: int) -> str {
+    if index < 0 || index >= compiler.declarations.len() {
+        return "";
+    }
+    return kind_of(compiler, index);
+}
+
+pub fn item_name(compiler: Compiler, index: int) -> str {
+    if index < 0 || index >= compiler.declarations.len() {
+        return "";
+    }
+    return declaration_name(compiler, index);
+}
+
+fn module_key(compiler: Compiler, index: int) -> str {
+    let scope = compiler.declarations[index].scope;
+    if scope < 0 || scope >= compiler.sources.len() {
+        return "";
+    }
+    return copy(compiler.sources[scope].path);
+}
+
+pub fn field_at(line: str, wanted: int) -> str {
+    var at = 0;
+    var start = 0;
+    var seen = 0;
+    while at <= line.len() {
+        if at == line.len() || line.byte(at) == 9 {
+            if seen == wanted {
+                return line.slice(start, at).to_str();
+            }
+            seen = seen + 1;
+            start = at + 1;
+        }
+        at = at + 1;
+    }
+    return "";
+}
+
+@effects(fs)
+fn load_ids(path: str, keys: mut List[str], ids: mut List[int]) ! IOError {
+    let text = match fs_read(path) {
+        .Ok(found) => found,
+        .Err(error) => match error {
+            .NotFound(_) => return,
+            _ => return .Err(error),
+        },
+    };
+    for line in text.lines() {
+        if line.len() == 0 {
+            continue;
+        }
+        var id = field_at(line, 0).to_int() ?? 0;
+        var start = 0;
+        var end = line.len();
+        if id > 0 {
+            start = field_at(line, 0).len() + 1;
+        } else {
+            id = field_at(line, 5).to_int() ?? 0;
+            end = line.len() - field_at(line, 5).len() - 1;
+        }
+        if id <= 0 || start >= end {
+            return .Err(IOError.InvalidInput(message = "entity id file is unreadable: " + path));
+        }
+        keys.push(line.slice(start, end).to_str());
+        ids.push(id);
+    }
+}
+
+fn remember(keys: List[str], ids: List[int]) -> Map[str, int] {
+    var index = Map[str, int]();
+    var at = 0;
+    while at < keys.len() {
+        index.insert(copy(keys[at]), ids[at]);
+        at = at + 1;
+    }
+    return index;
+}
+
+fn next_id(ids: List[int]) -> int {
+    var next = 1;
+    for id in ids {
+        if id >= next {
+            next = id + 1;
+        }
+    }
+    return next;
+}
+
+@effects(fs)
+pub fn assign(compiler: Compiler, path: str) -> List[int] ! IOError {
+    if let .Some(dir) = path_parent(path) {
+        fs_mkdir(dir)?;
+    }
+    let _guard = lock(path + ".lock", true)?;
+    var keys = List[str]();
+    var ids = List[int]();
+    load_ids(path, mut keys, mut ids)?;
+    var index = remember(keys, ids);
+    var counts = Map[str, int]();
+    var assigned = List[int]();
+    var next = next_id(ids);
+    var at = 0;
+    while at < compiler.declarations.len() {
+        let base = module_key(compiler, at) + "\t" + kind_of(compiler, at) + "\t"
+            + scope_key(compiler, at) + "\t" + declaration_name(compiler, at);
+        var seen = 0;
+        if let .Some(found) = counts.at(base) {
+            seen = found;
+        }
+        counts.insert(copy(base), seen + 1);
+        let key = base + "\t" + seen.to_str();
+        var id = 0;
+        if let .Some(found) = index.at(key) {
+            id = found;
+        } else {
+            id = next;
+            next = next + 1;
+            keys.push(copy(key));
+            ids.push(id);
+            index.insert(copy(key), id);
+        }
+        assigned.push(id);
+        at = at + 1;
+    }
+    var lines = List[str]();
+    var slot = 0;
+    while slot < keys.len() {
+        lines.push(ids[slot].to_str() + "\t" + keys[slot]);
+        slot = slot + 1;
+    }
+    write_atomic(path, path + ".pending", ("\n".join(lines) + "\n").bytes())?;
+    return assigned;
+}

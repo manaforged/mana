@@ -1,0 +1,104 @@
+import os.ffi.{U32_MASK};
+import os.mem.{alloc, free as release};
+import os.platform.{
+    ATTRIBUTE_DATA_SIZE, ATTRIBUTE_SIZE_HIGH, ATTRIBUTE_SIZE_LOW, ATTRIBUTE_WRITE_TIME,
+    FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES, NORMAL, filetime_seconds, last_error,
+    win_attrs,
+};
+
+const OVERLAPPED_SIZE: int = 32;
+const LOCK_EXCLUSIVE: int = 2;
+const LOCK_FAIL_IMMEDIATELY: int = 1;
+const LOCK_LENGTH: int = 1;
+const FILE_ATTRIBUTE_READONLY: int = 1;
+const OWNER_WRITE: int = 128;
+
+@link("kernel32")
+extern "LockFileEx" fn win_lock(
+    handle: int,
+    flags: int,
+    reserved: int,
+    low: int,
+    high: int,
+    overlapped: int,
+) -> int;
+@link("kernel32")
+extern "FlushFileBuffers" fn win_sync(handle: int) -> int;
+@link("kernel32")
+extern "GetFileAttributesExA" fn win_file_info(path: Ptr[u8], level: int, out: int) -> int;
+@link("kernel32")
+extern "SetFileAttributesA" fn win_set_attrs(path: Ptr[u8], attributes: int) -> int;
+
+pub(std) fn lock_file(handle: int, blocking: bool) -> int {
+    var flags = LOCK_EXCLUSIVE;
+    if !blocking {
+        flags = flags | LOCK_FAIL_IMMEDIATELY;
+    }
+    unsafe {
+        let overlapped = alloc(OVERLAPPED_SIZE);
+        var at = 0;
+        while at < OVERLAPPED_SIZE {
+            word_write(overlapped + at, 0);
+            at = at + 8;
+        }
+        let result = win_lock(handle, flags, 0, LOCK_LENGTH, 0, overlapped);
+        let code = last_error();
+        release(overlapped);
+        if result == 0 {
+            return code;
+        }
+        return 0;
+    }
+}
+
+pub(std) fn sync_file(handle: int) -> int {
+    unsafe {
+        if win_sync(handle) == 0 {
+            return last_error();
+        }
+        return 0;
+    }
+}
+
+pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
+    unsafe {
+        let info = alloc(ATTRIBUTE_DATA_SIZE);
+        if win_file_info(path, 0, info) == 0 {
+            let code = last_error();
+            release(info);
+            return code;
+        }
+        let high = word_read(info + ATTRIBUTE_SIZE_HIGH) & U32_MASK;
+        let low = word_read(info + ATTRIBUTE_SIZE_LOW) & U32_MASK;
+        let ticks = word_read(info + ATTRIBUTE_WRITE_TIME);
+        var kind = 1;
+        if word_read(info) & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            kind = 2;
+        }
+        release(info);
+        ptr_write(out, i64((high << 32) | low));
+        ptr_write(ptr_add(out, 1), i64(kind));
+        ptr_write(ptr_add(out, 2), i64(filetime_seconds(ticks)));
+        return 0;
+    }
+}
+
+pub(std) fn chmod(path: Ptr[u8], mode: int) -> int {
+    unsafe {
+        var attributes = win_attrs(path) & U32_MASK;
+        if attributes == INVALID_FILE_ATTRIBUTES {
+            return -1;
+        }
+        attributes = attributes & (U32_MASK ^ (FILE_ATTRIBUTE_READONLY | NORMAL));
+        if mode & OWNER_WRITE == 0 {
+            attributes = attributes | FILE_ATTRIBUTE_READONLY;
+        }
+        if attributes == 0 {
+            attributes = NORMAL;
+        }
+        if win_set_attrs(path, attributes) == 0 {
+            return -1;
+        }
+        return 0;
+    }
+}

@@ -1,0 +1,301 @@
+import context_show.{present};
+import entity.{assign, item_name, source_text};
+import incremental.{ids_path};
+import io.{IOError};
+import model.{Compiler};
+import path.{absolute as path_absolute};
+import reads.{declaration_reads};
+
+pub struct ContextArgs {
+    pub source: str;
+    pub source_set: bool;
+    pub entity: str;
+    pub depth: int;
+    pub for_edit: bool;
+}
+
+pub fn take_context(
+    sources: List[str],
+    depth_text: Option[str],
+    mode_text: Option[str],
+) -> ContextArgs ! IOError {
+    if sources.len() == 0 || sources.len() > 2 {
+        let message = "usage: mana context [source.mana] ENTITY";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    var source = "mana.mana";
+    var source_set = false;
+    var entity = "";
+    if sources.len() == 2 {
+        source = copy(sources[0]);
+        source_set = true;
+        entity = copy(sources[1]);
+    } else {
+        entity = copy(sources[0]);
+    }
+    var depth = 0;
+    if let .Some(text) = depth_text {
+        depth = text.to_int() ?? -1;
+        if depth < 0 {
+            let message = "depth must be a non-negative integer";
+            return .Err(IOError.InvalidInput(message = message));
+        }
+    }
+    var for_edit = false;
+    if let .Some(text) = mode_text {
+        if text != "edit" {
+            let message = "the only context mode is edit";
+            return .Err(IOError.InvalidInput(message = message));
+        }
+        for_edit = true;
+    }
+    return ContextArgs(
+        source = source,
+        source_set = source_set,
+        entity = entity,
+        depth = depth,
+        for_edit = for_edit,
+    );
+}
+
+fn digits(text: str) -> bool {
+    if text.len() == 0 {
+        return false;
+    }
+    var at = 0;
+    while at < text.len() {
+        let byte = text.byte(at);
+        if byte < 48 || byte > 57 {
+            return false;
+        }
+        at = at + 1;
+    }
+    return true;
+}
+
+fn in_file(compiler: Compiler, index: int, file: str) -> bool {
+    let scope = compiler.declarations[index].scope;
+    if scope < 0 || scope >= compiler.sources.len() {
+        return false;
+    }
+    return compiler.sources[scope].path == file;
+}
+
+fn find_entity(compiler: Compiler, ids: List[int], query: str, file: str) -> int ! IOError {
+    if digits(query) {
+        let id = query.to_int() ?? 0;
+        var index = 0;
+        while index < ids.len() && index < compiler.declarations.len() {
+            if ids[index] == id {
+                return index;
+            }
+            index = index + 1;
+        }
+        return .Err(IOError.InvalidInput(message = "no entity id " + query));
+    }
+    var user = -1;
+    var user_count = 0;
+    var any = -1;
+    var any_count = 0;
+    var index = 0;
+    while index < compiler.declarations.len() {
+        if item_name(compiler, index) == query {
+            any_count = any_count + 1;
+            any = index;
+            if in_file(compiler, index, file) {
+                user_count = user_count + 1;
+                user = index;
+            }
+        }
+        index = index + 1;
+    }
+    if user_count == 1 {
+        return user;
+    }
+    if any_count == 1 && user_count == 0 {
+        return any;
+    }
+    if user_count > 1 || any_count > 1 {
+        let message = "entity name matches more than one declaration";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    return .Err(IOError.InvalidInput(message = "no entity named " + query));
+}
+
+fn is_function(compiler: Compiler, index: int) -> bool {
+    if index < 0 || index >= compiler.declarations.len() {
+        return false;
+    }
+    let value = compiler.declarations[index].value;
+    if value < 0 || value >= compiler.tree.nodes.len() {
+        return false;
+    }
+    match compiler.tree.nodes[value].kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return true,
+        _ => return false,
+    }
+}
+
+fn follow(compiler: Compiler, entity: int, levels: int) -> List[int] {
+    var seen = List[int].filled(compiler.declarations.len(), 0);
+    seen[entity] = 1;
+    var found = List[int]();
+    var frontier = [entity];
+    var level = 0;
+    while level < levels {
+        var next = List[int]();
+        var at = 0;
+        while at < frontier.len() {
+            let reads = declaration_reads(compiler, frontier[at]);
+            var slot = 0;
+            while slot < reads.len() {
+                let id = reads[slot];
+                if id >= 0 && id < seen.len() && seen[id] == 0 {
+                    seen[id] = 1;
+                    found.push(id);
+                    if is_function(compiler, id) {
+                        next.push(id);
+                    }
+                }
+                slot = slot + 1;
+            }
+            at = at + 1;
+        }
+        frontier = next;
+        level = level + 1;
+    }
+    return found;
+}
+
+fn add_impls(compiler: Compiler, seen: mut List[int], found: mut List[int]) {
+    var index = 0;
+    let count = found.len();
+    while index < count {
+        let item = found[index];
+        if item >= 0 && item < compiler.declarations.len() {
+            let owner = compiler.declarations[item].self_impl;
+            if owner >= 0 && owner < seen.len() && seen[owner] == 0 {
+                seen[owner] = 1;
+                found.push(owner);
+            }
+        }
+        index = index + 1;
+    }
+}
+
+fn example_for(compiler: Compiler, index: int, name: str, suffix: str) -> bool {
+    let value = compiler.declarations[index].value;
+    if value < 0 || value >= compiler.tree.nodes.len() {
+        return false;
+    }
+    match compiler.tree.nodes[value].kind {
+        .Example(target, error = _, body = _) => {
+            if target < 0 || target >= compiler.tree.nodes.len() {
+                return false;
+            }
+            let node = compiler.tree.nodes[target];
+            let text = source_text(compiler, node.span.source, node.span.start, node.span.end);
+            return text == name || text.ends_with(suffix);
+        },
+        _ => return false,
+    }
+}
+
+fn add_examples(compiler: Compiler, name: str, seen: mut List[int], found: mut List[int]) {
+    if name.len() == 0 {
+        return;
+    }
+    let suffix = "." + name;
+    var index = 0;
+    while index < compiler.declarations.len() {
+        if index < seen.len() && seen[index] == 0 && example_for(compiler, index, name, suffix) {
+            seen[index] = 1;
+            found.push(index);
+        }
+        index = index + 1;
+    }
+}
+
+fn mentions(compiler: Compiler, index: int, target: int) -> bool {
+    let reads = declaration_reads(compiler, index);
+    var at = 0;
+    while at < reads.len() {
+        if reads[at] == target {
+            return true;
+        }
+        at = at + 1;
+    }
+    return false;
+}
+
+fn add_callers(compiler: Compiler, target: int, seen: mut List[int], found: mut List[int]) {
+    var index = 0;
+    while index < compiler.declarations.len() {
+        let hit = mentions(compiler, index, target);
+        if index != target && index < seen.len() && seen[index] == 0 && hit {
+            seen[index] = 1;
+            found.push(index);
+        }
+        index = index + 1;
+    }
+}
+
+fn order_by_id(ids: List[int], found: mut List[int]) {
+    var left = 0;
+    while left < found.len() {
+        var best = left;
+        var right = left + 1;
+        while right < found.len() {
+            var right_id = 0;
+            var best_id = 0;
+            if found[right] >= 0 && found[right] < ids.len() {
+                right_id = ids[found[right]];
+            }
+            if found[best] >= 0 && found[best] < ids.len() {
+                best_id = ids[found[best]];
+            }
+            if right_id < best_id {
+                best = right;
+            }
+            right = right + 1;
+        }
+        if best != left {
+            found.swap(left, best);
+        }
+        left = left + 1;
+    }
+}
+
+@effects(fs)
+pub fn context_report(
+    compiler: Compiler,
+    source: str,
+    entity: str,
+    depth: int,
+    for_edit: bool,
+    json: bool,
+) -> str ! IOError {
+    let file = path_absolute(source)?;
+    let ids = assign(compiler, ids_path(source)?)?;
+    let index = find_entity(compiler, ids, entity, file)?;
+    var levels = depth;
+    if levels < 1 {
+        levels = 1;
+    }
+    var found = follow(compiler, index, levels);
+    var seen = List[int].filled(compiler.declarations.len(), 0);
+    var at = 0;
+    while at < found.len() {
+        if found[at] >= 0 && found[at] < seen.len() {
+            seen[found[at]] = 1;
+        }
+        at = at + 1;
+    }
+    add_impls(compiler, mut seen, mut found);
+    add_examples(compiler, item_name(compiler, index), mut seen, mut found);
+    if for_edit {
+        add_callers(compiler, index, mut seen, mut found);
+    }
+    order_by_id(ids, mut found);
+    return present(compiler, ids, index, found, json);
+}

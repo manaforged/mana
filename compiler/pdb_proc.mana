@@ -1,0 +1,169 @@
+import asm_bytes.{put, put16, put32, put_text, set32};
+
+const S_END: int = 6;
+const S_OBJNAME: int = 4353;
+const S_FRAMEPROC: int = 4114;
+const S_GPROC32: int = 4368;
+const S_COMPILE3: int = 4412;
+const S_LOCAL: int = 4414;
+const S_DEFRANGE_REGISTER: int = 4417;
+const S_DEFRANGE_FRAME: int = 4418;
+const CV_AMD64: int = 328;
+const FRAME_RSP: int = 90112;
+const MACHINE_X64: int = 208;
+const RANGE_LIMIT: int = 65535;
+const PARAM: int = 1;
+const PAD0: int = 240;
+
+pub struct CvLocal {
+    pub name: str;
+    pub type_index: int;
+    pub offset: int;
+    pub register: int;
+    pub parameter: bool;
+}
+
+pub struct CvFunc {
+    pub name: str;
+    pub start: str;
+    pub end: str;
+    pub locals: List[CvLocal];
+}
+
+pub struct FnSpan {
+    pub off: int;
+    pub size: int;
+    pub section: int;
+}
+
+fn set16(bytes: mut List[u8], at: int, value: int) {
+    list_set(bytes, at, u8(value & 255));
+    list_set(bytes, at + 1, u8((value >> 8) & 255));
+}
+
+fn begin(out: mut List[u8], kind: int) -> int {
+    let start = out.len();
+    put16(out, 0);
+    put16(out, kind);
+    return start;
+}
+
+fn finish(out: mut List[u8], start: int) {
+    let pad = (4 - (out.len() - start) % 4) % 4;
+    if pad > 0 {
+        put(out, PAD0 + pad);
+        var extra = 1;
+        while extra < pad {
+            put(out, 0);
+            extra += 1;
+        }
+    }
+    set16(out, start, out.len() - start - 2);
+}
+
+fn put_cstr(out: mut List[u8], text: str) {
+    put_text(out, text);
+    put(out, 0);
+}
+
+pub fn write_objname(out: mut List[u8]) {
+    let start = begin(out, S_OBJNAME);
+    put32(out, 0);
+    put_cstr(out, "mana.obj");
+    finish(out, start);
+}
+
+pub fn write_compile(out: mut List[u8]) {
+    let start = begin(out, S_COMPILE3);
+    put32(out, 0);
+    put16(out, MACHINE_X64);
+    var version = 0;
+    while version < 8 {
+        put16(out, 0);
+        version += 1;
+    }
+    put_cstr(out, "mana");
+    finish(out, start);
+}
+
+fn write_frame(out: mut List[u8]) {
+    let start = begin(out, S_FRAMEPROC);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+    put16(out, 0);
+    put32(out, FRAME_RSP);
+    finish(out, start);
+}
+
+fn range_len(size: int) -> int {
+    if size < 0 {
+        return 0;
+    }
+    if size > RANGE_LIMIT {
+        return RANGE_LIMIT;
+    }
+    return size;
+}
+
+fn write_defrange(out: mut List[u8], register: int, slot: int, span: FnSpan) {
+    var kind = S_DEFRANGE_FRAME;
+    if register >= 0 && register <= 15 {
+        kind = S_DEFRANGE_REGISTER;
+    }
+    let start = begin(out, kind);
+    if kind == S_DEFRANGE_REGISTER {
+        put16(out, CV_AMD64 + register);
+        put16(out, 0);
+    } else {
+        put32(out, slot);
+    }
+    put32(out, span.off);
+    put16(out, span.section);
+    put16(out, range_len(span.size));
+    finish(out, start);
+}
+
+fn write_local(out: mut List[u8], local: CvLocal, span: FnSpan) {
+    let start = begin(out, S_LOCAL);
+    put32(out, local.type_index);
+    if local.parameter {
+        put16(out, PARAM);
+    } else {
+        put16(out, 0);
+    }
+    put_cstr(out, local.name);
+    finish(out, start);
+    write_defrange(out, local.register, local.offset, span);
+}
+
+fn write_end(out: mut List[u8]) {
+    let start = begin(out, S_END);
+    finish(out, start);
+}
+
+pub fn write_proc(out: mut List[u8], function: CvFunc, proc_type: int, span: FnSpan) {
+    let start = begin(out, S_GPROC32);
+    put32(out, 0);
+    let end_at = out.len();
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, span.size);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, proc_type);
+    put32(out, span.off);
+    put16(out, span.section);
+    put(out, 0);
+    put_cstr(out, function.name);
+    finish(out, start);
+    write_frame(out);
+    for local in function.locals {
+        write_local(out, local, span);
+    }
+    let end_record = out.len();
+    write_end(out);
+    set32(out, end_at, end_record);
+}

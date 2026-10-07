@@ -1,0 +1,328 @@
+import os.call.{map_bytes, unmap_bytes};
+import os.linux.os.thread.{mutex_lock, mutex_unlock};
+import rt.cells.{Cell, cell};
+
+const HEADER: int = 16;
+const MIN_BLOCK: int = 32;
+const MAX_BLOCK: int = 4096;
+const CLASS_COUNT: int = 8;
+const STATE_SIZE: int = 8 + CLASS_COUNT * 8;
+const SLAB_SIZE: int = 65536;
+const SLAB_HEADER: int = 64;
+const PREVIOUS: int = 0;
+const NEXT: int = 8;
+const FREE: int = 16;
+const LIVE: int = 24;
+const CAPACITY: int = 32;
+const CLASS: int = 40;
+const STRIDE: int = 48;
+const MAX_SIZE: int = 9223372036854775791;
+
+fn heap_state() -> int {
+    unsafe {
+        let known = atomic_load(cell(.HeapState));
+        if known != 0 {
+            return known;
+        }
+        let fresh = map_bytes(STATE_SIZE);
+        if fresh == 0 {
+            return 0;
+        }
+        let seen = atomic_cas(cell(.HeapState), 0, fresh);
+        if seen != 0 {
+            unmap_bytes(fresh, STATE_SIZE);
+            return seen;
+        }
+        return fresh;
+    }
+}
+
+@noalloc
+fn head_slot(state: int, class: int) -> int {
+    return state + 8 + class * 8;
+}
+
+@noalloc
+fn detach(state: int, slab: int) {
+    unsafe {
+        let previous = word_read(slab + PREVIOUS);
+        let next = word_read(slab + NEXT);
+        if previous == 0 {
+            word_write(head_slot(state, word_read(slab + CLASS)), next);
+        } else {
+            word_write(previous + NEXT, next);
+        }
+        if next != 0 {
+            word_write(next + PREVIOUS, previous);
+        }
+        word_write(slab + PREVIOUS, 0);
+        word_write(slab + NEXT, 0);
+    }
+}
+
+@noalloc
+fn attach(state: int, slab: int) {
+    unsafe {
+        let slot = head_slot(state, word_read(slab + CLASS));
+        let first = word_read(slot);
+        word_write(slab + PREVIOUS, 0);
+        word_write(slab + NEXT, first);
+        if first != 0 {
+            word_write(first + PREVIOUS, slab);
+        }
+        word_write(slot, slab);
+    }
+}
+
+fn new_slab(class: int, stride: int) -> int {
+    let slab = map_bytes(SLAB_SIZE);
+    if slab == 0 {
+        return 0;
+    }
+    unsafe {
+        let capacity = (SLAB_SIZE - SLAB_HEADER) / stride;
+        word_write(slab + FREE, slab + SLAB_HEADER);
+        word_write(slab + CAPACITY, capacity);
+        word_write(slab + CLASS, class);
+        word_write(slab + STRIDE, stride);
+        var index = 0;
+        while index < capacity {
+            let block = slab + SLAB_HEADER + index * stride;
+            var next = 0;
+            if index + 1 < capacity {
+                next = block + stride;
+            }
+            word_write(block, next);
+            index += 1;
+        }
+    }
+    return slab;
+}
+
+pub(std) fn raw_alloc(size: int) -> int {
+    var bytes = size;
+    if bytes < 1 {
+        bytes = 1;
+    }
+    if bytes > MAX_SIZE {
+        return 0;
+    }
+    let total = bytes + HEADER;
+    if total > MAX_BLOCK {
+        let base = map_bytes(total);
+        if base == 0 {
+            return 0;
+        }
+        unsafe {
+            word_write(base, bytes);
+            word_write(base + 8, -total);
+        }
+        return base + HEADER;
+    }
+    var stride = MIN_BLOCK;
+    var class = 0;
+    while stride < total {
+        stride *= 2;
+        class += 1;
+    }
+    let state = heap_state();
+    if state == 0 {
+        return 0;
+    }
+    mutex_lock(state);
+    unsafe {
+        var slab = word_read(head_slot(state, class));
+        if slab == 0 {
+            slab = new_slab(class, stride);
+            if slab == 0 {
+                mutex_unlock(state);
+                return 0;
+            }
+            attach(state, slab);
+        }
+        let block = word_read(slab + FREE);
+        word_write(slab + FREE, word_read(block));
+        word_write(slab + LIVE, word_read(slab + LIVE) + 1);
+        if word_read(slab + FREE) == 0 {
+            detach(state, slab);
+        }
+        word_write(block, bytes);
+        word_write(block + 8, slab);
+        mutex_unlock(state);
+        return block + HEADER;
+    }
+}
+
+pub(std) fn raw_realloc(address: int, size: int) -> int {
+    if address == 0 {
+        return raw_alloc(size);
+    }
+    if size == 0 {
+        raw_free(address);
+        return 0;
+    }
+    if size < 0 || size > MAX_SIZE {
+        return 0;
+    }
+    unsafe {
+        let base = address - HEADER;
+        let owner = word_read(base + 8);
+        var capacity = -owner - HEADER;
+        if owner > 0 {
+            capacity = word_read(owner + STRIDE) - HEADER;
+        }
+        if size <= capacity {
+            word_write(base, size);
+            return address;
+        }
+        let next = raw_alloc(size);
+        if next == 0 {
+            return 0;
+        }
+        var count = word_read(base);
+        if size < count {
+            count = size;
+        }
+        raw_copy(next, address, count);
+        raw_free(address);
+        return next;
+    }
+}
+
+@noalloc
+pub(std) fn raw_free(address: int) {
+    if address == 0 {
+        return;
+    }
+    unsafe {
+        let base = address - HEADER;
+        let slab = word_read(base + 8);
+        if slab < 0 {
+            unmap_bytes(base, -slab);
+            return;
+        }
+        let state = atomic_load(cell(.HeapState));
+        mutex_lock(state);
+        if word_read(slab + FREE) == 0 {
+            attach(state, slab);
+        }
+        word_write(base, word_read(slab + FREE));
+        word_write(slab + FREE, base);
+        let live = word_read(slab + LIVE) - 1;
+        word_write(slab + LIVE, live);
+        if live == 0 {
+            detach(state, slab);
+        }
+        mutex_unlock(state);
+        if live == 0 {
+            unmap_bytes(slab, SLAB_SIZE);
+        }
+    }
+}
+
+@noalloc
+fn copy_forward(target: int, source: int, count: int) {
+    unsafe {
+        var index = 0;
+        while index + 8 <= count {
+            word_write(target + index, word_read(source + index));
+            index = index + 8;
+        }
+        while index < count {
+            let from: Ptr[u8] = ptr_cast(source + index);
+            let into: Ptr[u8] = ptr_cast(target + index);
+            ptr_write(into, ptr_read(from));
+            index = index + 1;
+        }
+    }
+}
+
+@noalloc
+fn copy_backward(target: int, source: int, count: int) {
+    unsafe {
+        var index = count;
+        while index > 0 {
+            index = index - 1;
+            let from: Ptr[u8] = ptr_cast(source + index);
+            let into: Ptr[u8] = ptr_cast(target + index);
+            ptr_write(into, ptr_read(from));
+        }
+    }
+}
+
+@noalloc
+pub(std) fn raw_copy(target: int, source: int, count: int) -> int {
+    copy_forward(target, source, count);
+    return target;
+}
+
+@noalloc
+pub(std) fn raw_move(target: int, source: int, count: int) -> int {
+    if target == source || count <= 0 {
+        return target;
+    }
+    if target < source {
+        copy_forward(target, source, count);
+    } else {
+        copy_backward(target, source, count);
+    }
+    return target;
+}
+
+@noalloc
+pub(std) fn raw_fill(target: int, value: int, count: int) -> int {
+    unsafe {
+        let byte = u8(value & 255);
+        let piece = int(byte);
+        var word = piece;
+        var shift = 8;
+        while shift < 64 {
+            word = word | (piece << shift);
+            shift = shift + 8;
+        }
+        var index = 0;
+        while index + 8 <= count {
+            word_write(target + index, word);
+            index = index + 8;
+        }
+        while index < count {
+            let into: Ptr[u8] = ptr_cast(target + index);
+            ptr_write(into, byte);
+            index = index + 1;
+        }
+    }
+    return target;
+}
+
+@noalloc
+pub(std) fn raw_compare(left: int, right: int, count: int) -> i32 {
+    unsafe {
+        var index = 0;
+        while index < count {
+            let a: Ptr[u8] = ptr_cast(left + index);
+            let b: Ptr[u8] = ptr_cast(right + index);
+            let diff = int(ptr_read(a)) - int(ptr_read(b));
+            if diff != 0 {
+                return i32(diff);
+            }
+            index = index + 1;
+        }
+    }
+    return i32(0);
+}
+
+@noalloc
+pub(std) fn raw_find(address: int, value: int, count: int) -> int {
+    unsafe {
+        let wanted = u8(value & 255);
+        var index = 0;
+        while index < count {
+            let byte: Ptr[u8] = ptr_cast(address + index);
+            if ptr_read(byte) == wanted {
+                return address + index;
+            }
+            index = index + 1;
+        }
+    }
+    return 0;
+}

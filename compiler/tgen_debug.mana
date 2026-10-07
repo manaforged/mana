@@ -1,19 +1,23 @@
 import diagnostics.{path_of};
+import layouts.{size_of};
 import model.{Compiler};
 import runtime.{std_file};
 import source.{Span};
 import target.{Isa};
-import tgen.{Tgen, span_position, tdirective, tlabel};
+import symbols.{spelling};
+import tgen.{SlotMode, Tgen, span_position, tdirective, tlabel};
 import tgen_asm as asm;
 import tgen_directive.{Directive};
-import tgen_emit.{directive, rewrite};
-import tgen_ins.{Ins, reg_is};
+import tgen_emit.{directive, imm_list, rewrite};
+import tgen_ins.{Ins, InsRole, reg_is};
 import tgen_gpr.{Gpr};
 import tgen_loc.{Loc, frame_pointer, stack_pointer};
 import tgen_op.{Op};
-import tgen_operand.{imm, string_arg};
+import os.target.{Os};
+import pdb_cv.{pdb_bytes};
+import tgen_operand.{imm, name_arg, string_arg};
 import tgen_pool.{escape};
-import tgen_dwarf.{DebugFunction, TEXT_END, TEXT_START, compile_unit};
+import tgen_dwarf.{DebugFunction, DebugLocal, TEXT_END, TEXT_START, compile_unit};
 import tgen_rt.{function_symbols};
 
 const NO_FILE: int = 0;
@@ -21,6 +25,8 @@ const NO_LINE: int = 0;
 
 const DW_REG_RBP: int = 6;
 const DW_REG_RSP: int = 7;
+const DW_REG_R15: int = 15;
+const DW_REG_X20: int = 20;
 const DW_REG_SP: int = 31;
 const RETURN_SLOT: int = 8;
 const FRAME_SCAN: int = 4;
@@ -35,6 +41,7 @@ pub struct DebugState {
     pub symbols: List[str];
     pub user: List[bool];
     pub functions: List[DebugFunction];
+    pub homes: List[int];
     pub last_file: int;
     pub last_line: int;
 }
@@ -50,6 +57,18 @@ pub fn debug_state(compiler: Compiler) -> DebugState {
         symbols = function_symbols(compiler),
         user = user,
         functions = [],
+        homes = [],
+        last_file = NO_FILE,
+        last_line = NO_LINE,
+    );
+}
+
+pub fn fresh_debug(state: DebugState) -> DebugState {
+    return DebugState(
+        symbols = copy(state.symbols),
+        user = copy(state.user),
+        functions = [],
+        homes = [],
         last_file = NO_FILE,
         last_line = NO_LINE,
     );
@@ -140,7 +159,7 @@ fn stack_rules(ins: Ins, isa: Isa) -> List[Ins] {
     return [directive(.CfiDefCfa, [imm(DW_REG_RSP), imm(size + RETURN_SLOT)])];
 }
 
-pub fn frame_rules(g: mut Tgen) {
+pub fn frame_rules(compiler: Compiler, g: mut Tgen) {
     let isa = g.target.isa;
     var first = 0;
     while first < g.out.len() && g.out[first].op != Op.Label {
@@ -166,7 +185,7 @@ pub fn frame_rules(g: mut Tgen) {
     }
     g.out.insert(first, no_line());
     g.out.insert(first, directive(.CfiStartproc, []));
-    note_function(g, first);
+    note_function(compiler, g, first);
     tdirective(g, .CfiEndproc, []);
 }
 
@@ -179,7 +198,51 @@ fn has_lines(lines: List[Ins]) -> bool {
     return false;
 }
 
-fn note_function(g: mut Tgen, first: int) {
+fn frame_base_register(g: Tgen) -> int {
+    let arm = g.target.isa == Isa.Arm64;
+    for ins in g.out {
+        if ins.role == InsRole.FrameBase {
+            if arm {
+                return DW_REG_X20;
+            }
+            return DW_REG_R15;
+        }
+    }
+    if arm {
+        return DW_REG_SP;
+    }
+    return DW_REG_RSP;
+}
+
+fn debug_locals(compiler: Compiler, g: Tgen) -> List[DebugLocal] {
+    var locals = List[DebugLocal]();
+    var index = 0;
+    while index < g.slots.len() {
+        let slot = g.slots[index];
+        let binding = list_get(compiler.bindings, slot.name);
+        let name = spelling(compiler.symbols, binding.name);
+        let parameter = slot.name >= g.pstart && slot.name < g.pstart + g.pcount;
+        if name.len() > 0 && slot.off >= 0 && !slot.inlined {
+            var register = -1;
+            let fits = slot.mode == SlotMode.Reference || size_of(g.lay, slot.ty) <= 8;
+            if fits && slot.off < g.debug.homes.len() && g.debug.homes[slot.off] >= 0 {
+                register = g.debug.homes[slot.off];
+            }
+            locals.push(DebugLocal(
+                name = name,
+                type_id = slot.ty,
+                offset = slot.off,
+                reference = slot.mode == SlotMode.Reference,
+                parameter = parameter,
+                register = register,
+            ));
+        }
+        index += 1;
+    }
+    return locals;
+}
+
+fn note_function(compiler: Compiler, g: mut Tgen, first: int) {
     if !has_lines(g.out) {
         return;
     }
@@ -190,9 +253,15 @@ fn note_function(g: mut Tgen, first: int) {
     let start = copy(g.out[at].name);
     let prefix = g.target.symbol("");
     let name = start.slice(prefix.len(), start.len()).to_str();
-    let end = FUNCTION_END + g.debug.functions.len().to_str();
+    let end = FUNCTION_END + (g.salt + g.debug.functions.len()).to_str();
     tlabel(g, end);
-    g.debug.functions.push(DebugFunction(name = name, start = start, end = end));
+    g.debug.functions.push(DebugFunction(
+        name = name,
+        start = start,
+        end = end,
+        base = frame_base_register(g),
+        locals = debug_locals(compiler, g),
+    ));
 }
 
 pub fn text_end(g: mut Tgen) {
@@ -250,5 +319,28 @@ pub fn finish_debug(compiler: Compiler, g: mut Tgen) {
         return;
     }
     let name = path_of(compiler.sources, compiler.sysroot, order[0]);
-    compile_unit(g, name, copy(g.debug.functions));
+    compile_unit(compiler, g, name, copy(g.debug.functions));
+    emit_pdb_section(compiler, g);
+}
+
+fn emit_pdb_section(compiler: Compiler, g: mut Tgen) {
+    if g.target.os != Os.Windows {
+        return;
+    }
+    let bytes = pdb_bytes(compiler, g.lay, copy(g.debug.functions));
+    if bytes.len() == 0 {
+        return;
+    }
+    tdirective(g, .Section, [name_arg(".mana_pdb")]);
+    var index = 0;
+    while index < bytes.len() {
+        var chunk = List[int]();
+        var count = 0;
+        while count < 16 && index < bytes.len() {
+            chunk.push(int(bytes[index]));
+            index += 1;
+            count += 1;
+        }
+        tdirective(g, .Byte, imm_list(chunk));
+    }
 }

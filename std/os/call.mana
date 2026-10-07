@@ -1,0 +1,224 @@
+import rt.cells.{Cell, cell};
+
+const ERRNO_FLOOR: int = -4095;
+const PAGE: int = 4096;
+const MAP_ANON: int = 34;
+const MAP_RW: int = 3;
+const TABLE_SLOTS: int = 128;
+const ENTRY: int = 16;
+const FORK: int = 57;
+const GETTID: int = 186;
+
+@noalloc
+@syscall
+fn invoke(number: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return 0;
+}
+
+@noalloc
+pub(std) fn raw_syscall(number: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    unsafe {
+        return invoke(number, a, b, c, d, e, f);
+    }
+}
+
+fn failed(result: int) -> bool {
+    return result < 0 && result >= ERRNO_FLOOR;
+}
+
+pub(std) fn thread_table() -> int {
+    return pages();
+}
+
+fn pages() -> int {
+    unsafe {
+        let slot = cell(.ThreadPages);
+        let have = atomic_load(slot);
+        if have != 0 {
+            return have;
+        }
+        let block = invoke(9, 0, PAGE, MAP_RW, MAP_ANON, -1, 0);
+        if failed(block) {
+            return 0;
+        }
+        word_write(block, 0);
+        word_write(block + 8, 0);
+        let prior = atomic_cas(slot, 0, block);
+        if prior != 0 {
+            invoke(11, block, PAGE, 0, 0, 0, 0);
+            return prior;
+        }
+        return block;
+    }
+}
+
+fn find_page(table: int, tid: int) -> int {
+    unsafe {
+        let count = atomic_load(table + 8);
+        var index = 0;
+        while index < count {
+            let at = table + 16 + index * ENTRY;
+            if atomic_load(at) == tid {
+                return atomic_load(at + 8);
+            }
+            index = index + 1;
+        }
+        return 0;
+    }
+}
+
+fn remember(table: int, tid: int, page: int) {
+    unsafe {
+        while atomic_cas(table, 0, 1) != 0 {}
+        let count = atomic_load(table + 8);
+        var index = 0;
+        var target = 0;
+        var empty = 0;
+        while index < count {
+            let at = table + 16 + index * ENTRY;
+            let owner = atomic_load(at);
+            if owner == tid {
+                target = at;
+            } else if owner == 0 && empty == 0 {
+                empty = at;
+            }
+            index += 1;
+        }
+        if target == 0 && page != 0 {
+            target = empty;
+            if target == 0 && count < TABLE_SLOTS {
+                target = table + 16 + count * ENTRY;
+                atomic_store(table + 8, count + 1);
+            }
+        }
+        if target != 0 {
+            if page == 0 {
+                atomic_store(target, 0);
+                atomic_store(target + 8, 0);
+            } else {
+                atomic_store(target + 8, page);
+                atomic_store(target, tid);
+            }
+        }
+        atomic_store(table, 0);
+    }
+}
+
+pub(std) fn release_page() {
+    unsafe {
+        let table = atomic_load(cell(.ThreadPages));
+        if table == 0 {
+            return;
+        }
+        let tid = invoke(186, 0, 0, 0, 0, 0, 0);
+        let page = find_page(table, tid);
+        if page != 0 {
+            remember(table, tid, 0);
+            unmap_bytes(page, PAGE);
+        }
+    }
+}
+
+pub(std) fn current_page() -> int {
+    unsafe {
+        let table = pages();
+        if table == 0 {
+            return 0;
+        }
+        let tid = invoke(186, 0, 0, 0, 0, 0, 0);
+        let found = find_page(table, tid);
+        if found != 0 {
+            return found;
+        }
+        let page = invoke(9, 0, PAGE, MAP_RW, MAP_ANON, -1, 0);
+        if failed(page) {
+            return 0;
+        }
+        remember(table, tid, page);
+        return page;
+    }
+}
+
+pub(std) fn fork_process() -> int {
+    unsafe {
+        let page = current_page();
+        if page == 0 {
+            return -1;
+        }
+        let result = invoke(FORK, 0, 0, 0, 0, 0, 0);
+        if result == 0 {
+            let table = atomic_load(cell(.ThreadPages));
+            word_write(table, 0);
+            word_write(table + 8, 1);
+            word_write(table + 16, invoke(GETTID, 0, 0, 0, 0, 0, 0));
+            word_write(table + 24, page);
+            word_write(page, 0);
+        } else if failed(result) {
+            word_write(page, -result);
+            return -1;
+        }
+        return result;
+    }
+}
+
+fn note(result: int) {
+    if !failed(result) {
+        return;
+    }
+    unsafe {
+        let page = current_page();
+        if page != 0 {
+            word_write(page, -result);
+        }
+    }
+}
+
+pub(std) fn syscall(number: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    unsafe {
+        let result = invoke(number, a, b, c, d, e, f);
+        if failed(result) {
+            note(result);
+            return -1;
+        }
+        return result;
+    }
+}
+
+pub(std) fn last_errno() -> int {
+    unsafe {
+        let page = current_page();
+        if page == 0 {
+            return 0;
+        }
+        return word_read(page);
+    }
+}
+
+pub(std) fn map_bytes(size: int) -> int {
+    unsafe {
+        let result = invoke(9, 0, size, MAP_RW, MAP_ANON, -1, 0);
+        if failed(result) {
+            note(result);
+            return 0;
+        }
+        return result;
+    }
+}
+
+@noalloc
+pub(std) fn unmap_bytes(address: int, size: int) {
+    unsafe {
+        invoke(11, address, size, 0, 0, 0, 0);
+    }
+}
+
+pub(std) fn protect_bytes(address: int, size: int, prot: int) -> int {
+    return syscall(10, address, size, prot, 0, 0, 0);
+}
+
+@noalloc
+pub(std) fn exit_group(code: int) -> int {
+    unsafe {
+        return invoke(231, code, 0, 0, 0, 0, 0);
+    }
+}

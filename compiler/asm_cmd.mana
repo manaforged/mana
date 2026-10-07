@@ -32,6 +32,7 @@ fn usage() -> str {
     return "usage: mana asm file.s -o file.o [--pe] [--entry name]";
 }
 
+@effects(fs)
 pub fn asm_command(arguments: List[str]) ! IOError {
     var source = "";
     var output = "";
@@ -68,6 +69,7 @@ pub fn asm_command(arguments: List[str]) ! IOError {
     assemble_file(source, output, form, entry)?;
 }
 
+@effects(fs)
 pub fn assemble_file(source: str, output: str, form: ObjectForm, entry: str) ! IOError {
     var g = new_asm(form.isa());
     parse_lines(mut g, fs.read_str(source)?);
@@ -75,6 +77,7 @@ pub fn assemble_file(source: str, output: str, form: ObjectForm, entry: str) ! I
     write_object(mut g, output, form, entry)?;
 }
 
+@effects(fs)
 pub fn assemble_lines(lines: List[Ins], output: str, form: ObjectForm, entry: str) ! IOError {
     var g = new_asm(form.isa());
     parse_ins_lines(mut g, lines);
@@ -82,12 +85,13 @@ pub fn assemble_lines(lines: List[Ins], output: str, form: ObjectForm, entry: st
     write_object(mut g, output, form, entry)?;
 }
 
+@effects(fs)
 fn write_object(g: mut Asm, output: str, form: ObjectForm, entry: str) ! IOError {
     asm_errors(g)?;
     debug_sections(g);
     let data = match form {
         .Relocatable => write_elf64(g),
-        .PeImage => write_pe(g, entry),
+        .PeImage => write_pe(g, entry, pdb_name(output)),
         .ElfImage(libraries) => write_elf_image(g, entry, libraries),
         .MachImage(dylibs) => write_macho_image(g, entry, dylibs),
     };
@@ -98,6 +102,34 @@ fn write_object(g: mut Asm, output: str, form: ObjectForm, entry: str) ! IOError
         }
     }
     fs.write(output, data)?;
+    if g.pdb.len() > 0 {
+        fs.write(pdb_sibling(output), g.pdb)?;
+    }
+}
+
+fn dir_cut(output: str) -> int {
+    var cut = 0;
+    if let .Some(at) = output.rfind("/") {
+        cut = at + 1;
+    }
+    if let .Some(at) = output.rfind("\\") {
+        if at + 1 > cut {
+            cut = at + 1;
+        }
+    }
+    return cut;
+}
+
+fn pdb_name(output: str) -> str {
+    let file = output.slice(dir_cut(output), output.len()).to_str();
+    if file.ends_with(".exe") {
+        return file.slice(0, file.len() - 4).to_str() + ".pdb";
+    }
+    return file + ".pdb";
+}
+
+fn pdb_sibling(output: str) -> str {
+    return output.slice(0, dir_cut(output)).to_str() + pdb_name(output);
 }
 
 pub fn asm_errors(g: Asm) ! IOError {
