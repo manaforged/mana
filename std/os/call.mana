@@ -6,7 +6,8 @@ const MAP_ANON: int = 32;
 const MAP_PRIVATE: int = 2;
 const MAP_SHARED: int = 1;
 const MAP_RW: int = 3;
-const TABLE_SLOTS: int = 128;
+const HEADER: int = 24;
+const PAGE_SLOTS: int = 254;
 const ENTRY: int = 16;
 const FORK: int = 57;
 const GETTID: int = 186;
@@ -50,6 +51,7 @@ fn pages() -> int {
         }
         word_write(block, 0);
         word_write(block + 8, 0);
+        word_write(block + 16, 0);
         let prior = atomic_cas(slot, 0, block);
         if prior != 0 {
             invoke(11, block, PAGE, 0, 0, 0, 0);
@@ -61,28 +63,31 @@ fn pages() -> int {
 
 fn find_page(table: int, tid: int) -> int {
     unsafe {
-        let count = atomic_load(table + 8);
-        var index = 0;
-        while index < count {
-            let at = table + 16 + index * ENTRY;
-            if atomic_load(at) == tid {
-                return atomic_load(at + 8);
+        var block = table;
+        while block != 0 {
+            let count = atomic_load(block + 8);
+            var index = 0;
+            while index < count {
+                let at = block + HEADER + index * ENTRY;
+                if atomic_load(at) == tid {
+                    return atomic_load(at + 8);
+                }
+                index = index + 1;
             }
-            index = index + 1;
+            block = atomic_load(block + 16);
         }
         return 0;
     }
 }
 
-fn remember(table: int, tid: int, page: int) {
+fn take_slot(block: int, tid: int, page: int) -> int {
     unsafe {
-        while atomic_cas(table, 0, 1) != 0 {}
-        let count = atomic_load(table + 8);
+        let count = atomic_load(block + 8);
         var index = 0;
         var target = 0;
         var empty = 0;
         while index < count {
-            let at = table + 16 + index * ENTRY;
+            let at = block + HEADER + index * ENTRY;
             let owner = atomic_load(at);
             if owner == tid {
                 target = at;
@@ -91,23 +96,60 @@ fn remember(table: int, tid: int, page: int) {
             }
             index += 1;
         }
-        if target == 0 && page != 0 {
+        if target == 0 {
+            if page == 0 {
+                return 0;
+            }
+            if empty == 0 && count >= PAGE_SLOTS {
+                return 0;
+            }
             target = empty;
-            if target == 0 && count < TABLE_SLOTS {
-                target = table + 16 + count * ENTRY;
-                atomic_store(table + 8, count + 1);
+            if target == 0 {
+                target = block + HEADER + count * ENTRY;
+                atomic_store(block + 8, count + 1);
             }
         }
-        if target != 0 {
-            if page == 0 {
-                atomic_store(target, 0);
-                atomic_store(target + 8, 0);
+        if page == 0 {
+            atomic_store(target, 0);
+            atomic_store(target + 8, 0);
+        } else {
+            atomic_store(target + 8, page);
+            atomic_store(target, tid);
+        }
+        return 1;
+    }
+}
+
+fn remember(table: int, tid: int, page: int) -> int {
+    unsafe {
+        while atomic_cas(table, 0, 1) != 0 {}
+        var stored = 0;
+        var block = table;
+        while stored == 0 && block != 0 {
+            if take_slot(block, tid, page) != 0 {
+                stored = 1;
+            } else if page == 0 {
+                block = atomic_load(block + 16);
+                if block == 0 {
+                    stored = 1;
+                }
             } else {
-                atomic_store(target + 8, page);
-                atomic_store(target, tid);
+                var next = atomic_load(block + 16);
+                if next == 0 {
+                    next = invoke(9, 0, PAGE, MAP_RW, MAP_ANON | MAP_PRIVATE, -1, 0);
+                    if failed(next) {
+                        break;
+                    }
+                    word_write(next, 0);
+                    word_write(next + 8, 0);
+                    word_write(next + 16, 0);
+                    atomic_store(block + 16, next);
+                }
+                block = next;
             }
         }
         atomic_store(table, 0);
+        return stored;
     }
 }
 
@@ -141,7 +183,10 @@ pub(std) fn current_page() -> int {
         if failed(page) {
             return 0;
         }
-        remember(table, tid, page);
+        if remember(table, tid, page) == 0 {
+            unmap_bytes(page, PAGE);
+            return 0;
+        }
         return page;
     }
 }
@@ -157,8 +202,9 @@ pub(std) fn fork_process() -> int {
             let table = atomic_load(cell(.ThreadPages));
             word_write(table, 0);
             word_write(table + 8, 1);
-            word_write(table + 16, invoke(GETTID, 0, 0, 0, 0, 0, 0));
-            word_write(table + 24, page);
+            word_write(table + 16, 0);
+            word_write(table + 24, invoke(GETTID, 0, 0, 0, 0, 0, 0));
+            word_write(table + 32, page);
             word_write(page, 0);
         } else if failed(result) {
             word_write(page, -result);
