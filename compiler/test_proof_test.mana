@@ -1,0 +1,265 @@
+import fs;
+import io.{IOError};
+import json;
+import path.{absolute};
+import process.{ProcessConfig, env, id, output, sysroot};
+import target.{known, os_label};
+import test_case.{Case};
+import test_proof.{
+    Proof, ProofRow, PROOF_SCHEMA, RECEIPT_NAME, Scope, VerdictKind, begin, publish, scope,
+    targets_of,
+};
+import test_proof_merge.{merge};
+import test_run.{Failure, run_all, runner};
+import time.{Duration};
+
+fn require(condition: bool, message: str) {
+    if !condition {
+        panic(message);
+    }
+}
+
+@effects(fs)
+fn files(root: str, proofs: List[Proof]) -> List[str] ! IOError {
+    var paths = List[str]();
+    var index = 0;
+    for proof in proofs {
+        let path = root + "/.mana/receipt-" + index.to_str() + ".json";
+        fs.write_str(path, json.encode[Proof](proof))?;
+        paths.push(path);
+        index += 1;
+    }
+    return paths;
+}
+
+fn receipts(expected: Scope) -> List[Proof] {
+    var proofs = List[Proof]();
+    for target in known() {
+        var rows = List[ProofRow]();
+        for item in expected.selection.mutants {
+            rows.push(ProofRow(mutation = copy(item), verdict = VerdictKind.Stillborn.ordinal()));
+        }
+        proofs.push(Proof(
+            schema = PROOF_SCHEMA,
+            snapshot = copy(expected.snapshot),
+            scope = copy(expected.identity),
+            ranges = copy(expected.selection.ranges),
+            cases = copy(expected.cases),
+            engine = expected.engine,
+            baseline = true,
+            target = os_label(target.os),
+            compiler = copy(expected.compiler),
+            results = rows,
+        ));
+    }
+    proofs[0].results[0].verdict = VerdictKind.Killed.ordinal();
+    proofs[1].results[0].verdict = VerdictKind.Survivor.ordinal();
+    proofs[2].results[0].verdict = VerdictKind.Stillborn.ordinal();
+    proofs[0].results[2].verdict = VerdictKind.Survivor.ordinal();
+    proofs[1].results[2].verdict = VerdictKind.Killed.ordinal();
+    proofs[2].results[2].verdict = VerdictKind.Survivor.ordinal();
+    return proofs;
+}
+
+@effects(fs)
+fn refused(root: str, expected: Scope, proofs: List[Proof], reason: str) ! IOError {
+    match merge(root, expected, files(root, proofs)?) {
+        .Ok(_) => panic("accepted " + reason),
+        .Err(error) => require(f"{error}".contains(reason), f"wrong rejection: {error}"),
+    }
+}
+
+@effects(fs)
+fn identity_checks(root: str, expected: Scope, good: List[Proof]) ! IOError {
+    refused(root, expected, [copy(good[0]), copy(good[1])], "every supported native target")?;
+    var changed = copy(good);
+    changed[2].target = copy(changed[0].target);
+    refused(root, expected, changed, "duplicate native target")?;
+    changed = copy(good);
+    changed[0].target = "unsupported";
+    refused(root, expected, changed, "unsupported native target")?;
+    changed = copy(good);
+    changed[0].baseline = false;
+    refused(root, expected, changed, "baseline")?;
+    changed = copy(good);
+    changed[0].compiler = "missing";
+    refused(root, expected, changed, "compiler identity")?;
+    changed = copy(good);
+    changed[0].schema = PROOF_SCHEMA + 1;
+    refused(root, expected, changed, "schema")?;
+    changed = copy(good);
+    changed[0].snapshot = "stale";
+    refused(root, expected, changed, "source or selected scope differs")?;
+    changed = copy(good);
+    changed[0].cases = [];
+    refused(root, expected, changed, "source or selected scope differs")?;
+    changed = copy(good);
+    changed[0].engine = !changed[0].engine;
+    refused(root, expected, changed, "source or selected scope differs")?;
+    print("receipt identity enforced");
+}
+
+@effects(fs)
+fn inventory_checks(root: str, expected: Scope, good: List[Proof]) ! IOError {
+    var changed = copy(good);
+    changed[0].results = [];
+    refused(root, expected, changed, "incomplete mutation inventory")?;
+    changed = copy(good);
+    changed[0].results[0].mutation.offset = good[0].results[0].mutation.offset + 1;
+    refused(root, expected, changed, "unexpected mutation")?;
+    changed = copy(good);
+    changed[0].results[0].mutation.line = good[0].results[0].mutation.line + 1;
+    refused(root, expected, changed, "inconsistent mutation")?;
+    changed = copy(good);
+    changed[0].results[0] = copy(changed[0].results[1]);
+    refused(root, expected, changed, "duplicate or inconsistent mutation")?;
+    changed = copy(good);
+    changed[0].results[0].verdict = -1;
+    refused(root, expected, changed, "invalid mutation verdict")?;
+    changed = copy(good);
+    changed[0].results[0].verdict = VerdictKind.Error.ordinal();
+    refused(root, expected, changed, "failed or missing execution")?;
+    let paths = files(root, good)?;
+    fs.write_str(paths[0], "{")?;
+    match merge(root, expected, paths) {
+        .Ok(_) => panic("accepted incomplete JSON"),
+        .Err(_) => {},
+    }
+    print("complete executions required");
+}
+
+@effects(fs)
+fn generated_state(root: str, expected: Scope, good: List[Proof]) ! IOError {
+    for directory in ["compiler/.mana/cache", "tests/.git/objects"] {
+        fs.mkdir(root + "/" + directory)?;
+        fs.write_str(root + "/" + directory + "/entry", "generated")?;
+    }
+    require(
+        merge(root, expected, files(root, good)?)? == 0,
+        "generated files invalidated the source snapshot",
+    );
+    print("generated state excluded");
+}
+
+@effects(fs)
+fn publication_checks(root: str, compiler: str, expected: Scope, good: List[Proof]) ! IOError {
+    let receipt = root + "/.mana/test/" + RECEIPT_NAME;
+    fs.write_str(receipt, json.encode(good[0]))?;
+    let lock = begin(root)?;
+    require(fs.read_str(receipt)? == "", "old receipt survived a new proof");
+    fs.write_str(root + "/docs/changed", "changed")?;
+    match publish(root, compiler, expected, copy(good[0].results)) {
+        .Ok => panic("published after source changed"),
+        .Err(error) => require(f"{error}".contains("source changed"), f"{error}"),
+    }
+    refused(root, expected, good, "source changed during receipt validation")?;
+    fs.remove(root + "/docs/changed")?;
+    let original = fs.read(compiler)?;
+    fs.write_str(compiler, "changed")?;
+    match publish(root, compiler, expected, copy(good[0].results)) {
+        .Ok => panic("published after compiler changed"),
+        .Err(error) => require(f"{error}".contains("compiler changed"), f"{error}"),
+    }
+    require(fs.read_str(receipt)? == "", "failed proof retained a usable receipt");
+    fs.write(compiler, original)?;
+    publish(root, compiler, expected, copy(good[0].results))?;
+    require(fs.read_str(receipt)? != "", "complete proof was not published");
+    lock.close()?;
+    print("stale proofs invalidated");
+}
+
+@effects(fs, process)
+fn cli_check(root: str, compiler: str, expected: Scope, good: List[Proof]) ! IOError {
+    var words = [
+        env("MANA_TEST_COMPILER").expect("compiler under test"),
+        "test",
+        "--with",
+        copy(compiler),
+        "--prove",
+        "mana.mana:1-1",
+    ];
+    for path in files(root, good)? {
+        words.push("--merge-proof");
+        words.push(copy(path));
+    }
+    let result = output(
+        words,
+        ProcessConfig(dir = .Some(copy(root)), timeout = .Some(Duration.seconds(30))),
+    )?;
+    require(result.status.success(), result.stdout + result.stderr);
+    require(
+        result.stdout.contains("3 mutations merged across 3 native targets: 0 survived"),
+        result.stdout,
+    );
+    print("CLI merges native evidence");
+}
+
+@effects(fs, process)
+fn setup_failures(root: str, compiler: str, cases: List[Case]) ! IOError {
+    let missing = runner(root + "/missing-compiler", root, root + "/.mana/test");
+    let unavailable = run_all(cases, missing, root, 1);
+    require(
+        !unavailable[0].ok && unavailable[0].failure == Failure.Setup,
+        "a missing compiler counted as a killed mutation",
+    );
+    fs.write_str(cases[0].source, "fn main() { undefined(); }\n")?;
+    let actual = runner(compiler, root, root + "/.mana/test");
+    let rejected = run_all(cases, actual, root, 1);
+    require(
+        !rejected[0].ok && rejected[0].failure == Failure.Behavior,
+        "a compiler rejection counted as setup failure",
+    );
+    print("setup failures do not kill mutants");
+}
+
+@effects(fs, process)
+fn check() ! IOError {
+    let root = absolute(sysroot())? + "/.mana/test/proof-" + id().to_str();
+    for part in ["compiler", "std", "docs", "tests/accept", ".mana/test"] {
+        fs.mkdir(root + "/" + part)?;
+    }
+    fs.write_str(
+        root + "/mana.toml",
+        "[package]\nname = \"proof\"\nversion = \"0.1.0\"\nentry = \"mana.mana\"\n",
+    )?;
+    fs.write_str(root + "/mana.mana", "fn main() { print(0 + 1); }\n")?;
+    let compiler = root + "/.mana/compiler";
+    fs.copy_file(env("MANA_TEST_COMPILER").expect("compiler under test"), compiler)?;
+    fs.set_permissions(compiler, 493)?;
+    let cases = [Case(
+        name = "accept/value",
+        source = root + "/tests/accept/value.mana",
+        expect = root + "/tests/accept/value.expect",
+    )];
+    fs.write_str(cases[0].source, "fn main() {}\n")?;
+    fs.write_str(cases[0].expect, "case: run\nstatus: 0\n--- stdout\n--- stderr\n")?;
+    let selected = targets_of(root, ["mana.mana:1-1"])?;
+    require(selected.mutants.len() == 3, "fixture mutation inventory");
+    let expected = scope(root, compiler, selected, cases, false)?;
+    let good = receipts(expected);
+    require(
+        merge(root, expected, files(root, good)?)? == 0,
+        "native kills did not combine, or all-target build rejection survived",
+    );
+    var survives = copy(good);
+    survives[0].results[0].verdict = VerdictKind.Survivor.ordinal();
+    require(
+        merge(root, expected, files(root, survives)?)? == 1,
+        "build rejection on one target hid a survivor on another",
+    );
+    identity_checks(root, expected, good)?;
+    inventory_checks(root, expected, good)?;
+    generated_state(root, expected, good)?;
+    publication_checks(root, compiler, expected, good)?;
+    cli_check(root, compiler, expected, good)?;
+    setup_failures(root, env("MANA_TEST_COMPILER").expect("compiler under test"), cases)?;
+    fs.remove_all(root)?;
+}
+
+@effects(fs, process)
+fn main() {
+    match check() {
+        .Ok => {},
+        .Err(error) => panic(f"{error}"),
+    }
+}

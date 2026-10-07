@@ -1,0 +1,110 @@
+import encoding.{hex_decode};
+import fs;
+import io.{IOError};
+import json;
+import target.{known, target_named};
+import test_proof.{Proof, PROOF_SCHEMA, Scope, VerdictKind, mutation_key, snapshot};
+
+fn invalid(message: str) -> IOError {
+    return IOError.InvalidInput(message = "mutation proof: " + message);
+}
+
+@effects(fs)
+fn load(path: str) -> Proof ! IOError {
+    match json.decode[Proof](fs.read_str(path)?) {
+        .Ok(proof) => return proof,
+        .Err(error) => return .Err(invalid(f"{path}: {error}")),
+    }
+}
+
+fn valid_compiler(value: str) -> bool {
+    match hex_decode(value) {
+        .Ok(bytes) => return bytes.len() == 32 && value.len() == 64,
+        .Err(_) => return false,
+    }
+}
+
+@effects(fs)
+pub fn merge(root: str, expected: Scope, paths: List[str]) -> int ! IOError {
+    let targets = known();
+    if paths.len() != targets.len() {
+        return .Err(invalid("requires one receipt for every supported native target"));
+    }
+    var seen_targets = Map[int, bool]();
+    var wanted = Map[str, int]();
+    var killed = List[int].filled(expected.selection.mutants.len(), 0);
+    var viable = List[int].filled(expected.selection.mutants.len(), 0);
+    var index = 0;
+    for item in expected.selection.mutants {
+        let key = mutation_key(item);
+        if wanted.contains(key) {
+            return .Err(invalid("duplicate expected mutation"));
+        }
+        wanted.insert(key, index);
+        index += 1;
+    }
+    for path in paths {
+        let proof = load(path)?;
+        if proof.schema != PROOF_SCHEMA || !proof.baseline || !valid_compiler(proof.compiler) {
+            return .Err(invalid("invalid schema, compiler identity, or baseline: " + path));
+        }
+        if proof.snapshot != expected.snapshot || proof.scope != expected.identity
+            || proof.engine != expected.engine
+            || json.encode(proof.ranges) != json.encode(expected.selection.ranges)
+            || json.encode(proof.cases) != json.encode(expected.cases) {
+            return .Err(invalid("source or selected scope differs: " + path));
+        }
+        guard .Some(target) = target_named(proof.target) else {
+            return .Err(invalid("unsupported native target: " + proof.target));
+        }
+        let ordinal = target.os.ordinal();
+        if seen_targets.contains(ordinal) {
+            return .Err(invalid("duplicate native target: " + proof.target));
+        }
+        seen_targets.insert(ordinal, true);
+        if proof.results.len() != wanted.len() {
+            return .Err(invalid("incomplete mutation inventory: " + path));
+        }
+        var seen = Map[str, bool]();
+        for row in proof.results {
+            let key = mutation_key(row.mutation);
+            guard .Some(found) = wanted.at(key) else {
+                return .Err(invalid("unexpected mutation: " + path));
+            }
+            let position = copy(found);
+            if seen.contains(key)
+                || row.mutation.line != expected.selection.mutants[position].line {
+                return .Err(invalid("duplicate or inconsistent mutation: " + path));
+            }
+            seen.insert(key, true);
+            guard .Some(kind) = VerdictKind.from_ordinal(row.verdict) else {
+                return .Err(invalid("invalid mutation verdict: " + path));
+            }
+            match kind {
+                .Killed => {
+                    killed[position] += 1;
+                    viable[position] += 1;
+                },
+                .Survivor => viable[position] += 1,
+                .Stillborn => {},
+                _ => return .Err(invalid("failed or missing execution: " + path)),
+            }
+        }
+    }
+    if snapshot(root)? != expected.snapshot {
+        return .Err(invalid("source changed during receipt validation"));
+    }
+    var survivors = 0;
+    index = 0;
+    for item in expected.selection.mutants {
+        if viable[index] > 0 && killed[index] == 0 {
+            print("survivor: " + item.path + ":" + item.line.to_str() + ": " + item.before + " -> "
+                + item.after);
+            survivors += 1;
+        }
+        index += 1;
+    }
+    print(expected.selection.mutants.len().to_str() + " mutations merged across "
+        + seen_targets.len().to_str() + " native targets: " + survivors.to_str() + " survived");
+    return survivors;
+}

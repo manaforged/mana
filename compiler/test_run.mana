@@ -11,6 +11,13 @@ import thread.{AtomicInt, Channel, Thread};
 
 const BUILD_SECONDS: int = 300;
 
+@derive(Eq)
+pub enum Failure {
+    None;
+    Behavior;
+    Setup;
+}
+
 pub struct Outcome {
     pub name: str;
     pub path: str;
@@ -21,6 +28,7 @@ pub struct Outcome {
     pub detail: str;
     pub actual: str;
     pub digest: str;
+    pub failure: Failure = .None;
 }
 
 fn failed(case: Case, detail: str) -> Outcome {
@@ -34,6 +42,7 @@ fn failed(case: Case, detail: str) -> Outcome {
         detail = detail,
         actual = "",
         digest = "",
+        failure = .Setup,
     );
 }
 
@@ -148,7 +157,13 @@ fn invocation(tool: Runner, kind: CaseKind, source: str, binary: str) -> List[st
 }
 
 @effects(fs, process)
-fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IOError {
+fn execute(
+    tool: Runner,
+    root: str,
+    case: Case,
+    expected: Expect,
+    failure: mut Failure,
+) -> Expect ! IOError {
     let binary = tool.out + "/" + case.name;
     if let .Some(dir) = path_parent(binary) {
         fs_mkdir(dir)?;
@@ -159,6 +174,7 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
     }
     let words = invocation(tool, kind, case.source, binary);
     var result = capture(words, environment(tool, []), BUILD_SECONDS, root)?;
+    failure = .Behavior;
     if kind.builds() {
         if !result.status.success() {
             exit_code(result.status, BUILD_SECONDS)?;
@@ -166,7 +182,9 @@ fn execute(tool: Runner, root: str, case: Case, expected: Expect) -> Expect ! IO
             return .Err(IOError.InvalidInput(message = message));
         }
         let pairs = environment(tool, expected.env);
+        failure = .Setup;
         result = capture([copy(binary)], pairs, expected.limit, root)?;
+        failure = .Behavior;
     }
     let prefix = path_to_slash(root) + "/";
     return Expect(
@@ -204,10 +222,15 @@ fn evaluate(tool: Runner, root: str, case: Case, expected: Expect) -> Outcome {
         outcome.skipped = true;
         return outcome;
     }
-    match execute(tool, root, case, expected) {
+    var failure: Failure = .Setup;
+    match execute(tool, root, case, expected, mut failure) {
         .Ok(actual) => {
             let text = format_expect(actual);
             let detail = compare(expected, actual);
+            var observed: Failure = .None;
+            if detail != "" {
+                observed = .Behavior;
+            }
             return Outcome(
                 name = copy(case.name),
                 path = copy(case.expect),
@@ -218,12 +241,14 @@ fn evaluate(tool: Runner, root: str, case: Case, expected: Expect) -> Outcome {
                 detail = detail,
                 actual = copy(text),
                 digest = digest(text),
+                failure = observed,
             );
         },
         .Err(error) => {
             var outcome = failed(case, f"{error}");
             outcome.spec = copy(expected.spec);
             outcome.engine = copy(expected.engine);
+            outcome.failure = failure;
             return outcome;
         },
     }

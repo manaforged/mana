@@ -1,0 +1,304 @@
+import codec.{Decode, Encode};
+import fs;
+import io.{IOError};
+import json;
+import path.{absolute, join, strip_prefix, to_slash};
+import diagnostics.{line_at};
+import fs.{read_str as fs_read};
+import lexer.{lex_source};
+import model.{Token};
+import source.{Source, source_lines};
+import symbols.{spelling, symbols};
+import target.{host_target, os_label};
+import test_case.{Case, digest, digest_bytes};
+import process.{ProcessConfig, output as process_output};
+import test_run.{Outcome};
+import time.{Duration};
+
+pub const RECEIPT_NAME: str = "mutations.json";
+pub const PROOF_SCHEMA: int = 1;
+
+@derive(Eq, Variants)
+pub enum VerdictKind {
+    Killed;
+    Stillborn;
+    Survivor;
+    Error;
+    ControlFailed;
+    ControlPassed;
+    Missing;
+}
+
+@derive(Decode, Encode)
+pub struct Mutant {
+    pub path: str;
+    pub offset: int;
+    pub line: int;
+    pub before: str;
+    pub after: str;
+}
+
+pub struct Selection {
+    pub ranges: List[str];
+    pub mutants: List[Mutant];
+}
+
+pub struct Scope {
+    pub snapshot: str;
+    pub identity: str;
+    pub compiler: str;
+    pub cases: List[str];
+    pub selection: Selection;
+    pub engine: bool;
+}
+
+@derive(Decode, Encode)
+pub struct ProofRow {
+    pub mutation: Mutant;
+    pub verdict: int;
+}
+
+@derive(Decode, Encode)
+pub struct Proof {
+    pub schema: int;
+    pub snapshot: str;
+    pub scope: str;
+    pub ranges: List[str];
+    pub cases: List[str];
+    pub engine: bool;
+    pub baseline: bool;
+    pub target: str;
+    pub compiler: str;
+    pub results: List[ProofRow];
+}
+
+pub fn mutation_key(item: Mutant) -> str {
+    return item.path.quote() + ":" + item.offset.to_str() + ":" + item.before.quote() + ":"
+        + item.after.quote();
+}
+
+@effects(fs)
+pub fn source_inventory(root: str) -> List[str] ! IOError {
+    let parts = ["compiler", "std", "tests", "docs", "mana.mana"];
+    let disposable = [".mana", ".git"];
+    var files = List[str]();
+    for part in parts {
+        let path = join(root, part);
+        var paths = [copy(path)];
+        if fs.is_dir(path) {
+            paths = fs.walk(path, [])?;
+        }
+        for file in paths {
+            let relative = to_slash(strip_prefix(file, root).expect("snapshot root"));
+            var excluded = false;
+            for component in relative.split("/") {
+                excluded = excluded || disposable.contains(component.to_str());
+            }
+            if !excluded {
+                files.push(relative);
+            }
+        }
+    }
+    files.sort();
+    return files;
+}
+
+@effects(fs)
+pub fn snapshot(root: str) -> str ! IOError {
+    var text = "";
+    for relative in source_inventory(root)? {
+        text += relative.quote() + "\t" + digest_bytes(fs.read(join(root, relative))?) + "\n";
+    }
+    return digest(text);
+}
+
+@effects(fs)
+pub fn scope(
+    root: str,
+    compiler: str,
+    selection: Selection,
+    cases: List[Case],
+    engine: bool,
+) -> Scope ! IOError {
+    var names = List[str]();
+    for item in cases {
+        let source = to_slash(strip_prefix(item.source, root).expect("case root"));
+        let expected = to_slash(strip_prefix(item.expect, root).expect("case root"));
+        names.push(item.name.quote() + "\t" + source.quote() + "\t" + expected.quote());
+    }
+    names.sort();
+    var ranges = copy(selection.ranges);
+    ranges.sort();
+    var keys = List[str]();
+    for item in selection.mutants {
+        keys.push(mutation_key(item));
+    }
+    keys.sort();
+    let identity = digest(json.encode(ranges) + json.encode(names) + json.encode(keys)
+        + json.encode(engine));
+    return Scope(
+        snapshot = snapshot(root)?,
+        identity = identity,
+        compiler = digest_bytes(fs.read(compiler)?),
+        engine = engine,
+        cases = names,
+        selection = Selection(ranges = ranges, mutants = copy(selection.mutants)),
+    );
+}
+
+@effects(fs)
+pub fn begin(root: str) -> fs.File ! IOError {
+    let path = join(join(root, ".mana/test"), RECEIPT_NAME);
+    let lock = fs.lock(path + ".lock", true)?;
+    fs.write_atomic(path, path + ".pending", "".bytes())?;
+    return lock;
+}
+
+@effects(fs)
+pub fn publish(root: str, compiler: str, expected: Scope, results: own List[ProofRow]) ! IOError {
+    if snapshot(root)? != expected.snapshot {
+        return .Err(IOError.InvalidInput(message = "mutation source changed during proof"));
+    }
+    let compiler_hash = digest_bytes(fs.read(compiler)?);
+    if compiler_hash != expected.compiler {
+        return .Err(IOError.InvalidInput(message = "mutation compiler changed during proof"));
+    }
+    let record = Proof(
+        schema = PROOF_SCHEMA,
+        snapshot = copy(expected.snapshot),
+        scope = copy(expected.identity),
+        ranges = copy(expected.selection.ranges),
+        cases = copy(expected.cases),
+        engine = expected.engine,
+        baseline = true,
+        target = os_label(host_target().os),
+        compiler = compiler_hash,
+        results = results,
+    );
+    let path = join(join(root, ".mana/test"), RECEIPT_NAME);
+    fs.write_atomic(path, path + ".pending", json.encode(record).bytes())?;
+}
+
+@effects(fs, process)
+fn git_line(words: List[str]) -> str {
+    match process_output(words, ProcessConfig(timeout = .Some(Duration.seconds(30)))) {
+        .Ok(result) => {
+            if result.status.success() {
+                return result.stdout;
+            }
+        },
+        .Err(_) => {},
+    }
+    return "";
+}
+
+@effects(fs, process)
+pub fn receipt(outcomes: List[Outcome], compiler: str, passed: int) -> str ! IOError {
+    var head = git_line(["git", "rev-parse", "HEAD"]);
+    if head.ends_with("\n") {
+        head = head.slice(0, head.len() - 1);
+    }
+    let dirty = git_line(["git", "status", "--porcelain", "--untracked-files=no"]) != "";
+    var text = "{\"schema\":1,\"head\":" + head.quote() + ",\"dirty\":" + bool_text(dirty)
+        + ",\"compiler\":" + digest_bytes(fs.read(compiler)?).quote() + ",\"cases\":"
+        + outcomes.len().to_str() + ",\"passed\":" + passed.to_str() + ",\"results\":{";
+    var index = 0;
+    for outcome in outcomes {
+        if index > 0 {
+            text += ",";
+        }
+        text += outcome.name.quote() + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
+            + outcome.digest.quote() + "}";
+        index += 1;
+    }
+    var verdict = "clean";
+    if passed != outcomes.len() {
+        verdict = "reject";
+    }
+    return text + "},\"verdict\":" + verdict.quote() + "}\n";
+}
+
+fn bool_text(value: bool) -> str {
+    if value {
+        return "true";
+    }
+    return "false";
+}
+
+fn swap(op: str) -> str {
+    let pairs = [
+        "==", "!=", "!=", "==", "<", "<=", "<=", "<", ">", ">=", ">=", ">", "+", "-", "-", "+",
+        "&&", "||", "||", "&&", "true", "false", "false", "true", "0", "1", "1", "0",
+    ];
+    var i = 0;
+    while i < pairs.len() {
+        if pairs[i] == op {
+            return copy(pairs[i + 1]);
+        }
+        i += 2;
+    }
+    return "";
+}
+
+fn mutants(path: str, text: str, from: int, to: int, found: mut List[Mutant]) ! IOError {
+    let sources = [Source(path = "", text = copy(text), lines = source_lines(text))];
+    var names = symbols();
+    var trivia = List[Token]();
+    match lex_source(text, 0, mut names, mut trivia) {
+        .Ok(tokens) => {
+            for token in tokens {
+                let before = spelling(names, token.symbol);
+                let after = swap(before);
+                let line = line_at(sources, token.span);
+                if after != "" && line >= from && line <= to {
+                    found.push(Mutant(
+                        path = copy(path),
+                        offset = token.span.start,
+                        line = line,
+                        before = copy(before),
+                        after = after,
+                    ));
+                }
+            }
+        },
+        .Err(_) => return .Err(IOError.InvalidInput(message = "invalid mutation source: " + path)),
+    }
+}
+
+@effects(fs)
+pub fn targets_of(root: str, targets: List[str]) -> Selection ! IOError {
+    var found: List[Mutant] = [];
+    var ranges = List[str]();
+    for target in targets {
+        let colon = target.find_from(":", 0) ?? -1;
+        if colon < 1 {
+            return .Err(IOError.InvalidInput(message = "invalid mutation range: " + target));
+        }
+        let dash = target.find_from("-", colon) ?? -1;
+        if dash <= colon + 1 {
+            return .Err(IOError.InvalidInput(message = "invalid mutation range: " + target));
+        }
+        let selected = absolute(join(root, target.slice(0, colon)))?;
+        guard .Some(relative) = strip_prefix(selected, root) else {
+            return .Err(IOError.InvalidInput(message = "mutation path is outside source root"));
+        }
+        let path = to_slash(relative);
+        let from = target.slice(colon + 1, dash).to_int() ?? 0;
+        let to = target.slice(dash + 1, target.len()).to_int() ?? 0;
+        if from < 1 || to < from {
+            return .Err(IOError.InvalidInput(message = "invalid mutation range: " + target));
+        }
+        ranges.push(path + ":" + from.to_str() + "-" + to.to_str());
+        mutants(path, fs_read(root + "/" + path)?, from, to, mut found)?;
+    }
+    var unique = List[Mutant]();
+    var seen = Map[str, bool]();
+    for item in found {
+        let key = mutation_key(item);
+        if !seen.contains(key) {
+            seen.insert(key, true);
+            unique.push(copy(item));
+        }
+    }
+    return Selection(ranges = ranges, mutants = unique);
+}

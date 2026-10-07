@@ -194,6 +194,7 @@ and project directories that count as callers, such as
 | `./mana test --spec` | Print the spec sections each case proves and the sections with no case. |
 | `./mana test --compare a b` | Compare two `.mana/test/digests.txt` files, one per target. Any difference fails. |
 | `./mana test --prove file:from-to` | Swap operators and literals on those lines. Each mutant that builds must fail a case. |
+| `./mana test --prove file:from-to --merge-proof receipt.json ...` | Combine matching mutation receipts from every native target. Repeat `--merge-proof` for each file. |
 | `./mana test --expect-fail --with base` | Every selected case must fail with the base compiler. |
 | `sh tests/gate.sh <base> [jobs]` | Merge gate: verify, fail-first for `fix` commits, mutation of changed lines, bless audit. Optional `jobs` limits concurrent mutation builds. |
 | `./mana verify` | The gate: style, bootstrap, three stages, snapshot comparison, examples, cases. |
@@ -413,6 +414,29 @@ Renaming a heading that `spec:` cites breaks every case that cites it.
   original, carries a `Survivor: <file>:<line>` line in the commit that
   lands it.
 - `tests/gate.sh` rejects any other survivor.
+
+### Native mutation receipts
+
+`mana test --prove file:from-to` writes `.mana/test/mutations.json` after
+the unmodified control passes and every mutation finishes. A new proof
+invalidates the previous receipt before running cases. Source changes,
+compiler changes, and setup failures prevent publication.
+The source inventory includes fixtures and excludes generated `.mana` and
+`.git` directories. Hashing and copying use the same inventory.
+
+Run the same ranges and case filters on each supported native target.
+Merge their receipts with `mana test --prove file:from-to --merge-proof
+macos.json --merge-proof linux.json --merge-proof windows.json`. Repeat
+`--prove` for additional ranges. The merger requires matching source,
+selected cases, mutation identities, and complete results from all targets.
+A mutation passes if a native target kills it or every target rejects
+its build. A survivor on one target remains unresolved when the others
+only reject its build.
+
+`sh tests/gate.sh <base> [jobs] [native-receipt...]` derives the changed
+ranges from Git and can merge these receipts instead of rerunning them.
+Without receipt arguments it saves the native result in
+`.mana/gate/mutations.json`.
 
 ## Documentation
 
