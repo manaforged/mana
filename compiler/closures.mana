@@ -24,7 +24,7 @@ import noalloc.{check_noalloc, note_alloc, record_alloc};
 import poison.{error_since};
 import symbols.{spelling};
 import syntax.{Authority, Range, argument_value, child, stronger};
-import type_model.{FnCapabilities, TypeKind, argument, arguments};
+import type_model.{FnCapabilities, TypeKind, argument, arguments, never_id};
 import types.{fn_type, types_match, view_type};
 import view_types.{holds_view};
 import places.{place, root_local, ROOT_FIELD};
@@ -107,9 +107,18 @@ fn closure_body(
     expected: int,
     token: Token,
 ) -> (int, int) ! FrontendError {
+    let first = list_len(compiler.diagnostics);
     if let .Block(_) = list_get(compiler.tree.nodes, body).kind {
         let compiled = block(compiler, body)?;
-        return (fall_off_drops(compiler, compiled, token)?.id, expected);
+        let finished = fall_off_drops(compiler, compiled, token)?;
+        let open_path = !finished.returns && !error_since(compiler, first);
+        if expected == never_id() && open_path {
+            diagnostic(Code.Return, token, "a Never closure must not reach its end")?;
+        }
+        if !is_scalar(expected, .Void) && expected != never_id() && open_path {
+            diagnostic(Code.Return, token, "not all paths return a value")?;
+        }
+        return (finished.id, expected);
     }
     let value = expression(compiler, body)?;
     let output = if expected == 0 { value.type_id } else { expected };
@@ -204,7 +213,10 @@ pub fn closure_value(compiler: mut Compiler, id: int, token: Token) -> Expr ! Fr
             compiler.expected = Expected.from_type(output);
             push_closure_effects(compiler);
             let body_diagnostics = list_len(compiler.diagnostics);
+            let saved_error = compiler.flow.error;
+            compiler.flow.error = -1;
             let compiled = closure_body(compiler, body, output, token);
+            compiler.flow.error = saved_error;
             let performed = pop_closure_effects(compiler);
             compiler.expected = Expected.None;
             compiler.flow.result = saved_result;
