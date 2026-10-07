@@ -129,7 +129,7 @@ fn dependency_dir(root: str, name: str) -> str {
 
 @effects(fs, process)
 fn fetch(root: str, dependency: Dependency) -> str ! IOError {
-    let dir = dependency_dir(root, dependency.name);
+    let dir = dependency_dir(root, package_segment(dependency.name)?);
     var source = copy(dependency.git);
     if is_dir(source) {
         source = absolute(source)?;
@@ -307,10 +307,50 @@ fn guess_name(url: str) -> str {
     return name;
 }
 
-fn option_value(arguments: List[str], flag: str) -> str {
+fn package_segment(name: str) -> str ! IOError {
+    if name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") {
+        return .Err(failure("dependency name must be a single path segment"));
+    }
+    return copy(name);
+}
+
+@effects(fs)
+fn duplicate(root: str, name: str) ! IOError {
+    for item in manifest_dependencies(root)? {
+        if item.name == name {
+            return .Err(failure("dependency " + name + " is already in " + MANIFEST));
+        }
+    }
+}
+
+fn dependency_text(manifest: str, name: str, url: str, rev: str) -> str ! IOError {
+    var line = name + " = { git = " + url.quote();
+    if rev != "" {
+        line = line + ", rev = " + rev.quote();
+    }
+    line = line + " }\n";
+    var text = copy(manifest);
+    if !text.contains("[dependencies]") {
+        text = text + "\n[dependencies]\n";
+    }
+    var marker = "[dependencies]\n";
+    if text.find("[dependencies]\r\n").is_some() {
+        marker = "[dependencies]\r\n";
+    }
+    guard .Some(at) = text.find(marker) else {
+        return .Err(failure("mana.toml dependency list is not on its own line"));
+    }
+    let end = at + marker.len();
+    return text.slice(0, end).to_str() + line + text.slice(end, text.len());
+}
+
+fn option_value(arguments: List[str], flag: str) -> str ! IOError {
     var index = 0;
-    while index + 1 < arguments.len() {
+    while index < arguments.len() {
         if arguments[index] == flag {
+            if index + 1 >= arguments.len() || arguments[index + 1].starts_with("--") {
+                return .Err(failure(flag + " needs a value"));
+            }
             return copy(arguments[index + 1]);
         }
         index += 1;
@@ -325,49 +365,36 @@ pub fn add_dependency(root: str, arguments: List[str]) ! IOError {
     }
     let _guard = dependency_lock(root)?;
     let url = copy(arguments[2]);
-    let named = option_value(arguments, "--name");
-    var name = copy(named);
-    if name == "" {
-        name = guess_name(url);
-    }
-    let rev = option_value(arguments, "--rev");
+    let named = option_value(arguments, "--name")?;
+    var name = package_segment(if named == "" { guess_name(url) } else { copy(named) })?;
+    let rev = option_value(arguments, "--rev")?;
+    duplicate(root, name)?;
     let dependency = Dependency(name = copy(name), git = copy(url), rev = copy(rev));
     let dir = fetch(root, dependency)?;
     let commit = resolve_commit(dir, rev)?;
+    var placed = copy(dir);
     if named == "" {
         checkout(dir, commit)?;
         let declared = package_name(dir);
         if declared != "" && declared != name {
-            let target = dependency_dir(root, declared);
-            if is_dir(target) {
-                fs.remove_all(target)?;
-            }
-            fs.rename(dir, target)?;
-            name = declared;
+            name = package_segment(declared)?;
+            duplicate(root, name)?;
+            placed = dependency_dir(root, name);
         }
     }
-    for existing in manifest_dependencies(root)? {
-        if existing.name == name {
-            return .Err(failure("dependency " + name + " is already in " + MANIFEST));
+    let next = dependency_text(fs_read(path_join(root, MANIFEST))?, name, url, rev)?;
+    match toml.parse(copy(next)) {
+        .Ok(_) => {},
+        .Err(error) => return .Err(failure(MANIFEST + ": " + error.display())),
+    }
+    if placed != dir {
+        if is_dir(placed) {
+            fs.remove_all(placed)?;
         }
+        fs.rename(dir, placed)?;
     }
-    var manifest = fs_read(path_join(root, MANIFEST))?;
-    if !manifest.contains("[dependencies]") {
-        if !manifest.ends_with("\n") {
-            manifest = manifest + "\n";
-        }
-        manifest = manifest + "\n[dependencies]\n";
-    }
-    var line = name + " = { git = " + url.quote();
-    if rev != "" {
-        line = line + ", rev = " + rev.quote();
-    }
-    line = line + " }\n";
-    let at = manifest.find("[dependencies]\n") ?? 0;
-    let split = at + "[dependencies]\n".len();
-    manifest = manifest.slice(0, split).to_str() + line + manifest.slice(split, manifest.len());
     let manifest_path = path_join(root, MANIFEST);
-    fs.write_atomic(manifest_path, manifest_path + ".pending", manifest.bytes())?;
+    fs.write_atomic(manifest_path, manifest_path + ".pending", next.bytes())?;
     resolve_sources(root)?;
     print("added " + name + " at " + commit.slice(0, 12));
 }

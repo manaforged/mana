@@ -1,0 +1,38 @@
+import cli_support.{git, invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+
+@effects(fs, process)
+fn repository(root: str, name: str, marker: str) -> str ! IOError {
+    let dir = root + "/" + name;
+    fs.mkdir(dir + "/src")?;
+    fs.write_str(
+        dir + "/mana.toml",
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"src/main.mana\"\n",
+    )?;
+    fs.write_str(dir + "/src/main.mana", "fn main() {}\n")?;
+    fs.write_str(dir + "/marker.txt", marker)?;
+    git(dir, ["init", "--quiet"])?;
+    git(dir, ["add", "."])?;
+    git(dir, ["commit", "--quiet", "-m", "fixture"])?;
+    return dir;
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("duplicate-checkout")?;
+    let first = repository(root, "origin-first", "first repository\n")?;
+    let second = repository(root, "origin-second", "second repository\n")?;
+    succeeds(invoke(root, ["add", copy(first)])?);
+    let marker = root + "/.mana/deps/shared/marker.txt";
+    let before = fs.read_str(marker)?;
+    let result = invoke(root, ["add", copy(second)])?;
+    require(!result.status.success(), result.stdout + result.stderr);
+    let text = result.stdout + result.stderr;
+    require(text.contains("dependency shared is already in mana.toml"), text);
+    let after = fs.read_str(marker)?;
+    require(before == "first repository\n", before);
+    require(after == before, after);
+    print("a duplicate dependency leaves the first checkout in place");
+    fs.remove_all(root)?;
+}
