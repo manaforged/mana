@@ -1,0 +1,38 @@
+import cli_support.{git, invoke, require, workspace};
+import fs;
+import io.{IOError};
+
+@effects(fs, process)
+fn repository(root: str) -> str ! IOError {
+    let dir = root + "/origin-path";
+    fs.mkdir(dir + "/src")?;
+    fs.write_str(
+        dir + "/mana.toml",
+        "[package]\nname = \"../../sentinel\"\nversion = \"0.1.0\"\nentry = \"src/main.mana\"\n",
+    )?;
+    fs.write_str(dir + "/src/main.mana", "fn main() {}\n")?;
+    fs.write_str(dir + "/marker.txt", "replacement\n")?;
+    git(dir, ["init", "--quiet"])?;
+    git(dir, ["add", "."])?;
+    git(dir, ["commit", "--quiet", "-m", "fixture"])?;
+    return dir;
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("path-segment")?;
+    let sentinel = root + "/sentinel";
+    fs.mkdir(sentinel)?;
+    fs.write_str(sentinel + "/owned.txt", "preserve this fixture\n")?;
+    let repo = repository(root)?;
+    let result = invoke(root, ["add", copy(repo)])?;
+    require(!result.status.success(), result.stdout + result.stderr);
+    let text = result.stdout + result.stderr;
+    require(text.contains("dependency name must be a single path segment"), text);
+    require(fs.is_file(sentinel + "/owned.txt"), "deleted the project file");
+    require(!fs.is_file(sentinel + "/marker.txt"), "wrote the package outside deps");
+    let owned = fs.read_str(sentinel + "/owned.txt")?;
+    require(owned == "preserve this fixture\n", owned);
+    print("a package name cannot replace a path outside the dependency directory");
+    fs.remove_all(root)?;
+}
