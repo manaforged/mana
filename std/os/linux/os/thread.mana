@@ -1,0 +1,237 @@
+import os.call.{current_page, map_bytes, thread_table, unmap_bytes};
+import os.heap.{raw_alloc, raw_free};
+import os.mem.{invoke};
+import os.linux.os.platform.{lock_wait, lock_wake, lock_wake_all};
+import rt.cells.{Cell, cell};
+
+extern "tgen_clone" fn tgen_clone(
+    flags: int,
+    stack: int,
+    parent_tid: int,
+    child_tid: int,
+    tls: int,
+    start: int,
+    argument: int,
+) -> int;
+
+extern "tgen_thread_entry_address" fn entry_address() -> int;
+
+const STACK: int = 8388608;
+const SLOT_BASE: int = 64;
+const SLOT_LIMIT: int = 64;
+const KEY_AT: int = 4088;
+const CLONE_PARENT_SETTID: int = 0x100000;
+const CLONE_FLAGS: int = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x200000 | 0x1000000
+    | CLONE_PARENT_SETTID;
+
+@export("tgen_thread_entry")
+fn thread_entry(block: int) -> int {
+    unsafe {
+        let start = word_read(block);
+        let argument = word_read(block + 8);
+        invoke(start, argument);
+        raw_free(block);
+    }
+    return 0;
+}
+
+fn slot_at(key: int) -> int {
+    if key < 0 || key >= SLOT_LIMIT {
+        panic("thread slot");
+    }
+    let page = current_page();
+    if page == 0 {
+        panic("thread slot");
+    }
+    return page + SLOT_BASE + key * 8;
+}
+
+pub(std) fn slot_new() -> int {
+    unsafe {
+        let table = thread_table();
+        if table == 0 {
+            panic("thread slot create failed");
+        }
+        while atomic_cas(table, 0, 1) != 0 {}
+        let key = word_read(table + KEY_AT);
+        if key >= SLOT_LIMIT {
+            atomic_store(table, 0);
+            panic("thread slot create failed");
+        }
+        word_write(table + KEY_AT, key + 1);
+        atomic_store(table, 0);
+        return key;
+    }
+}
+
+pub(std) fn slot_delete(key: int) {
+    if key < 0 {
+        return;
+    }
+}
+
+pub(std) fn slot_get(key: int) -> int {
+    unsafe {
+        return word_read(slot_at(key));
+    }
+}
+
+pub(std) fn slot_set(key: int, value: int) {
+    unsafe {
+        word_write(slot_at(key), value);
+    }
+}
+
+pub(std) fn thread_create(argument: int) -> int {
+    unsafe {
+        let stack = map_bytes(STACK);
+        if stack == 0 {
+            panic("thread spawn failed");
+        }
+        let block = raw_alloc(16);
+        word_write(block, word_read(cell(.ThreadStart)));
+        word_write(block + 8, argument);
+        let limit = stack + STACK;
+        let top = limit - (limit % 16);
+        let handle = raw_alloc(24);
+        word_write(handle, 0);
+        word_write(handle + 8, stack);
+        word_write(handle + 16, STACK);
+        let tid = tgen_clone(CLONE_FLAGS, top, handle, handle, 0, entry_address(), block);
+        if tid < 0 {
+            panic("thread spawn failed");
+        }
+        return handle;
+    }
+}
+
+pub(std) fn thread_join(thread: int) {
+    unsafe {
+        var tid = word_read(thread);
+        while tid != 0 {
+            lock_wait(thread, tid);
+            tid = word_read(thread);
+        }
+        let stack = word_read(thread + 8);
+        let bytes = word_read(thread + 16);
+        if stack != 0 {
+            unmap_bytes(stack, bytes);
+        }
+        raw_free(thread);
+    }
+}
+
+pub(std) fn mutex_new() -> int {
+    unsafe {
+        let mutex = raw_alloc(8);
+        word_write(mutex, 0);
+        return mutex;
+    }
+}
+
+pub(std) fn mutex_free(mutex: int) {
+    raw_free(mutex);
+}
+
+@noalloc
+pub(std) fn mutex_lock(mutex: int) {
+    unsafe {
+        while atomic_cas(mutex, 0, 1) != 0 {
+            lock_wait(mutex, 1);
+        }
+    }
+}
+
+@noalloc
+pub(std) fn mutex_unlock(mutex: int) {
+    unsafe {
+        atomic_store(mutex, 0);
+        lock_wake(mutex);
+    }
+}
+
+pub(std) fn cond_new() -> int {
+    unsafe {
+        let cond = raw_alloc(8);
+        word_write(cond, 0);
+        return cond;
+    }
+}
+
+pub(std) fn cond_free(cond: int) {
+    raw_free(cond);
+}
+
+pub(std) fn cond_wait(cond: int, mutex: int) {
+    unsafe {
+        let ticket = atomic_load(cond);
+        mutex_unlock(mutex);
+        lock_wait(cond, ticket);
+        mutex_lock(mutex);
+    }
+}
+
+pub(std) fn cond_signal(cond: int) {
+    unsafe {
+        if atomic_add(cond, 1) < 0 {
+            lock_wake_all(cond);
+            return;
+        }
+        lock_wake(cond);
+    }
+}
+
+pub(std) fn cond_broadcast(cond: int) {
+    unsafe {
+        atomic_add(cond, 1);
+        lock_wake_all(cond);
+    }
+}
+
+pub(std) fn rw_new() -> int {
+    unsafe {
+        let lock = raw_alloc(8);
+        word_write(lock, 0);
+        return lock;
+    }
+}
+
+pub(std) fn rw_free(lock: int) {
+    raw_free(lock);
+}
+
+pub(std) fn rw_read(lock: int) {
+    unsafe {
+        var spinning = true;
+        while spinning {
+            let state = atomic_load(lock);
+            if state >= 0 && atomic_cas(lock, state, state + 1) == state {
+                spinning = false;
+            } else {
+                lock_wait(lock, state);
+            }
+        }
+    }
+}
+
+pub(std) fn rw_write(lock: int) {
+    unsafe {
+        var state = atomic_load(lock);
+        while atomic_cas(lock, 0, -1) != 0 {
+            lock_wait(lock, state);
+            state = atomic_load(lock);
+        }
+    }
+}
+
+pub(std) fn rw_unlock(lock: int) {
+    unsafe {
+        let state = atomic_load(lock);
+        if state < 0 {
+            atomic_store(lock, 0);
+        } else if state > 0 {
+            atomic_add(lock, -1);
+        }
+        lock_wake_all(lock);
+    }
+}

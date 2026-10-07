@@ -1,0 +1,198 @@
+import diagnostics.{column_at, line_at};
+import effects.{effect_names, effect_row};
+import entity.{item_name, kind_name, source_text};
+import model.{Compiler};
+import reads.{declaration_hashes};
+
+struct Fact {
+    id: int;
+    kind: str;
+    name: str;
+    signature: int;
+    effects: str;
+    budget: str;
+    source: str;
+}
+
+struct Hole {
+    start: int;
+    end: int;
+    line: int;
+    column: int;
+    text: str;
+}
+
+fn dash(text: str) -> str {
+    if text.len() == 0 {
+        return "-";
+    }
+    return text;
+}
+
+fn shown_text(compiler: Compiler, index: int) -> str {
+    if index < 0 || index >= compiler.declarations.len() {
+        return "";
+    }
+    let value = compiler.declarations[index].value;
+    if value < 0 || value >= compiler.tree.nodes.len() {
+        return "";
+    }
+    let node = compiler.tree.nodes[value];
+    var end = node.span.end;
+    match node.kind {
+        .Function(parameters = _, result = _, error = _, body) => {
+            if body >= 0 && body < compiler.tree.nodes.len() {
+                end = compiler.tree.nodes[body].span.start;
+            }
+        },
+        _ => {},
+    }
+    return source_text(compiler, node.span.source, node.span.start, end);
+}
+
+fn noalloc_marks(compiler: Compiler) -> List[int] {
+    var marks = List[int].filled(compiler.declarations.len(), 0);
+    var at = 0;
+    while at < compiler.types.functions.len() {
+        let function = compiler.types.functions[at];
+        let declaration = function.declaration;
+        if function.noalloc && declaration >= 0 && declaration < marks.len() {
+            marks[declaration] = 1;
+        }
+        at = at + 1;
+    }
+    return marks;
+}
+
+fn fact_row(compiler: Compiler, ids: List[int], marks: List[int], index: int) -> Fact {
+    var id = 0;
+    if index >= 0 && index < ids.len() {
+        id = ids[index];
+    }
+    var budget = "-";
+    if index >= 0 && index < marks.len() && marks[index] != 0 {
+        budget = "noalloc";
+    }
+    return Fact(
+        id = id,
+        kind = dash(kind_name(compiler, index)),
+        name = dash(item_name(compiler, index)),
+        signature = declaration_hashes(compiler, index).0,
+        effects = dash(effect_names(effect_row(compiler, index))),
+        budget = budget,
+        source = shown_text(compiler, index),
+    );
+}
+
+fn holes_of(compiler: Compiler, index: int) -> List[Hole] {
+    var holes = List[Hole]();
+    if index < 0 || index >= compiler.declarations.len() {
+        return holes;
+    }
+    let value = compiler.declarations[index].value;
+    if value < 0 || value >= compiler.tree.nodes.len() {
+        return holes;
+    }
+    let node = compiler.tree.nodes[value];
+    var at = 0;
+    while at < compiler.holes.len() {
+        let span = compiler.holes[at].span;
+        if span.source == node.span.source && span.start >= node.span.start
+            && span.end <= node.span.end {
+            holes.push(Hole(
+                start = span.start,
+                end = span.end,
+                line = line_at(compiler.sources, span),
+                column = column_at(compiler.sources, span),
+                text = source_text(compiler, span.source, span.start, span.end),
+            ));
+        }
+        at = at + 1;
+    }
+    return holes;
+}
+
+fn byte_count(facts: List[Fact], holes: List[Hole]) -> int {
+    var bytes = 0;
+    for fact in facts {
+        bytes = bytes + fact.source.len();
+    }
+    for hole in holes {
+        bytes = bytes + hole.text.len();
+    }
+    return bytes;
+}
+
+fn render_text(entity: int, name: str, facts: List[Fact], holes: List[Hole]) -> str {
+    var lines = List[str]();
+    lines.push("ENTITY " + entity.to_str() + " " + dash(name));
+    lines.push("BYTES " + byte_count(facts, holes).to_str());
+    lines.push("DECLARATIONS " + facts.len().to_str());
+    lines.push("HOLES " + holes.len().to_str());
+    for fact in facts {
+        lines.push("FACT " + fact.id.to_str() + " " + fact.kind + " " + fact.name + " "
+            + fact.signature.to_str() + " " + fact.effects + " " + fact.budget);
+        lines.push("SOURCE " + fact.id.to_str() + " " + fact.source.quote());
+    }
+    for hole in holes {
+        lines.push("HOLE " + hole.start.to_str() + " " + hole.end.to_str() + " "
+            + hole.line.to_str() + " " + hole.column.to_str() + " " + hole.text.quote());
+    }
+    return "\n".join(lines);
+}
+
+fn render_json(entity: int, name: str, facts: List[Fact], holes: List[Hole]) -> str {
+    var fact_text = "";
+    var count = 0;
+    for fact in facts {
+        if count > 0 {
+            fact_text = fact_text + ",";
+        }
+        fact_text = fact_text + "{\"id\":" + fact.id.to_str() + ",\"kind\":" + fact.kind.quote()
+            + ",\"name\":" + fact.name.quote() + ",\"signature\":" + fact.signature.to_str()
+            + ",\"effects\":" + fact.effects.quote() + ",\"budget\":" + fact.budget.quote()
+            + ",\"source\":" + fact.source.quote() + "}";
+        count = count + 1;
+    }
+    var hole_text = "";
+    count = 0;
+    for hole in holes {
+        if count > 0 {
+            hole_text = hole_text + ",";
+        }
+        hole_text = hole_text + "{\"start\":" + hole.start.to_str() + ",\"end\":"
+            + hole.end.to_str() + ",\"line\":" + hole.line.to_str() + ",\"column\":"
+            + hole.column.to_str() + ",\"text\":" + hole.text.quote() + "}";
+        count = count + 1;
+    }
+    return "{\"schema\":1,\"coverage\":\"checked-references\",\"entity\":" + entity.to_str()
+        + ",\"name\":" + name.quote() + ",\"bytes\":" + byte_count(facts, holes).to_str()
+        + ",\"declarations\":" + facts.len().to_str() + ",\"facts\":[" + fact_text + "],\"holes\":["
+        + hole_text + "]}";
+}
+
+pub fn present(
+    compiler: Compiler,
+    ids: List[int],
+    index: int,
+    found: List[int],
+    json: bool,
+) -> str {
+    let marks = noalloc_marks(compiler);
+    var facts = List[Fact]();
+    var at = 0;
+    while at < found.len() {
+        facts.push(fact_row(compiler, ids, marks, found[at]));
+        at = at + 1;
+    }
+    let holes = holes_of(compiler, index);
+    var entity_id = 0;
+    if index >= 0 && index < ids.len() {
+        entity_id = ids[index];
+    }
+    let name = item_name(compiler, index);
+    if json {
+        return render_json(entity_id, name, facts, holes);
+    }
+    return render_text(entity_id, name, facts, holes);
+}

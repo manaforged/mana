@@ -7,6 +7,7 @@ import tgen_keep.{keeps_args, keeps_view};
 import tgen_inline.{inline_body, inline_params, view_param};
 import tgen_call.{construct_field, construct_fields, ty_of};
 import view_types.{holds_view};
+import tgen_own.{owning};
 
 fn kept_source(compiler: Compiler, kind: Intrinsic, args: Range) -> bool {
     if kind != Intrinsic.SliceOf && kind != Intrinsic.SliceRange {
@@ -28,7 +29,13 @@ fn scan_patterns(compiler: Compiler, g: mut Tgen, range: Range) {
     while i < range.count {
         let node = list_get(compiler.checked.nodes, edge(compiler, range, i));
         match node.kind {
-            .Pattern(name = name, field = _, mode = _) => bslot(compiler, g, name),
+            .Pattern(name = name, field = _, mode = mode) => {
+                let ty = list_get(compiler.bindings, name).type_id;
+                if rank(mode) == 0 && owning(compiler, ty) {
+                    g.byref.push(name);
+                }
+                bslot(compiler, g, name);
+            },
             _ => {},
         }
         i = i + 1;
@@ -88,6 +95,7 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
             arg_marks(compiler, g, args, base);
             let inlined = inline_body(compiler, g, fid, args);
             if inlined >= 0 {
+                g.inline_depth += 1;
                 let params = inline_params(compiler, g, fid);
                 var p = 0;
                 while p < params.count {
@@ -97,7 +105,6 @@ pub fn tscan(compiler: Compiler, g: mut Tgen, id: int, base: int) {
                     bslot(compiler, g, params.start + p);
                     p += 1;
                 }
-                g.inline_depth += 1;
                 tscan(compiler, g, inlined, base + args.count + 1);
                 g.inline_depth -= 1;
             }

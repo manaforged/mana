@@ -10,11 +10,15 @@ if (-not (Test-Path $bootstrap)) {
     Write-Output "no bootstrap compiler: $hint"
     exit 1
 }
-$stage2 = Join-Path $out "stage2.exe"
-$stage3 = Join-Path $out "stage3.exe"
+$stage2Dir = Join-Path $out "stage2"
+$stage3Dir = Join-Path $out "stage3"
+New-Item -ItemType Directory -Force -Path $stage2Dir, $stage3Dir | Out-Null
+$stage2 = Join-Path $stage2Dir "mana.exe"
+$stage3 = Join-Path $stage3Dir "mana.exe"
 
 function Invoke-Mana {
     param([string]$Program, [string[]]$Arguments)
+    $ErrorActionPreference = "Continue"
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "failed: $Program $($Arguments -join ' ')"
@@ -43,7 +47,35 @@ function Test-Same {
 Invoke-Mana $bootstrap @("build", "mana.mana", "-o", $stage2)
 Invoke-Mana $stage2 @("build", "mana.mana", "-o", $stage3)
 Test-Same $stage2 $stage3
+Test-Same (Join-Path $stage2Dir "mana.pdb") (Join-Path $stage3Dir "mana.pdb")
 Write-Output "native stage fixpoint match"
+
+$sources = @("compiler", "std", "apps", "examples", "bench") |
+    ForEach-Object { Get-ChildItem (Join-Path $root $_) -Recurse -File -Filter "*.mana" } |
+    Where-Object { $_.FullName -notmatch '[\\/]\.mana[\\/]' } |
+    Sort-Object FullName
+$format = @("fmt", "--check", "mana.mana") + @($sources.FullName)
+Invoke-Mana $stage2 $format
+Write-Output "formatting matches mana fmt"
+
+$stdImports = New-Object System.Collections.Generic.List[string]
+$stdRoot = Join-Path $root "std"
+foreach ($source in Get-ChildItem $stdRoot -Recurse -File -Filter "*.mana" |
+    Sort-Object FullName) {
+    $relative = $source.FullName.Substring($stdRoot.Length + 1).Replace("\", "/")
+    if ($relative -match '^os/[^/]+/' -or $relative -eq "prelude.mana") { continue }
+    if (Test-Path ((Split-Path -Parent $source.FullName) + ".mana")) { continue }
+    $module = $relative.Substring(0, $relative.Length - 5).Replace("/", ".")
+    $alias = "std_" + $module.Replace(".", "_")
+    $stdImports.Add("import $module as $alias;")
+}
+$stdImports.Add("fn main() {}")
+$stdAll = Join-Path $out "std_all.mana"
+[IO.File]::WriteAllText($stdAll, ($stdImports -join "`n") + "`n")
+foreach ($target in @("linux", "macos", "windows")) {
+    Invoke-Mana $stage2 @("check", "--target", $target, $stdAll)
+}
+Write-Output "pass: std modules"
 
 $dist = Join-Path $out "dist"
 if (Test-Path $dist) {
@@ -67,7 +99,7 @@ Pop-Location
 Test-Same (Join-Path $root "examples\hello.out") (Join-Path $dist "hello.txt")
 Write-Output "pass: unpacked archive runs with an empty PATH"
 
-foreach ($example in Get-ChildItem (Join-Path $root "examples\*.mana")) {
+foreach ($example in Get-ChildItem (Join-Path $root "examples\*.mana") -File) {
     $name = $example.BaseName
     $program = Join-Path $out "$name.exe"
     Invoke-Mana $stage2 @("build", $example.FullName, "-o", $program)
@@ -85,7 +117,7 @@ foreach ($example in Get-ChildItem (Join-Path $root "examples\*.mana")) {
     Write-Output "pass: examples/$name"
 }
 
-foreach ($bench in Get-ChildItem (Join-Path $root "bench\*.mana")) {
+foreach ($bench in Get-ChildItem (Join-Path $root "bench\*.mana") -File) {
     $benchOut = Join-Path $out "bench-$($bench.BaseName).exe"
     Invoke-Mana $stage2 @("build", $bench.FullName, "-o", $benchOut)
     Write-Output "pass: bench/$($bench.BaseName)"
@@ -97,7 +129,7 @@ $guide = Join-Path $out "guide"
 if (Test-Path $guide) { Remove-Item -Recurse -Force $guide }
 New-Item -ItemType Directory -Force -Path $guide | Out-Null
 $count = 0
-foreach ($page in Get-ChildItem (Join-Path $root "docs\guide\*.md")) {
+foreach ($page in Get-ChildItem (Join-Path $root "docs\guide\*.md") -File) {
     $block = $null
     foreach ($line in Get-Content $page.FullName) {
         if ($null -eq $block -and $line -eq '```mana') {
@@ -115,7 +147,7 @@ foreach ($page in Get-ChildItem (Join-Path $root "docs\guide\*.md")) {
 }
 Write-Output "pass: guide programs"
 
-foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml")) {
+foreach ($manifest in Get-ChildItem (Join-Path $root "apps\*\mana.toml") -File) {
     Push-Location $manifest.DirectoryName
     $deps = Join-Path $manifest.DirectoryName ".mana\deps"
     if (Test-Path $deps) { Remove-Item -Recurse -Force $deps }
@@ -170,7 +202,8 @@ $shapes = Join-Path $proj "shapes"
 $square = 'pub const SIDES: int = 4;\n\npub fn area(side: int) -> int {\n' +
     '    return side * SIDES;\n}\n'
 Write-Text (Join-Path $shapes "src\square.mana") $square
-$area = 'import fs;\nimport square;\n\nfn main() {\n    print(square.area(square.SIDES));\n' +
+$area = 'import fs;\nimport square;\n\n@effects(fs)\nfn main() {\n' +
+    '    print(square.area(square.SIDES));\n' +
     '    print(fs.is_file("mana.toml"));\n}\n'
 Push-Location $shapes
 Invoke-Mana $stage2 @("check")

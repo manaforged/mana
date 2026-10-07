@@ -1,0 +1,129 @@
+import option.{Option};
+
+pub struct Id[T] {
+    index: int;
+    generation: int;
+}
+
+impl[T] Eq for Id[T] {
+    fn eq(self, other: Id[T]) -> bool {
+        return self.index == other.index && self.generation == other.generation;
+    }
+}
+
+impl[T] Hash for Id[T] {
+    fn hash(self) -> int {
+        return self.generation;
+    }
+}
+
+struct Slot[T] {
+    value: Option[T];
+    generation: int;
+    next: int;
+}
+
+pub struct Arena[T] {
+    slots: List[Slot[T]] = [];
+    free: int = -1;
+    generation: int = 0;
+    count: int = 0;
+}
+
+impl[T] Arena[T] {
+    fn locate(self, id: Id[T]) -> int {
+        match self.slots.at(id.index) {
+            .Some(slot) => {
+                if slot.generation == id.generation && slot.value.is_some() {
+                    return id.index;
+                }
+            },
+            .None => {},
+        }
+        return -1;
+    }
+
+    pub fn insert(mut self, value: own T) -> Id[T] {
+        let generation = self.generation;
+        self.generation += 1;
+        var index = self.free;
+        let slot = Slot[T](value = .Some(value), generation = generation, next = -1);
+        if index < 0 {
+            index = self.slots.len();
+            self.slots.push(slot);
+        } else {
+            self.free = self.slots[index].next;
+            self.slots[index] = slot;
+        }
+        self.count += 1;
+        return Id[T](index = index, generation = generation);
+    }
+
+    pub fn get(self, id: Id[T]) -> ref(self) Option[ref T] {
+        let index = self.locate(id);
+        if index < 0 {
+            return .None;
+        }
+        match self.slots[index].value {
+            .Some(value) => return .Some(value),
+            .None => return .None,
+        }
+    }
+
+    pub fn get_mut(mut self, id: Id[T]) -> ref(self) Option[mut ref T] {
+        let index = self.locate(id);
+        if index < 0 {
+            return .None;
+        }
+        match mut self.slots[index].value {
+            .Some(value) => return .Some(value),
+            .None => return .None,
+        }
+    }
+
+    pub fn remove(mut self, id: Id[T]) -> Option[T] {
+        let index = self.locate(id);
+        if index < 0 {
+            return .None;
+        }
+        self.slots[index].next = self.free;
+        self.free = index;
+        self.count -= 1;
+        return self.slots[index].value.take();
+    }
+
+    pub fn contains(self, id: Id[T]) -> bool {
+        return self.locate(id) >= 0;
+    }
+
+    @noalloc
+    pub fn len(self) -> int {
+        return self.count;
+    }
+}
+
+pub struct ArenaIter[T] {
+    slots: ref List[Slot[T]];
+    index: int;
+}
+
+impl[T] Iterator[(Id[T], ref T)] for ArenaIter[T] {
+    fn next(mut self) -> Option[(Id[T], ref T)] {
+        while self.index < self.slots.len() {
+            let index = self.index;
+            self.index += 1;
+            let slot = self.slots[index];
+            if let .Some(value) = slot.value {
+                let id = Id[T](index = index, generation = slot.generation);
+                return .Some((id, value));
+            }
+        }
+        return .None;
+    }
+}
+
+impl[T] Iterable[ArenaIter[T]] for Arena[T] {
+    fn iter(self) -> ArenaIter[T] {
+        return ArenaIter[T](slots = self.slots, index = 0);
+    }
+}

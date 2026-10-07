@@ -26,12 +26,14 @@ import sequence_types.{intern_slice};
 import types.{element_type, enum_type, field_index, record_type, view_inner, view_type};
 import view_types.{holds_view};
 import owners.{Owner, type_owner};
+import renamed.{former_method, note_method, note_used};
 
 struct Site {
     token: Token;
     id: int;
     via: int;
     owner: Option[Owner];
+    callee: int;
 }
 
 fn method_invoke(
@@ -41,9 +43,10 @@ fn method_invoke(
     arguments: Range,
     token: Token,
     token_id: int,
+    callee: int,
 ) -> Expr ! FrontendError {
     let empty = Range(start = 0, count = 0);
-    let at = Site(token = token, id = token_id, via = -1, owner = .None);
+    let at = Site(token = token, id = token_id, via = -1, owner = .None, callee = callee);
     return explicit_invoke(compiler, receiver, name, arguments, at, empty)?;
 }
 
@@ -55,6 +58,7 @@ fn qualified_invoke(
     arguments: Range,
     token: Token,
     token_id: int,
+    callee: int,
 ) -> Expr ! FrontendError {
     var rest = List[int]();
     var index = 1;
@@ -65,7 +69,7 @@ fn qualified_invoke(
     let receiver = argument_value(compiler.tree, child(compiler.tree, arguments, 0));
     let others = children(compiler.tree, rest);
     let empty = Range(start = 0, count = 0);
-    let at = Site(token = token, id = token_id, via = via, owner = owner);
+    let at = Site(token = token, id = token_id, via = via, owner = owner, callee = callee);
     return explicit_invoke(compiler, receiver, name, others, at, empty)?;
 }
 
@@ -116,6 +120,19 @@ fn explicit_invoke(
         if generic_id >= 0 {
             let element = element_type(compiler, receiver_type);
             receiver_type = intern_slice(compiler, element, token)?;
+        }
+    }
+    if generic_id < 0 {
+        var alias_owner = owner;
+        generic_id = former_method(compiler, owner, name);
+        if generic_id < 0 {
+            if owner == Owner.List || owner == Owner.Array {
+                generic_id = former_method(compiler, .Slice, name);
+                alias_owner = .Slice;
+            }
+        }
+        if generic_id >= 0 {
+            note_method(compiler, alias_owner, name, at.callee);
         }
     }
     if generic_id < 0 {
@@ -183,7 +200,7 @@ pub fn typed_method(
     let item = list_get(compiler.tree.nodes, callee);
     match item.kind {
         .Field(value = base, name = field) => {
-            let at = Site(token = token, id = item.token, via = -1, owner = .None);
+            let at = Site(token = token, id = item.token, via = -1, owner = .None, callee = callee);
             return explicit_invoke(compiler, base, field, arguments, at, explicit)?;
         },
         _ => {},
@@ -296,13 +313,14 @@ pub fn call_field(
     arguments: Range,
     token: Token,
     token_id: int,
+    callee: int,
 ) -> Expr ! FrontendError {
     var alias = -1;
     let base_kind = list_get(compiler.tree.nodes, base).kind;
     match base_kind {
         .Name(name) => {
             if local_index(compiler, name) >= 0 {
-                return method_invoke(compiler, base, field, arguments, token, token_id)?;
+                return method_invoke(compiler, base, field, arguments, token, token_id, callee)?;
             }
             let bound = parameter_method(compiler, name, field)?;
             if bound >= 0 {
@@ -316,7 +334,7 @@ pub fn call_field(
     }
     let via = named_trait(compiler, base);
     if alias < 0 && via >= 0 && arguments.count > 0 {
-        return qualified_invoke(compiler, via, .None, field, arguments, token, token_id)?;
+        return qualified_invoke(compiler, via, .None, field, arguments, token, token_id, callee)?;
     }
     if alias < 0 {
         let static_id = owner_function(compiler, base, field, false)?;
@@ -334,7 +352,16 @@ pub fn call_field(
         }
         if arguments.count > 0 && owner_function(compiler, base, field, true)? >= 0 {
             let owner = named_owner(compiler, base)?;
-            return qualified_invoke(compiler, -1, owner, field, arguments, token, token_id)?;
+            return qualified_invoke(
+                compiler,
+                -1,
+                owner,
+                field,
+                arguments,
+                token,
+                token_id,
+                callee,
+            )?;
         }
         var typed = false;
         match base_kind {
@@ -352,9 +379,10 @@ pub fn call_field(
                 return enum_value(compiler, type_id, field, arguments, token)?;
             }
         }
-        return method_invoke(compiler, base, field, arguments, token, token_id)?;
+        return method_invoke(compiler, base, field, arguments, token, token_id, callee)?;
     }
     let target = imported_name(compiler, compiler.flow.scope, alias, field, token)?;
+    note_used(compiler, target, callee);
     let empty = Range(start = 0, count = 0);
     if record_declaration(compiler, target) {
         var type_id = expected_record(compiler, target);

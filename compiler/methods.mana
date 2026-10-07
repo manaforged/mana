@@ -1,7 +1,7 @@
-import diagnostics.{FrontendError, record};
+import diagnostics.{Code, FrontendError, record};
 import functions.{specialize};
 import generics.{parameter_bindings};
-import model.{Compiler, Method, Token, TraitImpl};
+import model.{Compiler, Method, Token, TraitImpl, fail};
 import resolve_types.{resolve_type};
 import syntax.{Range, child, children};
 import drops.{seal_drops};
@@ -12,6 +12,7 @@ import traits.{record_impl};
 import type_intern.{intern_type};
 import type_model.{TypeKind, argument, arguments, parameter_at};
 import owners.{Owner, type_owner};
+import renamed.{former_method, former_symbol, method_former};
 
 pub fn find_method(compiler: Compiler, owner: Owner, name: int) -> int {
     var index = 0;
@@ -194,6 +195,7 @@ fn add_method(
     target_type: int,
     trait_id: int,
     token: Token,
+    former: int,
 ) ! FrontendError {
     let declaration = list_get(compiler.declarations, id);
     let generic = declaration.parameters.count > impl_bindings.count;
@@ -202,14 +204,23 @@ fn add_method(
         bindings = extend_bindings(compiler, bindings, id, token)?;
     }
     let function_id = specialize(compiler, id, bindings, token, target_type)?;
+    let owner = type_owner(compiler, target_type);
+    var alias = former;
+    if alias >= 0 {
+        if alias == declaration.name || former_method(compiler, owner, alias) >= 0 {
+            fail(compiler, Code.Name, token, "renamed name is already declared");
+            alias = -1;
+        }
+    }
     list_push(
         compiler.methods,
         Method(
-            owner = type_owner(compiler, target_type),
+            owner = owner,
             name = declaration.name,
             function = function_id,
             generic = generic,
             trait_declaration = trait_id,
+            former = alias,
         ),
     );
 }
@@ -271,8 +282,10 @@ fn register_provided(
     let trait_methods = provided_methods(compiler, item.trait_declaration, impl_id);
     var index = 0;
     while index < list_len(trait_methods) {
-        let id = provided_method(compiler, impl_id, item, list_get(trait_methods, index));
-        add_method(compiler, id, bindings, target_type, item.trait_declaration, token)?;
+        let method = list_get(trait_methods, index);
+        let id = provided_method(compiler, impl_id, item, method);
+        let former = method_former(compiler, method);
+        add_method(compiler, id, bindings, target_type, item.trait_declaration, token, former)?;
         index = index + 1;
     }
 }
@@ -322,7 +335,12 @@ pub fn register_impls(compiler: mut Compiler, first: int) ! FrontendError {
                                 bounds,
                                 attributes,
                             );
-                            add_method(compiler, id, impl_bindings, target_type, trait_id, token)?;
+                            let method_token = list_get(compiler.tokens, item.token);
+                            let former = former_symbol(compiler, attributes, method_token);
+                            add_method(
+                                compiler, id, impl_bindings, target_type, trait_id, method_token,
+                                former,
+                            )?;
                         },
                         _ => {},
                     }

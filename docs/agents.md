@@ -18,6 +18,58 @@ ships.
 | `todo` holes and `mana holes` | Implemented |
 | Everything else on this page | Design. [roadmap.md](roadmap.md) gives the order. |
 
+### Development commands
+
+The development branch adds `context`, `diff`, and `transactions` to the CLI.
+The later sections remain the design target; these commands have narrower
+contracts.
+
+- `mana context [source.mana] ENTITY` reports checked references and source
+  text. `--depth n` follows known callees; `--for edit` adds known dependents.
+  The result is not a complete semantic read set. JSON identifies this
+  coverage as `checked-references`.
+- `mana diff [source.mana]` compares stored declaration facts with the current
+  checked program. It does not prove behavioral equivalence or replay a run.
+- `.mana/ids` preserves declaration identities across body edits and cache
+  removal. A raw rename or file move creates a new identity. Formatting an
+  impl header or reordering anonymous declarations can also change identities.
+  Structured rename and move operations are not implemented.
+- `mana check`, `build`, and `run` validate cache inputs against the compiler,
+  target, standard library, source files, manifest, and dependency lock.
+  Executable reuse also checks the output contents. Builds with external
+  linker libraries run the linker again. Warnings are reported on every check.
+  Reused Unix executables regain the permissions set by a cold build.
+- Dependency setup holds a native lock through source checking and building.
+  `mana add` uses the same lock. Manifest and dependency lock updates publish
+  atomically; running user code releases compiler locks first.
+
+Transactions compare caller-declared entity sets:
+
+```sh
+mana transactions begin --base 0 --goal "update parser" --reads 12 --writes 18
+mana transactions commit 1
+mana transactions
+```
+
+An open transaction ID identifies the request. A successful commit creates
+the next journal revision. `--base` names a journal revision, not a Git
+commit or an open transaction ID. Repeated commits fail without appending
+the same transaction again. An overlapping write reports `WRITE_CONFLICT`;
+a changed declared read reports `STALE_READ`.
+
+These results apply only to the supplied sets. The command does not infer
+the complete effects of source edits, merge files, or provide source overlays.
+Keep `.mana/tx/` to preserve open requests and committed history. A damaged
+journal fails explicitly. Native file locks exclude concurrent writers and
+release when their owning process exits. A held lock makes a transaction
+command fail immediately; it does not remove the owner's lock.
+
+Older development builds used a directory at `.mana/tx/commit.lock`. Stop
+those transaction processes and move that directory aside before using the
+new commands. The compiler never removes it automatically. Journal replacement
+protects against a process crash; durability through a power failure is not
+guaranteed.
+
 ## Pillar 7: The compiler is the semantic authority
 
 The query surface, edit surface, transactions, and workspace process are
@@ -87,7 +139,9 @@ alters no tracked fact, that proves the typed and effectful interface
 is unchanged. It proves nothing about a body, and replay is what gives
 you evidence about behavior.
 
-- A declaration with an empty effect row is pure.
+- A declaration with an empty effect row is pure: it performs none of
+  `fs`, `network`, `process`, `blocking`, `clock`, `random`, or
+  `unsafe`. Allocation is the separate `@noalloc` budget.
 - During a test run the runtime records inputs and outputs of reached
   pure declarations, keyed by entity id, into `.mana/replay`.
 - `mana diff --replay` reruns the recorded inputs against the new body

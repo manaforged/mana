@@ -11,11 +11,10 @@ import tgen_asm as asm;
 import tgen_conv.{arg_cursor, native_conv};
 import tgen_call.{arg_mode, arg_node, ty_of};
 import tgen_expr.{copy_in, operand, operand_addr, operand_done, place_addr, rvalue};
-import tgen_own.{fn_pointer};
+import tgen_own.{fn_pointer, zero_pointer};
 import tgen_pointer.{inline_list_at};
-import tgen_seq.{element_address};
-import tgen_places.{list_address};
-import types.{element_type, list_type};
+import tgen_places.{get_addr, list_address};
+import types.{element_type};
 import tgen_reg.{Reg};
 import scalars.{scalar_id};
 
@@ -45,25 +44,11 @@ pub fn element_view(compiler: Compiler, id: int) -> int {
 }
 
 pub fn element_read(compiler: Compiler, g: mut Tgen, id: int, base: int) {
-    let node = list_get(compiler.checked.nodes, id);
-    match node.kind {
-        .Intrinsic(kind = _, arguments = args) => {
-            let source = arg_node(compiler, args, 0);
-            let at = toff(g, base);
-            if !list_type(compiler, value_ty(compiler, ty_of(compiler, source))) {
-                element_address(compiler, g, args, at, base + 1, node.span);
-                isa.load(g, Reg.X10, at, scalar_id(.Int));
-                return;
-            }
-            rvalue(compiler, g, arg_node(compiler, args, 1), at, base + 1);
-            emit_where(compiler, g, node.span);
-            place_addr(compiler, g, source, Reg.X0);
-            isa.load(g, Reg.X1, at, scalar_id(.Int));
-            inline_list_at(g, element_size(compiler, g, source));
-            isa.result_mov(g, Reg.X10);
-        },
-        _ => {},
+    let at = toff(g, base);
+    if !get_addr(compiler, g, id, at, base, Authority.Read) {
+        tunimpl(g, "address of an indexed value");
     }
+    isa.load(g, Reg.X10, at, scalar_id(.Int));
 }
 
 fn receiver(compiler: Compiler, g: mut Tgen, list: int, slot: int, reg: Reg) {
@@ -170,6 +155,15 @@ pub fn list_op(
             isa.addr(g, Reg.X0, dst);
             rt_call_at(compiler, g, .ListTake);
         },
+        .ReleaseFrom => {
+            let start = toff(g, base + 1);
+            rvalue(compiler, g, arg_node(compiler, args, 1), start, inner);
+            receiver(compiler, g, list, lt, Reg.X0);
+            isa.li(g, Reg.X1, size);
+            fn_pointer(compiler, g, Reg.X2, element, true);
+            isa.load(g, Reg.X3, start, scalar_id(.Int));
+            rt_call_at(compiler, g, .ListDrop);
+        },
         .ListGet => {
             let it = toff(g, base + 1);
             rvalue(compiler, g, arg_node(compiler, args, 1), it, inner);
@@ -186,6 +180,10 @@ pub fn list_op(
             inline_list_at(g, size);
             if view_ptr(compiler, ty) {
                 isa.result_to(g, dst, scalar_id(.Int));
+            } else if arg_mode(compiler, list) == Authority.Own {
+                isa.result_mov(g, Reg.X10);
+                isa.copy_in(g, dst, size);
+                zero_pointer(g, size);
             } else {
                 isa.result_mov(g, Reg.X10);
                 copy_in(compiler, g, dst, element);

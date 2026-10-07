@@ -1,0 +1,344 @@
+import asm.{Asm, SecKind};
+import asm_bytes.{align_up, get_le, put, put16, put32, put_text, set32};
+import pdb_msf.{BLOCK, pack_msf};
+import pdb_syms.{ModuleDebug, module_debug};
+import pe.{PeSec, SCN_DATA, SCN_DISCARD, SCN_EXEC, SCN_READ, SCN_WRITE, sec_named};
+
+const DEBUG_SECTION: str = ".debug";
+const DEBUG_DIRECTORY: int = 28;
+const CODEVIEW: int = 2;
+const RSDS: int = 0x53445352;
+const PDB_VC70: int = 20000404;
+const TPI_V80: int = 20040203;
+const DBI_V70: int = 19990903;
+const CONTRIB_V60: int = 0xF12EBA2D;
+const STREAM_NONE: int = 65535;
+const TYPE_BASE: int = 4096;
+const HASH_KEY: int = 4;
+const HASH_BUCKETS: int = 4096;
+const EC_SIGNATURE: int = 0xEFFEEFFE;
+const MACHINE: int = 34404;
+const AGE: int = 1;
+const FNV: int = 16777619;
+const MASK32: int = 4294967295;
+
+fn append(out: mut List[u8], data: List[u8]) {
+    var index = 0;
+    while index < data.len() {
+        out.push(data[index]);
+        index += 1;
+    }
+}
+
+fn put_cstr(out: mut List[u8], text: str) {
+    put_text(out, text);
+    put(out, 0);
+}
+
+fn align4(out: mut List[u8]) {
+    while out.len() % 4 != 0 {
+        put(out, 0);
+    }
+}
+
+fn type_count(bytes: List[u8]) -> int {
+    var at = 0;
+    var count = 0;
+    while at + 4 <= bytes.len() {
+        let reclen = get_le(bytes, at, 2);
+        if reclen < 2 {
+            return count;
+        }
+        at += 2 + reclen;
+        count += 1;
+    }
+    return count;
+}
+
+fn tpi_header(out: mut List[u8], count: int, bytes: int) {
+    put32(out, TPI_V80);
+    put32(out, 56);
+    put32(out, TYPE_BASE);
+    put32(out, TYPE_BASE + count);
+    put32(out, bytes);
+    put16(out, STREAM_NONE);
+    put16(out, STREAM_NONE);
+    put32(out, HASH_KEY);
+    put32(out, HASH_BUCKETS);
+    var rest = 0;
+    while rest < 6 {
+        put32(out, 0);
+        rest += 1;
+    }
+}
+
+fn tpi_stream(records: List[u8]) -> List[u8] {
+    var out = List[u8]();
+    tpi_header(mut out, type_count(records), records.len());
+    append(mut out, records);
+    return out;
+}
+
+fn guid_lane(state: int, byte: int) -> int {
+    return (state * FNV + byte) & MASK32;
+}
+
+fn mix_bytes(lanes: mut List[int], data: List[u8]) {
+    var index = 0;
+    while index < data.len() {
+        let lane = index % 4;
+        list_set(lanes, lane, guid_lane(lanes[lane], int(data[index])));
+        index += 1;
+    }
+}
+
+fn guid_bytes(types: List[u8], symbols: List[u8]) -> List[u8] {
+    var lanes = [2166136261, 16777619, 709607, 374761393];
+    mix_bytes(mut lanes, types);
+    mix_bytes(mut lanes, symbols);
+    var out = List[u8]();
+    var lane = 0;
+    while lane < 4 {
+        put32(mut out, lanes[lane]);
+        lane += 1;
+    }
+    return out;
+}
+
+fn info_stream(guid: List[u8]) -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, PDB_VC70);
+    put32(mut out, 0);
+    put32(mut out, AGE);
+    var index = 0;
+    while index < 16 {
+        var byte = 0;
+        if index < guid.len() {
+            byte = int(guid[index]);
+        }
+        put(mut out, byte);
+        index += 1;
+    }
+    put32(mut out, 0);
+    put32(mut out, 0);
+    put32(mut out, 1);
+    put32(mut out, 0);
+    put32(mut out, 0);
+    return out;
+}
+
+fn put_contrib(out: mut List[u8], module: ModuleDebug) {
+    put16(out, module.section);
+    put16(out, 0);
+    put32(out, 0);
+    put32(out, module.section_size);
+    put32(out, module.section_flags);
+    put16(out, 1);
+    put16(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+}
+
+fn module_info(module: ModuleDebug) -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, 0);
+    put_contrib(mut out, module);
+    put16(mut out, 0);
+    put16(mut out, 5);
+    put32(mut out, module.sym_bytes);
+    put32(mut out, 0);
+    put32(mut out, module.c13_bytes);
+    put16(mut out, module.files);
+    put16(mut out, 0);
+    put32(mut out, 0);
+    put32(mut out, 0);
+    put32(mut out, 0);
+    put_cstr(mut out, "mana.obj");
+    put_cstr(mut out, "mana.obj");
+    align4(mut out);
+    return out;
+}
+
+fn contrib_stream(module: ModuleDebug) -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, CONTRIB_V60);
+    put_contrib(mut out, module);
+    return out;
+}
+
+fn seg_flags(flags: int) -> int {
+    var out = 264;
+    if flags & SCN_READ != 0 {
+        out = out | 1;
+    }
+    if flags & SCN_WRITE != 0 {
+        out = out | 2;
+    }
+    if flags & SCN_EXEC != 0 {
+        out = out | 4;
+    }
+    return out;
+}
+
+fn section_map(pes: List[PeSec]) -> List[u8] {
+    var out = List[u8]();
+    put16(mut out, pes.len());
+    put16(mut out, pes.len());
+    for sec in pes {
+        put16(mut out, seg_flags(sec.flags));
+        put16(mut out, 0);
+        put16(mut out, 0);
+        put16(mut out, 0);
+        put16(mut out, STREAM_NONE);
+        put16(mut out, STREAM_NONE);
+        put32(mut out, 0);
+        put32(mut out, sec.vsize);
+    }
+    return out;
+}
+
+fn dbi_header(out: mut List[u8], mod_size: int, contrib: int, map: int, sources: int, names: int) {
+    put32(out, MASK32);
+    put32(out, DBI_V70);
+    put32(out, AGE);
+    put16(out, STREAM_NONE);
+    put16(out, 0);
+    put16(out, STREAM_NONE);
+    put16(out, 0);
+    put16(out, STREAM_NONE);
+    put16(out, 0);
+    put32(out, mod_size);
+    put32(out, contrib);
+    put32(out, map);
+    put32(out, sources);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+    put32(out, names);
+    put16(out, 0);
+    put16(out, MACHINE);
+    put32(out, 0);
+}
+
+fn ec_names() -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, EC_SIGNATURE);
+    put32(mut out, 1);
+    put32(mut out, 1);
+    put(mut out, 0);
+    put32(mut out, 0);
+    put32(mut out, 0);
+    return out;
+}
+
+fn dbi_stream(module: ModuleDebug, pes: List[PeSec]) -> List[u8] {
+    let info = module_info(module);
+    let contrib = contrib_stream(module);
+    let map = section_map(pes);
+    let names = ec_names();
+    var out = List[u8]();
+    dbi_header(mut out, info.len(), contrib.len(), map.len(), module.file_info.len(), names.len());
+    append(mut out, info);
+    append(mut out, contrib);
+    append(mut out, map);
+    append(mut out, module.file_info);
+    append(mut out, names);
+    return out;
+}
+
+fn pack_pdb(module: ModuleDebug, pes: List[PeSec], guid: List[u8]) -> List[u8] {
+    var streams = List[List[u8]]();
+    streams.push(List[u8]());
+    streams.push(info_stream(guid));
+    streams.push(tpi_stream(module.types));
+    streams.push(dbi_stream(module, pes));
+    streams.push(tpi_stream(List[u8]()));
+    streams.push(copy(module.stream));
+    return pack_msf(streams);
+}
+
+fn rsds_bytes(guid: List[u8], name: str) -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, RSDS);
+    var index = 0;
+    while index < 16 {
+        var byte = 0;
+        if index < guid.len() {
+            byte = int(guid[index]);
+        }
+        put(mut out, byte);
+        index += 1;
+    }
+    put32(mut out, AGE);
+    put_text(mut out, name);
+    put(mut out, 0);
+    return out;
+}
+
+fn debug_raw(guid: List[u8], name: str, rva: int, foff: int) -> List[u8] {
+    let body = rsds_bytes(guid, name);
+    var out = List[u8]();
+    put32(mut out, 0);
+    put32(mut out, 0);
+    put16(mut out, 0);
+    put16(mut out, 0);
+    put32(mut out, CODEVIEW);
+    put32(mut out, body.len());
+    put32(mut out, rva + DEBUG_DIRECTORY);
+    put32(mut out, foff + DEBUG_DIRECTORY);
+    append(mut out, body);
+    return out;
+}
+
+fn pdb_section(g: Asm) -> List[u8] {
+    var index = 0;
+    while index < g.secs.len() {
+        if g.secs[index].kind == SecKind.Pdb {
+            return copy(g.secs[index].bytes);
+        }
+        index += 1;
+    }
+    return List[u8]();
+}
+
+pub fn attach_codeview(
+    g: mut Asm,
+    pes: mut List[PeSec],
+    pe_of: List[int],
+    pe_base: List[int],
+    rva: int,
+    foff: int,
+    pdb_name: str,
+) -> (int, int) {
+    let blob = pdb_section(g);
+    if blob.len() == 0 {
+        return (rva, foff);
+    }
+    let module = module_debug(g, blob, pe_of, pe_base, pes);
+    if module.stream.len() == 0 {
+        return (rva, foff);
+    }
+    let guid = guid_bytes(module.types, module.stream);
+    g.pdb = pack_pdb(module, pes, guid);
+    let raw = debug_raw(guid, pdb_name, rva, foff);
+    let size = raw.len();
+    pes.push(PeSec(
+        name = DEBUG_SECTION,
+        flags = SCN_DATA | SCN_READ | SCN_DISCARD,
+        bytes = raw,
+        vsize = size,
+        rva = rva,
+        foff = foff,
+    ));
+    let span = align_up(size, BLOCK);
+    return (align_up(rva + size, BLOCK), foff + span);
+}
+
+pub fn patch_debug_directory(out: mut List[u8], pes: List[PeSec]) {
+    let index = sec_named(pes, DEBUG_SECTION);
+    if index < 0 || out.len() < 320 {
+        return;
+    }
+    set32(out, 312, pes[index].rva);
+    set32(out, 316, DEBUG_DIRECTORY);
+}

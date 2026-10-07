@@ -1,0 +1,235 @@
+import asm.{Asm, SecKind};
+import asm_bytes.{get_le, put32};
+import pdb_lines.{line_bytes, source_index};
+import pdb_proc.{CvFunc, CvLocal, FnSpan, write_compile, write_objname, write_proc};
+import pe.{PeSec, SCN_EXEC, sym_rva};
+import str.{Builder};
+
+const CV_SIGNATURE: int = 4;
+
+struct Cursor {
+    bytes: List[u8];
+    at: int;
+}
+
+pub struct ModuleDebug {
+    pub types: List[u8];
+    pub stream: List[u8];
+    pub sym_bytes: int;
+    pub c13_bytes: int;
+    pub files: int;
+    pub section: int;
+    pub section_size: int;
+    pub section_flags: int;
+    pub file_info: List[u8];
+}
+
+fn empty_module() -> ModuleDebug {
+    return ModuleDebug(
+        types = List[u8](),
+        stream = List[u8](),
+        sym_bytes = 0,
+        c13_bytes = 0,
+        files = 0,
+        section = 1,
+        section_size = 0,
+        section_flags = 0,
+        file_info = List[u8](),
+    );
+}
+
+fn read_u8(cur: mut Cursor) -> int {
+    if cur.at >= cur.bytes.len() {
+        return 0;
+    }
+    let value = int(cur.bytes[cur.at]);
+    cur.at = cur.at + 1;
+    return value;
+}
+
+fn read_u32(cur: mut Cursor) -> int {
+    if cur.at + 4 > cur.bytes.len() {
+        cur.at = cur.bytes.len();
+        return 0;
+    }
+    let value = get_le(cur.bytes, cur.at, 4);
+    cur.at = cur.at + 4;
+    return value;
+}
+
+fn read_i32(cur: mut Cursor) -> int {
+    let bits = read_u32(cur);
+    if bits >= 2147483648 {
+        return bits - 4294967296;
+    }
+    return bits;
+}
+
+fn read_cstr(cur: mut Cursor) -> str {
+    var built = Builder.new();
+    while cur.at < cur.bytes.len() {
+        let byte = read_u8(cur);
+        if byte == 0 {
+            return built.finish();
+        }
+        built.push_byte(byte);
+    }
+    return built.finish();
+}
+
+fn take_bytes(cur: mut Cursor, count: int) -> List[u8] {
+    var out = List[u8]();
+    var index = 0;
+    while index < count && cur.at < cur.bytes.len() {
+        out.push(cur.bytes[cur.at]);
+        cur.at = cur.at + 1;
+        index += 1;
+    }
+    return out;
+}
+
+fn read_locals(cur: mut Cursor, count: int) -> List[CvLocal] {
+    var locals = List[CvLocal]();
+    var index = 0;
+    while index < count {
+        locals.push(CvLocal(
+            name = read_cstr(cur),
+            type_index = read_u32(cur),
+            offset = read_i32(cur),
+            register = read_i32(cur),
+            parameter = read_u8(cur) != 0,
+        ));
+        index += 1;
+    }
+    return locals;
+}
+
+fn read_funcs(cur: mut Cursor, count: int) -> List[CvFunc] {
+    var funcs = List[CvFunc]();
+    var index = 0;
+    while index < count {
+        let start = read_cstr(cur);
+        let end = read_cstr(cur);
+        let name = read_cstr(cur);
+        let locals = read_locals(cur, read_u32(cur));
+        funcs.push(CvFunc(name = name, start = start, end = end, locals = locals));
+        index += 1;
+    }
+    return funcs;
+}
+
+fn text_index(g: Asm) -> int {
+    var index = 0;
+    while index < g.secs.len() {
+        if g.secs[index].kind == SecKind.Text {
+            return index;
+        }
+        index += 1;
+    }
+    return -1;
+}
+
+fn code_index(pes: List[PeSec]) -> int {
+    var index = 0;
+    while index < pes.len() {
+        if pes[index].flags & SCN_EXEC != 0 {
+            return index;
+        }
+        index += 1;
+    }
+    return 0;
+}
+
+fn symbol_rva(g: Asm, name: str, pe_of: List[int], pe_base: List[int], pes: List[PeSec]) -> int {
+    match g.symat.at(name) {
+        .Some(index) => {
+            let sym = copy(list_get(g.syms, copy(index)));
+            return sym_rva(g, sym, pe_of, pe_base, pes);
+        },
+        .None => return -1,
+    }
+}
+
+fn function_span(
+    g: Asm,
+    function: CvFunc,
+    pe_of: List[int],
+    pe_base: List[int],
+    pes: List[PeSec],
+    text_rva: int,
+    section: int,
+) -> FnSpan {
+    let start = symbol_rva(g, function.start, pe_of, pe_base, pes);
+    let end = symbol_rva(g, function.end, pe_of, pe_base, pes);
+    if start < 0 || end <= start {
+        return FnSpan(off = -1, size = 0, section = section);
+    }
+    return FnSpan(off = start - text_rva, size = end - start, section = section);
+}
+
+fn append(out: mut List[u8], data: List[u8]) {
+    var index = 0;
+    while index < data.len() {
+        out.push(data[index]);
+        index += 1;
+    }
+}
+
+pub fn module_debug(
+    g: Asm,
+    blob: List[u8],
+    pe_of: List[int],
+    pe_base: List[int],
+    pes: List[PeSec],
+) -> ModuleDebug {
+    if blob.len() < 8 || get_le(blob, 0, 4) != 0x4244504D {
+        return empty_module();
+    }
+    var cur = Cursor(bytes = copy(blob), at = 4);
+    let type_len = read_u32(mut cur);
+    let types = take_bytes(mut cur, type_len);
+    let proc_type = read_u32(mut cur);
+    let funcs = read_funcs(mut cur, read_u32(mut cur));
+    let text = text_index(g);
+    let code = code_index(pes);
+    var text_rva = 0;
+    var section_size = 0;
+    var section_flags = 0;
+    if code >= 0 && code < pes.len() {
+        text_rva = pes[code].rva;
+        section_size = pes[code].vsize;
+        section_flags = pes[code].flags;
+    }
+    var stream = List[u8]();
+    put32(mut stream, CV_SIGNATURE);
+    write_objname(mut stream);
+    write_compile(mut stream);
+    var spans = List[FnSpan]();
+    for function in funcs {
+        let span = function_span(g, function, pe_of, pe_base, pes, text_rva, code + 1);
+        if span.off < 0 {
+            continue;
+        }
+        write_proc(mut stream, function, proc_type, span);
+        spans.push(span);
+    }
+    let sym_bytes = stream.len();
+    var base = 0;
+    if text >= 0 && text < pe_base.len() {
+        base = pe_base[text];
+    }
+    let (line_data, file_count) = line_bytes(g, spans, text, base);
+    append(mut stream, line_data);
+    put32(mut stream, 0);
+    return ModuleDebug(
+        types = types,
+        stream = stream,
+        sym_bytes = sym_bytes,
+        c13_bytes = line_data.len(),
+        files = file_count,
+        section = code + 1,
+        section_size = section_size,
+        section_flags = section_flags,
+        file_info = source_index(g.debug.files),
+    );
+}

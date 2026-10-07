@@ -1,6 +1,8 @@
 import asm.{SecKind};
+import model.{Compiler};
 import target.{ObjFormat};
 import tgen.{Tgen, tdirective, tlabel};
+import tgen_dwarf_vars.{DwarfPiece, child_pieces, debug_abbrevs, pieces_len};
 import tgen_emit.{imm_list};
 import tgen_operand.{Operand, imm, name_arg, string_arg};
 import tgen_pool.{escape};
@@ -16,10 +18,7 @@ const COMP_DIR: str = ".";
 const DWARF_VERSION: int = 4;
 const ADDRESS_SIZE: int = 8;
 const UNIT_CODE: int = 1;
-const FUNCTION_CODE: int = 2;
 const DW_TAG_COMPILE_UNIT: int = 17;
-const DW_TAG_SUBPROGRAM: int = 46;
-const DW_CHILDREN_NO: int = 0;
 const DW_CHILDREN_YES: int = 1;
 const DW_AT_NAME: int = 3;
 const DW_AT_STMT_LIST: int = 16;
@@ -39,10 +38,21 @@ const WORD_BYTES: int = 4;
 const BYTE_BITS: int = 8;
 const BYTE_MASK: int = 255;
 
+pub struct DebugLocal {
+    pub name: str;
+    pub type_id: int;
+    pub offset: int;
+    pub reference: bool;
+    pub parameter: bool;
+    pub register: int;
+}
+
 pub struct DebugFunction {
     pub name: str;
     pub start: str;
     pub end: str;
+    pub base: int;
+    pub locals: List[DebugLocal];
 }
 
 fn debug_section(g: mut Tgen, kind: SecKind, label: str) {
@@ -79,27 +89,46 @@ fn abbreviations(g: mut Tgen) {
     abbrev.extend([DW_AT_NAME, DW_FORM_STRING, DW_AT_COMP_DIR, DW_FORM_STRING]);
     abbrev.extend([DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET]);
     abbrev.extend([DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_ADDR, 0, 0]);
-    abbrev.extend([FUNCTION_CODE, DW_TAG_SUBPROGRAM, DW_CHILDREN_NO, DW_AT_NAME, DW_FORM_STRING]);
-    abbrev.extend([DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_ADDR, 0, 0]);
+    abbrev.extend(debug_abbrevs());
     abbrev.push(END_OF_ENTRIES);
     tdirective(g, .Byte, imm_list(abbrev));
 }
 
-fn unit_size(name: str, functions: List[DebugFunction]) -> int {
-    let header = HALF_BYTES + WORD_BYTES + 1;
+fn header_size(name: str) -> int {
     let strings = PRODUCER.len() + name.len() + COMP_DIR.len() + 3;
-    var size = header + 1 + strings + HALF_BYTES + WORD_BYTES + ADDRESS_SIZE * 2 + 1;
-    for function in functions {
-        size += 1 + function.name.len() + 1 + ADDRESS_SIZE * 2;
-    }
-    return size;
+    return HALF_BYTES + WORD_BYTES + 1 + 1 + strings + HALF_BYTES + WORD_BYTES + ADDRESS_SIZE * 2;
 }
 
-pub fn compile_unit(g: mut Tgen, name: str, functions: List[DebugFunction]) {
+fn emit_bytes(g: mut Tgen, data: List[int]) {
+    var index = 0;
+    while index < data.len() {
+        var chunk = List[int]();
+        var count = 0;
+        while count < 16 && index < data.len() {
+            chunk.push(data[index]);
+            index += 1;
+            count += 1;
+        }
+        tdirective(g, .Byte, imm_list(chunk));
+    }
+}
+
+fn emit_pieces(g: mut Tgen, pieces: List[DwarfPiece]) {
+    for piece in pieces {
+        match piece {
+            .Bytes(data) => emit_bytes(g, data),
+            .Symbol(name) => tdirective(g, .Quad, [name_arg(name)]),
+        }
+    }
+}
+
+pub fn compile_unit(compiler: Compiler, g: mut Tgen, name: str, functions: List[DebugFunction]) {
     abbreviations(g);
     debug_section(g, SecKind.DebugLine, LINE_START);
     debug_section(g, SecKind.DebugInfo, INFO_START);
-    tdirective(g, .Long, [imm(unit_size(name, functions))]);
+    let header = header_size(name);
+    let children = child_pieces(compiler, g.lay, header, functions);
+    tdirective(g, .Long, [imm(header + pieces_len(children) + 1)]);
     half(g, DWARF_VERSION);
     tdirective(g, .Long, [section_offset(g, ABBREV_START)]);
     tdirective(g, .Byte, [imm(ADDRESS_SIZE), imm(UNIT_CODE)]);
@@ -110,11 +139,6 @@ pub fn compile_unit(g: mut Tgen, name: str, functions: List[DebugFunction]) {
     tdirective(g, .Long, [section_offset(g, LINE_START)]);
     tdirective(g, .Quad, [name_arg(TEXT_START)]);
     tdirective(g, .Quad, [name_arg(TEXT_END)]);
-    for function in functions {
-        tdirective(g, .Byte, [imm(FUNCTION_CODE)]);
-        text(g, function.name);
-        tdirective(g, .Quad, [name_arg(function.start)]);
-        tdirective(g, .Quad, [name_arg(function.end)]);
-    }
+    emit_pieces(g, children);
     tdirective(g, .Byte, [imm(END_OF_ENTRIES)]);
 }

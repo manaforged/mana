@@ -1,0 +1,145 @@
+import asm_bytes.{put, put32, put_text};
+
+pub const BLOCK: int = 4096;
+
+fn block_count(size: int) -> int {
+    if size <= 0 {
+        return 0;
+    }
+    return (size + BLOCK - 1) / BLOCK;
+}
+
+fn superblock(blocks: int, directory: int) -> List[u8] {
+    var out = List[u8]();
+    put_text(mut out, "Microsoft C/C++ MSF 7.00");
+    put(mut out, 13);
+    put(mut out, 10);
+    put(mut out, 26);
+    put_text(mut out, "DS");
+    put(mut out, 0);
+    put(mut out, 0);
+    put(mut out, 0);
+    put32(mut out, BLOCK);
+    put32(mut out, 1);
+    put32(mut out, blocks);
+    put32(mut out, directory);
+    put32(mut out, 0);
+    put32(mut out, 3);
+    return out;
+}
+
+fn free_map(blocks: int) -> List[u8] {
+    var out = List[u8]();
+    while out.len() < BLOCK {
+        out.push(u8(255));
+    }
+    var block = 0;
+    while block < blocks {
+        let at = block / 8;
+        let bit = 1 << (block % 8);
+        list_set(out, at, u8(int(out[at]) & (255 - bit)));
+        block += 1;
+    }
+    return out;
+}
+
+fn place(file: mut List[u8], block: int, data: List[u8]) {
+    var index = 0;
+    let base = block * BLOCK;
+    while index < data.len() && index < BLOCK {
+        list_set(file, base + index, data[index]);
+        index += 1;
+    }
+}
+
+fn place_blocks(file: mut List[u8], blocks: List[int], data: List[u8]) {
+    var offset = 0;
+    for block in blocks {
+        var index = 0;
+        while index < BLOCK && offset < data.len() {
+            list_set(file, block * BLOCK + index, data[offset]);
+            offset += 1;
+            index += 1;
+        }
+    }
+}
+
+fn zeros(count: int) -> List[u8] {
+    var out = List[u8]();
+    while out.len() < count {
+        out.push(u8(0));
+    }
+    return out;
+}
+
+fn directory_bytes(streams: List[List[u8]], layout: List[List[int]]) -> List[u8] {
+    var out = List[u8]();
+    put32(mut out, streams.len());
+    for stream in streams {
+        put32(mut out, stream.len());
+    }
+    for row in layout {
+        for block in row {
+            put32(mut out, block);
+        }
+    }
+    return out;
+}
+
+fn stream_layout(streams: List[List[u8]], next: int) -> (List[List[int]], int) {
+    var layout = List[List[int]]();
+    var at = next;
+    for stream in streams {
+        var row = List[int]();
+        var count = 0;
+        let blocks = block_count(stream.len());
+        while count < blocks {
+            row.push(at);
+            at += 1;
+            count += 1;
+        }
+        layout.push(row);
+    }
+    return (layout, at);
+}
+
+fn taken(blocks: int) -> List[int] {
+    var row = List[int]();
+    var next = 4;
+    var index = 0;
+    while index < blocks {
+        row.push(next);
+        next += 1;
+        index += 1;
+    }
+    return row;
+}
+
+pub fn pack_msf(streams: List[List[u8]]) -> List[u8] {
+    var data_blocks = 0;
+    for stream in streams {
+        data_blocks += block_count(stream.len());
+    }
+    let directory_size = 4 + streams.len() * 4 + data_blocks * 4;
+    let dir_blocks = taken(block_count(directory_size));
+    let next = 4 + dir_blocks.len();
+    let (rows, blocks) = stream_layout(streams, next);
+    let directory = directory_bytes(streams, rows);
+    var map = List[u8]();
+    for block in dir_blocks {
+        put32(mut map, block);
+    }
+    var file = zeros(blocks * BLOCK);
+    place(mut file, 0, superblock(blocks, directory.len()));
+    let fpm = free_map(blocks);
+    place(mut file, 1, fpm);
+    place(mut file, 2, copy(fpm));
+    place(mut file, 3, map);
+    place_blocks(mut file, dir_blocks, directory);
+    var index = 0;
+    while index < streams.len() {
+        place_blocks(mut file, rows[index], streams[index]);
+        index += 1;
+    }
+    return file;
+}

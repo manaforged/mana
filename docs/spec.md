@@ -347,6 +347,8 @@ for i in 0..words.len() { ... }    // half-open Range
 
 - `for` iterates any `Iterator`.
 - Adaptors are lazy.
+- Read iteration borrows the collection. An iterator created for the
+  loop drops when the loop finishes, breaks, or returns.
 
 ### `own` on a scrutinee
 
@@ -372,6 +374,9 @@ That covers fallthrough, `return`, `.Err`, `?`, `break`, and
 ### `match`, `guard`, `if let`, `while let`
 
 - `match` is exhaustive.
+- Patterns over borrowed enum values use their source storage, including
+  indexed fields. A read pattern does not retain or destroy the payload;
+  a writable pattern changes that payload in place.
 - `guard pattern = expr else { diverge }` binds for the rest of the
   block.
 - `if let` matches one variant. The loans of its bindings end with its
@@ -638,6 +643,23 @@ On an enum without fields, `@derive(Variants)` generates:
   parameters. Its body may then move them.
 - The closure drops only what the body did not move.
 
+### Arena storage
+
+- `Arena[T]` owns values addressed by `Id[T]`, which contains a slot
+  index and generation. An id does not retain a value.
+- `insert` takes ownership and assigns a fresh generation. Removed
+  slots can be reused without reviving an old id. Generation arithmetic
+  uses the normal checked integer rules.
+- `get` and `get_mut` return views tied to the arena. A removed or
+  stale id returns `.None`. `remove` returns the owned value once.
+- Ids must be used with the arena that created them; they do not carry
+  an arena identity. Equality compares the index and generation; ids
+  support `Hash` without requiring it on `T`.
+- Iteration yields `(Id[T], ref T)` pairs in slot order and skips empty
+  slots. `len` counts occupied slots.
+- Dropping an arena drops all remaining values, including a graph whose
+  edges form a cycle of ids.
+
 ### Threads and channels
 
 - A `Thread` joins when it drops, so no thread outlives the scope that
@@ -659,6 +681,8 @@ On an enum without fields, `@derive(Variants)` generates:
 - `import time.{Duration};` selects names, for types.
 - Declarations are private unless `pub`.
 - A `pub` signature cannot expose a private type.
+- A private struct field may hold a private type. Public fields and
+  enum payloads require public types.
 - Declaration order is free.
 
 ### Per-target code
@@ -682,6 +706,9 @@ mirrors `std/`. A file there replaces its common counterpart, so
 
 `@link("name")` on a foreign declaration names the library that defines
 it.
+
+Linux programs link no system library by default. A foreign declaration
+from the C library uses `@link("c", "linux")`.
 
 - Extra positional labels restrict the library to those targets:
   `@link("ws2_32", "windows")`.

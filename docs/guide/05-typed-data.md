@@ -49,6 +49,7 @@ fn total(items: List[Item]) -> f64 {
     return sum;
 }
 
+@effects(fs)
 fn run() ! IOError | JsonError | TomlError {
     let settings = toml.decode[Settings](fs.read_str("settings.toml")?)?;
     var items = json.decode[List[Item]](fs.read_str("items.json")?)?;
@@ -58,6 +59,7 @@ fn run() ! IOError | JsonError | TomlError {
     return .Ok;
 }
 
+@effects(fs)
 fn main() {
     match run() {
         .Ok => {},

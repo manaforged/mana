@@ -1,0 +1,312 @@
+import cli.{Cli, CliOption};
+import command_line.{command_args};
+import entity.{field_at};
+import fs.{list as fs_list, mkdir as fs_mkdir, read_str as fs_read, remove as fs_remove};
+import fs.{write_atomic};
+import io.{IOError};
+import path.{absolute as path_absolute, join as path_join};
+import process.{cwd as process_cwd, exit as process_exit};
+import project.{find_project};
+import tx_lock.{acquire_lock};
+import tx_journal.{Tx, first_line, join_ids, load_journal, parse_ids, read_optional};
+
+@derive(Eq)
+enum VerdictKind {
+    Clear;
+    Write;
+    Read;
+}
+
+struct Verdict {
+    kind: VerdictKind;
+    winner: int;
+    winner_writes: str;
+}
+
+@effects(fs, process)
+pub fn transactions_command(arguments: List[str]) ! IOError {
+    var words = List[str]();
+    var index = 2;
+    while index < arguments.len() {
+        words.push(copy(arguments[index]));
+        index = index + 1;
+    }
+    if words.len() == 0 {
+        print(list_transactions()?);
+        return;
+    }
+    if words[0] == "begin" {
+        print(begin_transaction(words)?);
+        return;
+    }
+    if words[0] == "commit" {
+        commit_transaction(words)?;
+        return;
+    }
+    return .Err(IOError.InvalidInput(message = "unknown transaction command"));
+}
+
+@effects(fs, process)
+fn workspace() -> str ! IOError {
+    let here = process_cwd();
+    match find_project(here)? {
+        .Some(project) => return copy(project.root),
+        .None => return path_absolute(here)?,
+    }
+}
+
+fn tx_dir(root: str) -> str {
+    return path_join(path_join(root, ".mana"), "tx");
+}
+
+fn plain_goal(text: str) -> bool {
+    var at = 0;
+    while at < text.len() {
+        let byte = text.byte(at);
+        if byte == 9 || byte == 10 || byte == 13 {
+            return false;
+        }
+        at = at + 1;
+    }
+    return true;
+}
+
+fn as_set(ids: List[int]) -> Map[int, int] {
+    var set = Map[int, int]();
+    for id in ids {
+        set.insert(id, 1);
+    }
+    return set;
+}
+
+fn overlaps(ids: List[int], set: Map[int, int]) -> bool {
+    for id in ids {
+        if set.contains(id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn judge(base: int, reads: List[int], writes: List[int], rows: List[Tx]) -> Verdict {
+    let write_set = as_set(writes);
+    let read_set = as_set(reads);
+    var write_hit = -1;
+    var read_hit = -1;
+    var write_list = "";
+    var read_list = "";
+    for row in rows {
+        if row.revision <= base {
+            continue;
+        }
+        if overlaps(row.writes, write_set) {
+            if write_hit < 0 || row.revision < write_hit {
+                write_hit = row.revision;
+                write_list = join_ids(row.writes);
+            }
+        } else if overlaps(row.writes, read_set) {
+            if read_hit < 0 || row.revision < read_hit {
+                read_hit = row.revision;
+                read_list = join_ids(row.writes);
+            }
+        }
+    }
+    if write_hit >= 0 {
+        return Verdict(kind = .Write, winner = write_hit, winner_writes = write_list);
+    }
+    if read_hit >= 0 {
+        return Verdict(kind = .Read, winner = read_hit, winner_writes = read_list);
+    }
+    return Verdict(kind = .Clear, winner = -1, winner_writes = "");
+}
+
+@effects(fs)
+fn open_names(dir: str) -> List[str] ! IOError {
+    match fs_list(dir) {
+        .Ok(found) => return found,
+        .Err(error) => match error {
+            .NotFound(_) => return [],
+            _ => return .Err(error),
+        },
+    }
+}
+
+@effects(fs, process)
+fn list_transactions() -> str ! IOError {
+    let root = workspace()?;
+    let lock = acquire_lock(tx_dir(root))?;
+    let names = open_names(path_join(tx_dir(root), "open"))?;
+    var ids = List[int]();
+    for name in names {
+        let id = name.to_int() ?? 0;
+        if id > 0 {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    var lines = List[str]();
+    lines.push("OPEN " + ids.len().to_str());
+    for id in ids {
+        let path = path_join(path_join(tx_dir(root), "open"), id.to_str());
+        let text = fs_read(path)?;
+        lines.push(id.to_str() + "\t" + first_line(text));
+    }
+    lock.close()?;
+    return "\n".join(lines);
+}
+
+@effects(fs)
+fn take_open_id(dir: str, names: List[str], rows: List[Tx]) -> int ! IOError {
+    let path = path_join(dir, "next");
+    var next = match fs_read(path) {
+        .Ok(stored) => stored.trim().to_int() ?? 0,
+        .Err(error) => match error {
+            .NotFound(_) => 1,
+            _ => return .Err(error),
+        },
+    };
+    if next <= 0 {
+        return .Err(IOError.InvalidInput(message = "transaction counter is damaged"));
+    }
+    for row in rows {
+        if row.id >= next {
+            next = row.id + 1;
+        }
+    }
+    for name in names {
+        let id = name.to_int() ?? 0;
+        if id >= next {
+            next = id + 1;
+        }
+    }
+    let body = (next + 1).to_str() + "\n";
+    write_atomic(path, path + ".pending", body.bytes())?;
+    return next;
+}
+
+@effects(fs, process)
+fn begin_transaction(words: List[str]) -> str ! IOError {
+    let spec = Cli(
+        program = "mana transactions begin",
+        options = [
+            CliOption(name = "base", takes_value = true),
+            CliOption(name = "goal", takes_value = true),
+            CliOption(name = "reads", takes_value = true),
+            CliOption(name = "writes", takes_value = true),
+        ],
+        positional = .None,
+    );
+    let parsed = command_args(spec, words, 1)?;
+    let base_text = match parsed.value("base") {
+        .Some(text) => text,
+        .None => {
+            return .Err(IOError.InvalidInput(message = "a transaction needs --base"));
+        },
+    };
+    let base = base_text.to_int() ?? -1;
+    if base < 0 {
+        let message = "base must be a non-negative integer";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    let goal = match parsed.value("goal") {
+        .Some(text) => copy(text),
+        .None => "",
+    };
+    if goal.len() == 0 || !plain_goal(goal) {
+        let message = "a transaction needs a goal without tabs or newlines";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    let reads = parse_ids(parsed.value("reads") ?? "")?;
+    let writes = parse_ids(parsed.value("writes") ?? "")?;
+    let root = workspace()?;
+    let dir = tx_dir(root);
+    let open = path_join(dir, "open");
+    fs_mkdir(open)?;
+    let lock = acquire_lock(dir)?;
+    let rows = load_journal(path_join(dir, "journal"))?;
+    if base > rows.len() {
+        return .Err(IOError.InvalidInput(message = "base is newer than the transaction journal"));
+    }
+    let id = take_open_id(dir, open_names(open)?, rows)?;
+    let body = base.to_str() + "\t" + join_ids(reads) + "\t" + join_ids(writes) + "\t" + goal
+        + "\n";
+    let path = path_join(open, id.to_str());
+    write_atomic(path, path + ".pending", body.bytes())?;
+    lock.close()?;
+    return "OPEN " + id.to_str();
+}
+
+fn clash_text(kind: str, base: int, writes: str, verdict: Verdict) -> str {
+    return kind + "\nbase " + base.to_str() + "\nwinner " + verdict.winner.to_str()
+        + "\nwinner-writes " + verdict.winner_writes + "\nwrites " + writes;
+}
+
+@effects(fs, process)
+fn commit_transaction(words: List[str]) ! IOError {
+    if words.len() != 2 {
+        let message = "usage: mana transactions commit ID";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    let id = words[1].to_int() ?? 0;
+    if id <= 0 {
+        let message = "transaction id must be a positive integer";
+        return .Err(IOError.InvalidInput(message = message));
+    }
+    let root = workspace()?;
+    let dir = tx_dir(root);
+    let journal = path_join(dir, "journal");
+    let lock = acquire_lock(dir)?;
+    let rows = load_journal(journal)?;
+    for row in rows {
+        if row.id == id {
+            return .Err(IOError.InvalidInput(message = "transaction is already committed"));
+        }
+    }
+    let open = path_join(path_join(dir, "open"), id.to_str());
+    let text = match fs_read(open) {
+        .Ok(found) => found,
+        .Err(error) => match error {
+            .NotFound(_) => {
+                let message = "no open transaction " + id.to_str();
+                return .Err(IOError.InvalidInput(message = message));
+            },
+            _ => return .Err(error),
+        },
+    };
+    let line = first_line(text);
+    let base = field_at(line, 0).to_int() ?? -1;
+    let reads = parse_ids(field_at(line, 1))?;
+    let writes = parse_ids(field_at(line, 2))?;
+    let goal = field_at(line, 3);
+    var fields = 1;
+    for byte in line.bytes() {
+        if byte == 9 {
+            fields = fields + 1;
+        }
+    }
+    if base < 0 || base > rows.len() || fields != 4 || goal.len() == 0 || !plain_goal(goal)
+        || text != line + "\n" {
+        return .Err(IOError.InvalidInput(message = "open transaction is unreadable"));
+    }
+    let revision = rows.len() + 1;
+    let verdict = judge(base, reads, writes, rows);
+    if verdict.kind == VerdictKind.Clear {
+        let stored = revision.to_str() + "\t" + base.to_str() + "\t" + join_ids(reads) + "\t"
+            + join_ids(writes) + "\t" + goal + "\t" + id.to_str() + "\n";
+        let previous = read_optional(journal)?;
+        let body = previous + stored;
+        write_atomic(journal, journal + ".pending", body.bytes())?;
+        fs_remove(open)?;
+        lock.close()?;
+        print("INDEPENDENT");
+        print("revision " + revision.to_str());
+        return;
+    }
+    var kind = "STALE_READ";
+    if verdict.kind == VerdictKind.Write {
+        kind = "WRITE_CONFLICT";
+    }
+    lock.close()?;
+    print(clash_text(kind, base, join_ids(writes), verdict));
+    process_exit(1);
+}

@@ -2,6 +2,18 @@
 
 Every public std item with its signature. `mana doc` writes this file, and `mana doc --check` fails when it is stale.
 
+## arena
+
+- `arena.Arena.contains`: `pub fn contains(self, id: Id[T]) -> bool`
+- `arena.Arena.get_mut`: `pub fn get_mut(mut self, id: Id[T]) -> ref(self) Option[mut ref T]`
+- `arena.Arena.get`: `pub fn get(self, id: Id[T]) -> ref(self) Option[ref T]`
+- `arena.Arena.insert`: `pub fn insert(mut self, value: own T) -> Id[T]`
+- `arena.Arena.len`: `@noalloc pub fn len(self) -> int`
+- `arena.Arena.remove`: `pub fn remove(mut self, id: Id[T]) -> Option[T]`
+- `arena.ArenaIter`: `pub struct ArenaIter[T] { }`
+- `arena.Arena`: `pub struct Arena[T] { }`
+- `arena.Id`: `pub struct Id[T] { }`
+
 ## binary
 
 - `binary.append_u16_be`: `pub fn append_u16_be(out: mut List[u8], value: u16)`
@@ -44,15 +56,15 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `cli.CliArgs`: `pub struct CliArgs { }`
 - `cli.CliError`: `pub enum CliError { @display("help requested") Help; @display("unknown option {option}") Unknown(option: str); @display("unexpected argument {argument}") Unexpected(argument: str); @display("option --{option} requires a value") MissingValue(option: str); @display("option --{option} has invalid value '{value}'") BadValue(option: str, value: str); }`
 - `cli.CliOption`: `pub struct CliOption { pub name: str; pub short: Option[str] = .None; pub takes_value: bool = false; pub default: Option[str] = .None; pub help: Option[str] = .None; }`
-- `cli.CliParser.new`: `@lang(cli_start) pub fn new() -> CliParser`
+- `cli.CliParser.new`: `@effects(process) @lang(cli_start) pub fn new() -> CliParser`
 - `cli.CliParser`: `pub struct CliParser { }`
 - `cli.CliValue`: `pub struct CliValue { }`
 - `cli.Cli`: `pub struct Cli { pub program: str; pub options: List[CliOption] = []; pub positional: Option[str] = .None; pub summary: Option[str] = .None; pub arguments: Option[List[str]] = .None; }`
-- `cli.Command.parse`: `fn parse() -> Self`
+- `cli.Command.parse`: `@effects(process) fn parse() -> Self`
 - `cli.Command`: `@lang(cli) pub trait Command`
-- `cli.exit`: `pub fn exit(spec: Cli, error: CliError) -> Never`
+- `cli.exit`: `@effects(process) pub fn exit(spec: Cli, error: CliError) -> Never`
 - `cli.help_text`: `pub fn help_text(spec: Cli) -> str`
-- `cli.parse`: `pub fn parse(spec: Cli) -> CliArgs ! CliError`
+- `cli.parse`: `@effects(process) pub fn parse(spec: Cli) -> CliArgs ! CliError`
 
 ## cmp
 
@@ -145,7 +157,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## crypto.p256
 
 - `crypto.p256.P256PrivateKey.from_bytes`: `pub fn from_bytes(data: Slice[u8]) -> P256PrivateKey ! KeyError`
-- `crypto.p256.P256PrivateKey.generate`: `pub fn generate() -> P256PrivateKey ! IOError`
+- `crypto.p256.P256PrivateKey.generate`: `@effects(random) pub fn generate() -> P256PrivateKey ! IOError`
 - `crypto.p256.P256PrivateKey.public_key`: `pub fn public_key(self) -> P256PublicKey`
 - `crypto.p256.P256PrivateKey.shared_secret`: `pub fn shared_secret(self, peer: P256PublicKey) -> List[u8] ! KeyError`
 - `crypto.p256.P256PrivateKey.sign`: `pub fn sign(self, digest: Slice[u8]) -> EcdsaSignature`
@@ -160,7 +172,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## crypto.p384
 
 - `crypto.p384.P384PrivateKey.from_bytes`: `pub fn from_bytes(data: Slice[u8]) -> P384PrivateKey ! KeyError`
-- `crypto.p384.P384PrivateKey.generate`: `pub fn generate() -> P384PrivateKey ! IOError`
+- `crypto.p384.P384PrivateKey.generate`: `@effects(random) pub fn generate() -> P384PrivateKey ! IOError`
 - `crypto.p384.P384PrivateKey.public_key`: `pub fn public_key(self) -> P384PublicKey`
 - `crypto.p384.P384PrivateKey.shared_secret`: `pub fn shared_secret(self, peer: P384PublicKey) -> List[u8] ! KeyError`
 - `crypto.p384.P384PrivateKey.to_bytes`: `pub fn to_bytes(self) -> List[u8]`
@@ -173,14 +185,14 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## crypto.random
 
-- `crypto.random.random_bytes`: `pub fn random_bytes(count: int) -> List[u8] ! IOError`
-- `crypto.random.random_int`: `pub fn random_int(low: int, high: int) -> int ! IOError`
+- `crypto.random.random_bytes`: `@effects(random) pub fn random_bytes(count: int) -> List[u8] ! IOError`
+- `crypto.random.random_int`: `@effects(random) pub fn random_int(low: int, high: int) -> int ! IOError`
 
 ## crypto.rsa
 
 - `crypto.rsa.RsaPrivateKey.new`: `pub fn new(modulus: Slice[u8], public_exponent: Slice[u8], private_exponent: Slice[u8], prime1: Slice[u8], prime2: Slice[u8]) -> RsaPrivateKey ! KeyError`
 - `crypto.rsa.RsaPrivateKey.public_key`: `pub fn public_key(self) -> RsaPublicKey`
-- `crypto.rsa.RsaPrivateKey.sign_pss`: `pub fn sign_pss(self, hash: SignatureHash, digest: Slice[u8]) -> List[u8] ! IOError | SignatureError`
+- `crypto.rsa.RsaPrivateKey.sign_pss`: `@effects(random) pub fn sign_pss(self, hash: SignatureHash, digest: Slice[u8]) -> List[u8] ! IOError | SignatureError`
 - `crypto.rsa.RsaPrivateKey`: `pub struct RsaPrivateKey { }`
 - `crypto.rsa.RsaPublicKey.bits`: `pub fn bits(self) -> int`
 - `crypto.rsa.RsaPublicKey.from_spki`: `pub fn from_spki(data: Slice[u8]) -> RsaPublicKey ! KeyError`
@@ -219,7 +231,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## crypto.x25519
 
 - `crypto.x25519.X25519PrivateKey.from_bytes`: `pub fn from_bytes(data: Slice[u8]) -> X25519PrivateKey ! KeyError`
-- `crypto.x25519.X25519PrivateKey.generate`: `pub fn generate() -> X25519PrivateKey ! IOError`
+- `crypto.x25519.X25519PrivateKey.generate`: `@effects(random) pub fn generate() -> X25519PrivateKey ! IOError`
 - `crypto.x25519.X25519PrivateKey.public_key`: `pub fn public_key(self) -> List[u8]`
 - `crypto.x25519.X25519PrivateKey.shared_secret`: `pub fn shared_secret(self, peer: Slice[u8]) -> List[u8] ! KeyError`
 - `crypto.x25519.X25519PrivateKey.to_bytes`: `pub fn to_bytes(self) -> List[u8]`
@@ -235,30 +247,34 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## fs
 
-- `fs.File.close`: `pub fn close(own self) ! IOError`
+- `fs.File.close`: `@effects(fs) pub fn close(own self) ! IOError`
+- `fs.File.sync`: `@effects(fs) pub fn sync(self) ! IOError`
 - `fs.File`: `pub struct File { }`
 - `fs.Metadata`: `pub struct Metadata { pub size: int; pub is_file: bool; pub is_dir: bool; pub modified: SystemTime; }`
-- `fs.append_str`: `pub fn append_str(path: str, text: str) ! IOError`
-- `fs.append`: `pub fn append(path: str, data: Slice[u8]) ! IOError`
-- `fs.copy_file`: `pub fn copy_file(from: str, to: str) ! IOError`
-- `fs.create`: `pub fn create(path: str) -> File ! IOError`
-- `fs.exists`: `pub fn exists(path: str) -> bool ! IOError`
-- `fs.is_dir`: `pub fn is_dir(path: str) -> bool`
-- `fs.is_file`: `pub fn is_file(path: str) -> bool`
-- `fs.list`: `pub fn list(path: str) -> List[str] ! IOError`
-- `fs.mkdir`: `pub fn mkdir(path: str) ! IOError`
-- `fs.open`: `pub fn open(path: str) -> File ! IOError`
-- `fs.read_str`: `pub fn read_str(path: str) -> str ! IOError`
-- `fs.read`: `pub fn read(path: str) -> List[u8] ! IOError`
-- `fs.remove_all`: `pub fn remove_all(path: str) ! IOError`
-- `fs.remove`: `pub fn remove(path: str) ! IOError`
-- `fs.rename`: `pub fn rename(from: str, to: str) ! IOError`
-- `fs.set_permissions`: `pub fn set_permissions(path: str, mode: int) ! IOError`
-- `fs.stat`: `pub fn stat(path: str) -> Metadata ! IOError`
-- `fs.temp_dir`: `pub fn temp_dir() -> str`
-- `fs.walk`: `pub fn walk(root: str) -> List[str] ! IOError`
-- `fs.write_str`: `pub fn write_str(path: str, text: str) ! IOError`
-- `fs.write`: `pub fn write(path: str, data: Slice[u8]) ! IOError`
+- `fs.append_str`: `@effects(fs) pub fn append_str(path: str, text: str) ! IOError`
+- `fs.append`: `@effects(fs) pub fn append(path: str, data: Slice[u8]) ! IOError`
+- `fs.copy_file`: `@effects(fs) pub fn copy_file(from: str, to: str) ! IOError`
+- `fs.create_dir`: `@effects(fs) pub fn create_dir(path: str) -> bool ! IOError`
+- `fs.create`: `@effects(fs) pub fn create(path: str) -> File ! IOError`
+- `fs.exists`: `@effects(fs) pub fn exists(path: str) -> bool ! IOError`
+- `fs.is_dir`: `@effects(fs) pub fn is_dir(path: str) -> bool`
+- `fs.is_file`: `@effects(fs) pub fn is_file(path: str) -> bool`
+- `fs.list`: `@effects(fs) pub fn list(path: str) -> List[str] ! IOError`
+- `fs.lock`: `@effects(fs) pub fn lock(path: str, blocking: bool) -> File ! IOError`
+- `fs.mkdir`: `@effects(fs) pub fn mkdir(path: str) ! IOError`
+- `fs.open`: `@effects(fs) pub fn open(path: str) -> File ! IOError`
+- `fs.read_str`: `@effects(fs) pub fn read_str(path: str) -> str ! IOError`
+- `fs.read`: `@effects(fs) pub fn read(path: str) -> List[u8] ! IOError`
+- `fs.remove_all`: `@effects(fs) pub fn remove_all(path: str) ! IOError`
+- `fs.remove`: `@effects(fs) pub fn remove(path: str) ! IOError`
+- `fs.rename`: `@effects(fs) pub fn rename(from: str, to: str) ! IOError`
+- `fs.set_permissions`: `@effects(fs) pub fn set_permissions(path: str, mode: int) ! IOError`
+- `fs.stat`: `@effects(fs) pub fn stat(path: str) -> Metadata ! IOError`
+- `fs.temp_dir`: `@effects(process) pub fn temp_dir() -> str`
+- `fs.walk`: `@effects(fs) pub fn walk(root: str, excluded: List[str]) -> List[str] ! IOError`
+- `fs.write_atomic`: `@effects(fs) pub fn write_atomic(path: str, stage: str, data: Slice[u8]) ! IOError`
+- `fs.write_str`: `@effects(fs) pub fn write_str(path: str, text: str) ! IOError`
+- `fs.write`: `@effects(fs) pub fn write(path: str, data: Slice[u8]) ! IOError`
 
 ## hash
 
@@ -285,21 +301,21 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `http.Response.stream`: `pub fn stream(status: Status, content_type: str, chunks: own Channel[List[u8]], producer: own thread.Thread) -> Response`
 - `http.Response`: `pub struct Response { pub status: Status; pub headers: Map[str, str]; pub body: List[u8]; pub chunks: Option[Channel[List[u8]]] = .None; pub producer: Option[thread.Thread] = .None; }`
 - `http.Server.port`: `pub fn port(self) -> int`
-- `http.Server.serve`: `pub fn serve(self, handler: fn(Request) -> Response, settings: ServerConfig) ! HttpError`
+- `http.Server.serve`: `@effects(fs, network, random) pub fn serve(self, handler: @effects(fs) fn(Request) -> Response, settings: ServerConfig) ! HttpError`
 - `http.Server.shutdown_handle`: `pub fn shutdown_handle(self) -> ServerHandle`
 - `http.ServerConfig`: `pub struct ServerConfig { pub workers: int = 8; pub max_requests: Option[int] = .None; pub timeout: Duration = Duration.seconds(30); pub max_body: int = 16777216; pub compress: bool = true; pub max_per_connection: int = 100; }`
-- `http.ServerHandle.shutdown`: `pub fn shutdown(self)`
+- `http.ServerHandle.shutdown`: `@effects(network) pub fn shutdown(self)`
 - `http.ServerHandle`: `pub struct ServerHandle { }`
 - `http.Server`: `pub struct Server { }`
 - `http.Status.reason`: `pub fn reason(self) -> str`
 - `http.Status`: `pub struct Status { pub code: int; }`
 - `http.format_date`: `pub fn format_date(time: SystemTime) -> str`
-- `http.get`: `pub fn get(address: str) -> Response ! HttpError`
-- `http.listen_tls`: `pub fn listen_tls(host: str, port: int, certificate: str, key: str) -> Server ! HttpError`
-- `http.listen`: `pub fn listen(host: str, port: int) -> Server ! HttpError`
+- `http.get`: `@effects(fs, network, clock, random) pub fn get(address: str) -> Response ! HttpError`
+- `http.listen_tls`: `@effects(network) pub fn listen_tls(host: str, port: int, certificate: str, key: str) -> Server ! HttpError`
+- `http.listen`: `@effects(network) pub fn listen(host: str, port: int) -> Server ! HttpError`
 - `http.parse_date`: `pub fn parse_date(text: str) -> Option[SystemTime]`
-- `http.post`: `pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError`
-- `http.send`: `pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError`
+- `http.post`: `@effects(fs, network, clock, random) pub fn post(address: str, content_type: str, body: str) -> Response ! HttpError`
+- `http.send`: `@effects(fs, network, clock, random) pub fn send(request: Request, config: ClientConfig) -> Response ! HttpError`
 
 ## int
 
@@ -437,30 +453,30 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## net
 
-- `net.Conn.close`: `pub fn close(own self) ! NetError`
+- `net.Conn.close`: `@effects(network) pub fn close(own self) ! NetError`
 - `net.Conn.set_read_timeout`: `pub fn set_read_timeout(mut self, timeout: Option[Duration])`
 - `net.Conn.set_write_timeout`: `pub fn set_write_timeout(mut self, timeout: Option[Duration])`
 - `net.Conn`: `pub struct Conn { }`
 - `net.Datagram`: `pub struct Datagram { pub size: int; pub host: str; pub port: int; }`
-- `net.Listener.accept`: `pub fn accept(self) -> Conn ! NetError`
-- `net.Listener.close`: `pub fn close(own self) ! NetError`
+- `net.Listener.accept`: `@effects(network) pub fn accept(self) -> Conn ! NetError`
+- `net.Listener.close`: `@effects(network) pub fn close(own self) ! NetError`
 - `net.Listener.port`: `pub fn port(self) -> int`
 - `net.Listener`: `pub struct Listener { }`
 - `net.NetError`: `pub enum NetError { @display("{operation}: connection refused") Refused(operation: Operation); @display("{operation}: timed out") TimedOut(operation: Operation); @display("{operation}: connection reset") Reset(operation: Operation); @display("{operation}: connection closed") Closed(operation: Operation); @display("resolve {host}: {message}") Dns(host: str, message: str); @display("{operation}: {code}") Os(operation: Operation, code: Errno); @display("{operation}: {message}") Tls(operation: Operation, message: str); }`
 - `net.Operation`: `pub enum Operation { @display("connect {address}") Connect(address: str); @display("listen {address}") Listen(address: str); @display("accept") Accept; @display("read") Read; @display("write") Write; @display("close") Close; @display("resolve {host}") Resolve(host: str); @display("tls handshake {peer}") TlsHandshake(peer: str); @display("tls read {peer}") TlsRead(peer: str); @display("tls write {peer}") TlsWrite(peer: str); @display("tls certificate {path}") TlsCertificate(path: str); }`
-- `net.UdpSocket.bind`: `pub fn bind(host: str, port: int) -> UdpSocket ! NetError`
-- `net.UdpSocket.close`: `pub fn close(own self) ! NetError`
+- `net.UdpSocket.bind`: `@effects(network) pub fn bind(host: str, port: int) -> UdpSocket ! NetError`
+- `net.UdpSocket.close`: `@effects(network) pub fn close(own self) ! NetError`
 - `net.UdpSocket.port`: `pub fn port(self) -> int`
-- `net.UdpSocket.recv_from`: `pub fn recv_from(self, buffer: mut List[u8], max: int) -> Datagram ! NetError`
-- `net.UdpSocket.send_to`: `pub fn send_to(self, data: Slice[u8], host: str, port: int) -> int ! NetError`
+- `net.UdpSocket.recv_from`: `@effects(network) pub fn recv_from(self, buffer: mut List[u8], max: int) -> Datagram ! NetError`
+- `net.UdpSocket.send_to`: `@effects(network) pub fn send_to(self, data: Slice[u8], host: str, port: int) -> int ! NetError`
 - `net.UdpSocket.set_read_timeout`: `pub fn set_read_timeout(mut self, timeout: Option[Duration])`
 - `net.UdpSocket.set_write_timeout`: `pub fn set_write_timeout(mut self, timeout: Option[Duration])`
 - `net.UdpSocket`: `pub struct UdpSocket { }`
-- `net.connect_unix`: `pub fn connect_unix(path: str, timeout: Option[Duration]) -> Conn ! NetError`
-- `net.connect`: `pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError`
-- `net.listen_unix`: `pub fn listen_unix(path: str) -> Listener ! NetError`
-- `net.listen`: `pub fn listen(host: str, port: int) -> Listener ! NetError`
-- `net.resolve`: `pub fn resolve(host: str) -> List[str] ! NetError`
+- `net.connect_unix`: `@effects(network) pub fn connect_unix(path: str, timeout: Option[Duration]) -> Conn ! NetError`
+- `net.connect`: `@effects(network) pub fn connect(host: str, port: int, timeout: Option[Duration]) -> Conn ! NetError`
+- `net.listen_unix`: `@effects(network) pub fn listen_unix(path: str) -> Listener ! NetError`
+- `net.listen`: `@effects(network) pub fn listen(host: str, port: int) -> Listener ! NetError`
+- `net.resolve`: `@effects(network) pub fn resolve(host: str) -> List[str] ! NetError`
 
 ## option
 
@@ -535,17 +551,18 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `process.ExitStatus`: `@derive(Eq) pub enum ExitStatus { Exited(code: int); Signaled(signal: int); TimedOut; }`
 - `process.Output`: `pub struct Output { pub status: ExitStatus; pub stdout: str; pub stderr: str; }`
 - `process.ProcessConfig`: `pub struct ProcessConfig { pub env: List[(str, str)] = []; pub timeout: Option[Duration] = .None; pub dir: Option[str] = .None; }`
-- `process.args`: `pub fn args() -> List[str]`
-- `process.cwd`: `pub fn cwd() -> str`
-- `process.env`: `pub fn env(name: str) -> Option[str]`
-- `process.executable`: `pub fn executable() -> str ! IOError`
-- `process.exit`: `pub fn exit(code: int) -> Never`
-- `process.id`: `pub fn id() -> int`
-- `process.output`: `pub fn output(arguments: List[str], config: ProcessConfig) -> Output ! IOError`
+- `process.alive`: `@effects(process) pub fn alive(pid: int) -> bool`
+- `process.args`: `@effects(process) pub fn args() -> List[str]`
+- `process.cwd`: `@effects(process) pub fn cwd() -> str`
+- `process.env`: `@effects(process) pub fn env(name: str) -> Option[str]`
+- `process.executable`: `@effects(process) pub fn executable() -> str ! IOError`
+- `process.exit`: `@effects(process) pub fn exit(code: int) -> Never`
+- `process.id`: `@effects(process) pub fn id() -> int`
+- `process.output`: `@effects(fs, process) pub fn output(arguments: List[str], config: ProcessConfig) -> Output ! IOError`
 - `process.platform`: `pub fn platform() -> Os`
-- `process.run`: `pub fn run(arguments: List[str]) -> ExitStatus ! IOError`
-- `process.set_env`: `pub fn set_env(name: str, value: str)`
-- `process.sysroot`: `pub fn sysroot() -> str`
+- `process.run`: `@effects(fs, process) pub fn run(arguments: List[str]) -> ExitStatus ! IOError`
+- `process.set_env`: `@effects(process) pub fn set_env(name: str, value: str)`
+- `process.sysroot`: `@effects(fs, process) pub fn sysroot() -> str`
 
 ## regex
 
@@ -689,7 +706,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `term.Size`: `pub struct Size { pub columns: int; pub rows: int; }`
 - `term.Stream`: `@derive(Eq) pub enum Stream { Stdin; Stdout; Stderr; }`
 - `term.bold`: `pub fn bold(text: str) -> str`
-- `term.colors_enabled`: `pub fn colors_enabled(stream: Stream) -> bool`
+- `term.colors_enabled`: `@effects(process) pub fn colors_enabled(stream: Stream) -> bool`
 - `term.is_terminal`: `pub fn is_terminal(stream: Stream) -> bool`
 - `term.paint`: `pub fn paint(text: str, color: Color) -> str`
 - `term.size`: `pub fn size(stream: Stream) -> Option[Size]`
@@ -712,7 +729,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `thread.Channel`: `@sync @handle pub struct Channel[T] { }`
 - `thread.Thread.join`: `pub fn join(own self)`
 - `thread.Thread`: `@handle pub struct Thread { }`
-- `thread.spawn`: `@send pub fn spawn(task: own once fn()) -> Thread`
+- `thread.spawn`: `@send pub fn spawn(task: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn()) -> Thread`
 
 ## time
 
@@ -721,15 +738,15 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `time.Duration.millis`: `pub fn millis(count: int) -> Duration`
 - `time.Duration.seconds`: `pub fn seconds(count: int) -> Duration`
 - `time.Duration`: `pub struct Duration { }`
-- `time.Instant.elapsed`: `pub fn elapsed(self) -> Duration`
+- `time.Instant.elapsed`: `@effects(clock) pub fn elapsed(self) -> Duration`
 - `time.Instant`: `pub struct Instant { }`
 - `time.SystemTime.from_unix_seconds`: `pub fn from_unix_seconds(seconds: int) -> SystemTime`
 - `time.SystemTime.unix_millis`: `pub fn unix_millis(self) -> int`
 - `time.SystemTime.unix_seconds`: `pub fn unix_seconds(self) -> int`
 - `time.SystemTime`: `pub struct SystemTime { }`
-- `time.now`: `pub fn now() -> Instant`
-- `time.sleep`: `pub fn sleep(duration: Duration)`
-- `time.system_now`: `pub fn system_now() -> SystemTime`
+- `time.now`: `@effects(clock) pub fn now() -> Instant`
+- `time.sleep`: `@effects(blocking) pub fn sleep(duration: Duration)`
+- `time.system_now`: `@effects(clock) pub fn system_now() -> SystemTime`
 
 ## tls
 
@@ -737,8 +754,8 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `tls.TlsConfig`: `pub struct TlsConfig { pub roots: Option[str] = .None; pub timeout: Option[Duration] = .None; }`
 - `tls.TlsServerConfig`: `pub struct TlsServerConfig { pub certificate: str; pub key: str; pub timeout: Option[Duration] = .None; }`
 - `tls.Tls`: `pub struct Tls { }`
-- `tls.accept`: `pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError`
-- `tls.connect`: `pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError`
+- `tls.accept`: `@effects(fs, random) pub fn accept(conn: own Conn, config: TlsServerConfig) -> Tls ! NetError`
+- `tls.connect`: `@effects(fs, clock, random) pub fn connect(conn: own Conn, host: str, config: TlsConfig) -> Tls ! NetError`
 
 ## toml
 

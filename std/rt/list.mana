@@ -1,5 +1,5 @@
 import os.mem.{
-    alloc_counted, byte_at, byte_size, copy_bytes, fill_bytes, free, header, invoke, is_unique,
+    alloc, alloc_counted, byte_at, byte_size, copy_bytes, fill_bytes, free, header, invoke,
     load_word, move_bytes, release_last, retain,
 };
 
@@ -53,31 +53,26 @@ fn swap_bytes(left: int, right: int, size: int) {
     }
 }
 
-fn release_buffer(p: int, count: int, size: int, drop: int) {
+fn release_buffer(p: int, count: int, size: int, drop: int, start: int) {
     unsafe {
-        if p != 0 && release_last(header(p)) {
-            if drop != 0 {
-                var i = 0;
-                while i < count {
-                    invoke(drop, p + i * size);
-                    i += 1;
-                }
-            }
-            free(header(p));
+        if p == 0 {
+            return;
         }
+        if drop != 0 {
+            var i = start;
+            while i < count {
+                invoke(drop, p + i * size);
+                i += 1;
+            }
+        }
+        free(p);
     }
 }
 
 @export("tgen_list_drop")
-fn rt_list_drop(list: int, size: int, drop: int) {
-    release_buffer(data(list), length(list), size, drop);
+fn rt_list_drop(list: int, size: int, drop: int, start: int) {
+    release_buffer(data(list), length(list), size, drop, start);
     clear(list);
-}
-
-fn sole(p: int) -> bool {
-    unsafe {
-        return atomic_load(p - 8) == 1;
-    }
 }
 
 fn copy_item(target: int, source: int, size: int) {
@@ -105,12 +100,18 @@ fn copy_item(target: int, source: int, size: int) {
 
 @export("tgen_list_unique")
 fn rt_list_unique(list: int, size: int, share: int, drop: int) {
+    return;
+}
+
+@export("tgen_list_share")
+fn rt_list_share(list: int, size: int, share: int) {
+    let p = data(list);
+    let cap = capacity(list);
+    if p == 0 || cap <= 0 {
+        return;
+    }
+    let fresh = alloc(byte_size(cap, size));
     unsafe {
-        let p = data(list);
-        if p == 0 || sole(p) {
-            return;
-        }
-        let fresh = alloc_counted(byte_size(capacity(list), size));
         copy_bytes(fresh, p, length(list) * size);
         if share != 0 {
             var i = 0;
@@ -119,9 +120,8 @@ fn rt_list_unique(list: int, size: int, share: int, drop: int) {
                 i += 1;
             }
         }
-        release_buffer(p, length(list), size, drop);
-        put(list, 0, fresh);
     }
+    put(list, 0, fresh);
 }
 
 const LARGEST_COUNT: int = 9223372036854775807;
@@ -142,11 +142,11 @@ fn grown(current: int, needed: int) -> int {
 
 fn regrow(list: int, cap: int, size: int) {
     unsafe {
-        let p = alloc_counted(byte_size(cap, size));
+        let p = alloc(byte_size(cap, size));
         let old = data(list);
         if old != 0 {
             copy_bytes(p, old, length(list) * size);
-            free(header(old));
+            free(old);
         }
         put(list, 0, p);
         put(list, 2, cap);
@@ -156,7 +156,7 @@ fn regrow(list: int, cap: int, size: int) {
 @export("tgen_list_push")
 pub(std) fn rt_list_push(list: int, item: int, size: int, share: int, drop: int) {
     let p = data(list);
-    if p != 0 && length(list) < capacity(list) && sole(p) {
+    if p != 0 && length(list) < capacity(list) {
         copy_item(p + length(list) * size, item, size);
         put(list, 1, length(list) + 1);
         return;

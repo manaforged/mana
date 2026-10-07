@@ -2,13 +2,13 @@ import fs;
 import fs.{is_dir, is_file, read_str as fs_read};
 import io.{IOError};
 import map.{Map};
-import path.{basename, join as path_join, parent as path_parent};
+import path.{absolute, basename, join as path_join, parent as path_parent};
 import process;
 import toml;
 import toml.{Toml};
 
-const MANIFEST: str = "mana.toml";
-const LOCKFILE: str = "mana.lock";
+pub const MANIFEST: str = "mana.toml";
+pub const LOCKFILE: str = "mana.lock";
 const DEPENDENCY_DIR: str = ".mana/deps";
 const DEFAULT_SOURCE: str = "src";
 
@@ -16,6 +16,11 @@ pub struct Dependency {
     pub name: str;
     pub git: str;
     pub rev: str;
+}
+
+pub struct DependencySources {
+    pub sources: List[str];
+    pub lock: Option[fs.File];
 }
 
 struct Locked {
@@ -28,6 +33,7 @@ fn failure(message: str) -> IOError {
     return IOError.InvalidInput(message = message);
 }
 
+@effects(fs)
 fn document(path: str) -> Toml ! IOError {
     match toml.parse(fs_read(path)?) {
         .Ok(tree) => return tree,
@@ -42,6 +48,7 @@ fn text_at(table: Toml, key: str) -> str {
     return "";
 }
 
+@effects(fs)
 pub fn manifest_dependencies(root: str) -> List[Dependency] ! IOError {
     let tree = document(path_join(root, MANIFEST))?;
     var found = List[Dependency]();
@@ -68,6 +75,7 @@ pub fn manifest_dependencies(root: str) -> List[Dependency] ! IOError {
     return found;
 }
 
+@effects(fs)
 fn read_lock(root: str) -> Map[str, Locked] ! IOError {
     var locked: Map[str, Locked] = Map();
     let path = path_join(root, LOCKFILE);
@@ -91,6 +99,7 @@ fn read_lock(root: str) -> Map[str, Locked] ! IOError {
     return locked;
 }
 
+@effects(fs)
 fn write_lock(root: str, locked: List[Locked]) ! IOError {
     var text = "# mana.lock pins each dependency to one commit. mana writes this file.\n";
     for item in locked {
@@ -98,9 +107,11 @@ fn write_lock(root: str, locked: List[Locked]) ! IOError {
         text = text + "git = " + item.git.quote() + "\n";
         text = text + "commit = " + item.commit.quote() + "\n";
     }
-    fs.write_str(path_join(root, LOCKFILE), text)?;
+    let path = path_join(root, LOCKFILE);
+    fs.write_atomic(path, path + ".pending", text.bytes())?;
 }
 
+@effects(fs, process)
 fn git(arguments: List[str]) -> str ! IOError {
     var command = ["git"];
     command.extend(copy(arguments));
@@ -116,22 +127,45 @@ fn dependency_dir(root: str, name: str) -> str {
     return path_join(path_join(root, DEPENDENCY_DIR), name);
 }
 
+@effects(fs, process)
 fn fetch(root: str, dependency: Dependency) -> str ! IOError {
     let dir = dependency_dir(root, dependency.name);
+    var source = copy(dependency.git);
+    if is_dir(source) {
+        source = absolute(source)?;
+    }
     if !is_dir(dir) {
         fs.mkdir(path_join(root, DEPENDENCY_DIR))?;
-        git(["clone", "--quiet", copy(dependency.git), copy(dir)])?;
+        git(["clone", "--quiet", copy(source), copy(dir)])?;
+    } else {
+        let origin = git(["-C", copy(dir), "remote", "get-url", "origin"])?;
+        if origin != source {
+            git(["-C", copy(dir), "remote", "set-url", "origin", source])?;
+        }
     }
     return dir;
 }
 
+@effects(fs, process)
 fn commit_of(dir: str, name: str) -> str ! IOError {
     return git(["-C", copy(dir), "rev-parse", "--verify", "--quiet", name + "^{commit}"])?;
 }
 
+@effects(fs, process)
 fn resolve_commit(dir: str, rev: str) -> str ! IOError {
-    git(["-C", copy(dir), "fetch", "--quiet", "--tags", "origin"])?;
+    git([
+        "-C",
+        copy(dir),
+        "fetch",
+        "--quiet",
+        "--prune",
+        "--prune-tags",
+        "--force",
+        "--tags",
+        "origin",
+    ])?;
     if rev == "" {
+        git(["-C", copy(dir), "remote", "set-head", "origin", "--auto"])?;
         return commit_of(dir, "origin/HEAD")?;
     }
     match commit_of(dir, "origin/" + rev) {
@@ -140,6 +174,7 @@ fn resolve_commit(dir: str, rev: str) -> str ! IOError {
     }
 }
 
+@effects(fs, process)
 fn checkout(dir: str, commit: str) ! IOError {
     if git(["-C", copy(dir), "rev-parse", "HEAD"])? == commit {
         return .Ok;
@@ -152,6 +187,7 @@ fn checkout(dir: str, commit: str) ! IOError {
     git(["-C", copy(dir), "checkout", "--quiet", "--detach", copy(commit)])?;
 }
 
+@effects(fs)
 fn source_dir(dir: str) -> str {
     let manifest = path_join(dir, MANIFEST);
     if is_file(manifest) {
@@ -167,6 +203,7 @@ fn source_dir(dir: str) -> str {
     return path_join(dir, DEFAULT_SOURCE);
 }
 
+@effects(fs, process)
 fn pinned(root: str, dependency: Dependency, locked: Map[str, Locked]) -> Locked ! IOError {
     let dir = fetch(root, dependency)?;
     if let .Some(found) = locked.at(dependency.name) {
@@ -178,7 +215,8 @@ fn pinned(root: str, dependency: Dependency, locked: Map[str, Locked]) -> Locked
     return Locked(name = copy(dependency.name), git = copy(dependency.git), commit = commit);
 }
 
-pub fn dependency_sources(root: str) -> List[str] ! IOError {
+@effects(fs, process)
+fn resolve_sources(root: str) -> List[str] ! IOError {
     var sources = List[str]();
     if !is_file(path_join(root, MANIFEST)) {
         return sources;
@@ -227,6 +265,23 @@ pub fn dependency_sources(root: str) -> List[str] ! IOError {
     return sources;
 }
 
+@effects(fs)
+fn dependency_lock(root: str) -> fs.File ! IOError {
+    let dir = path_join(root, DEPENDENCY_DIR);
+    fs.mkdir(dir)?;
+    return fs.lock(dir + ".lock", true)?;
+}
+
+@effects(fs, process)
+pub fn dependency_sources(root: str) -> DependencySources ! IOError {
+    if manifest_dependencies(root)?.is_empty() {
+        return DependencySources(sources = [], lock = .None);
+    }
+    let lock = dependency_lock(root)?;
+    return DependencySources(sources = resolve_sources(root)?, lock = .Some(lock));
+}
+
+@effects(fs)
 fn package_name(dir: str) -> str {
     let manifest = path_join(dir, MANIFEST);
     if !is_file(manifest) {
@@ -263,10 +318,12 @@ fn option_value(arguments: List[str], flag: str) -> str {
     return "";
 }
 
+@effects(fs, process)
 pub fn add_dependency(root: str, arguments: List[str]) ! IOError {
     if arguments.len() < 3 {
         return .Err(failure("usage: mana add GIT_URL [--name NAME] [--rev REV]"));
     }
+    let _guard = dependency_lock(root)?;
     let url = copy(arguments[2]);
     let named = option_value(arguments, "--name");
     var name = copy(named);
@@ -309,7 +366,8 @@ pub fn add_dependency(root: str, arguments: List[str]) ! IOError {
     let at = manifest.find("[dependencies]\n") ?? 0;
     let split = at + "[dependencies]\n".len();
     manifest = manifest.slice(0, split).to_str() + line + manifest.slice(split, manifest.len());
-    fs.write_str(path_join(root, MANIFEST), manifest)?;
-    dependency_sources(root)?;
+    let manifest_path = path_join(root, MANIFEST);
+    fs.write_atomic(manifest_path, manifest_path + ".pending", manifest.bytes())?;
+    resolve_sources(root)?;
     print("added " + name + " at " + commit.slice(0, 12));
 }

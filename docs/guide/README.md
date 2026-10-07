@@ -20,6 +20,7 @@ compiles.
 8. [Packages and tests](08-packages.md): projects, Git dependencies, and
    test cases.
 9. [Debugging](09-debugging.md): diagnostics, backtraces, and debuggers.
+10. [Graphs and stable ids](10-graphs.md): arenas, cycles, and removal.
 
 For the standard library, [api/std.md](../../api/std.md) lists every
 public item with its signature. In a checkout of the repository,

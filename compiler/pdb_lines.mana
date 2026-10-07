@@ -1,0 +1,140 @@
+import asm.{Asm};
+import asm_bytes.{put, put16, put32, put_text};
+import pdb_proc.{FnSpan};
+
+const DEBUG_S_LINES: int = 242;
+const DEBUG_S_STRINGS: int = 243;
+const DEBUG_S_FILES: int = 244;
+const STATEMENT: int = 2147483648;
+const LINE_LIMIT: int = 16777215;
+
+fn put_cstr(out: mut List[u8], text: str) {
+    put_text(out, text);
+    put(out, 0);
+}
+
+fn append(out: mut List[u8], data: List[u8]) {
+    var index = 0;
+    while index < data.len() {
+        out.push(data[index]);
+        index += 1;
+    }
+}
+
+fn subsection(out: mut List[u8], kind: int, data: List[u8]) {
+    put32(out, kind);
+    put32(out, data.len());
+    append(out, data);
+    while out.len() % 4 != 0 {
+        put(out, 0);
+    }
+}
+
+fn string_table(files: List[str]) -> (List[u8], List[int]) {
+    var data = List[u8]();
+    put(mut data, 0);
+    var offsets = List[int]();
+    for file in files {
+        offsets.push(data.len());
+        put_cstr(mut data, file);
+    }
+    while data.len() % 4 != 0 {
+        put(mut data, 0);
+    }
+    return (data, offsets);
+}
+
+fn checksums(offsets: List[int]) -> List[u8] {
+    var data = List[u8]();
+    for offset in offsets {
+        put32(mut data, offset);
+        put(mut data, 0);
+        put(mut data, 0);
+        put16(mut data, 0);
+    }
+    return data;
+}
+
+fn line_block(data: mut List[u8], file_off: int, offset: int, line: int) {
+    put32(data, file_off);
+    put32(data, 1);
+    put32(data, 20);
+    put32(data, offset);
+    put32(data, line + STATEMENT);
+}
+
+fn clamped(line: int) -> int {
+    if line < 1 {
+        return 1;
+    }
+    if line > LINE_LIMIT {
+        return LINE_LIMIT;
+    }
+    return line;
+}
+
+fn function_lines(g: Asm, span: FnSpan, text: int, base: int, files: int) -> List[u8] {
+    var data = List[u8]();
+    put32(mut data, span.off);
+    put16(mut data, span.section);
+    put16(mut data, 0);
+    put32(mut data, span.size);
+    for row in g.debug.rows {
+        if row.at < 0 || row.at >= g.lines.len() || g.lines[row.at].sec != text {
+            continue;
+        }
+        let at = base + g.lines[row.at].off;
+        if at < span.off || at >= span.off + span.size {
+            continue;
+        }
+        var file_off = 0;
+        if row.file > 0 && row.file <= files {
+            file_off = (row.file - 1) * 8;
+        }
+        line_block(mut data, file_off, at - span.off, clamped(row.line));
+    }
+    return data;
+}
+
+pub fn source_index(files: List[str]) -> List[u8] {
+    var out = List[u8]();
+    put16(mut out, 1);
+    put16(mut out, files.len());
+    put16(mut out, 0);
+    put16(mut out, files.len());
+    var offset = 0;
+    for file in files {
+        put32(mut out, offset);
+        offset += file.len() + 1;
+    }
+    for file in files {
+        put_text(mut out, file);
+        put(mut out, 0);
+    }
+    while out.len() % 4 != 0 {
+        put(mut out, 0);
+    }
+    return out;
+}
+
+pub fn line_bytes(g: Asm, spans: List[FnSpan], text: int, base: int) -> (List[u8], int) {
+    let (text_bytes, offsets) = string_table(g.debug.files);
+    let files = checksums(offsets);
+    var lines = List[u8]();
+    for span in spans {
+        if span.off < 0 {
+            continue;
+        }
+        let block = function_lines(g, span, text, base, g.debug.files.len());
+        if block.len() > 12 {
+            subsection(mut lines, DEBUG_S_LINES, block);
+        }
+    }
+    var out = List[u8]();
+    if text_bytes.len() > 1 {
+        subsection(mut out, DEBUG_S_STRINGS, text_bytes);
+        subsection(mut out, DEBUG_S_FILES, files);
+    }
+    append(mut out, lines);
+    return (out, g.debug.files.len());
+}

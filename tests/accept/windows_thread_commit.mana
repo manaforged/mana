@@ -1,0 +1,59 @@
+import thread;
+import thread.{Channel};
+
+@link("kernel32")
+extern "GetCurrentProcess" fn current_process() -> int;
+@link("kernel32")
+extern "K32GetProcessMemoryInfo" fn process_memory(handle: int, data: Ptr[u8], size: int) -> i32;
+
+const COUNTERS_SIZE: int = 80;
+const PRIVATE_USAGE: int = 72;
+const WORKERS: int = 8;
+const COMMIT_LIMIT: int = 16777216;
+
+fn committed() -> int {
+    var counters = List[u8]();
+    while counters.len() < COUNTERS_SIZE {
+        counters.push(0);
+    }
+    unsafe {
+        let data = slice_ptr(counters);
+        if process_memory(current_process(), data, COUNTERS_SIZE) == 0 {
+            panic("process memory query failed");
+        }
+        let value: Ptr[u64] = ptr_cast(ptr_add(data, PRIVATE_USAGE));
+        return int(ptr_read(value));
+    }
+}
+
+fn main() {
+    let entered = Channel[int].new();
+    let finish = Channel[int].new();
+    var workers = List[thread.Thread]();
+    let before = committed();
+    var index = 0;
+    while index < WORKERS {
+        let ready = entered.share();
+        let wait = finish.share();
+        workers.push(thread.spawn(once fn() {
+            ready.send(1);
+            wait.recv().expect("finish");
+        }));
+        index += 1;
+    }
+    index = 0;
+    while index < WORKERS {
+        entered.recv().expect("ready");
+        index += 1;
+    }
+    let growth = committed() - before;
+    index = 0;
+    while index < WORKERS {
+        finish.send(1);
+        index += 1;
+    }
+    for worker in own workers {
+        worker.join();
+    }
+    print(f"stacks commit on demand {growth < COMMIT_LIMIT}");
+}

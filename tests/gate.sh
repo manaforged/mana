@@ -3,11 +3,12 @@ set -eu
 mana_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 export MANA_HOME="$mana_root"
 cd "$mana_root"
-if [ "$#" -ne 1 ]; then
-    echo "usage: sh tests/gate.sh <base>" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "usage: sh tests/gate.sh <base> [jobs]" >&2
     exit 2
 fi
 gate_base=$1
+gate_jobs=${2:-$(getconf _NPROCESSORS_ONLN)}
 gate_dir="$mana_root/.mana/gate"
 gate_status=0
 mkdir -p "$gate_dir"
@@ -61,7 +62,6 @@ gate_targets=$(git diff -U0 "$gate_base" -- compiler std \
         }')
 if [ -n "$gate_targets" ]; then
     gate_mutation=0
-    gate_jobs=$(getconf _NPROCESSORS_ONLN)
     ./mana test --jobs "$gate_jobs" $gate_targets > "$gate_dir/mutation.log" 2>&1 \
         || gate_mutation=$?
     tail -1 "$gate_dir/mutation.log"

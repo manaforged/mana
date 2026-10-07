@@ -1,26 +1,30 @@
 import diagnostics.{Code, Diagnostic, is_warning, render};
-
 import build.{build_native, emit_native, emit_object};
-import link.{run_or_exit};
-
+import driver_run.{run_program};
 import alloc_report.{allocs_report};
 import asm_cmd.{asm_command};
 import cli.{Cli, CliOption};
-import command_line.{command_args};
+import command_line.{command_args, usage};
+import link.{executable_mode};
 import inspection.{holes_report, inspect};
+import context.{context_report, take_context};
+import diff_report.{diff_report};
+import transactions.{transactions_command};
 import layouts.{layout_json, type_layouts};
 import format.{format_command};
 import test_command.{test_command};
-import fs.{is_dir};
+import fs.{File, is_dir};
 import path.{absolute as path_absolute, join as path_join};
 import option.{Option};
 import doc_command.{doc_command};
+import incremental.{
+    Inputs, cache_lock, input_identity, invalidate, mark_built, output_lock, record, reuse,
+};
 import program.{checked_program};
 import project.{add_command, init_project, resolve_target};
-import target.{Target, host_target, target_named, target_names};
+import target.{Target, host_target, target_named};
 import io.{IOError};
 import model.{Compiler};
-
 import process.{args as process_args, exit as process_exit, sysroot as process_sysroot};
 
 @derive(Eq)
@@ -39,6 +43,9 @@ enum Command {
     Asm;
     Add;
     Doc;
+    Context;
+    Diff;
+    Transactions;
 }
 
 struct Entry {
@@ -47,6 +54,7 @@ struct Entry {
     json: bool = false;
     target: bool = false;
     object: bool = false;
+    entity: bool = false;
 }
 
 fn commands() -> List[Entry] {
@@ -65,6 +73,9 @@ fn commands() -> List[Entry] {
         Entry(name = "asm", command = .Asm),
         Entry(name = "add", command = .Add),
         Entry(name = "doc", command = .Doc),
+        Entry(name = "context", command = .Context, json = true, entity = true),
+        Entry(name = "diff", command = .Diff, json = true),
+        Entry(name = "transactions", command = .Transactions),
     ];
 }
 
@@ -86,6 +97,9 @@ struct Request {
     object: bool;
     target: Option[Target];
     program: List[str];
+    entity: str;
+    depth: int;
+    for_edit: bool;
 }
 
 fn command_spec(entry: Entry) -> Cli {
@@ -102,10 +116,15 @@ fn command_spec(entry: Entry) -> Cli {
     if entry.object {
         options.push(CliOption(name = "object"));
     }
+    if entry.entity {
+        options.push(CliOption(name = "depth", takes_value = true));
+        options.push(CliOption(name = "for", takes_value = true));
+    }
     let program = "mana " + entry.name;
     return Cli(program = program, options = options, positional = .Some("SOURCE"));
 }
 
+@effects(fs, process)
 fn request(entry: Entry, arguments: List[str]) -> Request ! IOError {
     var words: List[str] = [];
     var program: List[str] = [];
@@ -124,8 +143,23 @@ fn request(entry: Entry, arguments: List[str]) -> Request ! IOError {
     }
     let parsed = command_args(command_spec(entry), words, 2)?;
     let sources = parsed.positionals();
-    if sources.len() > 1 {
+    var entity = "";
+    var depth = 0;
+    var for_edit = false;
+    var source = "mana.mana";
+    var source_set = false;
+    if entry.command == Command.Context {
+        let taken = take_context(sources, parsed.value("depth"), parsed.value("for"))?;
+        source = copy(taken.source);
+        source_set = taken.source_set;
+        entity = copy(taken.entity);
+        depth = taken.depth;
+        for_edit = taken.for_edit;
+    } else if sources.len() > 1 {
         return .Err(IOError.InvalidInput(message = "unexpected argument: " + sources[1]));
+    } else if sources.len() == 1 {
+        source = copy(sources[0]);
+        source_set = true;
     }
     var target: Option[Target] = .None;
     if let .Some(name) = parsed.value("target") {
@@ -134,22 +168,22 @@ fn request(entry: Entry, arguments: List[str]) -> Request ! IOError {
             return .Err(IOError.InvalidInput(message = "unknown target: " + name));
         }
     }
-    var source = "mana.mana";
-    if sources.len() == 1 {
-        source = copy(sources[0]);
-    }
     return Request(
         source = source,
-        source_set = sources.len() == 1,
+        source_set = source_set,
         output = parsed.value("output") ?? "",
         root = parsed.value("sysroot") ?? process_sysroot(),
         json = parsed.flag("json"),
         object = parsed.flag("object"),
         target = target,
         program = program,
+        entity = entity,
+        depth = depth,
+        for_edit = for_edit,
     );
 }
 
+@effects(fs)
 fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
     let output = chosen.output;
     match entry.command {
@@ -163,6 +197,15 @@ fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
         .Inspect => print(inspect(compiler)),
         .Layout => print(layout_json(compiler, type_layouts(compiler))),
         .Holes => print(holes_report(compiler)),
+        .Context => print(context_report(
+            compiler,
+            copy(chosen.source),
+            copy(chosen.entity),
+            chosen.depth,
+            chosen.for_edit,
+            chosen.json,
+        )?),
+        .Diff => print(diff_report(compiler, copy(chosen.source), chosen.json)?),
         .Allocs => print(allocs_report(compiler)),
         .Emit => {
             if chosen.object {
@@ -175,31 +218,12 @@ fn dispatch(entry: Entry, compiler: Compiler, chosen: Request) ! IOError {
             build_native(compiler, chosen.root, output, chosen.target)?;
             print(output);
         },
-        .Run => {
-            build_native(compiler, chosen.root, output, .None)?;
-            var invocation = [copy(output)];
-            invocation.extend(copy(chosen.program));
-            run_or_exit(invocation)?;
-            process_exit(0);
-        },
+        .Run => build_native(compiler, chosen.root, output, .None)?,
         _ => {},
     }
 }
 
-fn usage() {
-    print("mana init NAME [--lib]");
-    print("mana add GIT_URL [--name NAME] [--rev REV]");
-    print("mana doc [--check] [-o dir]");
-    print("mana build [source.mana] [-o executable] [--sysroot path]");
-    print("mana run [source.mana] [-- program arguments]");
-    print("mana emit [source.mana] [-o output] [--object]");
-    print("mana check|inspect|layout|holes|allocs|emit [source.mana] [--json]\n"
-        + "          [--target " + target_names() + "]\n" + "mana fmt [--check] file.mana...\n"
-        + "mana test [--bless] [--spec] [--repeat] [--self] [--compare a b]\n"
-        + "          [--expect-fail] [--prove file:from-to]... [--jobs n]\n"
-        + "          [--with compiler] [filter...]");
-}
-
+@effects(fs, process)
 pub fn main() {
     match execute() {
         .Ok => {},
@@ -216,6 +240,7 @@ pub fn main() {
     }
 }
 
+@effects(fs, process)
 fn execute() ! IOError {
     let arguments = process_args();
     if arguments.len() < 2 || arguments[1] == "--help" || arguments[1] == "-h" {
@@ -234,6 +259,7 @@ fn execute() ! IOError {
         .Asm => asm_command(arguments)?,
         .Add => add_command(arguments)?,
         .Doc => doc_command(arguments)?,
+        .Transactions => transactions_command(arguments)?,
         _ => {
             let parsed = request(entry, arguments)?;
             if let .Err(error) = compile(entry, parsed) {
@@ -244,6 +270,7 @@ fn execute() ! IOError {
     }
 }
 
+@effects(fs, process)
 fn compile(entry: Entry, request: Request) ! IOError {
     var variant = host_target().std_variant();
     if let .Some(found) = request.target {
@@ -251,13 +278,22 @@ fn compile(entry: Entry, request: Request) ! IOError {
     }
     let resolved = resolve_target(request.source, request.source_set, request.output)?;
     let runs = entry.command == Command.Build || entry.command == Command.Run;
+    let requested_cache = entry.command == Command.Check || runs;
     if resolved.library && runs {
         let message = "this package is a library with no entry; mana check and mana test work "
             + "on it, and a program that imports it builds";
         return .Err(IOError.InvalidInput(message = message));
     }
     let source = copy(resolved.source);
+    var _cache_guard: Option[File] = .None;
+    if requested_cache {
+        if let .Ok(file) = cache_lock(source) {
+            _cache_guard = .Some(file);
+        }
+    }
+    let caching = _cache_guard.is_some();
     var chosen = copy(request);
+    chosen.source = copy(source);
     chosen.root = path_absolute(request.root)?;
     chosen.output = path_absolute(resolved.output)?;
     let input = path_absolute(source)?;
@@ -270,8 +306,48 @@ fn compile(entry: Entry, request: Request) ! IOError {
             + "; set MANA_HOME or keep std next to the mana executable";
         return .Err(IOError.InvalidInput(message = message));
     }
+    let querying = entry.command == Command.Check || entry.command == Command.Context
+        || entry.command == Command.Diff;
+    var target = host_target();
+    if let .Some(found) = chosen.target {
+        target = copy(found);
+    }
+    let inputs = Inputs(root = copy(root), search = copy(resolved.search), target = target);
+    let identity = if caching {
+        input_identity(source, inputs) ?? ""
+    } else { "" };
+    var _output_guard: Option[File] = .None;
+    if runs {
+        _output_guard = .Some(output_lock(chosen.output)?);
+    }
+    if caching && reuse(source, copy(chosen.output), identity, runs) {
+        if entry.command == Command.Check {
+            if chosen.json {
+                print("{\"schema\":1,\"diagnostics\":[]}");
+            } else {
+                print("ok");
+            }
+            return;
+        }
+        executable_mode(chosen.output, inputs.target.os)?;
+        if entry.command == Command.Build {
+            print(copy(chosen.output));
+            return;
+        }
+        run_program(
+            chosen.output,
+            chosen.program,
+            _cache_guard,
+            _output_guard,
+            resolved.dependencies,
+        )?;
+        return;
+    }
+    if caching {
+        invalidate(source)?;
+    }
     var compiler = checked_program(source, root, resolved.search, variant, chosen.json);
-    if entry.command == Command.Check {
+    if querying {
         var kept = List[Diagnostic]();
         for found in compiler.diagnostics {
             if found.code != Code.MissingEntry {
@@ -279,6 +355,11 @@ fn compile(entry: Entry, request: Request) ! IOError {
             }
         }
         compiler.diagnostics = kept;
+    }
+    if caching {
+        let current = input_identity(source, inputs) ?? "";
+        let checked = if current == identity { copy(identity) } else { "" };
+        record(compiler, source, checked, compiler.diagnostics.len() == 0);
     }
     if compiler.diagnostics.len() > 0 {
         if entry.command == Command.Holes {
@@ -296,4 +377,16 @@ fn compile(entry: Entry, request: Request) ! IOError {
         }
     }
     dispatch(entry, compiler, chosen)?;
+    if runs && caching {
+        mark_built(compiler, source, copy(chosen.output), identity, inputs);
+    }
+    if entry.command == Command.Run {
+        run_program(
+            chosen.output,
+            chosen.program,
+            _cache_guard,
+            _output_guard,
+            resolved.dependencies,
+        )?;
+    }
 }

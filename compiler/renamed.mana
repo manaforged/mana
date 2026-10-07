@@ -1,0 +1,210 @@
+import attributes.{Attribute, attribute_of};
+import diagnostics.{Code, Diagnostic, Fix};
+import literals.{string_value};
+import model.{Compiler, Token, fail};
+import name_index.{find, insert};
+import owners.{Owner};
+import source.{Span};
+import symbols.{intern, spelling};
+import syntax.{Range, child};
+
+pub fn index_alias(compiler: mut Compiler, declaration: int, token: Token) {
+    let item = list_get(compiler.declarations, declaration);
+    if item.name < 0 || !alias_kind(compiler, item.value) {
+        return;
+    }
+    let previous = former_symbol(compiler, item.attributes, token);
+    if previous < 0 {
+        return;
+    }
+    if previous == item.name || find(compiler.names, item.scope, previous) >= 0 {
+        fail(compiler, Code.Name, token, "renamed name is already declared");
+        return;
+    }
+    insert(compiler.names, item.scope, previous, declaration);
+}
+
+pub fn former_symbol(compiler: mut Compiler, attributes: Range, token: Token) -> int {
+    var found = -1;
+    var index = 0;
+    while index < attributes.count {
+        let id = child(compiler.tree, attributes, index);
+        match list_get(compiler.tree.nodes, id).kind {
+            .Attribute(name, arguments) => {
+                if let .Some(kind) = attribute_of(compiler, name) {
+                    if kind == Attribute.Renamed {
+                        let text = renamed_text(compiler, arguments);
+                        if text == "" {
+                            fail(compiler, Code.Type, token, "@renamed takes from = \"name\"");
+                            return -1;
+                        }
+                        if found >= 0 {
+                            fail(compiler, Code.Type, token, "@renamed is written once");
+                            return -1;
+                        }
+                        found = intern(compiler.symbols, text);
+                    }
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return found;
+}
+
+pub fn method_former(compiler: mut Compiler, method: int) -> int {
+    let node = list_get(compiler.tree.nodes, method);
+    let token = list_get(compiler.tokens, node.token);
+    match node.kind {
+        .Method(
+            name = _,
+            value = _,
+            exported = _,
+            parameters = _,
+            bounds = _,
+            attributes,
+        ) => return former_symbol(compiler, attributes, token),
+        _ => return -1,
+    }
+}
+
+pub fn former_method(compiler: Compiler, owner: Owner, name: int) -> int {
+    for method in compiler.methods {
+        if method.former == name && method.owner == owner {
+            return method.function;
+        }
+    }
+    return -1;
+}
+
+pub fn note_alias(compiler: mut Compiler, declaration: int, used: int, token: Token) {
+    if declaration < 0 || used < 0 {
+        return;
+    }
+    let item = list_get(compiler.declarations, declaration);
+    if item.name < 0 || item.name == used {
+        return;
+    }
+    if former_text(compiler, item.attributes) != spelling(compiler.symbols, used) {
+        return;
+    }
+    warn_rename(compiler, item.name, used, token);
+}
+
+pub fn note_used(compiler: mut Compiler, declaration: int, node: int) {
+    if node < 0 {
+        return;
+    }
+    let syntax = list_get(compiler.tree.nodes, node);
+    match syntax.kind {
+        .Apply(value, arguments = _) => note_used(compiler, declaration, value),
+        .Name(name) => {
+            let token = list_get(compiler.tokens, syntax.token);
+            note_alias(compiler, declaration, name, token);
+        },
+        .Field(value = _, name = member) => {
+            let token = tail_token(compiler, syntax.span, member);
+            note_alias(compiler, declaration, member, token);
+        },
+        _ => {},
+    }
+}
+
+pub fn note_method(compiler: mut Compiler, owner: Owner, used: int, node: int) {
+    if node < 0 {
+        return;
+    }
+    var current = -1;
+    for method in compiler.methods {
+        if method.former == used && method.owner == owner {
+            current = method.name;
+        }
+    }
+    if current < 0 {
+        return;
+    }
+    let span = list_get(compiler.tree.nodes, node).span;
+    let token = tail_token(compiler, span, used);
+    warn_rename(compiler, current, used, token);
+}
+
+fn alias_kind(compiler: Compiler, value: int) -> bool {
+    match list_get(compiler.tree.nodes, value).kind {
+        .Function(parameters = _, result = _, error = _, body = _) => return true,
+        .Record(_) => return true,
+        .Enumeration(_) => return true,
+        .TraitBody(_) => return true,
+        .Constant(type_name = _, value = _) => return true,
+        _ => return false,
+    }
+}
+
+fn renamed_text(compiler: Compiler, arguments: Range) -> str {
+    if arguments.count != 1 {
+        return "";
+    }
+    match list_get(compiler.tree.nodes, child(compiler.tree, arguments, 0)).kind {
+        .Argument(name, value, mode = _) => {
+            if name < 0 || spelling(compiler.symbols, name) != "from" {
+                return "";
+            }
+            match list_get(compiler.tree.nodes, value).kind {
+                .String(symbol) => return string_value(spelling(compiler.symbols, symbol)),
+                _ => return "",
+            }
+        },
+        _ => return "",
+    }
+}
+
+fn former_text(compiler: Compiler, attributes: Range) -> str {
+    var index = 0;
+    while index < attributes.count {
+        let id = child(compiler.tree, attributes, index);
+        match list_get(compiler.tree.nodes, id).kind {
+            .Attribute(name, arguments) => {
+                if let .Some(kind) = attribute_of(compiler, name) {
+                    if kind == Attribute.Renamed {
+                        return renamed_text(compiler, arguments);
+                    }
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return "";
+}
+
+fn tail_token(compiler: Compiler, span: Span, name: int) -> Token {
+    let text = spelling(compiler.symbols, name);
+    var narrowed = span;
+    if text.len() > 0 && span.end >= span.start + text.len() {
+        narrowed.start = span.end - text.len();
+    }
+    return Token(symbol = name, span = narrowed);
+}
+
+fn warn_rename(compiler: mut Compiler, current: int, used: int, token: Token) {
+    for seen in compiler.diagnostics {
+        if seen.span.source == token.span.source && seen.span.start == token.span.start {
+            return;
+        }
+    }
+    let name = spelling(compiler.symbols, current);
+    let old = spelling(compiler.symbols, used);
+    let message = old + " was renamed to " + name;
+    let fix = Fix.Edit(span = token.span, text = copy(name));
+    list_push(
+        compiler.diagnostics,
+        Diagnostic(
+            code = Code.Renamed,
+            span = token.span,
+            message = copy(message),
+            related_span = Span(source = -1, start = 0, end = 0),
+            related_message = "",
+            fix = fix,
+        ),
+    );
+}

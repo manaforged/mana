@@ -1,0 +1,108 @@
+import cli_support.{git, invoke, require, succeeds, workspace};
+import encoding.{hex_encode};
+import fs;
+import io.{IOError};
+import path;
+import process;
+
+@effects(fs)
+fn copy_std(source: str, destination: str) ! IOError {
+    for file in fs.walk(source, [])? {
+        let relative = path.strip_prefix(file, source).expect("std file prefix");
+        let target = path.join(destination, relative);
+        fs.mkdir(path.parent(target).expect("std parent"))?;
+        fs.copy_file(file, target)?;
+    }
+}
+
+@effects(fs, process)
+fn run_with(root: str, library: str, expected: str) ! IOError {
+    let result = invoke(root, ["run", "--sysroot", copy(library)])?;
+    succeeds(result);
+    require(result.stdout == expected, result.stdout);
+}
+
+@effects(fs, process)
+fn build_for(root: str, target: str, magic: str) ! IOError {
+    let binary = root + "/program.exe";
+    succeeds(invoke(root, ["build", "--target", copy(target), "-o", copy(binary)])?);
+    let bytes = fs.read(binary)?;
+    let header = hex_encode(bytes.slice(0, magic.len() / 2));
+    require(header == magic, "output has the wrong executable format");
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("inputs")?;
+    let source = root + "/src/main.mana";
+    let first = root + "/sdk-first";
+    let second = root + "/sdk-second";
+    copy_std(process.sysroot() + "/std", first + "/std")?;
+    copy_std(first + "/std", second + "/std")?;
+    fs.write_str(first + "/std/build_value.mana", "pub const VALUE: int = 7;\n")?;
+    fs.write_str(second + "/std/build_value.mana", "pub const VALUE: int = 9;\n")?;
+    fs.write_str(source, "import build_value;\nfn main() { print(build_value.VALUE); }\n")?;
+    run_with(root, first, "7\n")?;
+    run_with(root, second, "9\n")?;
+    fs.write_str(second + "/std/build_value.mana", "pub const VALUE: int = 11;\n")?;
+    run_with(root, second, "11\n")?;
+    print("changing the standard library root and its source invalidates output");
+
+    fs.write_str(source, "fn main() { print(7); }\n")?;
+    build_for(root, "windows", "4d5a")?;
+    build_for(root, "linux", "7f454c46")?;
+    print("target changes replace the executable format");
+
+    let manifest = fs.read_str(root + "/mana.toml")?;
+    fs.write_str(root + "/src/alternate.mana", "fn main() { print(13); }\n")?;
+    fs.write_str(root + "/mana.toml", manifest.replace("src/main.mana", "src/alternate.mana"))?;
+    let library = path.absolute(process.sysroot())?;
+    run_with(root, library, "13\n")?;
+    fs.write_str(root + "/mana.toml", manifest)?;
+
+    let dependency = root + "/dependency";
+    fs.mkdir(dependency + "/src")?;
+    fs.write_str(
+        dependency + "/mana.toml",
+        "[package]\nname = \"number\"\n" + "version = \"0.1.0\"\nentry = \"src/number.mana\"\n",
+    )?;
+    fs.write_str(dependency + "/src/number.mana", "pub const VALUE: int = 17;\n")?;
+    git(dependency, ["init", "--quiet"])?;
+    git(dependency, ["add", "."])?;
+    git(dependency, ["commit", "--quiet", "-m", "first"])?;
+    fs.write_str(source, "import number;\nfn main() { print(number.VALUE); }\n")?;
+    succeeds(invoke(root, ["add", copy(dependency), "--name", "number"])?);
+    run_with(root, library, "17\n")?;
+    let first_lock = fs.read_str(root + "/mana.lock")?;
+    fs.write_str(dependency + "/src/number.mana", "pub const VALUE: int = 19;\n")?;
+    git(dependency, ["commit", "--quiet", "-am", "second"])?;
+    let latest = git(dependency, ["rev-parse", "HEAD"])?;
+    run_with(root, library, "17\n")?;
+    fs.write_str(
+        root + "/mana.lock",
+        "[packages.number]\ngit = " + dependency.quote() + "\ncommit = " + latest.quote() + "\n",
+    )?;
+    run_with(root, library, "19\n")?;
+    fs.write_str(root + "/mana.lock", first_lock)?;
+    run_with(root, library, "17\n")?;
+    print("manifest entry and locked dependency changes invalidate warm builds");
+
+    let alternative = root + "/alternative";
+    fs.mkdir(alternative + "/src")?;
+    fs.copy_file(dependency + "/mana.toml", alternative + "/mana.toml")?;
+    fs.write_str(alternative + "/src/number.mana", "pub const VALUE: int = 23;\n")?;
+    git(alternative, ["init", "--quiet", "--initial-branch=alternate"])?;
+    git(alternative, ["add", "."])?;
+    git(alternative, ["commit", "--quiet", "-m", "alternative"])?;
+    let dependencies = fs.read_str(root + "/mana.toml")?;
+    fs.write_str(
+        root + "/mana.toml",
+        dependencies.replace(dependency.quote(), alternative.quote()),
+    )?;
+    run_with(root, library, "23\n")?;
+    print("manifest dependency sources replace cached repository origins");
+    for file in fs.walk(root, [])? {
+        fs.set_permissions(file, 384)?;
+    }
+    fs.remove_all(root)?;
+}

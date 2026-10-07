@@ -451,6 +451,27 @@ grammar invariants.
 - `panic` is for broken invariants only.
 - No exceptions, no `throw`, no `catch`.
 
+### Effects
+
+An effect row is a set. Its members are `fs`, `network`, `process`,
+`blocking`, `clock`, `random`, and `unsafe`. Allocation stays the
+`@noalloc` budget: ordinary functions allocate, and `@noalloc` is the
+boundary that forbids it.
+
+- A function, method, or `extern` line writes the row as
+  `@effects(fs, network)`.
+- Omitting `@effects` declares the empty row. A function with no such
+  effects writes nothing, the same way an infallible function omits
+  `!`.
+- The body may perform an effect only when the row contains it. A call
+  contributes the callee's row.
+- A closure's row is inferred from its body and does not leave that
+  body.
+- A trait method's row is the summary. An impl method's row must be a
+  subset of that summary.
+- `alloc` is not a member of this row. `@noalloc` forbids allocation.
+- A name outside that list is an error.
+
 ### Async
 
 Async is structured, and every task belongs to a scope. When detached
@@ -460,8 +481,7 @@ work is introduced, it will be explicit and take OWN of what it keeps.
 
 These aren't scheduled. Each one has to be earned with evidence:
 unrestricted macros, compiler plugins, build scripts, tracing GC, detached futures, statement-level
-merge, a distributed workspace server, effect syntax in ordinary source,
-type-level programming, ABI stability.
+merge, a distributed workspace server, type-level programming, ABI stability.
 
 ## The test of a design question
 

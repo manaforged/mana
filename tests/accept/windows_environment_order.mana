@@ -1,0 +1,72 @@
+import io.{IOError};
+import process;
+
+const NAME_SEPARATOR: u16 = 61;
+const CSTR_EQUAL: int = 2;
+
+@link("kernel32")
+extern "GetEnvironmentStringsW" fn environment() -> Ptr[u16];
+@link("kernel32")
+extern "FreeEnvironmentStringsW" fn release_environment(block: Ptr[u16]) -> int;
+@link("kernel32")
+extern "CompareStringOrdinal" fn compare_names(
+    left: Ptr[u16],
+    left_count: int,
+    right: Ptr[u16],
+    right_count: int,
+    ignore_case: int,
+) -> int;
+
+fn ordered() -> bool {
+    unsafe {
+        let block = environment();
+        if usize(block) == usize(0) {
+            panic("cannot inspect child environment");
+        }
+        var at = block;
+        var previous: Ptr[u16] = ptr_cast(0);
+        var previous_count = 0;
+        var sorted = true;
+        while ptr_read(at) != 0 {
+            var length = 0;
+            var name_count = 0;
+            while ptr_read(ptr_add(at, length)) != 0 {
+                if length > 0 && name_count == 0
+                    && ptr_read(ptr_add(at, length)) == NAME_SEPARATOR {
+                    name_count = length;
+                }
+                length += 1;
+            }
+            if previous_count > 0 {
+                let comparison = compare_names(previous, previous_count, at, name_count, 1);
+                sorted = sorted && comparison > 0 && comparison <= CSTR_EQUAL;
+            }
+            previous = at;
+            previous_count = name_count;
+            at = ptr_add(at, length + 1);
+        }
+        release_environment(block);
+        return sorted;
+    }
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let args = process.args();
+    if args.len() > 1 {
+        print(f"ordered environment {ordered()}");
+        print(process.env("MANA_ENV_CASE") ?? "missing");
+        return .Ok;
+    }
+    let child = process.output(
+        [args[0], "child"],
+        process.ProcessConfig(env = [
+            ("Z_MANA_ENV_SORT", "last"),
+            ("A_MANA_ENV_SORT", "first"),
+            ("MANA_ENV_CASE", "old"),
+            ("mana_env_case", "new"),
+        ]),
+    )?;
+    print(child.stdout.trim());
+    return .Ok;
+}

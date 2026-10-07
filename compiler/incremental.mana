@@ -1,0 +1,227 @@
+import diagnostics.{is_warning};
+import entity.{assign, field_at, hash_text};
+import exports.{linked_libraries};
+import fs.{File, is_file, lock, mkdir as fs_mkdir, read as fs_bytes};
+import fs.{read_str as fs_read, walk, write_atomic};
+import io.{IOError};
+import model.{Compiler};
+import path.{absolute as path_absolute, join as path_join, parent as path_parent, strip_prefix};
+import process.{executable};
+import packages.{LOCKFILE, MANIFEST};
+import project.{find_project};
+import reads.{write_facts};
+import target.{Target};
+import test_case.{digest, digest_bytes};
+
+pub struct Inputs {
+    pub root: str;
+    pub search: List[str];
+    pub target: Target;
+}
+
+@effects(fs)
+fn cache_root(source: str) -> str ! IOError {
+    let absolute = path_absolute(source)?;
+    let start = copy(path_parent(absolute) ?? "");
+    match find_project(start)? {
+        .Some(project) => return copy(project.root),
+        .None => return start,
+    }
+}
+
+fn cache_dir(root: str, source: str) -> str {
+    let absolute = path_absolute(source) ?? copy(source);
+    return path_join(path_join(path_join(root, ".mana"), "cache"), hash_text(absolute).to_str());
+}
+
+@effects(fs)
+pub fn cache_lock(source: str) -> File ! IOError {
+    let dir = cache_dir(cache_root(source)?, source);
+    fs_mkdir(dir)?;
+    return lock(path_join(dir, "compile.lock"), true)?;
+}
+
+@effects(fs)
+pub fn output_lock(output: str) -> File ! IOError {
+    if let .Some(dir) = path_parent(output) {
+        fs_mkdir(dir)?;
+    }
+    return lock(output + ".lock", true)?;
+}
+
+@effects(fs)
+fn file_identity(path: str) -> str ! IOError {
+    return path.quote() + "\t" + digest_bytes(fs_bytes(path)?) + "\n";
+}
+
+@effects(fs, process)
+pub fn input_identity(source: str, inputs: Inputs) -> str ! IOError {
+    let root = cache_root(source)?;
+    let target = inputs.target;
+    var text = inputs.root.quote() + f"\n{target.isa} {target.os} {target.crypto}\n";
+    text = text + file_identity(executable()?)?;
+    let selected = path_absolute(source)?;
+    text = text + file_identity(selected)?;
+    let disposable = path_join(root, ".mana");
+    var directories = [copy(path_parent(path_absolute(source)?) ?? "")];
+    directories.extend(copy(inputs.search));
+    directories.push(path_join(inputs.root, "std"));
+    var seen = Map[str, bool]();
+    for directory in directories {
+        let absolute = path_absolute(directory)?;
+        text = text + absolute.quote() + "\n";
+        let inside = strip_prefix(absolute, disposable).is_some() && absolute != disposable;
+        var excluded = List[str]();
+        if !inside {
+            excluded.push(copy(disposable));
+        }
+        let git = path_join(root, ".git");
+        if strip_prefix(absolute, git).is_none() || absolute == git {
+            excluded.push(git);
+        }
+        for path in walk(absolute, excluded)? {
+            if path.ends_with(".mana") && !seen.contains(path) {
+                seen.insert(copy(path), true);
+                text = text + file_identity(path)?;
+            }
+        }
+    }
+    for name in [MANIFEST, LOCKFILE] {
+        let path = path_join(root, name);
+        text = text + path.quote() + "\n";
+        if is_file(path) {
+            text = text + file_identity(path)?;
+        }
+    }
+    return digest(text);
+}
+
+@effects(fs)
+pub fn reuse(source: str, output: str, identity: str, built: bool) -> bool {
+    if identity.len() == 0 {
+        return false;
+    }
+    let root = cache_root(source) ?? "";
+    let text = fs_read(path_join(cache_dir(root, source), "sources")) ?? "";
+    var matched = false;
+    var checked = false;
+    var artifact = "";
+    var artifact_path = "";
+    for line in text.lines() {
+        match field_at(line, 0) {
+            "input" => {
+                matched = field_at(line, 1) == identity;
+            },
+            "check" => {
+                checked = field_at(line, 1) == "0";
+            },
+            "file" => {
+                let current = match fs_read(field_at(line, 2)) {
+                    .Ok(found) => digest(found),
+                    .Err(_) => return false,
+                };
+                if current != field_at(line, 1) {
+                    return false;
+                }
+            },
+            "output" => {
+                artifact = field_at(line, 1);
+                artifact_path = field_at(line, 2);
+            },
+            _ => {},
+        }
+    }
+    if !matched || !checked {
+        return false;
+    }
+    if !built {
+        return true;
+    }
+    if artifact_path != output.quote() || artifact.len() == 0 {
+        return false;
+    }
+    let bytes = match fs_bytes(output) {
+        .Ok(found) => found,
+        .Err(_) => return false,
+    };
+    return digest_bytes(bytes) == artifact;
+}
+
+@effects(fs)
+pub fn invalidate(source: str) ! IOError {
+    let dir = cache_dir(cache_root(source)?, source);
+    fs_mkdir(dir)?;
+    let path = path_join(dir, "sources");
+    write_atomic(path, path + ".pending", "".bytes())?;
+}
+
+fn cache_status(compiler: Compiler, clean: bool) -> str {
+    if clean {
+        return "0";
+    }
+    for diagnostic in compiler.diagnostics {
+        if !is_warning(diagnostic.code) {
+            return "1";
+        }
+    }
+    return "w";
+}
+
+@effects(fs)
+pub fn record(compiler: Compiler, source: str, identity: str, clean: bool) {
+    let root = cache_root(source) ?? "";
+    let dir = cache_dir(root, source);
+    if let .Err(_) = fs_mkdir(dir) {
+        return;
+    }
+    let ids = match assign(compiler, path_join(path_join(root, ".mana"), "ids")) {
+        .Ok(found) => found,
+        .Err(_) => return,
+    };
+    var lines = ["input\t" + identity, "check\t" + cache_status(compiler, clean)];
+    for loaded in compiler.sources {
+        lines.push("file\t" + digest(loaded.text) + "\t" + loaded.path);
+    }
+    match write_facts(compiler, path_join(dir, "facts"), ids) {
+        .Ok => {},
+        .Err(_) => return,
+    }
+    let path = path_join(dir, "sources");
+    match write_atomic(path, path + ".pending", ("\n".join(lines) + "\n").bytes()) {
+        .Ok => {},
+        .Err(_) => {},
+    }
+}
+
+@effects(fs)
+pub fn ids_path(source: str) -> str ! IOError {
+    return path_join(path_join(cache_root(source)?, ".mana"), "ids");
+}
+
+@effects(fs)
+pub fn facts_path(source: str) -> str ! IOError {
+    return path_join(cache_dir(cache_root(source)?, source), "facts");
+}
+
+@effects(fs, process)
+pub fn mark_built(compiler: Compiler, source: str, output: str, identity: str, inputs: Inputs) {
+    if identity.len() == 0 || linked_libraries(compiler, inputs.target.os).len() > 0 {
+        return;
+    }
+    let current = input_identity(source, inputs) ?? "";
+    if current != identity {
+        return;
+    }
+    let root = cache_root(source) ?? "";
+    let path = path_join(cache_dir(root, source), "sources");
+    let text = fs_read(path) ?? "";
+    let artifact = match fs_bytes(output) {
+        .Ok(found) => digest_bytes(found),
+        .Err(_) => return,
+    };
+    let body = text + "output\t" + artifact + "\t" + output.quote() + "\n";
+    match write_atomic(path, path + ".pending", body.bytes()) {
+        .Ok => {},
+        .Err(_) => {},
+    }
+}

@@ -1,0 +1,382 @@
+import os.call.{exit_group, fork_process, raw_syscall, syscall};
+import os.environ.{inherited_env as environment_snapshot, read_env, read_var, write_var};
+import os.heap.{raw_alloc, raw_free};
+import os.open_mode.{OpenMode};
+import os.platform.{last_error};
+import os.posix_abi.{
+    FILE_TYPE_DIRECTORY, FILE_TYPE_MASK, FILE_TYPE_REGULAR, MODE_MASK, STAT_SIZE, posix_abi,
+};
+import option.{Option};
+import rt.io.{flush_output};
+
+const CREATE_MODE: int = 420;
+const AT_FDCWD: int = -100;
+const DIRECTORY: int = 65536;
+const DIR_BUF: int = 4096;
+const NAME_AT: int = 19;
+
+@noalloc
+fn load_byte(address: int) -> int {
+    unsafe {
+        let byte: Ptr[u8] = ptr_cast(address);
+        return int(ptr_read(byte));
+    }
+}
+
+@noalloc
+fn address_of(value: Ptr[u8]) -> int {
+    unsafe {
+        return int(usize(value));
+    }
+}
+
+pub(std) fn exit(code: int) -> int {
+    flush_output();
+    return exit_group(code);
+}
+
+fn reclen(entry: int) -> int {
+    unsafe {
+        let field: Ptr[u16] = ptr_cast(entry + 16);
+        return int(ptr_read(field));
+    }
+}
+
+fn fill_dir(block: int) -> bool {
+    unsafe {
+        let n = syscall(217, word_read(block), word_read(block + 8), DIR_BUF, 0, 0, 0);
+        if n <= 0 {
+            return false;
+        }
+        word_write(block + 16, n);
+        word_write(block + 24, 0);
+        return true;
+    }
+}
+
+pub(std) fn dir_next(dir: usize) -> usize {
+    if dir == usize(0) {
+        return dir;
+    }
+    unsafe {
+        let block = int(dir);
+        var cursor = word_read(block + 24);
+        if cursor >= word_read(block + 16) {
+            if !fill_dir(block) {
+                return usize(0);
+            }
+            cursor = 0;
+        }
+        let entry = word_read(block + 8) + cursor;
+        let step = reclen(entry);
+        if step <= 0 {
+            return usize(0);
+        }
+        word_write(block + 24, cursor + step);
+        return usize(entry + NAME_AT);
+    }
+}
+
+pub(std) fn stat(path: Ptr[u8], out: Ptr[i64]) -> int {
+    unsafe {
+        let abi = posix_abi();
+        let info = raw_alloc(STAT_SIZE);
+        if syscall(4, address_of(path), info, 0, 0, 0, 0) < 0 {
+            raw_free(info);
+            return last_error();
+        }
+        let mode = word_read(info + abi.stat_mode_at) & MODE_MASK;
+        let size = word_read(info + abi.stat_size_at);
+        let modified = word_read(info + abi.stat_modified_at);
+        raw_free(info);
+        var kind = 3;
+        if mode & FILE_TYPE_MASK == FILE_TYPE_REGULAR {
+            kind = 1;
+        } else if mode & FILE_TYPE_MASK == FILE_TYPE_DIRECTORY {
+            kind = 2;
+        }
+        ptr_write(out, i64(size));
+        ptr_write(ptr_add(out, 1), i64(kind));
+        ptr_write(ptr_add(out, 2), i64(modified));
+        return 0;
+    }
+}
+
+pub(std) fn errno_text(code: int) -> str {
+    return "os error " + code.to_str();
+}
+
+pub(std) fn getenv(name: Ptr[u8]) -> usize {
+    return read_var(name);
+}
+
+pub(std) fn env_value(name: str) -> Option[str] {
+    return read_env(name);
+}
+
+pub fn setenv(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int {
+    return write_var(name, value, overwrite);
+}
+
+@noalloc
+pub(std) fn strlen(text: Ptr[u8]) -> int {
+    var count = 0;
+    while load_byte(address_of(text) + count) != 0 {
+        count = count + 1;
+    }
+    return count;
+}
+
+pub(std) fn getpid() -> usize {
+    return usize(syscall(39, 0, 0, 0, 0, 0, 0));
+}
+
+const KILL: int = 62;
+const NO_PROCESS: int = 3;
+const ERRNO_FLOOR: int = -4095;
+
+pub(std) fn process_alive(pid: int) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let result = raw_syscall(KILL, pid, 0, 0, 0, 0, 0);
+    if result >= 0 {
+        return true;
+    }
+    if result < ERRNO_FLOOR {
+        return false;
+    }
+    return -result != NO_PROCESS;
+}
+
+pub(std) fn isatty(fd: usize) -> usize {
+    unsafe {
+        let buf = raw_alloc(64);
+        let code = syscall(16, int(fd), 21505, buf, 0, 0, 0);
+        raw_free(buf);
+        if code == 0 {
+            return usize(1);
+        }
+        return usize(0);
+    }
+}
+
+fn open_bits(mode: OpenMode) -> int {
+    match mode {
+        .Read => return 0,
+        .Truncate => return 1 | 64 | 512,
+        .Append => return 1 | 64 | 1024,
+        .Lock => return 2 | 64,
+    }
+}
+
+pub(std) fn open(path: Ptr[u8], mode: OpenMode) -> int {
+    return syscall(257, AT_FDCWD, address_of(path), open_bits(mode), CREATE_MODE, 0, 0);
+}
+
+pub(std) fn close(fd: int) -> int {
+    return syscall(3, fd, 0, 0, 0, 0, 0);
+}
+
+pub(std) fn read(fd: int, buf: Ptr[u8], n: int) -> int {
+    return syscall(0, fd, address_of(buf), n, 0, 0, 0);
+}
+
+pub(std) fn sys_write(fd: int, buf: Ptr[u8], n: int) -> int {
+    return syscall(1, fd, address_of(buf), n, 0, 0, 0);
+}
+
+pub(std) fn lseek(fd: int, off: int, whence: int) -> int {
+    return syscall(8, fd, off, whence, 0, 0, 0);
+}
+
+pub(std) fn socketpair(domain: int, kind: int, protocol: int, fds: Ptr[u8]) -> int {
+    return syscall(53, domain, kind, protocol, address_of(fds), 0, 0);
+}
+
+pub(std) fn unlink(path: Ptr[u8]) -> int {
+    return syscall(87, address_of(path), 0, 0, 0, 0, 0);
+}
+
+pub(std) fn rmdir(path: Ptr[u8]) -> int {
+    return syscall(84, address_of(path), 0, 0, 0, 0, 0);
+}
+
+pub(std) fn rename(from: Ptr[u8], to: Ptr[u8]) -> int {
+    return syscall(82, address_of(from), address_of(to), 0, 0, 0, 0);
+}
+
+pub(std) fn access(path: Ptr[u8], mode: int) -> int {
+    return syscall(21, address_of(path), mode, 0, 0, 0, 0);
+}
+
+pub(std) fn opendir(path: Ptr[u8]) -> usize {
+    let fd = syscall(257, AT_FDCWD, address_of(path), DIRECTORY, 0, 0, 0);
+    if fd < 0 {
+        return usize(0);
+    }
+    unsafe {
+        let block = raw_alloc(32);
+        word_write(block, fd);
+        word_write(block + 8, raw_alloc(DIR_BUF));
+        word_write(block + 16, 0);
+        word_write(block + 24, 0);
+        return usize(block);
+    }
+}
+
+pub(std) fn closedir(dir: usize) -> int {
+    if dir == usize(0) {
+        return -1;
+    }
+    unsafe {
+        let block = int(dir);
+        let code = close(word_read(block));
+        raw_free(word_read(block + 8));
+        raw_free(block);
+        return code;
+    }
+}
+
+pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
+    return syscall(83, address_of(path), mode, 0, 0, 0, 0);
+}
+
+pub(std) fn chmod(path: Ptr[u8], mode: int) -> int {
+    return syscall(90, address_of(path), mode, 0, 0, 0, 0);
+}
+
+pub fn dup2(old: int, new: int) -> int {
+    return syscall(33, old, new, 0, 0, 0, 0);
+}
+
+pub(std) fn alarm(seconds: int) -> int {
+    return syscall(37, seconds, 0, 0, 0, 0, 0);
+}
+
+pub(std) fn strcmp(left: Ptr[u8], right: Ptr[u8]) -> int {
+    var index = 0;
+    while index < DIR_BUF {
+        let a = load_byte(address_of(left) + index);
+        let b = load_byte(address_of(right) + index);
+        if a != b || a == 0 {
+            return a - b;
+        }
+        index = index + 1;
+    }
+    return 0;
+}
+
+pub(std) fn chdir(path: Ptr[u8]) -> int {
+    return syscall(80, address_of(path), 0, 0, 0, 0, 0);
+}
+
+pub(std) fn fork() -> int {
+    return fork_process();
+}
+
+const EXECVE: int = 59;
+
+pub(std) fn execve(file: Ptr[u8], argv: Ptr[u8], envp: Ptr[u8]) -> int {
+    return syscall(EXECVE, address_of(file), address_of(argv), address_of(envp), 0, 0, 0);
+}
+
+pub(std) fn inherited_env() -> List[str] {
+    return environment_snapshot();
+}
+
+pub(std) fn waitpid(pid: int, status: Ptr[u8], flags: int) -> int {
+    return syscall(61, pid, address_of(status), flags, 0, 0, 0);
+}
+
+@noalloc
+pub(std) fn exit_now(code: int) -> int {
+    return exit_group(code);
+}
+
+pub(std) fn getcwd(buf: Ptr[u8], size: int) -> usize {
+    if syscall(79, address_of(buf), size, 0, 0, 0, 0) < 0 {
+        return usize(0);
+    }
+    unsafe {
+        return usize(buf);
+    }
+}
+
+pub(std) fn gettimeofday(tv: Ptr[u8], tz: Ptr[u8]) -> int {
+    return syscall(96, address_of(tv), address_of(tz), 0, 0, 0, 0);
+}
+
+pub(std) fn usleep(usecs: int) -> int {
+    unsafe {
+        let spec = raw_alloc(16);
+        word_write(spec, usecs / 1000000);
+        word_write(spec + 8, (usecs % 1000000) * 1000);
+        let code = syscall(35, spec, 0, 0, 0, 0, 0);
+        raw_free(spec);
+        return code;
+    }
+}
+
+pub(std) fn monotonic(spec: Ptr[u8]) -> int {
+    return syscall(228, 1, address_of(spec), 0, 0, 0, 0);
+}
+
+@noalloc
+extern "tgen_frame_start" fn native_frame_start() -> int;
+
+@noalloc
+pub(std) fn frame_start() -> int {
+    unsafe {
+        return native_frame_start();
+    }
+}
+
+const FLOCK: int = 73;
+const FSYNC: int = 74;
+const LOCK_EXCLUSIVE: int = 2;
+const LOCK_NONBLOCK: int = 4;
+
+pub(std) fn file_lock(fd: int, blocking: bool) -> int {
+    var flags = LOCK_EXCLUSIVE;
+    if !blocking {
+        flags = flags | LOCK_NONBLOCK;
+    }
+    if syscall(FLOCK, fd, flags, 0, 0, 0, 0) < 0 {
+        return last_error();
+    }
+    return 0;
+}
+
+pub(std) fn file_sync(fd: int) -> int {
+    if syscall(FSYNC, fd, 0, 0, 0, 0, 0) < 0 {
+        return last_error();
+    }
+    return 0;
+}
+
+const SCHED_GETAFFINITY: int = 204;
+const CPUSET_BYTES: int = 1024;
+
+pub fn processors() -> int {
+    let mask = raw_alloc(CPUSET_BYTES);
+    if mask == 0 {
+        return 1;
+    }
+    let size = syscall(SCHED_GETAFFINITY, 0, CPUSET_BYTES, mask, 0, 0, 0);
+    if size <= 0 || size > CPUSET_BYTES {
+        raw_free(mask);
+        return 1;
+    }
+    var count = 0;
+    var at = 0;
+    while at < size {
+        count = count + u8(load_byte(mask + at)).count_ones();
+        at = at + 1;
+    }
+    raw_free(mask);
+    if count < 1 {
+        return 1;
+    }
+    return count;
+}

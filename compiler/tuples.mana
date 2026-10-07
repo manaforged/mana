@@ -1,13 +1,15 @@
 import authority.{own_value};
 import diagnostics.{Code, FrontendError};
+import field_moves.{field_place};
 import ir.{Operation, append, edges};
 import model.{Block, Compiler, Expr, Token, bind, diagnostic, local_index};
 import synth;
+import places.{ROOT_FIELD, place};
 import symbols.{spelling};
 import syntax.{Authority, Range, child};
 import type_display.{type_name};
 import type_model.{never_id};
-import types.{record_type};
+import types.{record_type, view_type};
 import generics.{check_pair};
 import loans.{carry_view};
 
@@ -66,12 +68,17 @@ pub fn tuple_bind(
         }
         let field_id = fields.start + index;
         let field = list_get(compiler.types.fields, field_id);
-        let member = append(
+        var member = append(
             compiler,
-            Operation.Field(value = stored, name = field_id, owned = true),
+            Operation.Field(value = stored.id, name = field_id, owned = false),
             field.type_id,
             token,
         );
+        if !view_type(compiler, field.type_id) {
+            let path = field_place(compiler, stored.path, field_id, token)?;
+            let item = Expr(id = member, type_id = field.type_id, path = path, borrowed = false);
+            member = own_value(compiler, item, token)?;
+        }
         let name_id = bind(compiler, binding_name, field.type_id, false, Authority.Own, token);
         carry_view(compiler, value, field.type_id, name_id, token.span);
         let statement = append(
@@ -88,22 +95,19 @@ pub fn tuple_bind(
     return Block(id = id, returns = false);
 }
 
-fn plain_read(compiler: Compiler, id: int) -> bool {
-    match list_get(compiler.checked.nodes, id).kind {
-        .Local(_) => return true,
-        _ => return false,
-    }
-}
-
 fn pair_source(
     compiler: mut Compiler,
     statements: mut List[int],
     stored: int,
     type_id: int,
     token: Token,
-) -> int {
-    if plain_read(compiler, stored) {
-        return stored;
+) -> Expr {
+    match list_get(compiler.checked.nodes, stored).kind {
+        .Local(name) => {
+            let path = place(compiler, name, -1, ROOT_FIELD);
+            return Expr(id = stored, type_id = type_id, path = path, borrowed = false);
+        },
+        _ => {},
     }
     let pair_name = synth.hidden(compiler, "tuple", "pair");
     let pair = bind(compiler, pair_name, type_id, false, Authority.Own, token);
@@ -111,5 +115,7 @@ fn pair_source(
         statements,
         append(compiler, Operation.Bind(name = pair, value = stored), type_id, token),
     );
-    return append(compiler, Operation.Local(name = pair), type_id, token);
+    let local = append(compiler, Operation.Local(name = pair), type_id, token);
+    let path = place(compiler, pair, -1, ROOT_FIELD);
+    return Expr(id = local, type_id = type_id, path = path, borrowed = false);
 }

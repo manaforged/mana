@@ -1,0 +1,221 @@
+import os.ffi.{free};
+import thread.{Channel, Thread, spawn};
+import model.{Compiler};
+import tgen.{Tgen, WhereRow, where_row};
+import tgen_debug.{fresh_debug};
+import tgen_emit.{directive};
+import tgen_ins.{Ins, labeled};
+import tgen_operand.{imm, name_arg, string_arg};
+import tgen_own.{emit_helpers, remember};
+import tgen_pool.{Pool, pool_label};
+import tgen_routines.{request};
+import tgen_work.{WorkerOut, fresh, module_of, worker_emit};
+
+fn remember_reached(g: mut Tgen, fid: int) {
+    if fid < 0 {
+        return;
+    }
+    while list_len(g.reach) <= fid {
+        list_push(g.reach, 0);
+    }
+    list_set(g.reach, fid, 1);
+}
+
+fn reached(g: Tgen, fid: int) -> bool {
+    if fid < 0 || fid >= list_len(g.reach) {
+        return false;
+    }
+    return list_get(g.reach, fid) == 1;
+}
+
+fn groups_for(compiler: Compiler, pending: List[int]) -> List[List[int]] {
+    var groups = List[List[int]]();
+    var index = 0;
+    while index < compiler.sources.len() {
+        groups.push(List[int]());
+        index = index + 1;
+    }
+    for fid in pending {
+        var slot = 0;
+        if fid >= 0 {
+            slot = module_of(compiler, fid);
+        }
+        groups[slot].push(fid);
+    }
+    return groups;
+}
+
+fn run_round(
+    compiler: Compiler,
+    g: Tgen,
+    addr: int,
+    pending: List[int],
+    cores: int,
+    pass: int,
+) -> List[WorkerOut] {
+    let sink = Channel[WorkerOut].new();
+    let groups = groups_for(compiler, pending);
+    var ready = List[WorkerOut]();
+    var module = 0;
+    while module < groups.len() {
+        var threads = List[Thread]();
+        var launched = 0;
+        while module < groups.len() && launched < cores {
+            let index = module;
+            module += 1;
+            if groups[index].is_empty() {
+                continue;
+            }
+            let batch = copy(groups[index]);
+            let mine = sink.share();
+            let state = fresh(
+                copy(g.target),
+                copy(g.lay),
+                copy(g.lut),
+                copy(g.reach),
+                pass,
+                index,
+                groups.len(),
+                fresh_debug(g.debug),
+            );
+            let task = once fn() {
+                mine.send(worker_emit(addr, batch, index, state));
+            };
+            threads.push(spawn(task));
+            launched += 1;
+        }
+        var got = 0;
+        while got < launched {
+            match sink.recv() {
+                .Some(item) => ready.push(item),
+                .None => panic("codegen worker ended before sending"),
+            }
+            got += 1;
+        }
+        for handle in own threads {
+            handle.join();
+        }
+    }
+    ready.sort_by_key(fn(item: WorkerOut) -> int {
+        return item.worker;
+    });
+    return ready;
+}
+
+fn save_pools(later: mut List[Ins], texts: Pool, doubles: Pool, floats: Pool) {
+    var index = 0;
+    while index < texts.values.len() {
+        let label = pool_label(texts, index);
+        later.push(labeled(label, .Asciz, [string_arg(texts.values[index])]));
+        index = index + 1;
+    }
+    if doubles.values.len() > 0 {
+        later.push(directive(.Balign, [imm(8)]));
+    }
+    index = 0;
+    while index < doubles.values.len() {
+        let label = pool_label(doubles, index);
+        later.push(labeled(label, .Double, [name_arg(doubles.values[index])]));
+        index = index + 1;
+    }
+    if floats.values.len() > 0 {
+        later.push(directive(.Balign, [imm(4)]));
+    }
+    index = 0;
+    while index < floats.values.len() {
+        let label = pool_label(floats, index);
+        later.push(labeled(label, .Float, [name_arg(floats.values[index])]));
+        index = index + 1;
+    }
+}
+
+fn absorb(g: mut Tgen, later: mut List[Ins], item: own WorkerOut) {
+    save_pools(later, copy(item.texts), copy(item.doubles), copy(item.floats));
+    g.out.extend(item.out.take());
+    for ty in item.drops {
+        remember(g.drops, ty);
+    }
+    for ty in item.shares {
+        remember(g.shares, ty);
+    }
+    for ty in item.shows {
+        remember(g.shows, ty);
+    }
+    g.wheres.extend(item.wheres.take());
+    for routine in item.routines {
+        request(g.routines, routine);
+    }
+    g.unsupported.extend(item.unsupported.take());
+    g.debug.functions.extend(item.functions.take());
+}
+
+fn unique_sorted(ids: List[int]) -> List[int] {
+    var out = List[int]();
+    var last = 0;
+    var seen = false;
+    for fid in ids {
+        if !seen || fid != last {
+            out.push(fid);
+            last = fid;
+            seen = true;
+        }
+    }
+    return out;
+}
+
+fn hold_compiler(compiler: Compiler) -> int {
+    unsafe {
+        let boxed = ptr_new(copy(compiler));
+        return int(usize(boxed));
+    }
+}
+
+fn drop_compiler(value: own Compiler) {}
+
+fn release_compiler(addr: int) {
+    unsafe {
+        let boxed: Ptr[Compiler] = ptr_cast(usize(addr));
+        let value = ptr_take(boxed);
+        drop_compiler(value);
+        let raw: Ptr[u8] = ptr_cast(boxed);
+        free(raw);
+    }
+}
+
+pub fn parallel_emit(compiler: Compiler, g: mut Tgen, cores: int, later: mut List[Ins]) {
+    let addr = hold_compiler(compiler);
+    var pending = g.queue.take();
+    var pass = 0;
+    while pending.len() > 0 {
+        for fid in pending {
+            remember_reached(g, fid);
+        }
+        let ready = run_round(compiler, g, addr, copy(pending), cores, pass);
+        pass = pass + 1;
+        pending = List[int]();
+        var discovered = List[int]();
+        for item in own ready {
+            for fid in item.emitted {
+                remember_reached(g, fid);
+            }
+            for fid in item.found {
+                discovered.push(fid);
+            }
+            absorb(g, later, item);
+        }
+        for fid in discovered {
+            if fid >= 0 && !reached(g, fid) {
+                pending.push(fid);
+            }
+        }
+        pending.sort();
+        let next = unique_sorted(pending);
+        pending = next;
+        if pending.is_empty() {
+            where_row(g, WhereRow(source = -1, pos = 0, title = ""));
+            emit_helpers(compiler, g);
+            pending = g.queue.take();
+        }
+    }
+    release_compiler(addr);
+}
