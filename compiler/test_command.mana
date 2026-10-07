@@ -5,16 +5,15 @@ import fs.{is_file, list as fs_list, mkdir as fs_mkdir};
 import path.{absolute as path_absolute};
 import io.{IOError};
 import project.{find_project};
-import process.{
-    ProcessConfig, executable as process_executable, exit as process_exit, output as process_output,
-    sysroot as process_sysroot,
-};
-import test_case.{Case, digest_bytes};
+import process.{executable as process_executable, exit as process_exit, sysroot as process_sysroot};
+import test_case.{Case};
 import test_run.{Outcome, run_all, runner, split_skipped};
-import test_mutate.{prove};
+import test_mutate.{engine_scope, prove};
+import test_proof;
+import test_proof.{begin, receipt, scope, targets_of};
+import test_proof_merge.{merge};
 import test_gate.{compare_digests, digest_lines, mark_flaky, mode_checks, reversed, self_check};
 import test_spec.{spec_anchors, spec_problem, spec_report};
-import time.{Duration};
 
 struct Options {
     compiler: str;
@@ -25,6 +24,7 @@ struct Options {
     expect_fail: bool;
     compare: List[str];
     prove: List[str];
+    merge: List[str];
     jobs: int;
     filters: List[str];
 }
@@ -53,6 +53,7 @@ fn test_spec() -> Cli {
             flag("expect-fail", "every selected case must fail"),
             flag("compare", "compare two digest files"),
             valued("prove", "mutate lines file:from-to; repeatable", .None),
+            valued("merge-proof", "merge native mutation receipts; repeatable", .None),
             valued("with", "compiler under test", .None),
             valued("jobs", "parallel cases", .Some("8")),
         ],
@@ -95,6 +96,7 @@ fn options(arguments: List[str]) -> Options ! IOError {
         expect_fail = parsed.flag("expect-fail"),
         compare = files,
         prove = parsed.all("prove"),
+        merge = parsed.all("merge-proof"),
         jobs = jobs,
         filters = filters,
     );
@@ -171,52 +173,6 @@ fn loose_cases(root: str, chosen: Options) -> List[str] ! IOError {
     return [];
 }
 
-@effects(fs, process)
-fn git_line(words: List[str]) -> str {
-    match process_output(words, ProcessConfig(timeout = .Some(Duration.seconds(30)))) {
-        .Ok(result) => {
-            if result.status.success() {
-                return result.stdout;
-            }
-        },
-        .Err(_) => {},
-    }
-    return "";
-}
-
-@effects(fs, process)
-fn receipt(outcomes: List[Outcome], compiler: str, passed: int) -> str ! IOError {
-    var head = git_line(["git", "rev-parse", "HEAD"]);
-    if head.ends_with("\n") {
-        head = head.slice(0, head.len() - 1);
-    }
-    let dirty = git_line(["git", "status", "--porcelain", "--untracked-files=no"]) != "";
-    var text = "{\"schema\":1,\"head\":" + head.quote() + ",\"dirty\":" + bool_text(dirty)
-        + ",\"compiler\":" + digest_bytes(fs.read(compiler)?).quote() + ",\"cases\":"
-        + outcomes.len().to_str() + ",\"passed\":" + passed.to_str() + ",\"results\":{";
-    var index = 0;
-    for outcome in outcomes {
-        if index > 0 {
-            text += ",";
-        }
-        text += outcome.name.quote() + ":{\"ok\":" + bool_text(outcome.ok) + ",\"out\":"
-            + outcome.digest.quote() + "}";
-        index += 1;
-    }
-    var verdict = "clean";
-    if passed != outcomes.len() {
-        verdict = "reject";
-    }
-    return text + "},\"verdict\":" + verdict.quote() + "}\n";
-}
-
-fn bool_text(value: bool) -> str {
-    if value {
-        return "true";
-    }
-    return "false";
-}
-
 fn check_specs(outcomes: mut List[Outcome], anchors: List[str]) -> List[str] {
     var specs: List[str] = [];
     var i = 0;
@@ -255,6 +211,14 @@ fn kinds() -> List[str] {
 @effects(fs, process)
 pub fn test_command(arguments: List[str]) ! IOError {
     let chosen = options(arguments)?;
+    if !chosen.merge.is_empty() && chosen.prove.is_empty() {
+        return .Err(IOError.InvalidInput(message = "--merge-proof requires --prove scope"));
+    }
+    if !chosen.prove.is_empty()
+        && (chosen.self_check || chosen.bless || chosen.expect_fail || !chosen.compare.is_empty()
+            || chosen.repeat) {
+        return .Err(IOError.InvalidInput(message = "--prove cannot combine with other test modes"));
+    }
     if chosen.compare.len() == 2 {
         let differences = compare_digests(chosen.compare[0], chosen.compare[1])?;
         if differences > 0 {
@@ -273,6 +237,10 @@ pub fn test_command(arguments: List[str]) ! IOError {
         .None => {},
     }
     fs_mkdir(root + "/.mana/test")?;
+    var _proof_lock: Option[fs.File] = .None;
+    if !chosen.prove.is_empty() && chosen.merge.is_empty() {
+        _proof_lock = .Some(begin(root)?);
+    }
     let loose = loose_cases(root, chosen)?;
     let cases = gather(root, chosen, project);
     if cases.len() == 0 && loose.len() == 0 && chosen.filters.len() == 0 {
@@ -281,6 +249,22 @@ pub fn test_command(arguments: List[str]) ! IOError {
     }
     if cases.len() == 0 && loose.len() == 0 {
         return .Err(IOError.InvalidInput(message = "no test cases matched"));
+    }
+    if !chosen.prove.is_empty() && !loose.is_empty() {
+        return .Err(IOError.InvalidInput(message = "mutation case has no expectation"));
+    }
+    let selection = targets_of(root, chosen.prove)?;
+    if !chosen.merge.is_empty() {
+        let expected = scope(root, chosen.compiler, selection, cases, engine_scope(selection))?;
+        let survivors = merge(root, expected, chosen.merge)?;
+        if survivors > 0 {
+            process_exit(1);
+        }
+        return .Ok;
+    }
+    var expected: Option[test_proof.Scope] = .None;
+    if !chosen.prove.is_empty() {
+        expected = .Some(scope(root, chosen.compiler, selection, cases, engine_scope(selection))?);
     }
     let tool = runner(chosen.compiler, "", root + "/.mana/test");
     let (ran, skipped) = split_skipped(run_all(cases, tool, root, chosen.jobs));
@@ -317,7 +301,13 @@ pub fn test_command(arguments: List[str]) ! IOError {
                 process_exit(1);
             }
         }
-        let survivors = prove(root, chosen.compiler, chosen.prove, cases, chosen.jobs)?;
+        let survivors = prove(
+            root,
+            chosen.compiler,
+            cases,
+            chosen.jobs,
+            expected.expect("proof scope"),
+        )?;
         if survivors > 0 {
             process_exit(1);
         }

@@ -1,10 +1,13 @@
 import os.errno.{interrupted};
 import os.environ.{child_env, exec_candidates};
-import io.{IOError, os_failure};
+import io.{IOError, code_failure, os_failure};
 import os.ffi.{cstr, free};
 import os.mem.{alloc};
 import os.open_mode.{OpenMode};
-import os.sys.{alarm, chdir, close, dup2, execve, exit_now, fork, inherited_env, open, waitpid};
+import os.sys.{
+    alarm, chdir, close, dup2, execve, exit_now, fork, inherited_env, map_shared, open,
+    unmap_shared, waitpid,
+};
 import process.{ExitStatus};
 import rt.text.{text_len};
 
@@ -12,18 +15,30 @@ const SIGALRM: int = 14;
 const SIGNAL_MASK: int = 0x7f;
 const EXIT_SHIFT: int = 8;
 const EXIT_MASK: int = 0xff;
+const LAUNCH_BYTES: int = 8;
+const REDIRECT_FAILURE: int = 126;
+const EXEC_FAILURE: int = 127;
 
-fn redirect(path: Ptr[u8], fd: int) {
+fn launch_failed(state: int, status: int) {
+    unsafe {
+        atomic_store(state, sys_errno());
+        exit_now(status);
+    }
+}
+
+fn redirect(path: Ptr[u8], fd: int, state: int) {
     unsafe {
         let target = open(path, .Truncate);
         if target < 0 {
-            exit_now(126);
+            launch_failed(state, REDIRECT_FAILURE);
         }
         if dup2(target, fd) < 0 {
-            exit_now(126);
+            launch_failed(state, REDIRECT_FAILURE);
         }
         if target != fd {
-            close(target);
+            if close(target) < 0 {
+                launch_failed(state, REDIRECT_FAILURE);
+            }
         }
     }
 }
@@ -75,6 +90,11 @@ pub(std) fn spawn_wait(
         let candidates = exec_candidates(first, environment);
         let candidate_count = candidates.len();
         let environment_count = environment.len();
+        let launch = map_shared(LAUNCH_BYTES);
+        if launch == 0 {
+            return .Err(os_failure(.Spawn, first));
+        }
+        atomic_store(launch, 0);
         let argv = vector(arguments);
         let envp = vector(environment);
         let files = vector(candidates);
@@ -93,17 +113,18 @@ pub(std) fn spawn_wait(
             release_vector(argv, n);
             release_vector(envp, environment_count);
             release_vector(files, candidate_count);
+            unmap_shared(launch, LAUNCH_BYTES);
             return .Err(failure);
         }
         if pid == 0 {
             if redirect_out {
-                redirect(out_path, 1);
+                redirect(out_path, 1, launch);
             }
             if redirect_err {
-                redirect(err_path, 2);
+                redirect(err_path, 2, launch);
             }
             if change_dir && chdir(cwd_path) != 0 {
-                exit_now(127);
+                launch_failed(launch, EXEC_FAILURE);
             }
             if seconds > 0 {
                 alarm(seconds);
@@ -115,7 +136,7 @@ pub(std) fn spawn_wait(
                 execve(ptr_read(ptr_add(files, index)), av, ev);
                 index += 1;
             }
-            exit_now(127);
+            launch_failed(launch, EXEC_FAILURE);
         }
         free(out_path);
         free(err_path);
@@ -130,12 +151,19 @@ pub(std) fn spawn_wait(
             waited = waitpid(pid, raw, 0);
         }
         if waited < 0 {
+            let failure = os_failure(.Wait, first);
             free(raw);
-            return .Err(os_failure(.Wait, first));
+            unmap_shared(launch, LAUNCH_BYTES);
+            return .Err(failure);
         }
         let sp: Ptr[u32] = ptr_cast(raw);
         let status = int(ptr_read(sp));
+        let launch_error = atomic_load(launch);
         free(raw);
+        unmap_shared(launch, LAUNCH_BYTES);
+        if launch_error != 0 {
+            return .Err(code_failure(.Spawn, first, launch_error));
+        }
         let signal = status & SIGNAL_MASK;
         if signal == 0 {
             return ExitStatus.Exited(code = (status >> EXIT_SHIFT) & EXIT_MASK);
