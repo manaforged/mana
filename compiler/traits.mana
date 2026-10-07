@@ -4,6 +4,7 @@ import drops.{drop_trait};
 import model.{Compiler, Token, TraitImpl, diagnostic};
 import names.{resolve_symbol};
 import resolve_types.{type_arguments};
+import scalars.{scalar_type};
 import symbols.{spelling};
 import syntax.{Range, child};
 import type_model.{argument, same_arguments};
@@ -75,6 +76,179 @@ pub fn parameter_index(compiler: Compiler, declaration: int, name: int) -> int {
     return -1;
 }
 
+fn name_symbol(compiler: Compiler, node: int) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol) => return symbol,
+        _ => return -1,
+    }
+}
+
+fn parameter_slot(compiler: Compiler, declaration: int, symbol: int) -> int {
+    if symbol < 0 {
+        return -1;
+    }
+    let parameters = list_get(compiler.declarations, declaration).parameters;
+    var index = 0;
+    while index < parameters.count {
+        if name_symbol(compiler, child(compiler.tree, parameters, index)) == symbol {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+fn simple_type(compiler: Compiler, declaration: int, node: int, values: List[int]) -> int {
+    match list_get(compiler.tree.nodes, node).kind {
+        .Name(symbol) => {
+            let slot = parameter_slot(compiler, declaration, symbol);
+            if slot >= 0 && slot < list_len(values) {
+                return list_get(values, slot);
+            }
+            if let .Some(type_id) = scalar_type(spelling(compiler.symbols, symbol)) {
+                return type_id;
+            }
+            return -1;
+        },
+        _ => return -1,
+    }
+}
+
+fn bound_arguments(
+    compiler: Compiler,
+    declaration: int,
+    trait_node: int,
+    values: List[int],
+) -> List[int] {
+    var wanted = List[int]();
+    match list_get(compiler.tree.nodes, trait_node).kind {
+        .Apply(value = _, arguments = nodes) => {
+            var index = 0;
+            while index < nodes.count {
+                let item = child(compiler.tree, nodes, index);
+                list_push(wanted, simple_type(compiler, declaration, item, values));
+                index = index + 1;
+            }
+        },
+        _ => {},
+    }
+    return wanted;
+}
+
+fn open_arguments(wanted: List[int]) -> bool {
+    var index = 0;
+    while index < list_len(wanted) {
+        if list_get(wanted, index) < 0 {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn arguments_match(compiler: Compiler, have: Range, wanted: List[int]) -> bool {
+    if have.count != list_len(wanted) {
+        return false;
+    }
+    var index = 0;
+    while index < have.count {
+        if argument(compiler.types, have, index) != list_get(wanted, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn same_ids(left: List[int], right: List[int]) -> bool {
+    if list_len(left) != list_len(right) {
+        return false;
+    }
+    var index = 0;
+    while index < list_len(left) {
+        if list_get(left, index) != list_get(right, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn promised(
+    compiler: Compiler,
+    parameter_declaration: int,
+    parameter_index: int,
+    trait_declaration: int,
+    wanted: List[int],
+) -> bool ! FrontendError {
+    let item = list_get(compiler.declarations, parameter_declaration);
+    if parameter_index < 0 || parameter_index >= item.parameters.count {
+        return false;
+    }
+    let parameter_name = child(compiler.tree, item.parameters, parameter_index);
+    let values = List[int]();
+    var index = 0;
+    while index < item.bounds.count {
+        let node = list_get(compiler.tree.nodes, child(compiler.tree, item.bounds, index));
+        match node.kind {
+            .Bound(name, traits) => {
+                if name == parameter_name {
+                    var position = 0;
+                    while position < traits.count {
+                        let trait_node = child(compiler.tree, traits, position);
+                        let target = resolve_trait(compiler, item.scope, trait_node)?;
+                        if target == trait_declaration {
+                            let args = bound_arguments(
+                                compiler, parameter_declaration, trait_node, values,
+                            );
+                            if !open_arguments(args) && same_ids(args, wanted) {
+                                return true;
+                            }
+                        }
+                        position = position + 1;
+                    }
+                }
+            },
+            _ => {},
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+fn holds(
+    compiler: Compiler,
+    trait_declaration: int,
+    wanted: List[int],
+    type_id: int,
+) -> bool ! FrontendError {
+    if type_id >= 0 && type_id < list_len(compiler.types.values) {
+        match list_get(compiler.types.values, type_id).kind {
+            .Parameter(declaration, index) => {
+                if promised(compiler, declaration, index, trait_declaration, wanted)? {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+    }
+    if list_len(wanted) == 0 {
+        return satisfies(compiler, trait_declaration, type_id)?;
+    }
+    var index = 0;
+    while index < list_len(compiler.impls) {
+        let item = list_get(compiler.impls, index);
+        if item.trait_declaration == trait_declaration
+            && arguments_match(compiler, item.arguments, wanted) {
+            if impl_fits(compiler, item, type_id)? {
+                return true;
+            }
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
 fn unmet_bound(compiler: Compiler, declaration: int, values: List[int]) -> int ! FrontendError {
     let item = list_get(compiler.declarations, declaration);
     var index = 0;
@@ -91,7 +265,13 @@ fn unmet_bound(compiler: Compiler, declaration: int, values: List[int]) -> int !
                 while type_id >= 0 && position < traits.count {
                     let trait_node = child(compiler.tree, traits, position);
                     let target = resolve_trait(compiler, item.scope, trait_node)?;
-                    let held = satisfies(compiler, target, type_id)?;
+                    let wanted = bound_arguments(compiler, declaration, trait_node, values);
+                    var held = false;
+                    if open_arguments(wanted) {
+                        held = satisfies(compiler, target, type_id)?;
+                    } else {
+                        held = holds(compiler, target, wanted, type_id)?;
+                    }
                     if !held {
                         return target;
                     }
