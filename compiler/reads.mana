@@ -1,4 +1,4 @@
-import entity.{hash_range, hash_text, item_name};
+import entity.{hash_range, hash_text, item_name, source_text};
 import effects.{effect_row};
 import facts.{fact_line, mix};
 import fs.{lock, mkdir as fs_mkdir, write_atomic};
@@ -7,6 +7,7 @@ import ir.{edge};
 import model.{Compiler};
 import path.{parent as path_parent};
 import syntax.{Range, child};
+import test_case.{digest};
 import type_model.{type_children};
 
 struct Walk {
@@ -165,18 +166,18 @@ fn range_hash(compiler: Compiler, range: Range, start: int) -> int {
     return hash;
 }
 
-fn signature_hash(compiler: Compiler, index: int) -> (int, int) {
+fn signature_hash(compiler: Compiler, index: int) -> (int, str) {
     if index < 0 || index >= compiler.declarations.len() {
-        return (0, 0);
+        return (0, "");
     }
     let declaration = compiler.declarations[index];
     if declaration.value < 0 || declaration.value >= compiler.tree.nodes.len() {
-        return (0, 0);
+        return (0, "");
     }
     let node = compiler.tree.nodes[declaration.value];
     let source = node.span.source;
     if source < 0 || source >= compiler.sources.len() {
-        return (0, 0);
+        return (0, "");
     }
     let text = compiler.sources[source].text;
     var body_at = node.span.end;
@@ -202,8 +203,7 @@ fn signature_hash(compiler: Compiler, index: int) -> (int, int) {
             signature = mix(signature, 0, hash_range(text, imported.span.start, imported.span.end));
         }
     }
-    let body = hash_range(text, body_at, node.span.end);
-    return (signature, body);
+    return (signature, source_text(compiler, source, body_at, node.span.end));
 }
 
 fn join_ids(ids: List[int], reads: List[int]) -> str {
@@ -237,7 +237,8 @@ pub fn declaration_reads(compiler: Compiler, index: int) -> List[int] {
 }
 
 pub fn declaration_hashes(compiler: Compiler, index: int) -> (int, int) {
-    return signature_hash(compiler, index);
+    let hashed = signature_hash(compiler, index);
+    return (hashed.0, hash_text(hashed.1));
 }
 
 fn walk_declaration(compiler: Compiler, index: int) -> List[int] {
@@ -315,12 +316,12 @@ fn walk_declaration(compiler: Compiler, index: int) -> List[int] {
 
 fn fact_lines(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
     var signature = List[int].filled(compiler.declarations.len(), 0);
-    var body = List[int].filled(compiler.declarations.len(), 0);
+    var body = List[str]();
     var at = 0;
     while at < compiler.declarations.len() {
         let hashes = signature_hash(compiler, at);
         signature[at] = hashes.0;
-        body[at] = hashes.1;
+        body.push(digest(hashes.1));
         at = at + 1;
     }
     var lines = List[str]();
