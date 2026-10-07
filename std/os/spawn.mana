@@ -5,13 +5,15 @@ import os.ffi.{cstr, free};
 import os.mem.{alloc};
 import os.open_mode.{OpenMode};
 import os.sys.{
-    alarm, chdir, close, dup2, execve, exit_now, fork, inherited_env, map_shared, open,
-    unmap_shared, waitpid,
+    chdir, close, dup2, execve, exit_now, fork, inherited_env, kill_process, map_shared, monotonic,
+    open, unmap_shared, usleep, waitpid,
 };
 import process.{ExitStatus};
 import rt.text.{text_len};
 
-const SIGALRM: int = 14;
+const WNOHANG: int = 1;
+const SIGKILL: int = 9;
+const POLL_SLICE: int = 10000;
 const SIGNAL_MASK: int = 0x7f;
 const EXIT_SHIFT: int = 8;
 const EXIT_MASK: int = 0xff;
@@ -66,6 +68,22 @@ fn release_vector(pointers: Ptr[Ptr[u8]], count: int) {
             index += 1;
         }
         free(ptr_cast(pointers));
+    }
+}
+
+fn mono_millis() -> int {
+    unsafe {
+        let block = alloc(16);
+        let spec: Ptr[u8] = ptr_cast(block);
+        let failed = monotonic(spec) != 0;
+        let words: Ptr[i64] = ptr_cast(spec);
+        let whole = ptr_read(words);
+        let part = ptr_read(ptr_add(words, 1));
+        free(spec);
+        if failed {
+            return 0;
+        }
+        return whole * 1000 + part / 1000000;
     }
 }
 
@@ -126,9 +144,6 @@ pub(std) fn spawn_wait(
             if change_dir && chdir(cwd_path) != 0 {
                 launch_failed(launch, EXEC_FAILURE);
             }
-            if seconds > 0 {
-                alarm(seconds);
-            }
             let av: Ptr[u8] = ptr_cast(argv);
             let ev: Ptr[u8] = ptr_cast(envp);
             var index = 0;
@@ -146,9 +161,33 @@ pub(std) fn spawn_wait(
         release_vector(files, candidate_count);
         let block2 = alloc(8);
         let raw: Ptr[u8] = ptr_cast(block2);
-        var waited = waitpid(pid, raw, 0);
-        while waited < 0 && interrupted(sys_errno()) {
+        var waited = 0;
+        var timed_out = false;
+        if seconds <= 0 {
             waited = waitpid(pid, raw, 0);
+            while waited < 0 && interrupted(sys_errno()) {
+                waited = waitpid(pid, raw, 0);
+            }
+        } else {
+            let deadline = mono_millis() + seconds * 1000;
+            waited = waitpid(pid, raw, WNOHANG);
+            while waited == 0 || (waited < 0 && interrupted(sys_errno())) {
+                if mono_millis() >= deadline {
+                    break;
+                }
+                if waited == 0 {
+                    usleep(POLL_SLICE);
+                }
+                waited = waitpid(pid, raw, WNOHANG);
+            }
+            if waited == 0 || (waited < 0 && interrupted(sys_errno())) {
+                kill_process(pid, SIGKILL);
+                timed_out = true;
+                waited = waitpid(pid, raw, 0);
+                while waited < 0 && interrupted(sys_errno()) {
+                    waited = waitpid(pid, raw, 0);
+                }
+            }
         }
         if waited < 0 {
             let failure = os_failure(.Wait, first);
@@ -164,12 +203,12 @@ pub(std) fn spawn_wait(
         if launch_error != 0 {
             return .Err(code_failure(.Spawn, first, launch_error));
         }
+        if timed_out {
+            return ExitStatus.TimedOut;
+        }
         let signal = status & SIGNAL_MASK;
         if signal == 0 {
             return ExitStatus.Exited(code = (status >> EXIT_SHIFT) & EXIT_MASK);
-        }
-        if seconds > 0 && signal == SIGALRM {
-            return ExitStatus.TimedOut;
         }
         return ExitStatus.Signaled(signal = signal);
     }
