@@ -176,11 +176,14 @@ promises.
   past 128 threads keeps its own error.
 - `Db.close` fails while a statement on that database is open and leaves
   the connection open. Drop still closes it.
+- Windows file, directory, process, argument, and environment calls use
+  the wide-character system APIs. Non-ASCII paths and values keep their
+  UTF-8 text.
+- A development Linux executable that links no foreign library is static.
+  Its system calls, thread start, and name lookup do not use the C library.
 
 ### Known limitations
 
-- Windows process and file APIs use the system ANSI code page. Non-ASCII
-  paths, arguments, and environment entries are not preserved reliably.
 - Debugger values are limited to numbers, records, and tuples. Strings and
   lists expose their types. Native macOS local-value inspection remains
   unverified.

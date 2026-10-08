@@ -1,43 +1,29 @@
-import os.ffi.{U32_MASK, c_text, cstr, free};
+import os.ffi.{U32_MASK};
 import os.heap.{raw_alloc, raw_free};
 import os.mem.{alloc, free as release};
 import os.file.{chmod as file_chmod, lock_file, stat as file_stat, sync_file};
 import option.{Option};
 import os.platform.{
-    APPEND_DATA, CONTEXT_RBP, CONTEXT_SIZE, CREATE_ALWAYS, FILETIME_TICKS_PER_SECOND, FIND_DATA_AT,
-    FIND_NAME_AT, FIND_STATE_SIZE, GENERIC_READ, GENERIC_WRITE, INVALID_FILE_ATTRIBUTES, NORMAL,
-    OPEN_ALWAYS, OPEN_EXISTING, SHARE_ALL, STD_INPUT_HANDLE, filetime_seconds, last_error, removed,
-    transfer, win_attrs,
+    APPEND_DATA, CONTEXT_RBP, CONTEXT_SIZE, CREATE_ALWAYS, FILETIME_TICKS_PER_SECOND, GENERIC_READ,
+    GENERIC_WRITE, INVALID_FILE_ATTRIBUTES, NORMAL, OPEN_ALWAYS, OPEN_EXISTING, SHARE_ALL,
+    STD_INPUT_HANDLE, filetime_seconds, last_error, removed, transfer, win_attrs,
 };
 import os.open_mode.{OpenMode};
+import os.wide.{
+    wide_create, wide_dir_next, wide_env, wide_getcwd, wide_mkdir, wide_opendir, wide_rename,
+    wide_setenv,
+};
 import rt.cells.{Cell, cell};
 import rt.io.{flush_output};
-import utf8.{decode_lossy_raw};
-
-const MOVEFILE_REPLACE_EXISTING: int = 1;
 
 @link("kernel32")
 extern "GetStdHandle" fn win_std_handle(which: int) -> int;
 @link("kernel32")
 extern "ExitProcess" fn win_exit(code: int);
 @link("kernel32")
-extern "CreateFileA" fn win_open(
-    path: Ptr[u8],
-    access: int,
-    share: int,
-    sa: int,
-    disp: int,
-    attr: int,
-    tmpl: int,
-) -> int;
-@link("kernel32")
 extern "CloseHandle" fn win_close(handle: int) -> int;
 @link("kernel32")
 extern "SetFilePointerEx" fn win_seek(handle: int, dist: int, fresh: int, whence: int) -> int;
-@link("kernel32")
-extern "GetCurrentDirectoryA" fn win_getcwd(size: int, out: Ptr[u8]) -> int;
-@link("kernel32")
-extern "GetEnvironmentVariableA" fn win_getenv(name: Ptr[u8], out: Ptr[u8], size: int) -> int;
 @link("kernel32")
 extern "GetCurrentProcessId" fn win_pid() -> int;
 @link("kernel32")
@@ -47,21 +33,11 @@ extern "GetSystemTimeAsFileTime" fn win_filetime(out: int) -> int;
 @link("kernel32")
 extern "Sleep" fn win_sleep(ms: int);
 @link("kernel32")
-extern "SetEnvironmentVariableA" fn win_setenv(name: Ptr[u8], value: Ptr[u8]) -> int;
-@link("kernel32")
 extern "SetStdHandle" fn win_set_std(which: int, handle: int) -> int;
 @link("kernel32")
 extern "QueryPerformanceCounter" fn win_qpc(out: int) -> int;
 @link("kernel32")
 extern "QueryPerformanceFrequency" fn win_qpf(out: int) -> int;
-@link("kernel32")
-extern "MoveFileExA" fn win_move(from: Ptr[u8], to: Ptr[u8], flags: int) -> int;
-@link("kernel32")
-extern "CreateDirectoryA" fn win_mkdir(path: Ptr[u8], sa: int) -> int;
-@link("kernel32")
-extern "FindFirstFileA" fn win_find_first(path: Ptr[u8], data: int) -> int;
-@link("kernel32")
-extern "FindNextFileA" fn win_find_next(handle: int, data: int) -> int;
 @link("kernel32")
 extern "FindClose" fn win_find_close(handle: int) -> int;
 @link("kernel32")
@@ -142,9 +118,7 @@ pub(std) fn open(path: Ptr[u8], mode: OpenMode) -> int {
 }
 
 fn create_file(path: Ptr[u8], access: int, disposition: int) -> int {
-    unsafe {
-        return win_open(path, access, SHARE_ALL, 0, disposition, NORMAL, 0);
-    }
+    return wide_create(path, access, SHARE_ALL, disposition, NORMAL);
 }
 
 pub(std) fn close(fd: int) -> int {
@@ -175,36 +149,11 @@ pub(std) fn access(path: Ptr[u8], mode: int) -> int {
 }
 
 pub(std) fn getcwd(buf: Ptr[u8], size: int) -> usize {
-    unsafe {
-        let n = win_getcwd(size, buf);
-        if n == 0 || n > size {
-            return usize(0);
-        }
-        return usize(buf);
-    }
+    return wide_getcwd(buf, size);
 }
 
 pub(std) fn env_value(name: str) -> Option[str] {
-    unsafe {
-        let c = cstr(name);
-        var size = 256;
-        var buf = alloc(size);
-        var n = win_getenv(c, ptr_cast(buf), size);
-        while n >= size {
-            release(buf);
-            size = n;
-            buf = alloc(size);
-            n = win_getenv(c, ptr_cast(buf), size);
-        }
-        release(int(usize(c)));
-        if n == 0 {
-            release(buf);
-            return .None;
-        }
-        let value = decode_lossy_raw(ptr_cast(buf), n);
-        release(buf);
-        return .Some(value);
-    }
+    return wide_env(name);
 }
 
 pub(std) fn getpid() -> usize {
@@ -242,13 +191,6 @@ pub(std) fn usleep(usecs: int) -> int {
     }
 }
 
-fn status(ok: int) -> int {
-    if ok == 0 {
-        return 0 - 1;
-    }
-    return 0;
-}
-
 pub(std) fn unlink(path: Ptr[u8]) -> int {
     return removed(path, false);
 }
@@ -258,15 +200,11 @@ pub(std) fn rmdir(path: Ptr[u8]) -> int {
 }
 
 pub(std) fn rename(from: Ptr[u8], to: Ptr[u8]) -> int {
-    unsafe {
-        return status(win_move(from, to, MOVEFILE_REPLACE_EXISTING));
-    }
+    return wide_rename(from, to);
 }
 
 pub(std) fn mkdir(path: Ptr[u8], mode: int) -> int {
-    unsafe {
-        return status(win_mkdir(path, 0));
-    }
+    return wide_mkdir(path);
 }
 
 pub(std) fn chmod(path: Ptr[u8], mode: int) -> int {
@@ -274,31 +212,11 @@ pub(std) fn chmod(path: Ptr[u8], mode: int) -> int {
 }
 
 pub(std) fn opendir(path: Ptr[u8]) -> usize {
-    unsafe {
-        let state = alloc(FIND_STATE_SIZE);
-        let pattern = cstr(c_text(path) + "/*");
-        let found = win_find_first(pattern, state + FIND_DATA_AT);
-        free(pattern);
-        if found == 0 - 1 {
-            release(state);
-            return usize(0);
-        }
-        word_write(state, found);
-        word_write(state + 8, 1);
-        return usize(state);
-    }
+    return wide_opendir(path);
 }
 
 pub(std) fn dir_next(dir: usize) -> usize {
-    unsafe {
-        let state = int(dir);
-        if word_read(state + 8) != 0 {
-            word_write(state + 8, 0);
-        } else if win_find_next(word_read(state), state + FIND_DATA_AT) == 0 {
-            return usize(0);
-        }
-        return usize(state + FIND_NAME_AT);
-    }
+    return wide_dir_next(dir);
 }
 
 pub(std) fn closedir(dir: usize) -> int {
@@ -330,9 +248,7 @@ pub(std) fn monotonic(spec: Ptr[u8]) -> int {
 }
 
 pub fn setenv(name: Ptr[u8], value: Ptr[u8], overwrite: int) -> int {
-    unsafe {
-        return status(win_setenv(name, value));
-    }
+    return wide_setenv(name, value);
 }
 
 pub fn dup2(old: int, new: int) -> int {

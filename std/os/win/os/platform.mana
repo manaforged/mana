@@ -1,5 +1,6 @@
 import os.ffi.{U32_MASK};
 import os.mem.{alloc, free};
+import os.wide.{utf8_into, wide_alloc, wide_free};
 
 pub(std) const GENERIC_READ: int = 2147483648;
 pub(std) const GENERIC_WRITE: int = 1073741824;
@@ -23,9 +24,6 @@ pub(std) const ATTRIBUTE_DATA_SIZE: int = 48;
 pub(std) const ATTRIBUTE_WRITE_TIME: int = 20;
 pub(std) const ATTRIBUTE_SIZE_HIGH: int = 28;
 pub(std) const ATTRIBUTE_SIZE_LOW: int = 32;
-pub(std) const FIND_STATE_SIZE: int = 336;
-pub(std) const FIND_DATA_AT: int = 16;
-pub(std) const FIND_NAME_AT: int = 60;
 pub(std) const FILETIME_TICKS_PER_SECOND: int = 10000000;
 const UNIX_EPOCH_SECONDS: int = 11644473600;
 
@@ -65,14 +63,30 @@ pub(std) fn lock_wake(lock: int) {
 }
 
 @link("kernel32")
-extern "GetModuleFileNameA" fn win_module_file(module: int, buffer: Ptr[u8], size: int) -> int;
+extern "GetModuleFileNameW" fn win_module_file(module: int, buffer: int, size: int) -> int;
+
+const MODULE_NAME_CAP: int = 32768;
 
 pub(std) fn executable_path(buffer: Ptr[u8], size: int) -> int {
     unsafe {
-        let length = win_module_file(0, buffer, size) & U32_MASK;
-        if length == 0 || length >= size {
+        var cap = 260;
+        var wide = alloc(cap * 2);
+        var n = win_module_file(0, wide, cap) & U32_MASK;
+        while n == cap {
+            free(wide);
+            cap = cap * 2;
+            if cap > MODULE_NAME_CAP {
+                return -1;
+            }
+            wide = alloc(cap * 2);
+            n = win_module_file(0, wide, cap) & U32_MASK;
+        }
+        if n == 0 {
+            free(wide);
             return -1;
         }
+        let length = utf8_into(wide, buffer, size);
+        free(wide);
         return length;
     }
 }
@@ -141,13 +155,25 @@ extern "WriteFile" fn file_write(
     over: int,
 ) -> int;
 @link("kernel32")
-pub(std) extern "GetFileAttributesA" fn win_attrs(path: Ptr[u8]) -> int;
+extern "GetFileAttributesW" fn file_attributes(path: int) -> int;
 @link("kernel32")
-extern "DeleteFileA" fn delete_file(path: Ptr[u8]) -> int;
+extern "DeleteFileW" fn delete_file(path: int) -> int;
 @link("kernel32")
-extern "RemoveDirectoryA" fn remove_directory(path: Ptr[u8]) -> int;
+extern "RemoveDirectoryW" fn remove_directory(path: int) -> int;
 @link("kernel32")
-extern "SetFileAttributesA" fn set_attributes(path: Ptr[u8], attributes: int) -> int;
+extern "SetFileAttributesW" fn set_attributes(path: int, attributes: int) -> int;
+
+pub(std) fn win_attrs(path: Ptr[u8]) -> int {
+    unsafe {
+        let wide = wide_alloc(path);
+        if wide == 0 {
+            return INVALID_FILE_ATTRIBUTES;
+        }
+        let attributes = file_attributes(wide);
+        wide_free(wide);
+        return attributes;
+    }
+}
 @link("kernel32")
 extern "Sleep" fn pause(milliseconds: int);
 
@@ -174,7 +200,7 @@ const SHARING_VIOLATION: int = 32;
 const REMOVE_ATTEMPTS: int = 50;
 const REMOVE_PAUSE_MS: int = 20;
 
-pub(std) fn removed(path: Ptr[u8], directory: bool) -> int {
+fn remove_attempts(path: int, directory: bool) -> int {
     var attempt = 0;
     while true {
         unsafe {
@@ -185,7 +211,7 @@ pub(std) fn removed(path: Ptr[u8], directory: bool) -> int {
             attempt = attempt + 1;
             let code = last_error();
             if !directory && code == ACCESS_DENIED {
-                let attributes = win_attrs(path) & U32_MASK;
+                let attributes = file_attributes(path) & U32_MASK;
                 if attributes != INVALID_FILE_ATTRIBUTES
                     && attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
                     return 0 - 1;
@@ -207,6 +233,18 @@ pub(std) fn removed(path: Ptr[u8], directory: bool) -> int {
         }
     }
     return 0 - 1;
+}
+
+pub(std) fn removed(path: Ptr[u8], directory: bool) -> int {
+    unsafe {
+        let wide = wide_alloc(path);
+        if wide == 0 {
+            return 0 - 1;
+        }
+        let result = remove_attempts(wide, directory);
+        wide_free(wide);
+        return result;
+    }
 }
 
 pub(std) fn thread_end() {}
