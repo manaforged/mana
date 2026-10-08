@@ -1,8 +1,11 @@
 import io.{IOError, code_failure, os_failure};
 import cmp.{Ordering};
 import os.environ.{child_env};
-import os.mem.{alloc, copy_bytes, fill_bytes, free as release, set_byte};
-import os.ffi.{c_text, cstr, free};
+import os.mem.{alloc, fill_bytes, free as release};
+import os.ffi.{cstr, free};
+import os.wide.{
+    utf8_text, wide_alloc, wide_block, wide_counted, wide_cstr_chars, wide_free, wide_unit,
+};
 import os.open_mode.{OpenMode};
 import os.platform.{INFINITE, WAIT_TIMEOUT};
 import os.sys.{handle, open};
@@ -13,8 +16,8 @@ import rt.text.{text_byte, text_len, text_slice};
 const TERMINATE_CODE: int = 1;
 const EXIT_CODE_MASK: int = 0xffffffff;
 const MILLIS_PER_SECOND: int = 1000;
-const CP_ACP: int = 0;
 const WCHAR_BYTES: int = 2;
+const UNICODE_ENVIRONMENT: int = 1024;
 const IGNORE_CASE: int = 1;
 const CSTR_EQUAL: int = 2;
 const ENV_CONVERSION_ERROR: str = "cannot convert process environment name: ";
@@ -27,15 +30,6 @@ struct EnvironmentEntry {
 }
 
 @link("kernel32")
-extern "MultiByteToWideChar" fn win_wide(
-    code_page: int,
-    flags: int,
-    text: Ptr[u8],
-    count: int,
-    output: int,
-    size: int,
-) -> int;
-@link("kernel32")
 extern "CompareStringOrdinal" fn win_compare(
     left: int,
     left_count: int,
@@ -45,22 +39,22 @@ extern "CompareStringOrdinal" fn win_compare(
 ) -> int;
 
 @link("kernel32")
-extern "CreateProcessA" fn win_spawn(
+extern "CreateProcessW" fn win_spawn(
     app: int,
-    line: Ptr[u8],
+    line: int,
     psa: int,
     tsa: int,
     inherit: int,
     flags: int,
     env: int,
-    dir: Ptr[u8],
+    dir: int,
     si: int,
     pi: int,
 ) -> int;
 @link("kernel32")
-extern "GetEnvironmentStringsA" fn win_env_strings() -> int;
+extern "GetEnvironmentStringsW" fn win_env_strings() -> int;
 @link("kernel32")
-extern "FreeEnvironmentStringsA" fn win_env_free(block: int) -> int;
+extern "FreeEnvironmentStringsW" fn win_env_free(block: int) -> int;
 @link("kernel32")
 extern "WaitForSingleObject" fn win_wait(handle: int, ms: int) -> int;
 @link("kernel32")
@@ -80,38 +74,26 @@ fn inherited() -> List[str] {
             return out;
         }
         var at = block;
-        while true {
-            let entry = c_text(ptr_cast(at));
-            if text_len(entry) == 0 {
-                break;
-            }
-            at = at + text_len(entry) + 1;
-            out.push(entry);
+        while wide_unit(at, 0) != 0 {
+            out.push(utf8_text(at));
+            at = at + (wide_cstr_chars(at) + 1) * WCHAR_BYTES;
         }
         win_env_free(block);
         return out;
     }
 }
 
-fn put_entry(at: int, entry: str) -> int {
-    unsafe {
-        let n = text_len(entry);
-        copy_bytes(at, int(usize(str_bytes(entry))), n);
-        set_byte(at + n, 0);
-        return at + n + 1;
-    }
-}
-
 fn environment_entry(entry: str) -> EnvironmentEntry {
     unsafe {
         let bytes = entry.find_from("=", 1) ?? text_len(entry);
-        let size = win_wide(CP_ACP, 0, str_bytes(entry), bytes, 0, 0);
+        let size = wide_counted(str_bytes(entry), bytes, 0, 0);
         if size == 0 {
             panic(ENV_CONVERSION_ERROR + sys_errno().to_str());
         }
         let name = alloc(size * WCHAR_BYTES);
-        let count = win_wide(CP_ACP, 0, str_bytes(entry), bytes, name, size);
+        let count = wide_counted(str_bytes(entry), bytes, name, size);
         if count == 0 {
+            release(name);
             panic(ENV_CONVERSION_ERROR + sys_errno().to_str());
         }
         return EnvironmentEntry(text = copy(entry), name = name, count = count);
@@ -135,22 +117,24 @@ fn environment(variables: List[(str, str)]) -> int {
     let snapshot = inherited();
     let entries = child_env(snapshot, variables, false);
     var prepared = List[EnvironmentEntry]();
-    var size = 1;
     for entry in entries {
-        size = size + text_len(entry) + 1;
         prepared.push(environment_entry(entry));
     }
     prepared.sort_by(environment_order);
-    unsafe {
-        let block = alloc(size);
-        var at = block;
-        for entry in prepared {
-            at = put_entry(at, entry.text);
+    var ordered = List[str]();
+    for entry in prepared {
+        ordered.push(copy(entry.text));
+        unsafe {
             release(entry.name);
         }
-        set_byte(at, 0);
-        return block;
     }
+    let block = wide_block(ordered);
+    if block == 0 {
+        unsafe {
+            panic(ENV_CONVERSION_ERROR + sys_errno().to_str());
+        }
+    }
+    return block;
 }
 
 fn needs_quote(arg: str) -> bool {
@@ -270,7 +254,22 @@ pub(std) fn spawn_wait(
             line = line + quote(list_get(arguments, i));
             i = i + 1;
         }
-        let cmd = cstr(line);
+        let bytes = cstr(line);
+        let cmd = wide_alloc(bytes);
+        free(bytes);
+        if cmd == 0 {
+            return .Err(.InvalidInput(message = "spawn: invalid program text"));
+        }
+        var place = 0;
+        if text_len(dir) > 0 {
+            let dir_bytes = cstr(dir);
+            place = wide_alloc(dir_bytes);
+            free(dir_bytes);
+            if place == 0 {
+                wide_free(cmd);
+                return .Err(.InvalidInput(message = "spawn: invalid directory"));
+            }
+        }
         let si = alloc(104);
         fill_bytes(si, 0, 104);
         let siw: Ptr[u32] = ptr_cast(si);
@@ -285,7 +284,8 @@ pub(std) fn spawn_wait(
                 close_target(out, out_handle);
                 close_target(err, err_handle);
                 release_handles();
-                free(cmd);
+                wide_free(cmd);
+                wide_free(place);
                 release(si);
                 return .Err(failure);
             }
@@ -298,26 +298,24 @@ pub(std) fn spawn_wait(
         }
         let pi = alloc(24);
         let env = environment(variables);
-        var place: Ptr[u8] = ptr_cast(0);
-        if text_len(dir) > 0 {
-            place = cstr(dir);
+        var creation = 0;
+        if env != 0 {
+            creation = UNICODE_ENVIRONMENT;
         }
-        let started = win_spawn(0, cmd, 0, 0, inherit, 0, env, place, si, pi);
-        release(env);
-        if text_len(dir) > 0 {
-            free(place);
-        }
+        let started = win_spawn(0, cmd, 0, 0, inherit, creation, env, place, si, pi);
+        wide_free(env);
+        wide_free(place);
         close_target(out, out_handle);
         close_target(err, err_handle);
         release_handles();
         if started == 0 {
             let failure = os_failure(.Spawn, first);
-            free(cmd);
+            wide_free(cmd);
             release(si);
             release(pi);
             return .Err(failure);
         }
-        free(cmd);
+        wide_free(cmd);
         release(si);
         let proc = word_read(pi);
         var ms = INFINITE;

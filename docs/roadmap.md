@@ -17,17 +17,7 @@ known limitations.
 
 ## Next
 
-### 1. Platforms
-
-- Linux without the C library. This needs system calls in `std/os`, a
-  thread start in the runtime, and a DNS resolver written in Mana.
-  Executables then become static, so musl distributions such as Alpine
-  can run them.
-- A documented starting point on Windows. Today a Windows compiler
-  comes from the release archive or a cross build, because Windows has
-  no assembler to build the bootstrap snapshot.
-
-### 2. Speed
+### 1. Speed
 
 - A copy of a list or string still duplicates its buffer. The remaining
   work reuses a buffer that has one owner, using data flow.
@@ -38,7 +28,7 @@ known limitations.
 The speed targets are in [pillars.md](pillars.md), Pillar 5. Any speed
 claim ships with its measurement in `bench/`.
 
-### 3. Effects
+### 2. Effects
 
 Function types carry effect rows through callbacks and trait
 signatures. Modules such as `fs`, `process`, and `http` declare
@@ -46,16 +36,16 @@ effects on their operations. The remaining work is an effect on every
 boundary that 1.0 will freeze. The design stays on
 [pillars.md](pillars.md).
 
-### 4. Tools for agents
+### 3. Tools for agents
 
 `context` and `diff` report the references and declaration changes a
 check recorded, and the report states its coverage. Transactions commit
 an edit through a native lock and an atomic journal. What remains is
 the exact set of declarations an edit must read. That needs the
-per-declaration ids from step 2. [agents.md](agents.md) describes the
+per-declaration ids from the speed work above. [agents.md](agents.md) describes the
 design.
 
-### 5. Library and packages
+### 4. Library and packages
 
 - More modules: CSV, zip reading, WebSocket, SQL beyond SQLite, and
   HTTP/2.
