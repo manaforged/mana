@@ -1,0 +1,395 @@
+import option.{Option};
+import os.mem.{alloc, copy_bytes, free as release, set_byte};
+import utf8.{decode_lossy_raw};
+
+const CP_UTF8: int = 65001;
+const ERR_INVALID: int = 8;
+const WCHAR_BYTES: int = 2;
+const FIND_DATA_AT: int = 16;
+const FIND_NAME_WIDE: int = 44;
+const FIND_NAME_AT: int = 608;
+const FIND_NAME_ROOM: int = 780;
+const FIND_STATE_SIZE: int = 1392;
+const REPLACE_EXISTING: int = 1;
+
+@link("kernel32")
+extern "MultiByteToWideChar" fn multi_to_wide(
+    page: int,
+    flags: int,
+    text: Ptr[u8],
+    count: int,
+    out: int,
+    size: int,
+) -> int;
+@link("kernel32")
+extern "WideCharToMultiByte" fn wide_to_multi(
+    page: int,
+    flags: int,
+    text: int,
+    count: int,
+    out: Ptr[u8],
+    size: int,
+    def: int,
+    used: int,
+) -> int;
+@link("kernel32")
+extern "CreateFileW" fn win_open(
+    path: int,
+    access: int,
+    share: int,
+    sa: int,
+    disp: int,
+    attr: int,
+    tmpl: int,
+) -> int;
+@link("kernel32")
+extern "GetCurrentDirectoryW" fn win_getcwd(chars: int, out: int) -> int;
+@link("kernel32")
+extern "GetEnvironmentVariableW" fn win_getenv(name: int, out: int, size: int) -> int;
+@link("kernel32")
+extern "SetEnvironmentVariableW" fn win_setenv(name: int, value: int) -> int;
+@link("kernel32")
+extern "MoveFileExW" fn win_move(from: int, to: int, flags: int) -> int;
+@link("kernel32")
+extern "CreateDirectoryW" fn win_mkdir(path: int, sa: int) -> int;
+@link("kernel32")
+extern "FindFirstFileW" fn win_find_first(path: int, data: int) -> int;
+@link("kernel32")
+extern "FindNextFileW" fn win_find_next(handle: int, data: int) -> int;
+
+pub(std) fn wide_unit(text: int, index: int) -> int {
+    unsafe {
+        let at = text + index * WCHAR_BYTES;
+        let bytes: Ptr[u8] = ptr_cast(at);
+        let low = int(ptr_read(bytes)) & 255;
+        let high = int(ptr_read(ptr_add(bytes, 1))) & 255;
+        return low | (high << 8);
+    }
+}
+
+fn write_unit(text: int, index: int, unit: int) {
+    unsafe {
+        let at = text + index * WCHAR_BYTES;
+        set_byte(at, unit & 255);
+        set_byte(at + 1, (unit >> 8) & 255);
+    }
+}
+
+pub(std) fn wide_free(block: int) {
+    unsafe {
+        release(block);
+    }
+}
+
+pub(std) fn wide_cstr_chars(text: int) -> int {
+    var index = 0;
+    while wide_unit(text, index) != 0 {
+        index = index + 1;
+    }
+    return index;
+}
+
+pub(std) fn wide_alloc(text: Ptr[u8]) -> int {
+    unsafe {
+        if int(usize(text)) == 0 {
+            return 0;
+        }
+        let chars = multi_to_wide(CP_UTF8, ERR_INVALID, text, -1, 0, 0);
+        if chars == 0 {
+            return 0;
+        }
+        let block = alloc(chars * WCHAR_BYTES);
+        let wrote = multi_to_wide(CP_UTF8, ERR_INVALID, text, -1, block, chars);
+        if wrote == 0 {
+            release(block);
+            return 0;
+        }
+        return block;
+    }
+}
+
+pub(std) fn wide_counted(text: Ptr[u8], bytes: int, out: int, chars: int) -> int {
+    unsafe {
+        if bytes == 0 {
+            return 0;
+        }
+        return multi_to_wide(CP_UTF8, ERR_INVALID, text, bytes, out, chars);
+    }
+}
+
+fn wide_from_text(value: str) -> int {
+    unsafe {
+        let n = value.len();
+        if n == 0 {
+            let block = alloc(WCHAR_BYTES);
+            write_unit(block, 0, 0);
+            return block;
+        }
+        let chars = multi_to_wide(CP_UTF8, ERR_INVALID, str_bytes(value), n, 0, 0);
+        if chars == 0 {
+            return 0;
+        }
+        let block = alloc((chars + 1) * WCHAR_BYTES);
+        let wrote = multi_to_wide(CP_UTF8, ERR_INVALID, str_bytes(value), n, block, chars);
+        if wrote == 0 {
+            release(block);
+            return 0;
+        }
+        write_unit(block, chars, 0);
+        return block;
+    }
+}
+
+pub(std) fn utf8_into(text: int, buf: Ptr[u8], size: int) -> int {
+    unsafe {
+        if text == 0 || size < 1 {
+            return -1;
+        }
+        let need = wide_to_multi(CP_UTF8, 0, text, -1, ptr_cast(0), 0, 0, 0);
+        if need == 0 || need > size {
+            return -1;
+        }
+        let wrote = wide_to_multi(CP_UTF8, 0, text, -1, buf, size, 0, 0);
+        if wrote == 0 {
+            return -1;
+        }
+        return wrote - 1;
+    }
+}
+
+pub(std) fn utf8_alloc(text: int) -> int {
+    unsafe {
+        if text == 0 {
+            return 0;
+        }
+        let need = wide_to_multi(CP_UTF8, 0, text, -1, ptr_cast(0), 0, 0, 0);
+        if need == 0 {
+            return 0;
+        }
+        let block = alloc(need);
+        let wrote = wide_to_multi(CP_UTF8, 0, text, -1, ptr_cast(block), need, 0, 0);
+        if wrote == 0 {
+            release(block);
+            return 0;
+        }
+        return block;
+    }
+}
+
+pub(std) fn utf8_text(text: int) -> str {
+    unsafe {
+        let need = wide_to_multi(CP_UTF8, 0, text, -1, ptr_cast(0), 0, 0, 0);
+        if need <= 1 {
+            return "";
+        }
+        let block = alloc(need);
+        let wrote = wide_to_multi(CP_UTF8, 0, text, -1, ptr_cast(block), need, 0, 0);
+        if wrote <= 1 {
+            release(block);
+            return "";
+        }
+        let value = decode_lossy_raw(ptr_cast(block), wrote - 1);
+        release(block);
+        return value;
+    }
+}
+
+pub(std) fn wide_block(entries: List[str]) -> int {
+    unsafe {
+        var parts = List[int]();
+        var chars = 1;
+        for entry in entries {
+            let wide = wide_from_text(entry);
+            if wide == 0 {
+                for part in parts {
+                    release(part);
+                }
+                return 0;
+            }
+            parts.push(wide);
+            chars = chars + wide_cstr_chars(wide) + 1;
+        }
+        let block = alloc(chars * WCHAR_BYTES);
+        var at = 0;
+        for part in parts {
+            let n = wide_cstr_chars(part) + 1;
+            copy_bytes(block + at * WCHAR_BYTES, part, n * WCHAR_BYTES);
+            at = at + n;
+            release(part);
+        }
+        write_unit(block, at, 0);
+        return block;
+    }
+}
+
+fn status(ok: int) -> int {
+    if ok == 0 {
+        return 0 - 1;
+    }
+    return 0;
+}
+
+pub(std) fn wide_create(
+    path: Ptr[u8],
+    access: int,
+    share: int,
+    disposition: int,
+    attr: int,
+) -> int {
+    unsafe {
+        let wide = wide_alloc(path);
+        if wide == 0 {
+            return 0 - 1;
+        }
+        let opened = win_open(wide, access, share, 0, disposition, attr, 0);
+        wide_free(wide);
+        return opened;
+    }
+}
+
+pub(std) fn wide_getcwd(buf: Ptr[u8], size: int) -> usize {
+    unsafe {
+        let chars = win_getcwd(0, 0);
+        if chars == 0 {
+            return usize(0);
+        }
+        let wide = alloc(chars * WCHAR_BYTES);
+        let got = win_getcwd(chars, wide);
+        if got == 0 {
+            release(wide);
+            return usize(0);
+        }
+        let n = utf8_into(wide, buf, size);
+        release(wide);
+        if n < 0 {
+            return usize(0);
+        }
+        return usize(buf);
+    }
+}
+
+pub(std) fn wide_env(name: str) -> Option[str] {
+    unsafe {
+        let key = wide_from_text(name);
+        if key == 0 {
+            return .None;
+        }
+        let chars = win_getenv(key, 0, 0);
+        if chars == 0 {
+            wide_free(key);
+            return .None;
+        }
+        let wide = alloc(chars * WCHAR_BYTES);
+        let n = win_getenv(key, wide, chars);
+        wide_free(key);
+        if n <= 0 {
+            release(wide);
+            return .None;
+        }
+        let value = utf8_text(wide);
+        release(wide);
+        if value.len() == 0 {
+            return .None;
+        }
+        return .Some(value);
+    }
+}
+
+pub(std) fn wide_setenv(name: Ptr[u8], value: Ptr[u8]) -> int {
+    unsafe {
+        let wide_name = wide_alloc(name);
+        let wide_value = wide_alloc(value);
+        if wide_name == 0 || wide_value == 0 {
+            wide_free(wide_name);
+            wide_free(wide_value);
+            return 0 - 1;
+        }
+        let ok = win_setenv(wide_name, wide_value);
+        wide_free(wide_name);
+        wide_free(wide_value);
+        return status(ok);
+    }
+}
+
+pub(std) fn wide_rename(from: Ptr[u8], to: Ptr[u8]) -> int {
+    unsafe {
+        let left = wide_alloc(from);
+        let right = wide_alloc(to);
+        if left == 0 || right == 0 {
+            wide_free(left);
+            wide_free(right);
+            return 0 - 1;
+        }
+        let ok = win_move(left, right, REPLACE_EXISTING);
+        wide_free(left);
+        wide_free(right);
+        return status(ok);
+    }
+}
+
+pub(std) fn wide_mkdir(path: Ptr[u8]) -> int {
+    unsafe {
+        let wide = wide_alloc(path);
+        if wide == 0 {
+            return 0 - 1;
+        }
+        let ok = win_mkdir(wide, 0);
+        wide_free(wide);
+        return status(ok);
+    }
+}
+
+fn wide_pattern(path: Ptr[u8]) -> int {
+    unsafe {
+        let base = wide_alloc(path);
+        if base == 0 {
+            return 0;
+        }
+        let chars = wide_cstr_chars(base);
+        let block = alloc((chars + 3) * WCHAR_BYTES);
+        copy_bytes(block, base, chars * WCHAR_BYTES);
+        wide_free(base);
+        write_unit(block, chars, 47);
+        write_unit(block, chars + 1, 42);
+        write_unit(block, chars + 2, 0);
+        return block;
+    }
+}
+
+pub(std) fn wide_opendir(path: Ptr[u8]) -> usize {
+    unsafe {
+        let pattern = wide_pattern(path);
+        if pattern == 0 {
+            return usize(0);
+        }
+        let state = alloc(FIND_STATE_SIZE);
+        let found = win_find_first(pattern, state + FIND_DATA_AT);
+        wide_free(pattern);
+        if found == 0 - 1 {
+            release(state);
+            return usize(0);
+        }
+        word_write(state, found);
+        word_write(state + 8, 1);
+        return usize(state);
+    }
+}
+
+pub(std) fn wide_dir_next(dir: usize) -> usize {
+    unsafe {
+        let state = int(dir);
+        while true {
+            if word_read(state + 8) != 0 {
+                word_write(state + 8, 0);
+            } else if win_find_next(word_read(state), state + FIND_DATA_AT) == 0 {
+                return usize(0);
+            }
+            let name = state + FIND_DATA_AT + FIND_NAME_WIDE;
+            let n = utf8_into(name, ptr_cast(state + FIND_NAME_AT), FIND_NAME_ROOM);
+            if n >= 0 {
+                return usize(state + FIND_NAME_AT);
+            }
+        }
+    }
+    return usize(0);
+}

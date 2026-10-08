@@ -1,10 +1,11 @@
 import os.heap.{raw_alloc};
 import os.mem.{set_byte};
 import os.sys.{strlen};
+import os.wide.{utf8_alloc, wide_free};
 import rt.cells.{Cell, cell};
 
 @link("kernel32")
-extern "GetCommandLineA" fn win_command_line() -> Ptr[u8];
+extern "GetCommandLineW" fn win_command_line() -> int;
 
 fn is_blank(byte: int) -> bool {
     return byte == 32 || byte == 9;
@@ -12,7 +13,12 @@ fn is_blank(byte: int) -> bool {
 
 fn parse_arguments() {
     unsafe {
-        let line = win_command_line();
+        let wide = win_command_line();
+        let encoded = utf8_alloc(wide);
+        if encoded == 0 {
+            panic("cannot decode the command line");
+        }
+        let line: Ptr[u8] = ptr_cast(encoded);
         let size = strlen(line) + 1;
         let text = raw_alloc(size);
         let values = raw_alloc(size * 8);
@@ -21,7 +27,7 @@ fn parse_arguments() {
         var written = 0;
         var quoted = false;
         var open = false;
-        var byte = int(ptr_read(line));
+        var byte = int(ptr_read(line)) & 255;
         while byte != 0 {
             if !quoted && is_blank(byte) {
                 if open {
@@ -43,11 +49,12 @@ fn parse_arguments() {
                 }
             }
             read = read + 1;
-            byte = int(ptr_read(ptr_add(line, read)));
+            byte = int(ptr_read(ptr_add(line, read))) & 255;
         }
         set_byte(text + written, 0);
         word_write(cell(.ArgValues), values);
         word_write(cell(.ArgCount), count);
+        wide_free(encoded);
     }
 }
 

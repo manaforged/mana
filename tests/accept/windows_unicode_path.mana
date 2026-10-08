@@ -1,0 +1,61 @@
+import fs;
+import io.{IOError};
+import process;
+
+const CP_UTF8: int = 65001;
+const INVALID_FILE_ATTRIBUTES: int = 4294967295;
+const U32_MASK: int = 4294967295;
+
+@link("kernel32")
+extern "MultiByteToWideChar" fn to_wide(
+    page: int,
+    flags: int,
+    text: Ptr[u8],
+    count: int,
+    out: Ptr[u16],
+    size: int,
+) -> int;
+@link("kernel32")
+extern "GetFileAttributesW" fn wide_attributes(path: Ptr[u16]) -> int;
+
+fn stored(path: str) -> bool {
+    unsafe {
+        let chars = to_wide(CP_UTF8, 0, str_bytes(path), path.len(), ptr_cast(0), 0);
+        if chars == 0 {
+            return false;
+        }
+        var data = List[u8]();
+        var index = 0;
+        let bytes = (chars + 1) * 2;
+        while index < bytes {
+            data.push(0);
+            index = index + 1;
+        }
+        let wide: Ptr[u16] = ptr_cast(slice_ptr(data));
+        let wrote = to_wide(CP_UTF8, 0, str_bytes(path), path.len(), wide, chars);
+        if wrote == 0 {
+            return false;
+        }
+        ptr_write(ptr_add(wide, wrote), u16(0));
+        let attributes = wide_attributes(wide) & U32_MASK;
+        return attributes != INVALID_FILE_ATTRIBUTES;
+    }
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let base = process.sysroot() + "\\.mana\\win_unicode";
+    let path = base + "\\測.txt";
+    fs.mkdir(base)?;
+    fs.write_str(path, "ok")?;
+    let body = fs.read_str(path)?;
+    let found = stored(path);
+    fs.remove(path)?;
+    fs.remove(base)?;
+    if found && body == "ok" {
+        print("unicode");
+    } else {
+        print("missing");
+    }
+    return .Ok;
+}
