@@ -34346,62 +34346,107 @@ mov rbp, rsp
 .cfi_offset 6, -16
 push r15
 push r14
-sub rsp, 192
+sub rsp, 240
 mov r15, rsp
-mov qword ptr [r15+160], rbx
-mov qword ptr [r15+168], r12
-mov qword ptr [r15+176], r13
+mov qword ptr [r15+208], rbx
+mov qword ptr [r15+216], r12
+mov qword ptr [r15+224], r13
 mov r14, rdi
 Ltw776994816:
 mov rbx, rdi
-Lt776994817:
 mov rax, rbx
 mov r12, rax
 movabs rax, 0
-mov rcx, rax
-movabs rax, 1
 mov r13, rax
+movabs rax, 1
+mov rcx, rax
 mov r10, r12
+mov rax, r13
+mov r11, rcx
+lock cmpxchg qword ptr [r10], r11
+mov qword ptr [r15+40], rax
+cmp rax, 0
+jne Lt776994817
+jmp Lthread.mutex_lock.1064_ep
+jmp Lt776994818
+Lt776994817:
+Lt776994818:
+Lt776994819:
+mov rax, 1
+mov byte ptr [r15+32], al
+movzx eax, byte ptr [r15+32]
+test al, al
+jz Lt776994820
+mov rax, rbx
+mov qword ptr [r15+40], rax
+movabs rax, 1
+mov rcx, rax
+movabs rax, 2
+mov r12, rax
+mov r10, qword ptr [r15+40]
 mov rax, rcx
-mov r11, r13
+mov r11, r12
 lock cmpxchg qword ptr [r10], r11
 mov rcx, rax
 cmp rax, 0
-je Lt776994818
+je Lt776994821
 mov rax, rbx
-mov rcx, rax
-movabs rax, 1
 mov r12, rax
+movabs rax, 2
+mov r13, rax
+mov rax, r12
+mov rcx, rax
+mov rax, r13
 mov rsi, rax
 movabs rax, 202
-mov r13, rax
-movabs rax, 0
 mov r8, rax
-mov rax, rsi
-mov r9, rax
 movabs rax, 0
+mov r9, rax
+mov rax, rsi
 mov r11, rax
 movabs rax, 0
-mov qword ptr [r15+120], rax
+mov qword ptr [r15+160], rax
 movabs rax, 0
-mov qword ptr [r15+128], rax
+mov qword ptr [r15+168], rax
+movabs rax, 0
+mov qword ptr [r15+176], rax
 sub rsp, 16
-mov rdi, r13
+mov rdi, r8
 mov rsi, rcx
-mov rdx, r8
-mov rcx, r9
-mov r8, r11
-mov r9, qword ptr [r15+120]
-mov rax, qword ptr [r15+128]
+mov rdx, r9
+mov rcx, r11
+mov r8, qword ptr [r15+160]
+mov r9, qword ptr [r15+168]
+mov rax, qword ptr [r15+176]
 mov [rsp+0], rax
 call call.raw_syscall
 add rsp, 16
-jmp Lt776994817
-Lt776994818:
+jmp Lt776994822
+Lt776994821:
+Lt776994822:
+mov rax, rbx
+mov r13, rax
+movabs rax, 0
+mov rcx, rax
+movabs rax, 2
+mov rsi, rax
+mov r10, r13
+mov rax, rcx
+mov r11, rsi
+lock cmpxchg qword ptr [r10], r11
+mov rcx, rax
+cmp rax, 0
+jne Lt776994823
+jmp Lthread.mutex_lock.1064_ep
+jmp Lt776994824
+Lt776994823:
+Lt776994824:
+jmp Lt776994819
+Lt776994820:
 Lthread.mutex_lock.1064_ep:
-mov rbx, qword ptr [r15+160]
-mov r12, qword ptr [r15+168]
-mov r13, qword ptr [r15+176]
+mov rbx, qword ptr [r15+208]
+mov r12, qword ptr [r15+216]
+mov r13, qword ptr [r15+224]
 lea rsp, [rbp-16]
 pop r14
 pop r15
@@ -34418,53 +34463,69 @@ mov rbp, rsp
 .cfi_offset 6, -16
 push r15
 push r14
-sub rsp, 160
+sub rsp, 176
 mov r15, rsp
-mov qword ptr [r15+128], rbx
-mov qword ptr [r15+136], r12
-mov qword ptr [r15+144], r13
+mov qword ptr [r15+144], rbx
+mov qword ptr [r15+152], r12
+mov qword ptr [r15+160], r13
 mov r14, rdi
 Ltw776994817:
-mov r12, rdi
-mov rax, r12
-mov rbx, rax
+mov rbx, rdi
+mov rax, rbx
+mov r13, rax
+movabs rax, 1
+mov rcx, rax
+movabs rax, 0
+mov rsi, rax
+mov r10, r13
+mov rax, rcx
+mov r11, rsi
+lock cmpxchg qword ptr [r10], r11
+mov r12, rax
+cmp rax, 1
+jne Lt776994825
+jmp Lthread.mutex_unlock.1065_ep
+jmp Lt776994826
+Lt776994825:
+Lt776994826:
+mov rax, rbx
+mov r12, rax
 movabs rax, 0
 mov rcx, rax
-mov r10, rbx
+mov r10, r12
 mov rax, rcx
 xchg qword ptr [r10], rax
-mov rax, r12
-mov rbx, rax
-mov r13, rax
-movabs rax, 202
+mov rax, rbx
+mov r12, rax
 mov rcx, rax
-mov rax, r13
+movabs rax, 202
+mov r13, rax
+movabs rax, 1
 mov r8, rax
 movabs rax, 1
 mov r9, rax
-movabs rax, 1
+movabs rax, 0
 mov r11, rax
 movabs rax, 0
-mov qword ptr [r15+88], rax
+mov qword ptr [r15+112], rax
 movabs rax, 0
-mov qword ptr [r15+96], rax
-movabs rax, 0
-mov qword ptr [r15+104], rax
+mov qword ptr [r15+120], rax
 sub rsp, 16
-mov rdi, rcx
-mov rsi, r8
-mov rdx, r9
-mov rcx, r11
-mov r8, qword ptr [r15+88]
-mov r9, qword ptr [r15+96]
-mov rax, qword ptr [r15+104]
+mov rdi, r13
+mov rsi, rcx
+mov rdx, r8
+mov rcx, r9
+mov r8, r11
+mov r9, qword ptr [r15+112]
+mov rax, qword ptr [r15+120]
 mov [rsp+0], rax
 call call.raw_syscall
 add rsp, 16
+mov qword ptr [r15+16], rax
 Lthread.mutex_unlock.1065_ep:
-mov rbx, qword ptr [r15+128]
-mov r12, qword ptr [r15+136]
-mov r13, qword ptr [r15+144]
+mov rbx, qword ptr [r15+144]
+mov r12, qword ptr [r15+152]
+mov r13, qword ptr [r15+160]
 lea rsp, [rbp-16]
 pop r14
 pop r15
@@ -916818,7 +916879,7 @@ Ldebug_info:
 .byte 4, 102, 111, 114, 36, 105, 116, 101, 114, 97, 116, 111, 114, 0, 134, 0
 .byte 0, 0, 3, 145, 144, 1
 .byte 4, 108, 105, 110, 101, 0, 173, 0, 0, 0, 3, 145, 176, 1
-.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 50, 50, 57, 57, 0, 62, 0
+.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 50, 51, 53, 51, 0, 62, 0
 .byte 0, 0, 3, 145, 200, 1
 .byte 4, 99, 117, 114, 114, 101, 110, 116, 0, 62, 0, 0, 0, 3, 145, 224
 .byte 1
