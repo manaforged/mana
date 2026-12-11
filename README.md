@@ -172,10 +172,9 @@ Copy-Item mana.exe .mana\build\mana.exe
 - Mana is pre-1.0 and experimental. Expect breaking changes before 1.0.
 - The TLS and cryptography code has not had an external audit. See
   [SECURITY.md](SECURITY.md).
-- Strings and lists are reference counted. Compile-time ownership for
-  them is planned before 1.0.
-- Linux executables link glibc, so musl distributions such as Alpine
-  cannot run them. Intel Macs are not supported.
+- The 0.1.0 runtime uses reference counts for string and list storage.
+- The 0.1.0 Linux archive requires glibc. Development builds produce static
+  Linux executables. Intel Macs are not supported.
 - The full list is in [CHANGELOG.md](CHANGELOG.md), section Known
   limitations.
 
