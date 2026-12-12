@@ -1,0 +1,134 @@
+import net;
+import task;
+import task.{Handle, Scope, Token};
+import thread.{AtomicInt};
+import time.{Duration, sleep};
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn test_bounded_pool() {
+    let active = AtomicInt.new(0);
+    let peak = AtomicInt.new(0);
+    var total = 0;
+    let s = Scope.with_workers(4);
+    var handles: List[Handle[int]] = [];
+    var i = 0;
+    while i < 48 {
+        let n = i;
+        let a = active.share();
+        let p = peak.share();
+        handles.push(s.spawn[int](once fn() {
+            let cur = a.add(1);
+            var prev = p.load();
+            while cur > prev && !p.compare_exchange(prev, cur) {
+                prev = p.load();
+            }
+            sleep(Duration.millis(1));
+            let _ = a.add(-1);
+            return n;
+        }));
+        i += 1;
+    }
+    while let .Some(h) = handles.pop() {
+        total += h.wait();
+    }
+    s.join();
+    if total != 1128 {
+        panic(f"bounded pool sum mismatch: {total}");
+    }
+    if peak.load() > 4 {
+        panic(f"bounded pool exceeded 4 workers: {peak.load()}");
+    }
+    print(f"bounded pool ok sum={total}");
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn test_structured_join() {
+    let completed = AtomicInt.new(0);
+    let done_ref = completed.share();
+    task.with_workers(2, once fn(s: Scope) {
+        var i = 0;
+        while i < 8 {
+            let done = done_ref.share();
+            let _ = s.spawn[int](once fn() {
+                sleep(Duration.millis(5));
+                let _ = done.add(1);
+                return 1;
+            });
+            i += 1;
+        }
+    });
+    if completed.load() != 8 {
+        panic(f"scope returned before all tasks finished: {completed.load()}");
+    }
+    print("structured join ok");
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn test_race_cancellation() {
+    let cancelled_seen = AtomicInt.new(0);
+    let mark = cancelled_seen.share();
+    let winner = task.race[str](once fn(_tok: Token) {
+        return "fast";
+    }, once fn(tok: Token) {
+        while !tok.cancelled() {
+            sleep(Duration.millis(1));
+        }
+        mark.store(1);
+        return "slow";
+    });
+    if winner != "fast" {
+        panic("race winner mismatch: " + winner);
+    }
+    if cancelled_seen.load() != 1 {
+        panic("race did not cancel and join sibling");
+    }
+    print("race cancellation ok");
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn test_one_io_surface() {
+    let listener = net.listen("127.0.0.1", 0).expect("listen failed");
+    let port = listener.port();
+    var echoed = 0;
+    let s = Scope.with_workers(4);
+    let _ = s.spawn[int](once fn() {
+        var served = 0;
+        while served < 4 {
+            var conn = listener.accept().expect("accept failed");
+            var buf: List[u8] = [];
+            let n = conn.read(mut buf, 64).expect("read failed");
+            let _ = conn.write(buf.slice(0, n)).expect("write failed");
+            served += 1;
+        }
+        return served;
+    });
+    var clients: List[Handle[int]] = [];
+    var i = 0;
+    while i < 4 {
+        let msg = f"ping-{i}";
+        clients.push(s.spawn[int](once fn() {
+            var conn = net.connect("127.0.0.1", port, .None).expect("connect failed");
+            let _ = conn.write(msg.bytes()).expect("client write failed");
+            var reply: List[u8] = [];
+            let n = conn.read(mut reply, 64).expect("client read failed");
+            return n;
+        }));
+        i += 1;
+    }
+    while let .Some(c) = clients.pop() {
+        echoed += c.wait();
+    }
+    s.join();
+    if echoed != 24 {
+        panic(f"concurrent tcp echo bytes mismatch: {echoed}");
+    }
+    print(f"one io surface ok bytes={echoed}");
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn main() {
+    test_bounded_pool();
+    test_structured_join();
+    test_race_cancellation();
+    test_one_io_surface();
+}
