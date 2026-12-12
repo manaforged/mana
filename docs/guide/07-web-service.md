@@ -36,12 +36,14 @@ struct Note {
     text: str;
 }
 
+@effects(fs)
 fn open() -> Db ! SqliteError {
     let db = sqlite.open(DATABASE)?;
     db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)")?;
     return db;
 }
 
+@effects(fs)
 fn list_notes() -> List[Note] ! SqliteError {
     let db = open()?;
     var query = db.prepare("SELECT id, text FROM notes ORDER BY id")?;
@@ -52,6 +54,7 @@ fn list_notes() -> List[Note] ! SqliteError {
     return notes;
 }
 
+@effects(fs)
 fn add_note(text: str) -> Note ! SqliteError {
     let db = open()?;
     var insert = db.prepare("INSERT INTO notes (text) VALUES (?)")?;
@@ -64,6 +67,7 @@ fn failure(code: int, message: str) -> Response {
     return Response.json(Status(code = code), f"{{\"error\":{message.quote()}}}");
 }
 
+@effects(fs)
 fn create(request: Request) -> Response {
     let body = request.body_str() ?? "";
     match json.decode[NewNote](body) {
@@ -77,6 +81,7 @@ fn create(request: Request) -> Response {
     }
 }
 
+@effects(fs)
 fn route(request: Request) -> Response {
     let path = request.path() ?? "";
     if path != "/notes" {
@@ -94,7 +99,7 @@ fn route(request: Request) -> Response {
     }
 }
 
-@effects(fs, network, process, random)
+@effects(fs, network, process, blocking, random)
 fn main() {
     let port = (process.env("PORT") ?? "8080").to_int() ?? 8080;
     let signals = signal.notify([Signal.Interrupt, Signal.Terminate]) ?? panic("no signals");
