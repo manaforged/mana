@@ -700,6 +700,27 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sync.WriteGuard.value`: `pub fn value(mut self) -> mut ref T`
 - `sync.WriteGuard`: `@not_send @not_sync pub struct WriteGuard[T] { }`
 
+## task
+
+- `task.Handle.done`: `pub fn done(self) -> bool`
+- `task.Handle.wait`: `pub fn wait(own self) -> T`
+- `task.Handle`: `@handle pub struct Handle[T] { }`
+- `task.Scope.cancel`: `pub fn cancel(self)`
+- `task.Scope.join`: `pub fn join(self)`
+- `task.Scope.new`: `pub fn new() -> Scope`
+- `task.Scope.spawn`: `@send pub fn spawn[T: Send](self, work: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn() -> T) -> Handle[T]`
+- `task.Scope.token`: `pub fn token(self) -> Token`
+- `task.Scope.with_workers`: `pub fn with_workers(workers: int) -> Scope`
+- `task.Scope`: `@sync @handle pub struct Scope { }`
+- `task.Token.cancel`: `pub fn cancel(self)`
+- `task.Token.cancelled`: `pub fn cancelled(self) -> bool`
+- `task.Token.new`: `pub fn new() -> Token`
+- `task.Token.share`: `pub fn share(self) -> Token`
+- `task.Token`: `@sync @handle pub struct Token { }`
+- `task.race`: `@send @effects(fs, network, process, blocking, clock, random, unsafe) pub fn race[T: Send](left: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn(Token) -> T, right: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn(Token) -> T) -> T`
+- `task.scope`: `@effects(fs, network, process, blocking, clock, random, unsafe) pub fn scope(body: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn(Scope))`
+- `task.with_workers`: `@effects(fs, network, process, blocking, clock, random, unsafe) pub fn with_workers(workers: int, body: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn(Scope))`
+
 ## term
 
 - `term.Color`: `@derive(Eq) pub enum Color { Black; Red; Green; Yellow; Blue; Magenta; Cyan; White; }`

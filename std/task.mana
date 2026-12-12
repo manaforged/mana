@@ -1,0 +1,213 @@
+import os.sys.{processors};
+import sync.{Mutex};
+import thread.{AtomicInt, Channel, Thread, spawn as spawn_thread};
+
+@sync
+@handle
+pub struct Token {
+    flag: AtomicInt;
+}
+
+@handle
+pub struct Handle[T] {
+    result: Channel[T];
+    finished: AtomicInt;
+}
+
+@sync
+@handle
+pub struct Scope {
+    queue: Channel[once
+    @effects(fs, network, process, blocking, clock, random, unsafe)
+    fn()];
+    workers: Mutex[List[Thread]];
+    limit: int;
+    cancel_token: Token;
+    closed: AtomicInt;
+}
+
+impl Token {
+    pub fn new() -> Token {
+        return Token(flag = AtomicInt.new(0));
+    }
+
+    pub fn cancel(self) {
+        self.flag.store(1);
+    }
+
+    pub fn cancelled(self) -> bool {
+        return self.flag.load() != 0;
+    }
+
+    pub fn share(self) -> Token {
+        return Token(flag = self.flag.share());
+    }
+}
+
+impl[T] Handle[T] {
+    pub fn done(self) -> bool {
+        return self.finished.load() != 0;
+    }
+
+    pub fn wait(own self) -> T {
+        return self.result.recv().expect("task exited without a result");
+    }
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn worker_loop(queue: Channel[once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn()]) {
+    var next = queue.recv();
+    while next.is_some() {
+        let run = next.expect("task");
+        run();
+        next = queue.recv();
+    }
+}
+
+fn build_scope(workers: int) -> Scope {
+    var limit = workers;
+    if limit < 1 {
+        limit = 1;
+    }
+    let list: List[Thread] = [];
+    let queue = Channel[once
+    @effects(fs, network, process, blocking, clock, random, unsafe)
+    fn()].new();
+    return Scope(
+        queue = queue,
+        workers = Mutex[List[Thread]].new(list),
+        limit = limit,
+        cancel_token = Token.new(),
+        closed = AtomicInt.new(0),
+    );
+}
+
+fn ensure_worker(workers: Mutex[List[Thread]], queue: Channel[once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn()], limit: int) {
+    var locked = workers.lock();
+    if locked.value().len() < limit {
+        let shared = queue.share();
+        let thread = spawn_thread(once fn() {
+            worker_loop(shared);
+        });
+        locked.value().push(thread);
+    }
+}
+
+fn drain_workers(workers: Mutex[List[Thread]]) -> List[Thread] {
+    var drained: List[Thread] = [];
+    var locked = workers.lock();
+    while let .Some(worker) = locked.value().pop() {
+        drained.push(worker);
+    }
+    return drained;
+}
+
+impl Scope {
+    pub fn new() -> Scope {
+        return build_scope(processors());
+    }
+
+    pub fn with_workers(workers: int) -> Scope {
+        if workers <= 0 {
+            panic("task worker count must be positive");
+        }
+        return build_scope(workers);
+    }
+
+    pub fn token(self) -> Token {
+        return self.cancel_token.share();
+    }
+
+    pub fn cancel(self) {
+        self.cancel_token.cancel();
+    }
+
+    @send
+    pub fn spawn[T: Send](self, work: own once
+    @effects(fs, network, process, blocking, clock, random, unsafe)
+    fn() -> T) -> Handle[T] {
+        if self.closed.load() != 0 {
+            panic("cannot spawn on a joined task scope");
+        }
+        ensure_worker(self.workers, self.queue, self.limit);
+        let result = Channel[T].bounded(1);
+        let tx = result.share();
+        let finished = AtomicInt.new(0);
+        let mark = finished.share();
+        let job: once
+        @effects(fs, network, process, blocking, clock, random, unsafe)
+        fn() = once fn() {
+            let value = work();
+            tx.send(value);
+            mark.store(1);
+        };
+        self.queue.send(job);
+        return Handle[T](result = result, finished = finished);
+    }
+
+    pub fn join(self) {
+        if !self.closed.compare_exchange(0, 1) {
+            return;
+        }
+        self.queue.close();
+        var drained = drain_workers(self.workers);
+        while let .Some(worker) = drained.pop() {
+            worker.join();
+        }
+    }
+}
+
+impl Drop for Scope {
+    fn drop(mut self) {
+        self.join();
+    }
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+pub fn scope(body: own once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn(Scope)) {
+    let current = Scope.new();
+    body(current);
+    current.join();
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+pub fn with_workers(workers: int, body: own once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn(Scope)) {
+    let current = Scope.with_workers(workers);
+    body(current);
+    current.join();
+}
+
+@send
+@effects(fs, network, process, blocking, clock, random, unsafe)
+pub fn race[T: Send](left: own once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn(Token) -> T, right: own once
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn(Token) -> T) -> T {
+    let current = Scope.with_workers(2);
+    let results = Channel[T].bounded(2);
+    let first_tx = results.share();
+    let second_tx = results.share();
+    let first_tok = current.token();
+    let second_tok = current.token();
+    let _ = current.spawn[int](once fn() {
+        first_tx.send(left(first_tok));
+        return 0;
+    });
+    let _ = current.spawn[int](once fn() {
+        second_tx.send(right(second_tok));
+        return 0;
+    });
+    let winner = results.recv().expect("race exited without a result");
+    current.cancel();
+    current.join();
+    return winner;
+}
