@@ -6,6 +6,7 @@ import declarations.{declaration_token, declarations};
 import diagnostics.{Code, Diagnostic, Fix, FrontendError, is_warning, record};
 import ir.{CheckedFunction};
 import lang_items.{collect_lang_items};
+import incremental.{PriorCheck, skippable};
 import layouts.{layout_order};
 import drops.{holds_drop, resolve_drops};
 import scope_drops.{end_defers, fall_off_drops};
@@ -223,28 +224,29 @@ fn blocking(compiler: Compiler) -> bool {
     return false;
 }
 
-pub fn check(compiler: mut Compiler) {
+fn check_prefix(compiler: mut Compiler) -> bool {
     parse_declarations(compiler);
     if list_len(compiler.diagnostics) > 0 {
-        return;
+        return false;
     }
     match collect_lang_items(compiler) {
         .Ok => {},
         .Err(error) => {
             record(compiler.diagnostics, error);
-            return;
+            return false;
         },
     }
     unsupported(compiler);
     if list_len(compiler.diagnostics) > 0 {
-        return;
+        return false;
     }
     declarations(compiler);
     check_layout_attributes(compiler);
     check_exports(compiler);
-    if blocking(compiler) {
-        return;
-    }
+    return !blocking(compiler);
+}
+
+fn check_suffix(compiler: mut Compiler, skip: Map[int, bool]) {
     var index = 0;
     let token = list_get(compiler.tokens, 0);
     while true {
@@ -258,6 +260,11 @@ pub fn check(compiler: mut Compiler) {
         }
         if index >= list_len(compiler.types.functions) {
             break;
+        }
+        let item = list_get(compiler.types.functions, index);
+        if item.arguments.count == 0 && skip.contains(item.declaration) {
+            index = index + 1;
+            continue;
         }
         match function_body(compiler, index) {
             .Ok => {},
@@ -280,4 +287,20 @@ pub fn check(compiler: mut Compiler) {
         },
         .Err(error) => record(compiler.diagnostics, error),
     }
+}
+
+pub fn check(compiler: mut Compiler) {
+    if check_prefix(compiler) {
+        check_suffix(compiler, Map());
+    }
+}
+
+@effects(fs)
+pub fn check_incremental(compiler: mut Compiler, source: str, prior: PriorCheck) -> Map[int, bool] {
+    if !check_prefix(compiler) {
+        return Map();
+    }
+    let skip = skippable(compiler, source, prior);
+    check_suffix(compiler, skip);
+    return skip;
 }
