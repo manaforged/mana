@@ -219,6 +219,48 @@ pub fn operand_slot(compiler: Compiler, g: mut Tgen, id: int, ty: int) -> int {
     }
 }
 
+pub fn pure_scalar(compiler: Compiler, id: int) -> bool {
+    if id < 0 {
+        return false;
+    }
+    let node = list_get(compiler.checked.nodes, id);
+    if !scalar_ty(compiler, repr_ty(compiler, node.type_id)) {
+        return false;
+    }
+    match node.kind {
+        .Number(value = _, integer = _) => return true,
+        .Boolean(_) => return true,
+        .Local(_) => return true,
+        .Unary(operator = _, value = value) => return pure_scalar(compiler, value),
+        .Cast(value) => return pure_scalar(compiler, value),
+        .ShiftCount(value) => return pure_scalar(compiler, value),
+        .Argument(value = value, mode = _, field = _) => return pure_scalar(compiler, value),
+        .Binary(operator = op, left = left, right = right) => {
+            return !op.short_circuit() && pure_scalar(compiler, left)
+                && pure_scalar(compiler, right);
+        },
+        _ => return false,
+    }
+}
+
+pub fn prepare_left(
+    compiler: Compiler,
+    g: mut Tgen,
+    l: int,
+    r: int,
+    ty: int,
+    base: int,
+    right_slot: int,
+    has_lit: bool,
+) -> int {
+    var lt = operand_slot(compiler, g, l, ty);
+    if lt < 0 || (right_slot < 0 && !has_lit && !pure_scalar(compiler, r)) {
+        lt = toff(g, base);
+        rvalue(compiler, g, l, lt, base + 2);
+    }
+    return lt;
+}
+
 pub fn emit_binary(
     compiler: Compiler,
     g: mut Tgen,
@@ -234,11 +276,7 @@ pub fn emit_binary(
     let r = operands.1;
     let right_slot = operand_slot(compiler, g, r, ty);
     let literal = literal_int(compiler, r);
-    var lt = operand_slot(compiler, g, l, ty);
-    if lt < 0 || (right_slot < 0 && literal.is_none()) {
-        lt = toff(g, base);
-        rvalue(compiler, g, l, lt, base + 2);
-    }
+    let lt = prepare_left(compiler, g, l, r, ty, base, right_slot, literal.is_some());
     if literal.is_some() {
         emit_where(compiler, g, span);
         let value = literal ?? 0;

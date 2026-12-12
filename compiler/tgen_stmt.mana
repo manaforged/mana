@@ -1,19 +1,25 @@
 import operator_kind.{BinOp};
+import target.{Isa};
+import tgen_binop.{condition};
+import tgen_gpr.{Gpr};
+import tgen_op.{Op};
+import tgen_operand.{imm, imm_hash, reg_arg};
 import tgen_where.{rt_call_at};
 import ir.{assignment_type, edge, is_place};
 import layouts.{size_of};
 import model.{Compiler};
 import syntax.{Authority, rank};
-import scalars.{is_scalar, is_str, scalar_id};
+import scalars.{is_float, is_scalar, is_str, scalar_id};
 import tgen.{
-    Tgen, bslot, emit_where, repr_ty, scalar_ty, tbrz, tdiestr, teplabel, tfresh, tjump, tlabel,
-    toff, tunimpl, view_ptr
+    Tgen, bslot, emit_where, repr_ty, scalar_ty, tbrz, tdiestr, temit, teplabel, tfresh, tjump,
+    tlabel, toff, tunimpl, value_ty, view_ptr,
 };
 import tgen_isa as isa;
 import tgen_expr.{
     local_store, operand, operand_addr, operand_done, place_addr, rvalue, slot_address, slot_off,
     value, view_of,
 };
+import tgen_imm.{literal_int, operand_slot, prepare_left};
 import types.{view_type};
 import tgen_flow.{emit_failure, emit_guard, emit_match, emit_ok};
 import tgen_places.{chain_addr, get_addr, root_depth, root_of, write_get};
@@ -103,6 +109,94 @@ fn computed_assign(compiler: Compiler, g: mut Tgen, t: int, v: int, base: int) -
     return true;
 }
 
+fn direct_scalar_rhs(compiler: Compiler, id: int) -> bool {
+    if id < 0 {
+        return false;
+    }
+    match list_get(compiler.checked.nodes, id).kind {
+        .Number(value = _, integer = _) => return true,
+        .Boolean(_) => return true,
+        .Local(_) => return true,
+        .Unary(operator = _, value = _) => return true,
+        .Cast(_) => return true,
+        .ShiftCount(_) => return true,
+        .Binary(operator = op, left = _, right = _) => return !op.short_circuit(),
+        .Call(function = _, arguments = _) => return true,
+        .Intrinsic(kind = _, arguments = _) => return true,
+        .Field(value = _, name = _, owned = _) => return true,
+        _ => return false,
+    }
+}
+
+fn compare_imm_branch(
+    g: mut Tgen,
+    op: BinOp,
+    ty: int,
+    left: int,
+    amount: int,
+    target: str,
+) -> bool {
+    if g.target.isa == Isa.X64 {
+        if amount >= -2147483648 && amount <= 2147483647 {
+            isa.load(g, Reg.X9, left, ty);
+            temit(g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), imm(amount)]);
+        } else {
+            isa.li(g, Reg.X10, amount);
+            isa.load(g, Reg.X9, left, ty);
+            temit(g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), reg_arg(Gpr.R10.loc(8))]);
+        }
+    } else if amount >= 0 && amount <= 4095 {
+        isa.load(g, Reg.X9, left, ty);
+        temit(g, Op.Cmp, [reg_arg(Reg.X9.x()), imm_hash(amount)]);
+    } else {
+        isa.li(g, Reg.X10, amount);
+        isa.load(g, Reg.X9, left, ty);
+        temit(g, Op.Cmp, [reg_arg(Reg.X9.x()), reg_arg(Reg.X10.x())]);
+    }
+    isa.branch_if(g, condition(op, ty).inverse(), target);
+    return true;
+}
+
+fn branch_compare(compiler: Compiler, g: mut Tgen, id: int, target: str, base: int) -> bool {
+    let node = list_get(compiler.checked.nodes, id);
+    match node.kind {
+        .Binary(operator = op, left = l, right = r) => {
+            if !op.compare() {
+                return false;
+            }
+            let ty = value_ty(compiler, list_get(compiler.checked.nodes, l).type_id);
+            if !scalar_ty(compiler, ty) || is_float(ty) {
+                return false;
+            }
+            let right_slot = operand_slot(compiler, g, r, ty);
+            let literal = literal_int(compiler, r);
+            let lt = prepare_left(compiler, g, l, r, ty, base, right_slot, literal.is_some());
+            if literal.is_some() {
+                emit_where(compiler, g, node.span);
+                if compare_imm_branch(g, op, ty, lt, literal ?? 0, target) {
+                    return true;
+                }
+            }
+            var rt = right_slot;
+            if rt < 0 {
+                rt = toff(g, base + 1);
+                rvalue(compiler, g, r, rt, base + 2);
+            }
+            emit_where(compiler, g, node.span);
+            isa.load(g, Reg.X9, lt, ty);
+            isa.load(g, Reg.X10, rt, ty);
+            if g.target.isa == Isa.X64 {
+                temit(g, Op.Cmp, [reg_arg(Gpr.Rax.loc(8)), reg_arg(Gpr.R10.loc(8))]);
+            } else {
+                temit(g, Op.Cmp, [reg_arg(Reg.X9.x()), reg_arg(Reg.X10.x())]);
+            }
+            isa.branch_if(g, condition(op, ty).inverse(), target);
+            return true;
+        },
+        _ => return false,
+    }
+}
+
 fn assign(compiler: Compiler, g: mut Tgen, t: int, v: int, release: int, base: int) {
     let ty = assignment_type(compiler, t);
     if !is_place(compiler, t) {
@@ -110,6 +204,16 @@ fn assign(compiler: Compiler, g: mut Tgen, t: int, v: int, release: int, base: i
             tunimpl(g, "assignment to a computed place");
         }
         return;
+    }
+    if release < 0 && scalar_ty(compiler, ty) && !view_type(compiler, ty)
+        && direct_scalar_rhs(compiler, v) {
+        if let .Local(name) = list_get(compiler.checked.nodes, t).kind {
+            let slot = bslot(compiler, g, name);
+            if !slot_address(g, slot) {
+                rvalue(compiler, g, v, slot_off(g, slot), base + 2);
+                return;
+            }
+        }
     }
     let tmp = toff(g, base);
     if is_str(ty) {
@@ -209,8 +313,10 @@ fn while_loop(compiler: Compiler, g: mut Tgen, c: int, body: int, step: int, bas
     list_push(g.breaks, copy(out));
     list_push(g.continues, copy(next));
     tlabel(g, top);
-    value(compiler, g, c, flag, base + 1);
-    tbrz(g, flag, out);
+    if !branch_compare(compiler, g, c, out, base + 1) {
+        value(compiler, g, c, flag, base + 1);
+        tbrz(g, flag, out);
+    }
     stmt(compiler, g, body, base + 1);
     if step >= 0 {
         tlabel(g, next);
@@ -253,8 +359,10 @@ pub fn stmt(compiler: Compiler, g: mut Tgen, id: int, base: int) {
             let flag = toff(g, base);
             let other = tfresh(g);
             let done = tfresh(g);
-            value(compiler, g, c, flag, base + 1);
-            tbrz(g, flag, other);
+            if !branch_compare(compiler, g, c, other, base + 1) {
+                value(compiler, g, c, flag, base + 1);
+                tbrz(g, flag, other);
+            }
             stmt(compiler, g, y, base + 1);
             tjump(g, done);
             tlabel(g, other);

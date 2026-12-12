@@ -1,12 +1,29 @@
 import option.{Option};
 import target.{Isa};
-import tgen_gpr.{Gpr};
-import tgen_ins.{Ins, mentions, reg_is, scratch_at};
+import tgen.{WHERE_LABEL};
+import tgen_gpr.{Gpr, Role, gpr_code};
+import tgen_ins.{Ins, InsRole, mentions, reg_is, scratch_at};
 import tgen_emit.{make};
 import tgen_operand.{ArgKind, reg_arg};
-import tgen_loc.{Loc};
+import tgen_operand_text.{arg_text};
+import tgen_loc.{Loc, RegKind};
 import tgen_op.{Op};
 import tgen_reg.{Reg};
+
+fn value_reg_at(ins: Ins, index: int, cpu: Isa) -> bool {
+    if index >= ins.args.len() || ins.args[index].kind != ArgKind.Reg {
+        return false;
+    }
+    let loc = ins.args[index].reg;
+    if cpu == Isa.Arm64 {
+        return loc.bytes == 8 && (loc.kind == RegKind.General || loc.kind == RegKind.Zero);
+    }
+    if loc.kind != RegKind.General || loc.bytes != 8 {
+        return false;
+    }
+    let role = gpr_code(loc.num).role();
+    return role == Role.Scratch || role == Role.Saved;
+}
 
 fn pure_write(ins: Ins, cpu: Isa) -> bool {
     return ins.op.writes_first(cpu) && scratch_at(ins, 0, cpu);
@@ -16,10 +33,45 @@ fn writes(ins: Ins, loc: Loc, cpu: Isa) -> bool {
     return pure_write(ins, cpu) && ins.args[0].reg == loc;
 }
 
+fn trap_skip(lines: List[Ins], order: List[int], at: int, cpu: Isa) -> int {
+    let ins = lines[order[at]];
+    if ins.op != Op.BCond && ins.op != Op.Jcc {
+        return -1;
+    }
+    let target = arg_text(ins.args[ins.args.len() - 1], cpu);
+    var scan = at + 1;
+    var saw_trap = false;
+    while scan < order.len() && scan <= at + 6 {
+        let cur = lines[order[scan]];
+        if cur.role == InsRole.Trap {
+            saw_trap = true;
+        } else if saw_trap && cur.op == Op.Label && cur.name == target {
+            return scan + 1;
+        } else if cur.op.control() && !(cur.op == Op.Label && cur.name.starts_with(WHERE_LABEL)) {
+            return -1;
+        }
+        scan += 1;
+    }
+    return -1;
+}
+
 pub fn reg_dead_after(lines: List[Ins], order: List[int], from: int, loc: Loc, cpu: Isa) -> bool {
     var at = from;
     while at < order.len() {
         let ins = lines[order[at]];
+        if ins.op == Op.Label && ins.name.starts_with(WHERE_LABEL) {
+            at += 1;
+            continue;
+        }
+        if ins.op == Op.Directive || ins.op == Op.Blank {
+            at += 1;
+            continue;
+        }
+        let jumped = trap_skip(lines, order, at, cpu);
+        if jumped >= 0 {
+            at = jumped;
+            continue;
+        }
         if ins.op.call() {
             return true;
         }
@@ -35,18 +87,32 @@ pub fn reg_dead_after(lines: List[Ins], order: List[int], from: int, loc: Loc, c
 }
 
 fn x64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
+    if at + 1 >= order.len() {
+        return .None;
+    }
     let load = lines[order[at]];
+    let next = lines[order[at + 1]];
+    let rax = Gpr.Rax.loc(8);
     let r10 = Gpr.R10.loc(8);
-    if load.op != Op.Mov || load.args.len() != 2 || !reg_is(load, 0, r10) || at + 1 >= order.len() {
+    if load.op == Op.Movabs && load.args.len() == 2 && reg_is(load, 0, rax) && next.op == Op.Mov
+        && next.args.len() == 2 && reg_is(next, 1, rax) && value_reg_at(next, 0, Isa.X64)
+        && reg_dead_after(lines, order, at + 2, rax, Isa.X64) {
+        return .Some(make(Op.Movabs, [copy(next.args[0]), copy(load.args[1])], Isa.X64));
+    }
+    if load.op == Op.Mov && load.args.len() == 2 && reg_is(load, 0, rax)
+        && value_reg_at(load, 1, Isa.X64) && !reg_is(load, 1, rax) && next.op == Op.Cmp
+        && next.args.len() == 2 && reg_is(next, 0, rax) && !mentions(next.args, 1, rax)
+        && reg_dead_after(lines, order, at + 2, rax, Isa.X64) {
+        return .Some(make(Op.Cmp, [copy(load.args[1]), copy(next.args[1])], Isa.X64));
+    }
+    if load.op != Op.Mov || load.args.len() != 2 || !reg_is(load, 0, r10) {
         return .None;
     }
     let source = load.args[1];
     let memory = source.kind == ArgKind.Mem && source.size == 8;
-    if mentions(load.args, 1, r10) || !(scratch_at(load, 1, Isa.X64) || memory) {
+    if mentions(load.args, 1, r10) || !(value_reg_at(load, 1, Isa.X64) || memory) {
         return .None;
     }
-    let next = lines[order[at + 1]];
-    let rax = Gpr.Rax.loc(8);
     for op in [Op.Add, Op.Sub, Op.And, Op.Or, Op.Xor, Op.Cmp, Op.Imul] {
         if next.op == op && next.args.len() == 2 && reg_is(next, 0, rax) && reg_is(next, 1, r10)
             && reg_dead_after(lines, order, at + 2, r10, Isa.X64) {
@@ -79,6 +145,21 @@ fn a64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
             let args = [reg_arg(x9), copy(source), copy(next.args[2])];
             return .Some(make(next.op, args, cpu));
         }
+        if reg_is(first, 0, x9) && !reg_is(first, 1, x9) && next.op == Op.Cmp
+            && next.args.len() == 2 && reg_is(next, 0, x9) && !mentions(next.args, 1, x9)
+            && reg_dead_after(lines, order, at + 2, x9, cpu) {
+            return .Some(make(Op.Cmp, [copy(source), copy(next.args[1])], cpu));
+        }
+        if reg_is(first, 0, x10) && !reg_is(first, 1, x10) && next.op == Op.Cmp
+            && next.args.len() == 2 && !reg_is(next, 0, x10) && reg_is(next, 1, x10)
+            && reg_dead_after(lines, order, at + 2, x10, cpu) {
+            return .Some(make(Op.Cmp, [copy(next.args[0]), copy(source)], cpu));
+        }
+    }
+    if first.op == Op.Movz && first.args.len() == 2 && reg_is(first, 0, x9) && next.op == Op.Mov
+        && next.args.len() == 2 && reg_is(next, 1, x9) && scratch_at(next, 0, cpu)
+        && reg_dead_after(lines, order, at + 2, x9, cpu) {
+        return .Some(make(Op.Movz, [copy(next.args[0]), copy(first.args[1])], cpu));
     }
     if first.op.three_address() && first.args.len() == 3 && reg_is(first, 0, x9)
         && next.op == Op.Mov && next.args.len() == 2 && reg_is(next, 1, x9)
@@ -89,15 +170,56 @@ fn a64_folded(lines: List[Ins], order: List[int], at: int) -> Option[Ins] {
     return .None;
 }
 
-pub fn fold_operands(lines: mut List[Ins], order: List[int], cpu: Isa) -> List[int] {
+fn fold_checked_a64(lines: mut List[Ins], order: List[int]) -> List[int] {
+    let cpu = Isa.Arm64;
+    let x9 = Reg.X9.x();
     var out: List[int] = [];
     var at = 0;
     while at < order.len() {
+        let first = lines[order[at]];
+        var folded = false;
+        if (first.op == Op.Adds || first.op == Op.Subs) && first.args.len() == 3
+            && reg_is(first, 0, x9) && at + 1 < order.len() {
+            let after = trap_skip(lines, order, at + 1, cpu);
+            if after >= 0 && after < order.len() {
+                let mv = lines[order[after]];
+                if mv.op == Op.Mov && mv.args.len() == 2 && reg_is(mv, 1, x9)
+                    && scratch_at(mv, 0, cpu) && reg_dead_after(lines, order, after + 1, x9, cpu) {
+                    let parts = [copy(mv.args[0]), copy(first.args[1]), copy(first.args[2])];
+                    let replacement = make(first.op, parts, cpu);
+                    lines.push(replacement);
+                    out.push(lines.len() - 1);
+                    var k = at + 1;
+                    while k < after {
+                        out.push(order[k]);
+                        k += 1;
+                    }
+                    at = after + 1;
+                    folded = true;
+                }
+            }
+        }
+        if !folded {
+            out.push(order[at]);
+            at += 1;
+        }
+    }
+    return out;
+}
+
+pub fn fold_operands(lines: mut List[Ins], order: List[int], cpu: Isa) -> List[int] {
+    var src = copy(order);
+    if cpu == Isa.Arm64 {
+        src = fold_checked_a64(lines, src);
+    }
+    var out: List[int] = [];
+    var at = 0;
+    while at < src.len() {
         var merged: Option[Ins] = .None;
         if cpu == Isa.X64 {
-            merged = x64_folded(lines, order, at);
+            merged = x64_folded(lines, src, at);
         } else {
-            merged = a64_folded(lines, order, at);
+            merged = a64_folded(lines, src, at);
         }
         match merged {
             .Some(ins) => {
@@ -106,7 +228,7 @@ pub fn fold_operands(lines: mut List[Ins], order: List[int], cpu: Isa) -> List[i
                 at += 2;
             },
             .None => {
-                out.push(order[at]);
+                out.push(src[at]);
                 at += 1;
             },
         }

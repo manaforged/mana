@@ -1,0 +1,75 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+
+fn check_runtime() {
+    var total = 0;
+    var round = 0;
+    while round < 10000 {
+        total += round & 7;
+        round += 1;
+    }
+    require(total == 35000, "loop sum mismatch");
+
+    var neg = -5;
+    var count = 0;
+    while neg < 0 {
+        neg += 1;
+        count += 1;
+    }
+    require(count == 5, "negative literal compare mismatch");
+
+    var flag = true;
+    flag = flag && !flag;
+    require(!flag, "short-circuit self-assign && mismatch");
+    flag = flag || !flag;
+    require(flag, "short-circuit self-assign || mismatch");
+
+    var u: u64 = 0;
+    var usum: u64 = 0;
+    while u < 10 {
+        usum += u;
+        u += 1;
+    }
+    require(usum == 45, "unsigned compare loop mismatch");
+    print(f"runtime ok {total} {count} {usum}");
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    check_runtime();
+    let root = workspace("backend-loop-opt")?;
+    let source = root + "/src/main.mana";
+    let body = "struct Pair { a: int; b: int; c: int; }\n"
+        + "fn make_pair(x: int) -> Pair { return Pair(a = x, b = x + 1, c = x + 2); }\n"
+        + "fn work() -> int {\n" + "    var total = 0;\n" + "    var p = make_pair(0);\n"
+        + "    var round = 0;\n" + "    while round < 100000 {\n" + "        total += round & 7;\n"
+        + "        round += 1;\n" + "    }\n" + "    p = make_pair(total);\n"
+        + "    print(f\"done {p.a} {p.b} {p.c}\");\n" + "    return total;\n" + "}\n"
+        + "fn main() { let _ = work(); }\n";
+    fs.write_str(source, body)?;
+
+    let a64 = root + "/out_a64";
+    succeeds(invoke(root, ["emit", copy(source), "--target", "macos", "-o", copy(a64)])?);
+    let a64_asm = fs.read_str(a64 + ".s")?;
+    let a64_start = a64_asm.find("_main.work:") ?? -1;
+    require(a64_start >= 0, "missing _main.work in arm64 asm");
+    let a64_tail = a64_asm.slice(a64_start, a64_asm.len());
+    let a64_end = a64_tail.find(".cfi_endproc") ?? a64_tail.len();
+    let a64_fn = a64_tail.slice(0, a64_end);
+    require(a64_fn.find("cset ").is_none(), "arm64 loop still emits cset");
+    require(a64_fn.find("cbz ").is_none(), "arm64 loop still emits cbz");
+    print("arm64 direct compare branch ok");
+
+    let x64 = root + "/out_x64";
+    succeeds(invoke(root, ["emit", copy(source), "--target", "linux", "-o", copy(x64)])?);
+    let x64_asm = fs.read_str(x64 + ".s")?;
+    let x64_start = x64_asm.find("main.work:") ?? -1;
+    require(x64_start >= 0, "missing main.work in x64 asm");
+    let x64_tail = x64_asm.slice(x64_start, x64_asm.len());
+    let x64_end = x64_tail.find(".cfi_endproc") ?? x64_tail.len();
+    let x64_fn = x64_tail.slice(0, x64_end);
+    require(x64_fn.find("setl ").is_none(), "x64 loop still emits setl");
+    require(x64_fn.find("mov byte ptr").is_none(), "x64 loop still spills bool");
+    print("x64 direct compare branch ok");
+}
