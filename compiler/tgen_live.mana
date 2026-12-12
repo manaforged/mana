@@ -1,0 +1,256 @@
+import target.{Isa};
+import tgen.{WHERE_LABEL};
+import tgen_ins.{Ins, InsRole};
+import tgen_lines.{AccessKind, Parsed};
+import tgen_operand_text.{arg_text};
+import tgen_op.{Op};
+import tgen_slots.{Frame, exposed, pool_word};
+
+pub struct SlotLive {
+    pub exact: bool;
+    block_of: List[int];
+    starts: List[int];
+    ends: List[int];
+    succs: List[List[int]];
+    slot_id: List[int];
+    words: int;
+    live_in: List[int];
+    live_out: List[int];
+}
+
+fn block_label(ins: Ins) -> str {
+    if ins.op != Op.Label || ins.name.starts_with(".") || ins.name.starts_with(WHERE_LABEL) {
+        return "";
+    }
+    return copy(ins.name);
+}
+
+fn ends_block(ins: Ins) -> bool {
+    return ins.op.branch() || ins.op == Op.Ret || ins.role == InsRole.Trap;
+}
+
+fn bit_set(bits: mut List[int], base: int, id: int) {
+    let word = base + id / 64;
+    bits[word] = bits[word] | (1 << (id % 64));
+}
+
+fn bit_has(bits: List[int], base: int, id: int) -> bool {
+    let word = base + id / 64;
+    return (bits[word] & (1 << (id % 64))) != 0;
+}
+
+fn touch_span(parsed: Parsed, frame: Frame, line: int) -> (int, int) {
+    let off = parsed.refs[line];
+    if parsed.address[line] {
+        return exposed(frame, off);
+    }
+    if pool_word(frame, off) {
+        return (off - 7, off + 8);
+    }
+    return (off, off + 1);
+}
+
+fn record_line(
+    parsed: Parsed,
+    frame: Frame,
+    line: int,
+    slot_id: List[int],
+    use_bits: mut List[int],
+    def_bits: mut List[int],
+    base: int,
+) {
+    let off = parsed.refs[line];
+    if off < 0 {
+        return;
+    }
+    let span = touch_span(parsed, frame, line);
+    var from = span.0;
+    if from < 0 {
+        from = 0;
+    }
+    let is_store = !parsed.address[line] && parsed.found[line].kind == AccessKind.Store;
+    var word = from;
+    while word < span.1 && word < slot_id.len() {
+        let id = slot_id[word];
+        if id >= 0 {
+            if is_store && word == off {
+                if !bit_has(use_bits, base, id) {
+                    bit_set(def_bits, base, id);
+                }
+            } else if !bit_has(def_bits, base, id) {
+                bit_set(use_bits, base, id);
+            }
+        }
+        word += 1;
+    }
+}
+
+pub fn slot_liveness(
+    lines: List[Ins],
+    parsed: Parsed,
+    state: List[int],
+    frame: Frame,
+    cpu: Isa,
+) -> SlotLive {
+    var slot_id: List[int] = [];
+    var tracked = 0;
+    var off = 0;
+    while off < state.len() {
+        if state[off] == 1 {
+            slot_id.push(tracked);
+            tracked += 1;
+        } else {
+            slot_id.push(-1);
+        }
+        off += 1;
+    }
+    let words = if tracked == 0 { 1 } else { (tracked + 63) / 64 };
+    var block_of: List[int] = [];
+    var starts: List[int] = [];
+    var ends: List[int] = [];
+    var labels: Map[str, int] = Map();
+    var line = 0;
+    while line < lines.len() {
+        let name = block_label(lines[line]);
+        let fresh = line == 0 || name != "" || ends_block(lines[line - 1]);
+        if fresh {
+            if starts.len() > 0 {
+                ends.push(line);
+            }
+            starts.push(line);
+            if name != "" {
+                labels.insert(name, starts.len() - 1);
+            }
+        }
+        block_of.push(starts.len() - 1);
+        line += 1;
+    }
+    if starts.len() > 0 {
+        ends.push(lines.len());
+    }
+    let blocks = starts.len();
+    var succs: List[List[int]] = [];
+    var exact = parsed.known && blocks > 0;
+    var b = 0;
+    while b < blocks {
+        var next: List[int] = [];
+        let last = lines[ends[b] - 1];
+        if last.role == InsRole.Trap || last.op == Op.Ret {} else if last.op == Op.Br {
+            exact = false;
+        } else if last.op.branch() {
+            let target = arg_text(last.args[last.args.len() - 1], cpu);
+            match labels.at(target) {
+                .Some(dest) => next.push(dest),
+                .None => {
+                    exact = false;
+                },
+            }
+            if last.op != Op.B && last.op != Op.Jmp && b + 1 < blocks {
+                next.push(b + 1);
+            }
+        } else if b + 1 < blocks {
+            next.push(b + 1);
+        }
+        succs.push(next);
+        b += 1;
+    }
+    let total = blocks * words;
+    var use_bits: List[int] = [];
+    var def_bits: List[int] = [];
+    var live_in: List[int] = [];
+    var live_out: List[int] = [];
+    while use_bits.len() < total {
+        use_bits.push(0);
+        def_bits.push(0);
+        live_in.push(0);
+        live_out.push(0);
+    }
+    if exact && tracked > 0 {
+        b = 0;
+        while b < blocks {
+            let base = b * words;
+            var at = starts[b];
+            while at < ends[b] {
+                record_line(parsed, frame, at, slot_id, mut use_bits, mut def_bits, base);
+                at += 1;
+            }
+            b += 1;
+        }
+        var changed = true;
+        while changed {
+            changed = false;
+            b = blocks - 1;
+            while b >= 0 {
+                let base = b * words;
+                var w = 0;
+                while w < words {
+                    var out_word = 0;
+                    for succ in succs[b] {
+                        out_word = out_word | live_in[succ * words + w];
+                    }
+                    let in_word = use_bits[base + w] | (out_word & (def_bits[base + w] ^ -1));
+                    if out_word != live_out[base + w] || in_word != live_in[base + w] {
+                        live_out[base + w] = out_word;
+                        live_in[base + w] = in_word;
+                        changed = true;
+                    }
+                    w += 1;
+                }
+                b -= 1;
+            }
+        }
+    }
+    return SlotLive(
+        exact = exact,
+        block_of = block_of,
+        starts = starts,
+        ends = ends,
+        succs = succs,
+        slot_id = slot_id,
+        words = words,
+        live_in = live_in,
+        live_out = live_out,
+    );
+}
+
+pub fn dead_after_web(
+    live: SlotLive,
+    parsed: Parsed,
+    frame: Frame,
+    slot: int,
+    first: int,
+    last: int,
+) -> bool {
+    if !live.exact || slot < 0 || slot >= live.slot_id.len() {
+        return false;
+    }
+    let id = live.slot_id[slot];
+    if id < 0 {
+        return false;
+    }
+    let first_b = live.block_of[first];
+    let last_b = live.block_of[last];
+    var b = first_b;
+    while b < last_b {
+        for succ in live.succs[b] {
+            if succ != b + 1 && bit_has(live.live_in, succ * live.words, id) {
+                return false;
+            }
+        }
+        b += 1;
+    }
+    var at = last + 1;
+    let end = live.ends[last_b];
+    while at < end {
+        let off = parsed.refs[at];
+        if off >= 0 {
+            let span = touch_span(parsed, frame, at);
+            if slot >= span.0 && slot < span.1 {
+                return !parsed.address[at] && parsed.found[at].kind == AccessKind.Store
+                    && off == slot;
+            }
+        }
+        at += 1;
+    }
+    return !bit_has(live.live_out, last_b * live.words, id);
+}
