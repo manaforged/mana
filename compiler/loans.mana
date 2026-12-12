@@ -337,3 +337,60 @@ pub fn live_holder(compiler: Compiler, holder: int, since: int, at: int, left: i
     }
     return false;
 }
+
+fn has_use_at(compiler: Compiler, name: int, at: int) -> bool {
+    var index = 0;
+    while index < list_len(compiler.flow.uses) {
+        let use = list_get(compiler.flow.uses, index);
+        if use.name == name && use.at == at {
+            return true;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+pub fn can_reuse_copy(compiler: Compiler, arg: Expr) -> bool {
+    if arg.path < 0 || arg.id < 0 || arg.borrowed {
+        return false;
+    }
+    let place = list_get(compiler.places, arg.path);
+    if place.parent >= 0 {
+        return false;
+    }
+    let root = place.root;
+    match list_get(compiler.checked.nodes, arg.id).kind {
+        .Local(name) => {
+            if name != root {
+                return false;
+            }
+        },
+        _ => return false,
+    }
+    let local_index = binding_local(compiler, root);
+    if local_index < 0 {
+        return false;
+    }
+    let binding = list_get(compiler.bindings, root);
+    if binding.mode != Authority.Own || view_type(compiler, binding.type_id) {
+        return false;
+    }
+    if list_get(compiler.flow.locals, local_index).moved.unavailable() {
+        return false;
+    }
+    let at = list_get(compiler.checked.nodes, arg.id).span.start;
+    if !has_use_at(compiler, binding.name, at)
+        || used_later(compiler, binding.name, binding.token.span.start, at) {
+        return false;
+    }
+    var scan = 0;
+    while scan < list_len(compiler.flow.loans) {
+        let loan = list_get(compiler.flow.loans, scan);
+        if loan.path >= 0 && list_get(compiler.places, loan.path).root == root
+            && live_loan(compiler, loan, at) {
+            return false;
+        }
+        scan = scan + 1;
+    }
+    return true;
+}
