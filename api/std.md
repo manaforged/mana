@@ -703,12 +703,12 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## task
 
 - `task.Handle.done`: `pub fn done(self) -> bool`
-- `task.Handle.wait`: `pub fn wait(own self) -> T`
+- `task.Handle.wait`: `@effects(blocking) pub fn wait(own self) -> T`
 - `task.Handle`: `@handle pub struct Handle[T] { }`
 - `task.Scope.cancel`: `pub fn cancel(self)`
-- `task.Scope.join`: `pub fn join(self)`
+- `task.Scope.join`: `@effects(blocking) pub fn join(self)`
 - `task.Scope.new`: `pub fn new() -> Scope`
-- `task.Scope.spawn`: `@send pub fn spawn[T: Send](self, work: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn() -> T) -> Handle[T]`
+- `task.Scope.spawn`: `@send @effects(fs, network, process, blocking, clock, random, unsafe) pub fn spawn[T: Send](self, work: own once @effects(fs, network, process, blocking, clock, random, unsafe) fn() -> T) -> Handle[T]`
 - `task.Scope.token`: `pub fn token(self) -> Token`
 - `task.Scope.with_workers`: `pub fn with_workers(workers: int) -> Scope`
 - `task.Scope`: `@sync @handle pub struct Scope { }`

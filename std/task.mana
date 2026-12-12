@@ -49,6 +49,7 @@ impl[T] Handle[T] {
         return self.finished.load() != 0;
     }
 
+    @effects(blocking)
     pub fn wait(own self) -> T {
         return self.result.recv().expect("task exited without a result");
     }
@@ -57,11 +58,13 @@ impl[T] Handle[T] {
 @effects(fs, network, process, blocking, clock, random, unsafe)
 fn worker_loop(queue: Channel[once
 @effects(fs, network, process, blocking, clock, random, unsafe)
-fn()]) {
+fn()], token: Token) {
     var next = queue.recv();
     while next.is_some() {
         let run = next.expect("task");
-        run();
+        if !token.cancelled() {
+            run();
+        }
         next = queue.recv();
     }
 }
@@ -86,12 +89,13 @@ fn build_scope(workers: int) -> Scope {
 
 fn ensure_worker(workers: Mutex[List[Thread]], queue: Channel[once
 @effects(fs, network, process, blocking, clock, random, unsafe)
-fn()], limit: int) {
+fn()], token: Token, limit: int) {
     var locked = workers.lock();
     if locked.value().len() < limit {
         let shared = queue.share();
+        let cancel = token.share();
         let thread = spawn_thread(once fn() {
-            worker_loop(shared);
+            worker_loop(shared, cancel);
         });
         locked.value().push(thread);
     }
@@ -127,13 +131,14 @@ impl Scope {
     }
 
     @send
+    @effects(fs, network, process, blocking, clock, random, unsafe)
     pub fn spawn[T: Send](self, work: own once
     @effects(fs, network, process, blocking, clock, random, unsafe)
     fn() -> T) -> Handle[T] {
         if self.closed.load() != 0 {
             panic("cannot spawn on a joined task scope");
         }
-        ensure_worker(self.workers, self.queue, self.limit);
+        ensure_worker(self.workers, self.queue, self.cancel_token, self.limit);
         let result = Channel[T].bounded(1);
         let tx = result.share();
         let finished = AtomicInt.new(0);
@@ -149,6 +154,7 @@ impl Scope {
         return Handle[T](result = result, finished = finished);
     }
 
+    @effects(blocking)
     pub fn join(self) {
         if !self.closed.compare_exchange(0, 1) {
             return;
@@ -163,7 +169,14 @@ impl Scope {
 
 impl Drop for Scope {
     fn drop(mut self) {
-        self.join();
+        if !self.closed.compare_exchange(0, 1) {
+            return;
+        }
+        self.queue.close();
+        var drained = drain_workers(self.workers);
+        while let .Some(worker) = drained.pop() {
+            worker.join();
+        }
     }
 }
 
