@@ -121,6 +121,7 @@ fn blank(value: str) -> bool {
     return true;
 }
 
+@effects(fs)
 pub fn open(path: str) -> Db ! SqliteError {
     unsafe {
         let c = cstr(path);
@@ -151,6 +152,7 @@ impl Drop for Db {
 }
 
 impl Db {
+    @effects(fs)
     pub fn close(own self) ! SqliteError {
         unsafe {
             let code = sqlite3_close(self.handle);
@@ -162,6 +164,7 @@ impl Db {
         return .Ok;
     }
 
+    @effects(fs)
     pub fn exec(self, sql: str) ! SqliteError {
         live(self, .Exec)?;
         unsafe {
@@ -175,6 +178,7 @@ impl Db {
         return .Ok;
     }
 
+    @effects(fs)
     pub fn prepare(self, sql: str) -> Stmt ! SqliteError {
         live(self, .Prepare)?;
         unsafe {
@@ -217,7 +221,10 @@ impl Db {
         }
     }
 
-    pub fn transaction[T](mut self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError {
+    @effects(fs)
+    pub fn transaction[T](mut self, body:
+    @effects(fs)
+    fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError {
         self.exec("BEGIN")?;
         match body(self) {
             .Ok(value) => {
@@ -237,6 +244,7 @@ impl Db {
     }
 }
 
+@effects(fs)
 fn rollback(db: Db) ! SqliteError {
     unsafe {
         if sqlite3_get_autocommit(db.handle) != 0 {
@@ -314,6 +322,7 @@ impl Stmt {
         return .Ok;
     }
 
+    @effects(fs)
     pub fn step(mut self) -> bool ! SqliteError {
         prepared(self, .Step)?;
         unsafe {
@@ -328,6 +337,7 @@ impl Stmt {
         }
     }
 
+    @effects(fs)
     pub fn reset(mut self) ! SqliteError {
         prepared(self, .Reset)?;
         unsafe {
@@ -336,6 +346,7 @@ impl Stmt {
         return .Ok;
     }
 
+    @effects(fs)
     pub fn close(own self) ! SqliteError {
         unsafe {
             let code = sqlite3_finalize(self.handle);
@@ -347,51 +358,43 @@ impl Stmt {
     }
 
     pub fn column_count(self) -> int {
-        if self.handle == usize(0) {
-            return 0;
-        }
         unsafe {
-            return sqlite3_column_count(self.handle);
+            return if self.handle == usize(0) { 0 } else { sqlite3_column_count(self.handle) };
         }
     }
 
     pub fn column_name(self, index: int) -> str {
-        let handle = column(self, index);
         unsafe {
-            return c_text(ptr_cast(sqlite3_column_name(handle, index)));
+            return c_text(ptr_cast(sqlite3_column_name(column(self, index), index)));
         }
     }
 
     pub fn column_null(self, index: int) -> bool {
-        let handle = column(self, index);
         unsafe {
-            return sqlite3_column_type(handle, index) == NULL;
+            return sqlite3_column_type(column(self, index), index) == NULL;
         }
     }
 
     pub fn column_int(self, index: int) -> int {
-        let handle = column(self, index);
         unsafe {
-            return sqlite3_column_int64(handle, index);
+            return sqlite3_column_int64(column(self, index), index);
         }
     }
 
     pub fn column_float(self, index: int) -> f64 {
-        let handle = column(self, index);
         unsafe {
-            return sqlite3_column_double(handle, index);
+            return sqlite3_column_double(column(self, index), index);
         }
     }
 
     pub fn column_str(self, index: int) -> str {
-        let handle = column(self, index);
         unsafe {
-            let address = sqlite3_column_text(handle, index);
+            let address = sqlite3_column_text(column(self, index), index);
             if address == usize(0) {
                 return "";
             }
             let p: Ptr[u8] = ptr_cast(address);
-            return decode_lossy_raw(p, sqlite3_column_bytes(handle, index));
+            return decode_lossy_raw(p, sqlite3_column_bytes(column(self, index), index));
         }
     }
 }

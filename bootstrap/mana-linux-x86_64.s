@@ -55740,8 +55740,8 @@ mov qword ptr [r15+16], 0
 mov qword ptr [r15+24], 0
 mov rbx, rsi
 mov dword ptr [r14], 0
-.loc 14 44 50
-.loc 14 45 5
+.loc 14 45 50
+.loc 14 46 5
 lea rdi, [r15+8]
 call tgen_drop_2
 Ltw1099956225:
@@ -55788,7 +55788,7 @@ lea rdi, [r15+8]
 call incremental.cache_dir
 lea rdi, [r15+32]
 call tgen_drop_2
-.loc 14 46 5
+.loc 14 47 5
 Ltw1099956227:
 lea rsi, [r15+8]
 lea rdi, [r15+64]
@@ -55820,7 +55820,7 @@ mov rax, [r15+136]
 mov [r10+64], rax
 jmp Lincremental.cache_lock_ep
 Lt1099956226:
-.loc 14 47 5
+.loc 14 48 5
 lea rax, [rip+W1099956224Ls0]
 mov qword ptr [r15+296], rax
 mov rax, 12
@@ -55920,8 +55920,8 @@ mov rbx, rsi
 mov dword ptr [r14], 0
 call tgen_pool_mark
 mov r12, rax
-.loc 14 51 51
-.loc 14 52 5
+.loc 14 52 51
+.loc 14 53 5
 Ltw1099956231:
 mov rsi, rbx
 lea rdi, [r15+32]
@@ -55940,7 +55940,7 @@ mov rax, [r10+8]
 mov [r15+16], rax
 mov rax, [r10+16]
 mov [r15+24], rax
-.loc 14 53 9
+.loc 14 54 9
 Ltw1099956232:
 lea rsi, [r15+8]
 lea rdi, [r15+144]
@@ -55976,7 +55976,7 @@ jmp Lt1099956228
 Lt1099956230:
 jmp Lt1099956228
 Lt1099956228:
-.loc 14 55 5
+.loc 14 56 5
 lea rax, [rip+W1099956224Ls1]
 mov qword ptr [r15+296], rax
 mov rax, 5
@@ -56119,8 +56119,8 @@ mov rbx, rdx
 mov dword ptr [r14], 0
 call tgen_pool_mark
 mov qword ptr [r15+1472], rax
-.loc 14 64 69
-.loc 14 65 5
+.loc 14 65 69
+.loc 14 66 5
 lea rdi, [r15+16]
 call tgen_drop_2
 Ltw1099956236:
@@ -56160,14 +56160,14 @@ mov rax, [r15+560]
 mov [r15+24], rax
 mov rax, [r15+568]
 mov [r15+32], rax
-.loc 14 66 5
+.loc 14 67 5
 mov r10, rbx
 add r10, 48
 mov rax, [r10+0]
 mov [r15+40], rax
 mov eax, [r10+8]
 mov [r15+48], eax
-.loc 14 67 9
+.loc 14 68 9
 lea rdi, [r15+56]
 call tgen_drop_2
 Ltw1099956237:
@@ -56273,7 +56273,7 @@ lea rdi, [r15+544]
 call tgen_drop_2
 lea rdi, [r15+624]
 call tgen_drop_2
-.loc 14 68 5
+.loc 14 69 5
 Ltw1099956241:
 lea rdi, [r15+1128]
 call process.executable
@@ -56355,7 +56355,7 @@ Ltw1099956243:
 call tgen_str_append
 lea rdi, [r15+728]
 call tgen_drop_2
-.loc 14 69 5
+.loc 14 70 5
 lea rdi, [r15+80]
 call tgen_drop_2
 Ltw1099956244:
@@ -56395,7 +56395,7 @@ mov rax, [r15+560]
 mov [r15+88], rax
 mov rax, [r15+568]
 mov [r15+96], rax
-.loc 14 70 5
+.loc 14 71 5
 Ltw1099956245:
 lea rsi, [r15+80]
 lea rdi, [r15+808]
@@ -56438,7 +56438,7 @@ lea rsi, [r15+728]
 call tgen_str_append
 lea rdi, [r15+728]
 call tgen_drop_2
-.loc 14 71 5
+.loc 14 72 5
 lea rdi, [r15+104]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls4]
@@ -56453,7 +56453,7 @@ lea rdi, [r15+104]
 call path.join
 lea rdi, [r15+624]
 call tgen_drop_2
-.loc 14 72 9
+.loc 14 73 9
 lea rdi, [r15+128]
 call tgen_drop_134
 mov qword ptr [r15+128], 0
@@ -56538,7 +56538,7 @@ mov rcx, 0
 mov r8, 0
 Ltw1099956250:
 call tgen_list_push
-.loc 14 73 5
+.loc 14 74 5
 mov r10, rbx
 add r10, 24
 mov rax, [r10+0]
@@ -56553,7 +56553,7 @@ Ltw1099956251:
 lea rdi, [r15+128]
 lea rsi, [r15+704]
 call "list.extend[str]"
-.loc 14 74 5
+.loc 14 75 5
 lea rax, [rip+W1099956224Ls6]
 mov qword ptr [r15+808], rax
 mov rax, 3
@@ -56570,7 +56570,7 @@ Ltw1099956253:
 lea rdi, [r15+128]
 lea rsi, [r15+704]
 call "list.push[str]"
-.loc 14 75 9
+.loc 14 76 9
 lea rdi, [r15+152]
 call tgen_drop_494
 mov qword ptr [r15+152], 0
@@ -56585,7 +56585,7 @@ mov qword ptr [r15+216], 0
 mov qword ptr [r15+224], 0
 mov qword ptr [r15+232], 0
 mov qword ptr [r15+240], 0
-.loc 14 76 5
+.loc 14 77 5
 lea r10, [r15+128]
 mov rax, [r10+0]
 mov [r15+248], rax
@@ -56633,7 +56633,7 @@ mov rax, [r10+8]
 mov [r15+288], rax
 mov rax, [r10+16]
 mov [r15+296], rax
-.loc 14 77 9
+.loc 14 78 9
 lea rdi, [r15+304]
 call tgen_drop_2
 Ltw1099956256:
@@ -56673,7 +56673,7 @@ mov rax, [r15+640]
 mov [r15+312], rax
 mov rax, [r15+648]
 mov [r15+320], rax
-.loc 14 78 9
+.loc 14 79 9
 Ltw1099956257:
 lea rsi, [r15+304]
 lea rdi, [r15+952]
@@ -56707,7 +56707,7 @@ mov rax, [r15+632]
 mov [r10+8], rax
 mov rax, [r15+640]
 mov [r10+16], rax
-.loc 14 79 9
+.loc 14 80 9
 Ltw1099956259:
 lea rsi, [r15+304]
 lea rdx, [r15+104]
@@ -56726,13 +56726,13 @@ call tgen_str_eq
 xor eax, 1
 mov byte ptr [r15+328], al
 Lt1099956246:
-.loc 14 80 13
+.loc 14 81 13
 lea rdi, [r15+336]
 call tgen_drop_134
 mov qword ptr [r15+336], 0
 mov qword ptr [r15+344], 0
 mov qword ptr [r15+352], 0
-.loc 14 81 12
+.loc 14 82 12
 movzx eax, byte ptr [r15+328]
 mov byte ptr [r15+704], al
 movzx eax, byte ptr [r15+704]
@@ -56741,7 +56741,7 @@ mov byte ptr [r15+624], al
 movzx eax, byte ptr [r15+624]
 test al, al
 jz Lt1099956247
-.loc 14 82 13
+.loc 14 83 13
 lea r10, [r15+104]
 mov rax, [r10+0]
 mov [r15+808], rax
@@ -56758,7 +56758,7 @@ call "list.push[str]"
 jmp Lt1099956248
 Lt1099956247:
 Lt1099956248:
-.loc 14 84 9
+.loc 14 85 9
 lea rdi, [r15+360]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls8]
@@ -56774,7 +56774,7 @@ call path.join
 lea rdi, [r15+704]
 call tgen_drop_2
 mov rax, -1
-.loc 14 85 50
+.loc 14 86 50
 Ltw1099956263:
 lea rsi, [r15+304]
 lea rdx, [r15+360]
@@ -56795,7 +56795,7 @@ Lt1099956251:
 movzx eax, byte ptr [r15+624]
 test al, al
 jz Lt1099956249
-.loc 14 86 13
+.loc 14 87 13
 lea r10, [r15+360]
 mov rax, [r10+0]
 mov [r15+808], rax
@@ -56814,7 +56814,7 @@ call "list.push[str]"
 jmp Lt1099956250
 Lt1099956249:
 Lt1099956250:
-.loc 14 88 9
+.loc 14 89 9
 Ltw1099956266:
 lea rsi, [r15+304]
 lea rdx, [r15+336]
@@ -56897,7 +56897,7 @@ mov rax, [r10+8]
 mov [r15+424], rax
 mov rax, [r10+16]
 mov [r15+432], rax
-.loc 14 89 40
+.loc 14 90 40
 lea rax, [rip+W1099956224Ls4]
 mov qword ptr [r15+952], rax
 mov rax, 5
@@ -56931,7 +56931,7 @@ Lt1099956259:
 movzx eax, byte ptr [r15+704]
 test al, al
 jz Lt1099956257
-.loc 14 90 17
+.loc 14 91 17
 lea r10, [r15+416]
 mov rax, [r10+0]
 mov [r15+888], rax
@@ -56949,7 +56949,7 @@ lea rdx, [r15+888]
 movzx ecx, byte ptr [r15+952]
 lea rdi, [r15+728]
 call "map.insert[str,bool]"
-.loc 14 91 17
+.loc 14 92 17
 Ltw1099956271:
 lea rsi, [r15+416]
 lea rdi, [r15+1048]
@@ -56996,7 +56996,7 @@ jmp Lt1099956258
 Lt1099956257:
 Lt1099956258:
 Lt1099956255:
-.loc 14 88 9
+.loc 14 89 9
 Ltw1099956272:
 mov rax, r13
 add rax, 1
@@ -57009,7 +57009,7 @@ mov r13, rax
 jmp Lt1099956253
 Lt1099956254:
 Lt1099956243:
-.loc 14 76 5
+.loc 14 77 5
 Ltw1099956273:
 mov rax, r12
 add rax, 1
@@ -57021,7 +57021,7 @@ mov qword ptr [r15+624], rax
 mov r12, rax
 jmp Lt1099956241
 Lt1099956242:
-.loc 14 95 5
+.loc 14 96 5
 mov qword ptr [r15+456], 0
 mov qword ptr [r15+464], 0
 mov qword ptr [r15+472], 0
@@ -57093,7 +57093,7 @@ mov rax, [r10+8]
 mov [r15+496], rax
 mov rax, [r10+16]
 mov [r15+504], rax
-.loc 14 96 9
+.loc 14 97 9
 lea rdi, [r15+512]
 call tgen_drop_2
 Ltw1099956278:
@@ -57101,7 +57101,7 @@ lea rsi, [r15+16]
 lea rdx, [r15+488]
 lea rdi, [r15+512]
 call path.join
-.loc 14 97 9
+.loc 14 98 9
 Ltw1099956279:
 lea rsi, [r15+512]
 lea rdi, [r15+952]
@@ -57135,7 +57135,7 @@ mov rax, [r15+632]
 mov [r10+8], rax
 mov rax, [r15+640]
 mov [r10+16], rax
-.loc 14 98 12
+.loc 14 99 12
 Ltw1099956281:
 lea rdi, [r15+512]
 call fs.is_file
@@ -57143,7 +57143,7 @@ mov byte ptr [r15+624], al
 movzx eax, byte ptr [r15+624]
 test al, al
 jz Lt1099956267
-.loc 14 99 13
+.loc 14 100 13
 Ltw1099956282:
 lea rsi, [r15+512]
 lea rdi, [r15+952]
@@ -57190,7 +57190,7 @@ jmp Lt1099956268
 Lt1099956267:
 Lt1099956268:
 Lt1099956265:
-.loc 14 95 5
+.loc 14 96 5
 Ltw1099956283:
 mov rax, qword ptr [r15+480]
 add rax, 1
@@ -57202,7 +57202,7 @@ mov qword ptr [r15+624], rax
 mov qword ptr [r15+480], rax
 jmp Lt1099956263
 Lt1099956264:
-.loc 14 102 5
+.loc 14 103 5
 Ltw1099956284:
 lea rsi, [r15+56]
 lea rdi, [r15+544]
@@ -57300,8 +57300,8 @@ mov r13, rdx
 mov byte ptr [r15+24], cl
 call tgen_pool_mark
 mov qword ptr [r15+656], rax
-.loc 14 106 76
-.loc 14 107 23
+.loc 14 107 76
+.loc 14 108 23
 mov rax, r13
 mov rcx, rax
 mov r10, rcx
@@ -57315,7 +57315,7 @@ mov byte ptr [r15+320], al
 movzx eax, byte ptr [r15+320]
 test al, al
 jz Lt1099956271
-.loc 14 108 9
+.loc 14 109 9
 mov rax, 0
 mov byte ptr [r15+400], al
 mov rax, [r15+400]
@@ -57324,7 +57324,7 @@ jmp Lincremental.reuse_ep
 jmp Lt1099956272
 Lt1099956271:
 Lt1099956272:
-.loc 14 110 5
+.loc 14 111 5
 lea rdi, [r15+40]
 call tgen_drop_2
 Ltw1099956287:
@@ -57352,7 +57352,7 @@ mov rax, 0
 mov qword ptr [r15+48], rax
 mov qword ptr [r15+56], 0
 Lt1099956274:
-.loc 14 111 5
+.loc 14 112 5
 lea rdi, [r15+64]
 call tgen_drop_2
 Ltw1099956288:
@@ -57401,13 +57401,13 @@ mov rax, 0
 mov qword ptr [r15+72], rax
 mov qword ptr [r15+80], 0
 Lt1099956276:
-.loc 14 112 9
-mov rax, 0
-mov byte ptr [r15+88], al
 .loc 14 113 9
 mov rax, 0
-mov byte ptr [r15+89], al
+mov byte ptr [r15+88], al
 .loc 14 114 9
+mov rax, 0
+mov byte ptr [r15+89], al
+.loc 14 115 9
 lea rdi, [r15+96]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls5]
@@ -57415,7 +57415,7 @@ mov qword ptr [r15+96], rax
 mov rax, 0
 mov qword ptr [r15+104], rax
 mov qword ptr [r15+112], 0
-.loc 14 115 9
+.loc 14 116 9
 lea rdi, [r15+120]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls5]
@@ -57423,7 +57423,7 @@ mov qword ptr [r15+120], rax
 mov rax, 0
 mov qword ptr [r15+128], rax
 mov qword ptr [r15+136], 0
-.loc 14 116 5
+.loc 14 117 5
 Ltw1099956291:
 lea rsi, [r15+64]
 lea rdi, [r15+144]
@@ -57451,7 +57451,7 @@ mov rax, [r10+8]
 mov [r15+184], rax
 mov rax, [r10+16]
 mov [r15+192], rax
-.loc 14 117 15
+.loc 14 118 15
 lea rdi, [r15+200]
 call tgen_drop_2
 movabs rax, 0
@@ -57461,7 +57461,7 @@ lea rsi, [r15+176]
 mov rdx, qword ptr [r15+432]
 lea rdi, [r15+200]
 call entity.field_at
-.loc 14 118 13
+.loc 14 119 13
 lea rax, [rip+W1099956224Ls13]
 mov qword ptr [r15+456], rax
 mov rax, 5
@@ -57477,7 +57477,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+400]
 test al, al
 jz Lt1099956280
-.loc 14 119 17
+.loc 14 120 17
 movabs rax, 1
 mov rcx, rax
 Ltw1099956294:
@@ -57496,7 +57496,7 @@ movzx eax, byte ptr [r15+432]
 mov byte ptr [r15+88], al
 jmp Lt1099956281
 Lt1099956280:
-.loc 14 121 13
+.loc 14 122 13
 lea rax, [rip+W1099956224Ls14]
 mov qword ptr [r15+480], rax
 mov rax, 5
@@ -57512,7 +57512,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+432]
 test al, al
 jz Lt1099956282
-.loc 14 122 17
+.loc 14 123 17
 movabs rax, 1
 mov rcx, rax
 Ltw1099956297:
@@ -57538,7 +57538,7 @@ movzx eax, byte ptr [r15+456]
 mov byte ptr [r15+89], al
 jmp Lt1099956283
 Lt1099956282:
-.loc 14 124 13
+.loc 14 125 13
 lea rax, [rip+W1099956224Ls16]
 mov qword ptr [r15+560], rax
 mov rax, 4
@@ -57554,7 +57554,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+456]
 test al, al
 jz Lt1099956284
-.loc 14 125 17
+.loc 14 126 17
 lea rdi, [r15+224]
 call tgen_drop_2
 movabs rax, 2
@@ -57598,7 +57598,7 @@ jmp Lt1099956286
 Lt1099956288:
 lea rdi, [r15+480]
 call tgen_drop_321
-.loc 14 127 32
+.loc 14 128 32
 mov rax, 0
 mov byte ptr [r15+560], al
 mov rax, [r15+560]
@@ -57606,7 +57606,7 @@ mov [r15+640], rax
 jmp Lincremental.reuse_ep
 jmp Lt1099956286
 Lt1099956286:
-.loc 14 129 28
+.loc 14 130 28
 movabs rax, 1
 mov rcx, rax
 Ltw1099956303:
@@ -57625,7 +57625,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+480]
 test al, al
 jz Lt1099956289
-.loc 14 130 21
+.loc 14 131 21
 mov rax, 0
 mov byte ptr [r15+560], al
 mov rax, [r15+560]
@@ -57636,7 +57636,7 @@ Lt1099956289:
 Lt1099956290:
 jmp Lt1099956285
 Lt1099956284:
-.loc 14 133 13
+.loc 14 134 13
 lea rax, [rip+W1099956224Ls18]
 mov qword ptr [r15+584], rax
 mov rax, 6
@@ -57652,7 +57652,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+480]
 test al, al
 jz Lt1099956291
-.loc 14 134 17
+.loc 14 135 17
 movabs rax, 1
 mov rcx, rax
 Ltw1099956306:
@@ -57669,7 +57669,7 @@ mov rax, [r15+568]
 mov [r10+8], rax
 mov rax, [r15+576]
 mov [r10+16], rax
-.loc 14 135 17
+.loc 14 136 17
 movabs rax, 2
 mov rcx, rax
 Ltw1099956307:
@@ -57688,14 +57688,14 @@ mov rax, [r15+576]
 mov [r10+16], rax
 jmp Lt1099956292
 Lt1099956291:
-.loc 14 137 18
+.loc 14 138 18
 Lt1099956292:
 Lt1099956285:
 Lt1099956283:
 Lt1099956281:
 jmp Lt1099956277
 Lt1099956278:
-.loc 14 140 17
+.loc 14 141 17
 movzx eax, byte ptr [r15+88]
 mov byte ptr [r15+456], al
 movzx eax, byte ptr [r15+456]
@@ -57713,7 +57713,7 @@ Lt1099956295:
 movzx eax, byte ptr [r15+320]
 test al, al
 jz Lt1099956293
-.loc 14 141 9
+.loc 14 142 9
 mov rax, 0
 mov byte ptr [r15+400], al
 mov rax, [r15+400]
@@ -57722,7 +57722,7 @@ jmp Lincremental.reuse_ep
 jmp Lt1099956294
 Lt1099956293:
 Lt1099956294:
-.loc 14 143 8
+.loc 14 144 8
 movzx eax, byte ptr [r15+24]
 mov byte ptr [r15+400], al
 movzx eax, byte ptr [r15+400]
@@ -57731,7 +57731,7 @@ mov byte ptr [r15+320], al
 movzx eax, byte ptr [r15+320]
 test al, al
 jz Lt1099956296
-.loc 14 144 9
+.loc 14 145 9
 mov rax, 1
 mov byte ptr [r15+400], al
 mov rax, [r15+400]
@@ -57740,7 +57740,7 @@ jmp Lincremental.reuse_ep
 jmp Lt1099956297
 Lt1099956296:
 Lt1099956297:
-.loc 14 146 40
+.loc 14 147 40
 Ltw1099956308:
 mov rsi, r12
 lea rdi, [r15+480]
@@ -57769,7 +57769,7 @@ Lt1099956300:
 movzx eax, byte ptr [r15+320]
 test al, al
 jz Lt1099956298
-.loc 14 147 9
+.loc 14 148 9
 mov rax, 0
 mov byte ptr [r15+400], al
 mov rax, [r15+400]
@@ -57778,7 +57778,7 @@ jmp Lincremental.reuse_ep
 jmp Lt1099956299
 Lt1099956298:
 Lt1099956299:
-.loc 14 149 5
+.loc 14 150 5
 lea rdi, [r15+272]
 call tgen_drop_25
 Ltw1099956310:
@@ -57819,7 +57819,7 @@ jmp Lt1099956301
 Lt1099956303:
 lea rdi, [r15+320]
 call tgen_drop_320
-.loc 14 151 20
+.loc 14 152 20
 mov rax, 0
 mov byte ptr [r15+400], al
 mov rax, [r15+400]
@@ -57827,7 +57827,7 @@ mov [r15+640], rax
 jmp Lincremental.reuse_ep
 jmp Lt1099956301
 Lt1099956301:
-.loc 14 153 5
+.loc 14 154 5
 lea r10, [r15+272]
 mov qword ptr [r15+480], r10
 mov rax, qword ptr [r10+8]
@@ -57905,8 +57905,8 @@ mov rbx, rsi
 mov dword ptr [r14], 0
 call tgen_pool_mark
 mov r12, rax
-.loc 14 157 42
-.loc 14 158 5
+.loc 14 158 42
+.loc 14 159 5
 lea rdi, [r15+8]
 call tgen_drop_2
 Ltw1099956313:
@@ -57953,7 +57953,7 @@ lea rdi, [r15+8]
 call incremental.cache_dir
 lea rdi, [r15+56]
 call tgen_drop_2
-.loc 14 159 5
+.loc 14 160 5
 Ltw1099956315:
 lea rsi, [r15+8]
 lea rdi, [r15+80]
@@ -57985,7 +57985,7 @@ mov rax, [r15+152]
 mov [r10+64], rax
 jmp Lincremental.invalidate_ep
 Lt1099956305:
-.loc 14 160 5
+.loc 14 161 5
 lea rdi, [r15+32]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls12]
@@ -58000,7 +58000,7 @@ lea rdi, [r15+32]
 call path.join
 lea rdi, [r15+80]
 call tgen_drop_2
-.loc 14 161 5
+.loc 14 162 5
 lea rax, [rip+W1099956224Ls19]
 mov qword ptr [r15+328], rax
 mov rax, 8
@@ -58132,8 +58132,8 @@ mov qword ptr [r15+320], 0
 mov r12, rsi
 call tgen_pool_mark
 mov r13, rax
-.loc 14 190 46
-.loc 14 191 5
+.loc 14 191 46
+.loc 14 192 5
 lea rdi, [r15+8]
 call tgen_drop_2
 Ltw1099956321:
@@ -58161,7 +58161,7 @@ mov rax, 0
 mov qword ptr [r15+16], rax
 mov qword ptr [r15+24], 0
 Lt1099956308:
-.loc 14 192 19
+.loc 14 193 19
 lea rax, [r15+8]
 mov rcx, rax
 mov r10, rcx
@@ -58175,7 +58175,7 @@ mov byte ptr [r15+392], al
 movzx eax, byte ptr [r15+392]
 test al, al
 jz Lt1099956309
-.loc 14 193 9
+.loc 14 194 9
 mov rax, 0
 mov byte ptr [r15+504], al
 movabs rax, 0
@@ -58225,7 +58225,7 @@ jmp Lincremental.load_prior_ep
 jmp Lt1099956310
 Lt1099956309:
 Lt1099956310:
-.loc 14 195 5
+.loc 14 196 5
 lea rdi, [r15+40]
 call tgen_drop_2
 Ltw1099956323:
@@ -58233,7 +58233,7 @@ lea rsi, [r15+8]
 mov rdx, r12
 lea rdi, [r15+40]
 call incremental.cache_dir
-.loc 14 196 5
+.loc 14 197 5
 lea rdi, [r15+64]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls12]
@@ -58275,25 +58275,25 @@ mov rax, 0
 mov qword ptr [r15+72], rax
 mov qword ptr [r15+80], 0
 Lt1099956312:
-.loc 14 197 9
-mov rax, 0
-mov byte ptr [r15+88], al
 .loc 14 198 9
 mov rax, 0
-mov byte ptr [r15+89], al
+mov byte ptr [r15+88], al
 .loc 14 199 9
 mov rax, 0
-mov byte ptr [r15+90], al
+mov byte ptr [r15+89], al
 .loc 14 200 9
+mov rax, 0
+mov byte ptr [r15+90], al
+.loc 14 201 9
 movabs rax, 0
 mov qword ptr [r15+96], rax
-.loc 14 201 5
+.loc 14 202 5
 lea rdi, [r15+104]
 call tgen_drop_2
 Ltw1099956326:
 lea rdi, [r15+104]
 call incremental.compiler_digest
-.loc 14 202 5
+.loc 14 203 5
 Ltw1099956327:
 lea rsi, [r15+64]
 lea rdi, [r15+128]
@@ -58321,7 +58321,7 @@ mov rax, [r10+8]
 mov [r15+168], rax
 mov rax, [r10+16]
 mov [r15+176], rax
-.loc 14 203 15
+.loc 14 204 15
 lea rdi, [r15+184]
 call tgen_drop_2
 movabs rax, 0
@@ -58331,7 +58331,7 @@ lea rsi, [r15+160]
 mov rdx, qword ptr [r15+616]
 lea rdi, [r15+184]
 call entity.field_at
-.loc 14 204 13
+.loc 14 205 13
 lea rax, [rip+W1099956224Ls14]
 mov qword ptr [r15+648], rax
 mov rax, 5
@@ -58347,7 +58347,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+504]
 test al, al
 jz Lt1099956316
-.loc 14 205 17
+.loc 14 206 17
 movabs rax, 1
 mov qword ptr [r15+888], rax
 Ltw1099956330:
@@ -58373,7 +58373,7 @@ movzx eax, byte ptr [r15+616]
 mov byte ptr [r15+88], al
 jmp Lt1099956317
 Lt1099956316:
-.loc 14 207 13
+.loc 14 208 13
 lea rax, [rip+W1099956224Ls20]
 mov qword ptr [r15+744], rax
 mov rax, 8
@@ -58389,7 +58389,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+616]
 test al, al
 jz Lt1099956318
-.loc 14 208 17
+.loc 14 209 17
 lea rax, [r15+104]
 mov rcx, rax
 mov r10, rcx
@@ -58422,7 +58422,7 @@ movzx eax, byte ptr [r15+648]
 mov byte ptr [r15+89], al
 jmp Lt1099956319
 Lt1099956318:
-.loc 14 210 13
+.loc 14 211 13
 lea rax, [rip+W1099956224Ls21]
 mov qword ptr [r15+840], rax
 mov rax, 5
@@ -58438,7 +58438,7 @@ call tgen_drop_2
 movzx eax, byte ptr [r15+648]
 test al, al
 jz Lt1099956321
-.loc 14 211 17
+.loc 14 212 17
 movabs rax, 1
 mov rcx, rax
 Ltw1099956337:
@@ -58465,20 +58465,20 @@ mov qword ptr [r15+744], rax
 Lt1099956324:
 mov rax, qword ptr [r15+744]
 mov qword ptr [r15+96], rax
-.loc 14 212 17
+.loc 14 213 17
 mov rax, 1
 mov byte ptr [r15+744], al
 movzx eax, byte ptr [r15+744]
 mov byte ptr [r15+90], al
 jmp Lt1099956322
 Lt1099956321:
-.loc 14 214 18
+.loc 14 215 18
 Lt1099956322:
 Lt1099956319:
 Lt1099956317:
 jmp Lt1099956313
 Lt1099956314:
-.loc 14 217 33
+.loc 14 218 33
 movzx eax, byte ptr [r15+88]
 mov byte ptr [r15+840], al
 movzx eax, byte ptr [r15+840]
@@ -58505,7 +58505,7 @@ Lt1099956327:
 movzx eax, byte ptr [r15+392]
 test al, al
 jz Lt1099956325
-.loc 14 218 9
+.loc 14 219 9
 mov rax, 0
 mov byte ptr [r15+504], al
 movabs rax, 0
@@ -58555,7 +58555,7 @@ jmp Lincremental.load_prior_ep
 jmp Lt1099956326
 Lt1099956325:
 Lt1099956326:
-.loc 14 220 5
+.loc 14 221 5
 lea rdi, [r15+208]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls22]
@@ -58597,7 +58597,7 @@ mov rax, 0
 mov qword ptr [r15+216], rax
 mov qword ptr [r15+224], 0
 Lt1099956330:
-.loc 14 221 9
+.loc 14 222 9
 lea rdi, [r15+232]
 call tgen_drop_816
 mov qword ptr [r15+232], 0
@@ -58612,7 +58612,7 @@ mov qword ptr [r15+296], 0
 mov qword ptr [r15+304], 0
 mov qword ptr [r15+312], 0
 mov qword ptr [r15+320], 0
-.loc 14 222 5
+.loc 14 223 5
 Ltw1099956340:
 lea rsi, [r15+208]
 lea rdi, [r15+328]
@@ -58640,7 +58640,7 @@ mov rax, [r10+8]
 mov [r15+368], rax
 mov rax, [r10+16]
 mov [r15+376], rax
-.loc 14 223 9
+.loc 14 224 9
 movabs rax, 0
 mov qword ptr [r15+744], rax
 Ltw1099956341:
@@ -58665,7 +58665,7 @@ Lt1099956334:
 movabs rax, 0
 mov rbx, rax
 Lt1099956335:
-.loc 14 224 15
+.loc 14 225 15
 Ltw1099956342:
 mov rax, rbx
 cmp rax, 0
@@ -58674,7 +58674,7 @@ mov byte ptr [r15+504], al
 movzx eax, byte ptr [r15+504]
 test al, al
 jz Lt1099956336
-.loc 14 225 13
+.loc 14 226 13
 mov rax, rbx
 mov qword ptr [r15+744], rax
 Ltw1099956343:
@@ -58694,7 +58694,7 @@ Lt1099956336:
 Lt1099956337:
 jmp Lt1099956331
 Lt1099956332:
-.loc 14 228 5
+.loc 14 229 5
 mov rax, 1
 mov byte ptr [r15+392], al
 mov rax, qword ptr [r15+96]
@@ -58836,8 +58836,8 @@ mov qword ptr [r15+32], r8
 mov qword ptr [r15+40], r9
 call tgen_pool_mark
 mov qword ptr [r15+7056], rax
-.loc 14 306 3
-.loc 14 307 5
+.loc 14 307 3
+.loc 14 308 5
 lea rdi, [r15+48]
 call tgen_drop_2
 Ltw1099956346:
@@ -58865,7 +58865,7 @@ mov rax, 0
 mov qword ptr [r15+56], rax
 mov qword ptr [r15+64], 0
 Lt1099956339:
-.loc 14 308 5
+.loc 14 309 5
 lea rdi, [r15+72]
 call tgen_drop_2
 Ltw1099956347:
@@ -58873,7 +58873,7 @@ lea rsi, [r15+48]
 mov rdx, r13
 lea rdi, [r15+72]
 call incremental.cache_dir
-.loc 14 309 5
+.loc 14 310 5
 Ltw1099956348:
 lea rsi, [r15+72]
 lea rdi, [r15+296]
@@ -58886,7 +58886,7 @@ jmp Lt1099956342
 Lt1099956341:
 lea rdi, [r15+296]
 call tgen_drop_308
-.loc 14 310 9
+.loc 14 311 9
 jmp Lincremental.record_with_ep
 jmp Lt1099956340
 Lt1099956342:
@@ -58894,7 +58894,7 @@ lea rdi, [r15+296]
 call tgen_drop_308
 jmp Lt1099956340
 Lt1099956340:
-.loc 14 312 5
+.loc 14 313 5
 lea rdi, [r15+96]
 call tgen_drop_26
 lea rax, [rip+W1099956224Ls4]
@@ -58964,11 +58964,11 @@ jmp Lt1099956343
 Lt1099956345:
 lea rdi, [r15+296]
 call tgen_drop_803
-.loc 14 314 20
+.loc 14 315 20
 jmp Lincremental.record_with_ep
 jmp Lt1099956343
 Lt1099956343:
-.loc 14 316 9
+.loc 14 317 9
 lea rdi, [r15+144]
 call tgen_drop_134
 mov qword ptr [r15+144], 0
@@ -59067,7 +59067,7 @@ mov rdx, 24
 mov rcx, 0
 mov r8, 0
 call tgen_list_push
-.loc 14 322 5
+.loc 14 323 5
 mov r10, rbx
 add r10, 8
 mov rax, [r10+0]
@@ -59128,7 +59128,7 @@ mov rax, [r10+56]
 mov [r15+256], rax
 mov rax, [r10+64]
 mov [r15+264], rax
-.loc 14 323 9
+.loc 14 324 9
 lea rax, [rip+W1099956224Ls28]
 mov qword ptr [r15+6888], rax
 mov rax, 5
@@ -59172,7 +59172,7 @@ lea rdi, [r15+144]
 lea rsi, [r15+3472]
 call "list.push[str]"
 Lt1099956348:
-.loc 14 322 5
+.loc 14 323 5
 Ltw1099956362:
 mov rax, r12
 add rax, 1
@@ -59184,7 +59184,7 @@ mov qword ptr [r15+1872], rax
 mov r12, rax
 jmp Lt1099956346
 Lt1099956347:
-.loc 14 325 5
+.loc 14 326 5
 lea rax, [rip+W1099956224Ls22]
 mov qword ptr [r15+5312], rax
 mov rax, 5
@@ -59220,16 +59220,16 @@ call tgen_die
 Lt1099956352:
 lea rdi, [r15+296]
 call tgen_drop_308
-.loc 14 326 16
+.loc 14 327 16
 jmp Lt1099956351
 Lt1099956353:
 lea rdi, [r15+296]
 call tgen_drop_308
-.loc 14 327 20
+.loc 14 328 20
 jmp Lincremental.record_with_ep
 jmp Lt1099956351
 Lt1099956351:
-.loc 14 329 5
+.loc 14 330 5
 lea rdi, [r15+272]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls12]
@@ -59244,7 +59244,7 @@ lea rdi, [r15+272]
 call path.join
 lea rdi, [r15+1872]
 call tgen_drop_2
-.loc 14 330 5
+.loc 14 331 5
 lea rax, [rip+W1099956224Ls19]
 mov qword ptr [r15+3640], rax
 mov rax, 8
@@ -59323,12 +59323,12 @@ call tgen_die
 Lt1099956355:
 lea rdi, [r15+296]
 call tgen_drop_308
-.loc 14 331 16
+.loc 14 332 16
 jmp Lt1099956354
 Lt1099956356:
 lea rdi, [r15+296]
 call tgen_drop_308
-.loc 14 332 20
+.loc 14 333 20
 jmp Lt1099956354
 Lt1099956354:
 Lincremental.record_with_ep:
@@ -59401,8 +59401,8 @@ mov r13, rcx
 mov qword ptr [r15+32], r8
 call tgen_pool_mark
 mov qword ptr [r15+2160], rax
-.loc 14 352 96
-.loc 14 353 28
+.loc 14 353 96
+.loc 14 354 28
 mov rax, r13
 mov rcx, rax
 mov r10, rcx
@@ -59437,12 +59437,12 @@ Lt1099956359:
 movzx eax, byte ptr [r15+216]
 test al, al
 jz Lt1099956357
-.loc 14 354 9
+.loc 14 355 9
 jmp Lincremental.mark_built_ep
 jmp Lt1099956358
 Lt1099956357:
 Lt1099956358:
-.loc 14 356 5
+.loc 14 357 5
 lea rdi, [r15+48]
 call tgen_drop_2
 Ltw1099956376:
@@ -59471,7 +59471,7 @@ mov rax, 0
 mov qword ptr [r15+56], rax
 mov qword ptr [r15+64], 0
 Lt1099956361:
-.loc 14 357 16
+.loc 14 358 16
 lea rdi, [r15+48]
 mov rsi, r13
 Ltw1099956377:
@@ -59481,12 +59481,12 @@ mov byte ptr [r15+216], al
 movzx eax, byte ptr [r15+216]
 test al, al
 jz Lt1099956362
-.loc 14 358 9
+.loc 14 359 9
 jmp Lincremental.mark_built_ep
 jmp Lt1099956363
 Lt1099956362:
 Lt1099956363:
-.loc 14 360 5
+.loc 14 361 5
 lea rdi, [r15+72]
 call tgen_drop_2
 Ltw1099956378:
@@ -59514,7 +59514,7 @@ mov rax, 0
 mov qword ptr [r15+80], rax
 mov qword ptr [r15+88], 0
 Lt1099956365:
-.loc 14 361 5
+.loc 14 362 5
 lea rdi, [r15+96]
 call tgen_drop_2
 Ltw1099956379:
@@ -59536,7 +59536,7 @@ lea rdi, [r15+216]
 call tgen_drop_2
 lea rdi, [r15+296]
 call tgen_drop_2
-.loc 14 362 5
+.loc 14 363 5
 lea rdi, [r15+120]
 call tgen_drop_2
 Ltw1099956381:
@@ -59564,7 +59564,7 @@ mov rax, 0
 mov qword ptr [r15+128], rax
 mov qword ptr [r15+136], 0
 Lt1099956367:
-.loc 14 363 5
+.loc 14 364 5
 lea rdi, [r15+144]
 call tgen_drop_2
 Ltw1099956382:
@@ -59605,11 +59605,11 @@ jmp Lt1099956368
 Lt1099956370:
 lea rdi, [r15+216]
 call tgen_drop_320
-.loc 14 365 20
+.loc 14 366 20
 jmp Lincremental.mark_built_ep
 jmp Lt1099956368
 Lt1099956368:
-.loc 14 367 5
+.loc 14 368 5
 lea rdi, [r15+192]
 call tgen_drop_2
 lea rax, [rip+W1099956224Ls30]
@@ -59670,7 +59670,7 @@ lea rdi, [r15+216]
 call tgen_drop_2
 lea rdi, [r15+296]
 call tgen_drop_2
-.loc 14 368 5
+.loc 14 369 5
 lea rax, [rip+W1099956224Ls19]
 mov qword ptr [r15+432], rax
 mov rax, 8
@@ -59707,12 +59707,12 @@ call tgen_die
 Lt1099956372:
 lea rdi, [r15+216]
 call tgen_drop_308
-.loc 14 369 16
+.loc 14 370 16
 jmp Lt1099956371
 Lt1099956373:
 lea rdi, [r15+216]
 call tgen_drop_308
-.loc 14 370 20
+.loc 14 371 20
 jmp Lt1099956371
 Lt1099956371:
 Lincremental.mark_built_ep:
@@ -60036,8 +60036,8 @@ mov qword ptr [r15+24], 0
 mov qword ptr [r15+32], 0
 mov r12, rsi
 mov rbx, rdx
-.loc 14 38 45
-.loc 14 39 5
+.loc 14 39 45
+.loc 14 40 5
 lea rdi, [r15+16]
 call tgen_drop_2
 Ltw1099956396:
@@ -60069,7 +60069,7 @@ mov [r15+32], rax
 lea rdi, [r15+16]
 call tgen_share_2
 Lt1099956382:
-.loc 14 40 5
+.loc 14 41 5
 lea rax, [rip+W1099956224Ls4]
 mov qword ptr [r15+240], rax
 mov rax, 5
@@ -60149,8 +60149,8 @@ mov r12, rsi
 mov dword ptr [r14], 0
 call tgen_pool_mark
 mov rbx, rax
-.loc 14 59 46
-.loc 14 60 5
+.loc 14 60 46
+.loc 14 61 5
 Ltw1099956402:
 mov rsi, r12
 lea rdi, [r15+128]
@@ -60291,8 +60291,8 @@ mov qword ptr [r15+64], 0
 mov qword ptr [r15+72], 0
 mov qword ptr [r15+80], 0
 mov qword ptr [r15+88], 0
-.loc 14 177 29
-.loc 14 178 5
+.loc 14 178 29
+.loc 14 179 5
 lea rdi, [r15+0]
 call tgen_drop_2
 Ltw1099956409:
@@ -60332,7 +60332,7 @@ jmp Lt1099956384
 Lt1099956386:
 lea rdi, [r15+96]
 call tgen_drop_321
-.loc 14 180 20
+.loc 14 181 20
 lea rax, [rip+W1099956224Ls5]
 mov rcx, rax
 mov rax, 0
@@ -60348,7 +60348,7 @@ mov [r10+16], rax
 jmp Lincremental.compiler_digest_ep
 jmp Lt1099956384
 Lt1099956384:
-.loc 14 182 5
+.loc 14 183 5
 lea rdi, [r15+48]
 call tgen_drop_25
 Ltw1099956410:
@@ -60389,7 +60389,7 @@ jmp Lt1099956387
 Lt1099956389:
 lea rdi, [r15+96]
 call tgen_drop_320
-.loc 14 184 20
+.loc 14 185 20
 lea rax, [rip+W1099956224Ls5]
 mov rcx, rax
 mov rax, 0
@@ -60405,7 +60405,7 @@ mov [r10+16], rax
 jmp Lincremental.compiler_digest_ep
 jmp Lt1099956387
 Lt1099956387:
-.loc 14 186 5
+.loc 14 187 5
 lea r10, [r15+48]
 mov rbx, r10
 mov rax, qword ptr [r10+8]
@@ -60460,14 +60460,14 @@ mov r14, rdi
 Ltw1099956412:
 mov r12, rsi
 mov byte ptr [r15+8], dl
-.loc 14 164 57
-.loc 14 165 8
+.loc 14 165 57
+.loc 14 166 8
 movzx eax, byte ptr [r15+8]
 mov byte ptr [r15+208], al
 movzx eax, byte ptr [r15+208]
 test al, al
 jz Lt1099956390
-.loc 14 166 9
+.loc 14 167 9
 lea rax, [rip+W1099956224Ls15]
 mov rcx, rax
 mov rax, 1
@@ -60484,7 +60484,7 @@ jmp Lincremental.cache_status_ep
 jmp Lt1099956391
 Lt1099956390:
 Lt1099956391:
-.loc 14 168 5
+.loc 14 169 5
 mov r10, r12
 add r10, 208
 mov rax, [r10+0]
@@ -60563,7 +60563,7 @@ mov rax, [r10+144]
 mov [r15+192], rax
 mov rax, [r10+152]
 mov [r15+200], rax
-.loc 14 169 12
+.loc 14 170 12
 Ltw1099956415:
 lea rdi, [r15+48]
 call diagnostics.is_warning
@@ -60574,7 +60574,7 @@ mov byte ptr [r15+1784], al
 movzx eax, byte ptr [r15+1784]
 test al, al
 jz Lt1099956396
-.loc 14 170 13
+.loc 14 171 13
 lea rax, [rip+W1099956224Ls32]
 mov rcx, rax
 mov rax, 1
@@ -60592,7 +60592,7 @@ jmp Lt1099956397
 Lt1099956396:
 Lt1099956397:
 Lt1099956394:
-.loc 14 168 5
+.loc 14 169 5
 Ltw1099956416:
 mov rax, rbx
 add rax, 1
@@ -60604,7 +60604,7 @@ mov rcx, rax
 mov rbx, rax
 jmp Lt1099956392
 Lt1099956393:
-.loc 14 173 5
+.loc 14 174 5
 lea rax, [rip+W1099956224Ls33]
 mov qword ptr [r15+208], rax
 mov rax, 1
@@ -176894,8 +176894,8 @@ mov r14, rdi
 Ltw1483735040:
 mov rbx, rsi
 mov dword ptr [r14], 0
-.loc 14 342 47
-.loc 14 343 5
+.loc 14 343 47
+.loc 14 344 5
 Ltw1483735041:
 mov rsi, rbx
 lea rdi, [r15+128]
@@ -176997,8 +176997,8 @@ mov r14, rdi
 Ltw1483735044:
 mov rbx, rsi
 mov dword ptr [r14], 0
-.loc 14 347 49
-.loc 14 348 5
+.loc 14 348 49
+.loc 14 349 5
 Ltw1483735045:
 mov rsi, rbx
 lea rdi, [r15+128]
@@ -377407,8 +377407,8 @@ mov qword ptr [r15+8], rdx
 mov r13, rcx
 call tgen_pool_mark
 mov qword ptr [r15+6000], rax
-.loc 14 256 88
-.loc 14 257 9
+.loc 14 257 88
+.loc 14 258 9
 lea rdi, [r15+24]
 call tgen_drop_814
 mov qword ptr [r15+24], 0
@@ -377423,7 +377423,7 @@ mov qword ptr [r15+88], 0
 mov qword ptr [r15+96], 0
 mov qword ptr [r15+104], 0
 mov qword ptr [r15+112], 0
-.loc 14 258 42
+.loc 14 259 42
 mov r10, r13
 movzx eax, byte ptr [r10+0]
 mov [r15+2688], al
@@ -377465,7 +377465,7 @@ Lt1867513859:
 movzx eax, byte ptr [r15+768]
 test al, al
 jz Lt1867513857
-.loc 14 259 9
+.loc 14 260 9
 lea r10, [r15+24]
 mov rax, [r10+0]
 mov [r15+880], rax
@@ -377532,7 +377532,7 @@ jmp Lincremental.skippable_ep
 jmp Lt1867513858
 Lt1867513857:
 Lt1867513858:
-.loc 14 261 5
+.loc 14 262 5
 lea rdi, [r15+128]
 call tgen_drop_2
 Ltw1867513860:
@@ -377573,7 +377573,7 @@ jmp Lt1867513861
 Lt1867513863:
 lea rdi, [r15+768]
 call tgen_drop_321
-.loc 14 263 20
+.loc 14 264 20
 lea r10, [r15+24]
 mov rax, [r10+0]
 mov [r15+880], rax
@@ -377639,7 +377639,7 @@ mov [r10+88], rax
 jmp Lincremental.skippable_ep
 jmp Lt1867513861
 Lt1867513861:
-.loc 14 265 5
+.loc 14 266 5
 lea rdi, [r15+176]
 call tgen_drop_26
 Ltw1867513861:
@@ -377681,7 +377681,7 @@ jmp Lt1867513864
 Lt1867513866:
 lea rdi, [r15+768]
 call tgen_drop_803
-.loc 14 267 20
+.loc 14 268 20
 lea r10, [r15+24]
 mov rax, [r10+0]
 mov [r15+880], rax
@@ -377747,19 +377747,19 @@ mov [r10+88], rax
 jmp Lincremental.skippable_ep
 jmp Lt1867513864
 Lt1867513864:
-.loc 14 269 9
+.loc 14 270 9
 lea rdi, [r15+224]
 call tgen_drop_26
 mov qword ptr [r15+224], 0
 mov qword ptr [r15+232], 0
 mov qword ptr [r15+240], 0
-.loc 14 270 9
+.loc 14 271 9
 lea rdi, [r15+248]
 call tgen_drop_134
 mov qword ptr [r15+248], 0
 mov qword ptr [r15+256], 0
 mov qword ptr [r15+264], 0
-.loc 14 271 9
+.loc 14 272 9
 lea rdi, [r15+272]
 call tgen_drop_1013
 mov qword ptr [r15+272], 0
@@ -377774,10 +377774,10 @@ mov qword ptr [r15+336], 0
 mov qword ptr [r15+344], 0
 mov qword ptr [r15+352], 0
 mov qword ptr [r15+360], 0
-.loc 14 272 9
+.loc 14 273 9
 movabs rax, 0
 mov rbx, rax
-.loc 14 273 5
+.loc 14 274 5
 Lt1867513867:
 mov rax, rbx
 mov qword ptr [r15+2552], rax
@@ -377813,7 +377813,7 @@ Lt1867513869:
 movzx eax, byte ptr [r15+768]
 test al, al
 jz Lt1867513868
-.loc 14 274 9
+.loc 14 275 9
 lea rdi, [r15+392]
 call tgen_drop_815
 mov rax, rbx
@@ -377823,7 +377823,7 @@ mov rsi, r12
 mov rdx, qword ptr [r15+2456]
 lea rdi, [r15+392]
 call reads.declaration_body
-.loc 14 275 9
+.loc 14 276 9
 lea r10, [r15+392]
 mov rax, [r10+0]
 mov [r15+2552], rax
@@ -377831,7 +377831,7 @@ Ltw1867513865:
 lea rdi, [r15+224]
 mov rsi, qword ptr [r15+2552]
 call "list.push[int]"
-.loc 14 276 9
+.loc 14 277 9
 lea r10, [r15+392]
 add r10, 8
 mov rax, [r10+0]
@@ -377847,7 +377847,7 @@ Ltw1867513866:
 lea rdi, [r15+248]
 lea rsi, [r15+2552]
 call "list.push[str]"
-.loc 14 277 9
+.loc 14 278 9
 mov rax, rbx
 mov qword ptr [r15+4264], rax
 Ltw1867513867:
@@ -377872,7 +377872,7 @@ mov rdx, qword ptr [r15+2552]
 mov rcx, qword ptr [r15+2576]
 lea rdi, [r15+880]
 call "map.insert[int,int]"
-.loc 14 278 9
+.loc 14 279 9
 Ltw1867513869:
 mov rax, rbx
 add rax, 1
@@ -377884,7 +377884,7 @@ mov qword ptr [r15+880], rax
 mov rbx, rax
 jmp Lt1867513867
 Lt1867513868:
-.loc 14 280 9
+.loc 14 281 9
 lea rdi, [r15+424]
 call tgen_drop_1013
 mov qword ptr [r15+424], 0
@@ -377899,7 +377899,7 @@ mov qword ptr [r15+488], 0
 mov qword ptr [r15+496], 0
 mov qword ptr [r15+504], 0
 mov qword ptr [r15+512], 0
-.loc 14 281 5
+.loc 14 282 5
 mov r10, r13
 add r10, 16
 mov rax, [r10+0]
@@ -377966,7 +377966,7 @@ mov rax, [r10+8]
 mov [r15+720], rax
 mov rax, [r10+16]
 mov [r15+728], rax
-.loc 14 282 9
+.loc 14 283 9
 mov rax, rcx
 mov qword ptr [r15+2552], rax
 movabs rax, 2
@@ -378001,11 +378001,11 @@ lea rdi, [r15+880]
 call "map.insert[int,int]"
 jmp Lt1867513872
 Lt1867513873:
-.loc 14 284 5
+.loc 14 285 5
 movabs rax, 0
 mov qword ptr [r15+768], rax
 mov rbx, rax
-.loc 14 285 5
+.loc 14 286 5
 Lt1867513877:
 mov rax, rbx
 mov qword ptr [r15+2552], rax
@@ -378041,7 +378041,7 @@ Lt1867513879:
 movzx eax, byte ptr [r15+768]
 test al, al
 jz Lt1867513878
-.loc 14 286 9
+.loc 14 287 9
 mov rax, rbx
 mov qword ptr [r15+2688], rax
 Ltw1867513875:
@@ -378077,7 +378077,7 @@ mov rax, [r10+8]
 mov [r15+744], rax
 mov rax, [r10+16]
 mov [r15+752], rax
-.loc 14 287 13
+.loc 14 288 13
 movabs rax, 1
 mov qword ptr [r15+2688], rax
 Ltw1867513877:
@@ -378110,7 +378110,7 @@ call tgen_str_eq
 mov byte ptr [r15+760], al
 lea rdi, [r15+2456]
 call tgen_drop_2
-.loc 14 288 13
+.loc 14 289 13
 movabs rax, 2
 mov rcx, rax
 Ltw1867513880:
@@ -378156,7 +378156,7 @@ mov r10, qword ptr [r15+2552]
 cmp rax, r10
 sete al
 mov byte ptr [r15+761], al
-.loc 14 289 38
+.loc 14 290 38
 movzx eax, byte ptr [r15+760]
 mov byte ptr [r15+2456], al
 movzx eax, byte ptr [r15+2456]
@@ -378187,7 +378187,7 @@ Lt1867513890:
 movzx eax, byte ptr [r15+2456]
 test al, al
 jz Lt1867513888
-.loc 14 290 17
+.loc 14 291 17
 mov rax, rbx
 mov qword ptr [r15+2688], rax
 mov rax, 1
@@ -378205,7 +378205,7 @@ jmp Lt1867513881
 Lt1867513883:
 jmp Lt1867513881
 Lt1867513881:
-.loc 14 293 9
+.loc 14 294 9
 Ltw1867513886:
 mov rax, rbx
 add rax, 1
@@ -378217,7 +378217,7 @@ mov qword ptr [r15+880], rax
 mov rbx, rax
 jmp Lt1867513877
 Lt1867513878:
-.loc 14 295 5
+.loc 14 296 5
 lea r10, [r15+24]
 mov rax, [r10+0]
 mov [r15+768], rax
@@ -378336,8 +378336,8 @@ mov r13, rsi
 mov qword ptr [r15+16], rdx
 call tgen_pool_mark
 mov qword ptr [r15+368], rax
-.loc 14 231 92
-.loc 14 232 20
+.loc 14 232 92
+.loc 14 233 20
 mov rax, r12
 mov rcx, rax
 mov r10, rcx
@@ -378347,7 +378347,7 @@ Ltw1867513888:
 mov rax, qword ptr [r15+176]
 cmp rax, 0
 jne Lt1867513893
-.loc 14 233 9
+.loc 14 234 9
 mov rax, 1
 mov byte ptr [r15+176], al
 mov rax, [r15+176]
@@ -378356,7 +378356,7 @@ jmp Lincremental.reads_unchanged_ep
 jmp Lt1867513894
 Lt1867513893:
 Lt1867513894:
-.loc 14 235 5
+.loc 14 236 5
 lea rax, [rip+W1867513856Ls3]
 mov qword ptr [r15+176], rax
 mov rax, 1
@@ -378401,7 +378401,7 @@ mov rax, [r10+8]
 mov [r15+96], rax
 mov rax, [r10+16]
 mov [r15+104], rax
-.loc 14 236 9
+.loc 14 237 9
 Ltw1867513892:
 lea rsi, [r15+88]
 lea rdi, [r15+176]
@@ -378418,7 +378418,7 @@ Lt1867513898:
 movabs rax, 0
 mov rbx, rax
 Lt1867513899:
-.loc 14 237 15
+.loc 14 238 15
 Ltw1867513893:
 mov rax, rbx
 cmp rax, 0
@@ -378427,7 +378427,7 @@ mov byte ptr [r15+176], al
 movzx eax, byte ptr [r15+176]
 test al, al
 jz Lt1867513900
-.loc 14 238 13
+.loc 14 239 13
 mov rax, 0
 mov byte ptr [r15+208], al
 mov rax, [r15+208]
@@ -378436,7 +378436,7 @@ jmp Lincremental.reads_unchanged_ep
 jmp Lt1867513901
 Lt1867513900:
 Lt1867513901:
-.loc 14 240 9
+.loc 14 241 9
 mov rax, rbx
 mov rcx, rax
 Ltw1867513894:
@@ -378461,7 +378461,7 @@ mov rcx, rax
 mov qword ptr [r15+120], rax
 jmp Lt1867513902
 Lt1867513904:
-.loc 14 242 22
+.loc 14 243 22
 mov rax, 0
 mov byte ptr [r15+208], al
 mov rax, [r15+208]
@@ -378469,7 +378469,7 @@ mov [r15+352], rax
 jmp Lincremental.reads_unchanged_ep
 jmp Lt1867513902
 Lt1867513902:
-.loc 14 244 9
+.loc 14 245 9
 mov rax, rbx
 mov rcx, rax
 Ltw1867513895:
@@ -378494,7 +378494,7 @@ mov rcx, rax
 mov qword ptr [r15+136], rax
 jmp Lt1867513905
 Lt1867513907:
-.loc 14 246 22
+.loc 14 247 22
 mov rax, 0
 mov byte ptr [r15+208], al
 mov rax, [r15+208]
@@ -378502,7 +378502,7 @@ mov [r15+352], rax
 jmp Lincremental.reads_unchanged_ep
 jmp Lt1867513905
 Lt1867513905:
-.loc 14 248 16
+.loc 14 249 16
 Ltw1867513896:
 mov rax, qword ptr [r15+120]
 mov r10, qword ptr [r15+136]
@@ -378512,7 +378512,7 @@ mov byte ptr [r15+176], al
 movzx eax, byte ptr [r15+176]
 test al, al
 jz Lt1867513908
-.loc 14 249 13
+.loc 14 250 13
 mov rax, 0
 mov byte ptr [r15+208], al
 mov rax, [r15+208]
@@ -378523,7 +378523,7 @@ Lt1867513908:
 Lt1867513909:
 jmp Lt1867513895
 Lt1867513896:
-.loc 14 252 5
+.loc 14 253 5
 mov rax, 1
 mov byte ptr [r15+152], al
 mov rax, [r15+152]
@@ -917050,14 +917050,14 @@ tgen_wtab:
 .long 4551, 13631488, 4551, 13762560, 4551, 13828096, 4551, 13893632, 4551, 13959168, 4551, 14090240, 4630, 0, 4551, 15269888, 4551, 15335424, 4551, 15400960, 4551, 15466496, 4551, 15532032, 4551, 15663104, 4642, 0, 4551, 16056320, 4551, 16187392
 .long 4551, 16252928, 4551, 16449536, 4551, 16515072, 4551, 16646144, 4551, 16711680, 4551, 16842752, 4551, 17039360, 4551, 17170432, 4551, 17235968, 4551, 17367040, 4654, 0, 4551, 4063232, 4551, 4325376, 4551, 4456448, 4551, 4653056, 4661, 0
 .long 4551, 5046272, 4551, 5111808, 4551, 5308416, 4669, 0, 4551, 8257536, 4551, 8454144, 4551, 8519680, 4551, 8716288, 4681, 0, 4551, 12255232, 4551, 12320768, 4551, 12517376, 4551, 12648448, 4551, 12845056, 4551, 12910592, 4551, 12976128
-.long 4693, 0, 4551, 14417920, 4551, 14548992, 4551, 14614528, 4551, 14811136, 4710, 0, 4721, 2949120, 4721, 3014656, 4721, 3080192, 4747, 0, 4721, 3407872, 4721, 3473408, 4721, 3604480, 4759, 0, 4721, 4259840, 4721, 4390912
-.long 4721, 4456448, 4721, 4521984, 4721, 4587520, 4721, 4653056, 4721, 4718592, 4721, 4784128, 4721, 4849664, 4721, 4980736, 4721, 5046272, 4721, 5111808, 4721, 5177344, 4721, 5373952, 4721, 5505024, 4721, 5570560, 4721, 5636096, 4721, 5767168
-.long 4721, 5832704, 4721, 5898240, 4721, 5963776, 4774, 655360, 4774, 720896, 4721, 6225920, 4721, 6291456, 4721, 6356992, 4721, 6422528, 4721, 6488064, 4721, 6684672, 4797, 0, 4721, 7012352, 4721, 7208960, 4721, 7274496, 4721, 7602176
-.long 4721, 7667712, 4721, 7733248, 4721, 7798784, 4721, 7929856, 4721, 7995392, 4721, 8126464, 4721, 8192000, 4721, 8257536, 4721, 8454144, 4721, 8716288, 4721, 8781824, 4721, 8847360, 4721, 9568256, 4721, 9764864, 4721, 10027008, 4803, 0
-.long 4721, 10354688, 4721, 10420224, 4721, 10485760, 4721, 10551296, 4814, 0, 4721, 12517376, 4721, 12582912, 4721, 12779520, 4721, 12845056, 4721, 13172736, 4721, 13238272, 4721, 13303808, 4721, 13369344, 4721, 13434880, 4721, 13565952, 4721, 13631488
-.long 4721, 13762560, 4721, 13828096, 4721, 14417920, 4721, 14548992, 4721, 14614528, 4721, 14680064, 4721, 14745600, 4825, 0, 4721, 20119552, 4721, 20185088, 4721, 20250624, 4721, 20447232, 4721, 20774912, 4721, 20840448, 4721, 20905984, 4721, 20971520
-.long 4721, 21102592, 4721, 21168128, 4721, 21299200, 4721, 21561344, 4721, 21626880, 4837, 0, 4721, 23134208, 4721, 23330816, 4721, 23396352, 4721, 23592960, 4721, 23658496, 4721, 23724032, 4721, 23789568, 4721, 23855104, 4721, 24051712, 4721, 24117248
-.long 4848, 0, 4721, 1966080, 4721, 2031616, 4721, 2097152, 4859, 0, 4721, 2555904, 4721, 2621440, 4869, 0, 4721, 3932160, 4883, 0, 4721, 11665408, 4721, 11927552, 4721, 12189696, 4899, 0, 4721, 11010048, 4721, 11075584
+.long 4693, 0, 4551, 14417920, 4551, 14548992, 4551, 14614528, 4551, 14811136, 4710, 0, 4721, 3014656, 4721, 3080192, 4721, 3145728, 4747, 0, 4721, 3473408, 4721, 3538944, 4721, 3670016, 4759, 0, 4721, 4325376, 4721, 4456448
+.long 4721, 4521984, 4721, 4587520, 4721, 4653056, 4721, 4718592, 4721, 4784128, 4721, 4849664, 4721, 4915200, 4721, 5046272, 4721, 5111808, 4721, 5177344, 4721, 5242880, 4721, 5439488, 4721, 5570560, 4721, 5636096, 4721, 5701632, 4721, 5832704
+.long 4721, 5898240, 4721, 5963776, 4721, 6029312, 4774, 655360, 4774, 720896, 4721, 6291456, 4721, 6356992, 4721, 6422528, 4721, 6488064, 4721, 6553600, 4721, 6750208, 4797, 0, 4721, 7077888, 4721, 7274496, 4721, 7340032, 4721, 7667712
+.long 4721, 7733248, 4721, 7798784, 4721, 7864320, 4721, 7995392, 4721, 8060928, 4721, 8192000, 4721, 8257536, 4721, 8323072, 4721, 8519680, 4721, 8781824, 4721, 8847360, 4721, 8912896, 4721, 9633792, 4721, 9830400, 4721, 10092544, 4803, 0
+.long 4721, 10420224, 4721, 10485760, 4721, 10551296, 4721, 10616832, 4814, 0, 4721, 12582912, 4721, 12648448, 4721, 12845056, 4721, 12910592, 4721, 13238272, 4721, 13303808, 4721, 13369344, 4721, 13434880, 4721, 13500416, 4721, 13631488, 4721, 13697024
+.long 4721, 13828096, 4721, 13893632, 4721, 14483456, 4721, 14614528, 4721, 14680064, 4721, 14745600, 4721, 14811136, 4825, 0, 4721, 20185088, 4721, 20250624, 4721, 20316160, 4721, 20512768, 4721, 20840448, 4721, 20905984, 4721, 20971520, 4721, 21037056
+.long 4721, 21168128, 4721, 21233664, 4721, 21364736, 4721, 21626880, 4721, 21692416, 4837, 0, 4721, 23199744, 4721, 23396352, 4721, 23461888, 4721, 23658496, 4721, 23724032, 4721, 23789568, 4721, 23855104, 4721, 23920640, 4721, 24117248, 4721, 24182784
+.long 4848, 0, 4721, 1966080, 4721, 2031616, 4721, 2097152, 4859, 0, 4721, 2621440, 4721, 2686976, 4869, 0, 4721, 3997696, 4883, 0, 4721, 11730944, 4721, 11993088, 4721, 12255232, 4899, 0, 4721, 11075584, 4721, 11141120
 .long 4912, 0, 4927, 5570560, 4927, 5701632, 4949, 0, 4927, 12517376, 4927, 12648448, 4927, 12845056, 4927, 12910592, 4927, 12976128, 4927, 13107200, 4927, 13172736, 4927, 13238272, 4927, 13303808, 4927, 13500416, 4962, 0, 4927, 13828096
 .long 4927, 13893632, 4974, 0, 4927, 6029312, 4927, 6291456, 4927, 6422528, 4927, 6684672, 4927, 6750208, 4927, 6881280, 4927, 6946816, 4927, 7077888, 4927, 7143424, 4927, 7208960, 4927, 7995392, 4927, 8060928, 4986, 0, 4927, 11010048
 .long 4927, 11206656, 4927, 11337728, 4927, 11468800, 4927, 11599872, 4927, 11665408, 4927, 11730944, 4927, 11796480, 4927, 11862016, 4927, 11993088, 4927, 12058624, 4927, 12124160, 5000, 0, 4927, 4259840, 4927, 4456448, 4927, 4521984, 4927, 4653056
@@ -917239,7 +917239,7 @@ tgen_wtab:
 .long 10883, 6488064, 10883, 6553600, 10883, 6619136, 10883, 6881280, 10883, 6946816, 10883, 7012352, 10883, 6684672, 10883, 7208960, 10942, 0, 10883, 8388608, 10883, 8454144, 10883, 8519680, 10883, 8585216, 10883, 8650752, 10883, 8716288, 10883, 8781824
 .long 10883, 8847360, 10883, 8978432, 10883, 9043968, 10883, 9109504, 10883, 9240576, 10954, 0, 10883, 9633792, 10883, 9699328, 10883, 9764864, 10883, 9895936, 10883, 9961472, 10883, 10027008, 10883, 10092544, 10883, 10158080, 10883, 10420224, 10883, 10485760
 .long 10883, 10551296, 10883, 10682368, 10883, 10747904, 10883, 10813440, 10883, 10878976, 10883, 11010048, 10883, 11075584, 10883, 11141120, 10883, 11206656, 10966, 0, 10883, 1703936, 10984, 0, 10883, 2162688, 10883, 2359296, 10883, 2424832, 10883, 2621440
-.long 10883, 2883584, 10883, 2949120, 10883, 3276800, 10995, 0, 10883, 7667712, 10883, 7733248, 10883, 7864320, 10883, 7929856, 11006, 0, 4721, 22478848, 11015, 0, 4721, 22806528, 11026, 0, 4774, 18153472, 4774, 18350080, 4774, 18415616
+.long 10883, 2883584, 10883, 2949120, 10883, 3276800, 10995, 0, 10883, 7667712, 10883, 7733248, 10883, 7864320, 10883, 7929856, 11006, 0, 4721, 22544384, 11015, 0, 4721, 22872064, 11026, 0, 4774, 18153472, 4774, 18350080, 4774, 18415616
 .long 11045, 0, 4774, 23789568, 4774, 23855104, 4774, 23986176, 4774, 24051712, 4774, 24117248, 4774, 24182784, 4774, 24248320, 4774, 24313856, 4774, 24444928, 4774, 24510464, 4774, 24641536, 4774, 24707072, 4774, 24772608, 4774, 24838144, 4774, 24903680
 .long 4774, 24969216, 4774, 25034752, 4774, 25231360, 4774, 25296896, 4774, 25427968, 4774, 25559040, 4774, 25624576, 4774, 25690112, 4774, 25821184, 4774, 25952256, 4774, 26017792, 4774, 26083328, 4774, 26148864, 11060, 0, 4774, 3473408, 4774, 3604480
 .long 4774, 3801088, 4774, 3866624, 4774, 3932160, 4774, 4128768, 4774, 4259840, 4774, 4325376, 4774, 4390912, 4774, 4521984, 4774, 4587520, 4774, 4718592, 11082, 0, 4774, 14483456, 4774, 14680064, 4774, 14811136, 4774, 14942208, 4774, 15007744
@@ -917588,9 +917588,9 @@ tgen_wtab:
 .long 22957, 0, 22878, 11010048, 22878, 11075584, 22971, 0, 22878, 11599872, 22878, 11730944, 22988, 0, 22878, 2228224, 22878, 2293760, 22878, 2359296, 22878, 2490368, 22878, 2621440, 22878, 2686976, 22878, 2818048, 22999, 0, 22878, 7012352
 .long 22878, 7077888, 22878, 7143424, 22878, 7208960, 22878, 7340032, 22878, 7405568, 22878, 7602176, 22878, 7667712, 22878, 7733248, 22878, 7798784, 22878, 7929856, 22878, 7995392, 22878, 8192000, 22878, 8257536, 22878, 8323072, 22878, 8388608, 23010, 0
 .long 23024, 0, 23036, 0, 23047, 0, 23053, 0, 23064, 0, 23077, 0, 23098, 0, 23118, 0, 23133, 0, 23154, 0, 23187, 0, 23219, 0, 23246, 0, 23279, 0, 23291, 0, 23303, 0
-.long 23317, 524288, 23317, 589824, 23317, 786432, 23317, 851968, 23317, 1048576, 23317, 1114112, 23348, 0, 4721, 16908288, 4721, 17104896, 4721, 17367040, 4721, 17891328, 4721, 17956864, 4721, 18022400, 4721, 18087936, 4721, 18153472, 4721, 18219008
-.long 4721, 18415616, 4721, 18481152, 4721, 18677760, 4721, 18743296, 4721, 18808832, 4721, 18874368, 4721, 18939904, 4721, 19005440, 4721, 19202048, 23358, 0, 4721, 15204352, 4721, 15400960, 4721, 15466496, 4721, 15532032, 4721, 15728640, 4721, 15990784
-.long 4721, 16252928, 23374, 0, 23388, 0, 23401, 0, 23422, 0, 23433, 0, 23444, 0, 23461, 0, 23470, 0, 23479, 0, 23491, 0, 23501, 0, 23513, 0, 23526, 0, 23535, 0, 23548, 0
+.long 23317, 524288, 23317, 589824, 23317, 786432, 23317, 851968, 23317, 1048576, 23317, 1114112, 23348, 0, 4721, 16973824, 4721, 17170432, 4721, 17432576, 4721, 17956864, 4721, 18022400, 4721, 18087936, 4721, 18153472, 4721, 18219008, 4721, 18284544
+.long 4721, 18481152, 4721, 18546688, 4721, 18743296, 4721, 18808832, 4721, 18874368, 4721, 18939904, 4721, 19005440, 4721, 19070976, 4721, 19267584, 23358, 0, 4721, 15269888, 4721, 15466496, 4721, 15532032, 4721, 15597568, 4721, 15794176, 4721, 16056320
+.long 4721, 16318464, 23374, 0, 23388, 0, 23401, 0, 23422, 0, 23433, 0, 23444, 0, 23461, 0, 23470, 0, 23479, 0, 23491, 0, 23501, 0, 23513, 0, 23526, 0, 23535, 0, 23548, 0
 .long 23563, 0, 23576, 0, 23588, 0, 23601, 0, 23607, 0, 23612, 0, 23635, 0, 23653, 0, 23672, 0, 23683, 0, 23698, 2359296, 23698, 2424832, 23698, 2490368, 23698, 2621440, 23723, 0, 23698, 1638400
 .long 23698, 1703936, 23698, 1900544, 23698, 1966080, 23737, 0, 23698, 851968, 23698, 917504, 23698, 983040, 23698, 1179648, 23753, 8650752, 23698, 1376256, 23774, 0, 23753, 8126464, 23753, 8912896, 23753, 8388608, 23698, 589824, 23793, 0
 .long 23813, 8060928, 23813, 8257536, 23813, 8323072, 23813, 8454144, 23813, 8519680, 23813, 8585216, 23813, 8847360, 23813, 8912896, 23813, 9109504, 23813, 9306112, 23813, 9371648, 23813, 9633792, 23813, 9830400, 23813, 9895936, 23840, 0, 23813, 10289152
@@ -925419,7 +925419,7 @@ Ldebug_info:
 .byte 4, 102, 111, 114, 36, 105, 116, 101, 114, 97, 116, 111, 114, 0, 134, 0
 .byte 0, 0, 3, 145, 144, 1
 .byte 4, 108, 105, 110, 101, 0, 173, 0, 0, 0, 3, 145, 176, 1
-.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 52, 48, 50, 51, 0, 62, 0
+.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 52, 48, 51, 51, 0, 62, 0
 .byte 0, 0, 3, 145, 200, 1
 .byte 4, 99, 117, 114, 114, 101, 110, 116, 0, 62, 0, 0, 0, 3, 145, 224
 .byte 1
@@ -925457,7 +925457,7 @@ Ldebug_info:
 .byte 4, 102, 111, 114, 36, 105, 116, 101, 114, 97, 116, 111, 114, 0, 134, 0
 .byte 0, 0, 3, 145, 128, 1
 .byte 4, 108, 105, 110, 101, 0, 173, 0, 0, 0, 3, 145, 160, 1
-.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 52, 53, 49, 52, 0, 62, 0
+.byte 4, 109, 97, 116, 99, 104, 36, 52, 52, 52, 53, 50, 52, 0, 62, 0
 .byte 0, 0, 3, 145, 184, 1
 .byte 4, 114, 97, 119, 0, 62, 0, 0, 0, 3, 145, 208, 1
 .byte 4, 102, 97, 99, 116, 115, 0, 242, 39, 0, 0, 3, 145, 232, 1

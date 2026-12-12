@@ -491,7 +491,7 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 
 ## path
 
-- `path.absolute`: `pub fn absolute(path: str) -> str ! IOError`
+- `path.absolute`: `@effects(fs) pub fn absolute(path: str) -> str ! IOError`
 - `path.basename`: `pub fn basename(path: str) -> Option[ref str]`
 - `path.extension`: `pub fn extension(path: str) -> Option[ref str]`
 - `path.join`: `pub fn join(left: str, right: str) -> str`
@@ -590,9 +590,9 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 ## signal
 
 - `signal.Signal`: `@derive(Eq, Variants) pub enum Signal { @display("interrupt") Interrupt; @display("terminate") Terminate; @display("hangup") Hangup; }`
-- `signal.Signals.wait`: `pub fn wait(self) -> Signal`
+- `signal.Signals.wait`: `@effects(process, blocking) pub fn wait(self) -> Signal`
 - `signal.Signals`: `pub struct Signals { }`
-- `signal.notify`: `pub fn notify(signals: List[Signal]) -> Signals ! IOError`
+- `signal.notify`: `@effects(process) pub fn notify(signals: List[Signal]) -> Signals ! IOError`
 
 ## slice
 
@@ -614,26 +614,26 @@ Every public std item with its signature. `mana doc` writes this file, and `mana
 - `sqlite.Bind.bind_code`: `fn bind_code(self, stmt: Stmt, index: int) -> int`
 - `sqlite.Bind`: `pub trait Bind`
 - `sqlite.Db.changes`: `pub fn changes(self) -> int`
-- `sqlite.Db.close`: `pub fn close(own self) ! SqliteError`
-- `sqlite.Db.exec`: `pub fn exec(self, sql: str) ! SqliteError`
+- `sqlite.Db.close`: `@effects(fs) pub fn close(own self) ! SqliteError`
+- `sqlite.Db.exec`: `@effects(fs) pub fn exec(self, sql: str) ! SqliteError`
 - `sqlite.Db.last_insert_rowid`: `pub fn last_insert_rowid(self) -> int`
-- `sqlite.Db.prepare`: `pub fn prepare(self, sql: str) -> Stmt ! SqliteError`
-- `sqlite.Db.transaction`: `pub fn transaction[T](mut self, body: fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError`
+- `sqlite.Db.prepare`: `@effects(fs) pub fn prepare(self, sql: str) -> Stmt ! SqliteError`
+- `sqlite.Db.transaction`: `@effects(fs) pub fn transaction[T](mut self, body: @effects(fs) fn(Db) -> Result[T, SqliteError]) -> T ! SqliteError`
 - `sqlite.Db`: `@not_sync pub struct Db { }`
 - `sqlite.Operation`: `pub enum Operation { @display("open {path}") Open(path: str); @display("close") Close; @display("exec") Exec; @display("prepare") Prepare; @display("bind") Bind; @display("step") Step; @display("reset") Reset; }`
 - `sqlite.SqliteError`: `pub enum SqliteError { @display("{operation}: {message}") Sqlite(operation: Operation, code: int, message: str); }`
 - `sqlite.Stmt.bind`: `pub fn bind[T: Bind](mut self, index: int, value: T) ! SqliteError`
-- `sqlite.Stmt.close`: `pub fn close(own self) ! SqliteError`
+- `sqlite.Stmt.close`: `@effects(fs) pub fn close(own self) ! SqliteError`
 - `sqlite.Stmt.column_count`: `pub fn column_count(self) -> int`
 - `sqlite.Stmt.column_float`: `pub fn column_float(self, index: int) -> f64`
 - `sqlite.Stmt.column_int`: `pub fn column_int(self, index: int) -> int`
 - `sqlite.Stmt.column_name`: `pub fn column_name(self, index: int) -> str`
 - `sqlite.Stmt.column_null`: `pub fn column_null(self, index: int) -> bool`
 - `sqlite.Stmt.column_str`: `pub fn column_str(self, index: int) -> str`
-- `sqlite.Stmt.reset`: `pub fn reset(mut self) ! SqliteError`
-- `sqlite.Stmt.step`: `pub fn step(mut self) -> bool ! SqliteError`
+- `sqlite.Stmt.reset`: `@effects(fs) pub fn reset(mut self) ! SqliteError`
+- `sqlite.Stmt.step`: `@effects(fs) pub fn step(mut self) -> bool ! SqliteError`
 - `sqlite.Stmt`: `@not_sync pub struct Stmt { }`
-- `sqlite.open`: `pub fn open(path: str) -> Db ! SqliteError`
+- `sqlite.open`: `@effects(fs) pub fn open(path: str) -> Db ! SqliteError`
 
 ## str
 
