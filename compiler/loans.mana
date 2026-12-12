@@ -1,11 +1,15 @@
 import drops.{holds_drop};
-import span_index.{nodes_within};
+import span_index.{inside, nodes_within};
 import model.{Compiler, Expr, Loan, NameUse, binding_local, contains, local_binding};
 import source.{Span};
 import syntax.{Authority, Range, child};
 import types.{element_type, list_type, view_inner, view_type, view_writable, write_view_payload};
 import view_types.{holds_view};
 import authority.{trivial_type};
+
+const USE_LOOP: int = -1;
+const USE_BRANCH: int = -2;
+const USE_ARM: int = -3;
 
 pub fn push_loan(compiler: mut Compiler, loan: own Loan) {
     if loan.path >= 0 {
@@ -56,7 +60,7 @@ pub fn unheld_loans(compiler: Compiler, base: int) -> List[Loan] {
         if loan.holder < 0 {
             list_push(found, loan);
         }
-        index = index + 1;
+        index += 1;
     }
     return found;
 }
@@ -124,10 +128,6 @@ pub fn carry_view(compiler: mut Compiler, value: Expr, type_id: int, holder: int
     }
 }
 
-fn within(outer: Span, inner: Span) -> bool {
-    return inner.source == outer.source && inner.start >= outer.start && inner.end <= outer.end;
-}
-
 fn gather_names(compiler: Compiler, range: Range, declared: mut List[int]) {
     var index = 0;
     while index < range.count {
@@ -136,43 +136,54 @@ fn gather_names(compiler: Compiler, range: Range, declared: mut List[int]) {
     }
 }
 
-fn push_if_arms(compiler: mut Compiler, outer: Span, yes: int, no: int) {
+fn push_if_arms(compiler: mut Compiler, outer: Span, cond: int, yes: int, no: int) {
     if yes < 0 || no < 0 {
         return;
     }
-    let yes_span = list_get(compiler.tree.nodes, yes).span;
-    let no_span = list_get(compiler.tree.nodes, no).span;
-    var limit = outer.end;
-    if no_span.end > limit {
-        limit = no_span.end;
+    var yes_start = list_get(compiler.tree.nodes, yes).span.start;
+    if cond >= 0 {
+        let cond_end = list_get(compiler.tree.nodes, cond).span.end;
+        if yes_start < cond_end {
+            yes_start = cond_end;
+        }
     }
-    list_push(compiler.flow.uses, NameUse(name = -2, at = yes_span.start, end = limit));
-    list_push(compiler.flow.uses, NameUse(name = -3, at = yes_span.start, end = no_span.start));
-    list_push(compiler.flow.uses, NameUse(name = -3, at = no_span.start, end = limit));
+    let no_span = list_get(compiler.tree.nodes, no).span;
+    if yes_start >= no_span.start {
+        return;
+    }
+    let limit = if no_span.end > outer.end { no_span.end } else { outer.end };
+    list_push(compiler.flow.uses, NameUse(name = USE_BRANCH, at = yes_start, end = limit));
+    list_push(compiler.flow.uses, NameUse(name = USE_ARM, at = yes_start, end = no_span.start));
+    list_push(compiler.flow.uses, NameUse(name = USE_ARM, at = no_span.start, end = limit));
 }
 
-fn push_match_arms(compiler: mut Compiler, outer: Span, arms: Range) {
+fn push_match_arms(compiler: mut Compiler, outer: Span, value: int, arms: Range) {
     if arms.count <= 1 {
         return;
     }
-    let first = list_get(compiler.tree.nodes, child(compiler.tree, arms, 0)).span.start;
-    var limit = outer.end;
+    var first = list_get(compiler.tree.nodes, child(compiler.tree, arms, 0)).span.start;
+    if value >= 0 {
+        let val_end = list_get(compiler.tree.nodes, value).span.end;
+        if first < val_end {
+            first = val_end;
+        }
+    }
     let last_end = list_get(
         compiler.tree.nodes,
         child(compiler.tree, arms, arms.count - 1),
     ).span.end;
-    if last_end > limit {
-        limit = last_end;
-    }
-    list_push(compiler.flow.uses, NameUse(name = -2, at = first, end = limit));
+    let limit = if last_end > outer.end { last_end } else { outer.end };
+    list_push(compiler.flow.uses, NameUse(name = USE_BRANCH, at = first, end = limit));
     var k = 0;
     while k < arms.count {
-        let start = list_get(compiler.tree.nodes, child(compiler.tree, arms, k)).span.start;
-        var finish = limit;
-        if k + 1 < arms.count {
-            finish = list_get(compiler.tree.nodes, child(compiler.tree, arms, k + 1)).span.start;
+        var start = list_get(compiler.tree.nodes, child(compiler.tree, arms, k)).span.start;
+        if start < first {
+            start = first;
         }
-        list_push(compiler.flow.uses, NameUse(name = -3, at = start, end = finish));
+        let finish = if k + 1 < arms.count {
+            list_get(compiler.tree.nodes, child(compiler.tree, arms, k + 1)).span.start
+        } else { limit };
+        list_push(compiler.flow.uses, NameUse(name = USE_ARM, at = start, end = finish));
         k = k + 1;
     }
 }
@@ -185,30 +196,34 @@ pub fn collect_uses(compiler: mut Compiler, body: int) {
     let candidates = nodes_within(compiler.tree, body_span);
     for index in candidates {
         let node = list_get(compiler.tree.nodes, index);
-        if within(body_span, node.span) {
+        if inside(body_span, node.span) {
             match node.kind {
                 .While(condition = _, body = _) => {
                     list_push(
                         compiler.flow.uses,
-                        NameUse(name = -1, at = node.span.start, end = node.span.end),
+                        NameUse(name = USE_LOOP, at = node.span.start, end = node.span.end),
                     );
                 },
                 .For(bindings = names, mode = _, value = _, body = inner) => {
                     let inner_span = list_get(compiler.tree.nodes, inner).span;
                     list_push(
                         compiler.flow.uses,
-                        NameUse(name = -1, at = inner_span.start, end = inner_span.end),
+                        NameUse(name = USE_LOOP, at = inner_span.start, end = inner_span.end),
                     );
                     gather_names(compiler, names, mut declared);
                 },
-                .If(condition = _, yes, no) => push_if_arms(compiler, node.span, yes, no),
+                .If(condition = cond, yes, no) => push_if_arms(compiler, node.span, cond, yes, no),
                 .IfLet(
                     pattern = _,
-                    value = _,
+                    value = val,
                     yes,
                     no,
-                ) => push_if_arms(compiler, node.span, yes, no),
-                .Match(value = _, mode = _, arms) => push_match_arms(compiler, node.span, arms),
+                ) => push_if_arms(compiler, node.span, val, yes, no),
+                .Match(
+                    value = val,
+                    mode = _,
+                    arms,
+                ) => push_match_arms(compiler, node.span, val, arms),
                 .Closure(parameters = _, result = _, authority = _, body = inner, moves = _) => {
                     list_push(deferred, list_get(compiler.tree.nodes, inner).span);
                 },
@@ -222,11 +237,11 @@ pub fn collect_uses(compiler: mut Compiler, body: int) {
         let node = list_get(compiler.tree.nodes, index);
         match node.kind {
             .Name(symbol) => {
-                if within(body_span, node.span) && !contains[int](declared, index) {
+                if inside(body_span, node.span) && !contains[int](declared, index) {
                     var at = node.span.start;
                     var mark = 0;
                     while mark < list_len(deferred) {
-                        if within(list_get(deferred, mark), node.span) {
+                        if inside(list_get(deferred, mark), node.span) {
                             at = body_span.end;
                         }
                         mark = mark + 1;
@@ -240,14 +255,11 @@ pub fn collect_uses(compiler: mut Compiler, body: int) {
 }
 
 fn shared_loop(compiler: Compiler, used: int, bound: int, at: int) -> bool {
-    var index = 0;
-    while index < list_len(compiler.flow.uses) {
-        let loop = list_get(compiler.flow.uses, index);
-        if loop.name == -1 && loop.at <= used && used < loop.end && loop.at <= at && at < loop.end
-            && bound < loop.at {
+    for loop in compiler.flow.uses {
+        if loop.name == USE_LOOP && loop.at <= used && used < loop.end && loop.at <= at
+            && at < loop.end && bound < loop.at {
             return true;
         }
-        index = index + 1;
     }
     return false;
 }
@@ -258,15 +270,15 @@ fn disjoint_branch(compiler: Compiler, at: int, used: int) -> bool {
     while index < total {
         let entry = list_get(compiler.flow.uses, index);
         index = index + 1;
-        if entry.name != -2 {
+        if entry.name != USE_BRANCH {
             continue;
         }
-        let inside = entry.at <= at && at < entry.end && entry.at <= used && used < entry.end;
+        let in_group = entry.at <= at && at < entry.end && entry.at <= used && used < entry.end;
         var at_arm = -1;
         var used_arm = -1;
         var arm = 0;
-        while index < total && list_get(compiler.flow.uses, index).name == -3 {
-            if inside {
+        while index < total && list_get(compiler.flow.uses, index).name == USE_ARM {
+            if in_group {
                 let span = list_get(compiler.flow.uses, index);
                 if span.at <= at && at < span.end {
                     at_arm = arm;
@@ -286,9 +298,7 @@ fn disjoint_branch(compiler: Compiler, at: int, used: int) -> bool {
 }
 
 fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
-    var index = 0;
-    while index < list_len(compiler.flow.uses) {
-        let use = list_get(compiler.flow.uses, index);
+    for use in compiler.flow.uses {
         if use.name == name {
             if shared_loop(compiler, use.at, bound, at) {
                 return true;
@@ -297,7 +307,6 @@ fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
                 return true;
             }
         }
-        index = index + 1;
     }
     return false;
 }
@@ -326,26 +335,20 @@ pub fn live_holder(compiler: Compiler, holder: int, since: int, at: int, left: i
     if left <= 0 {
         return true;
     }
-    var scan = 0;
-    while scan < list_len(compiler.flow.loans) {
-        let loan = list_get(compiler.flow.loans, scan);
+    for loan in compiler.flow.loans {
         if loan.holder >= 0 && loan.path >= 0 && list_get(compiler.places, loan.path).root == holder
             && live_holder(compiler, loan.holder, loan.span.start, at, left - 1) {
             return true;
         }
-        scan = scan + 1;
     }
     return false;
 }
 
 fn has_use_at(compiler: Compiler, name: int, at: int) -> bool {
-    var index = 0;
-    while index < list_len(compiler.flow.uses) {
-        let use = list_get(compiler.flow.uses, index);
+    for use in compiler.flow.uses {
         if use.name == name && use.at == at {
             return true;
         }
-        index = index + 1;
     }
     return false;
 }
@@ -383,14 +386,11 @@ pub fn can_reuse_copy(compiler: Compiler, arg: Expr) -> bool {
         || used_later(compiler, binding.name, binding.token.span.start, at) {
         return false;
     }
-    var scan = 0;
-    while scan < list_len(compiler.flow.loans) {
-        let loan = list_get(compiler.flow.loans, scan);
+    for loan in compiler.flow.loans {
         if loan.path >= 0 && list_get(compiler.places, loan.path).root == root
             && live_loan(compiler, loan, at) {
             return false;
         }
-        scan = scan + 1;
     }
     return true;
 }

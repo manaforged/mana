@@ -35,10 +35,38 @@ fn test_bounded_pool() {
     if total != 1128 {
         panic(f"bounded pool sum mismatch: {total}");
     }
-    if peak.load() > 4 {
-        panic(f"bounded pool exceeded 4 workers: {peak.load()}");
+    if peak.load() < 2 || peak.load() > 4 {
+        panic(f"bounded pool concurrency out of range [2, 4]: {peak.load()}");
     }
     print(f"bounded pool ok sum={total}");
+}
+
+@effects(fs, network, process, blocking, clock, random, unsafe)
+fn test_cancel_skips_queued() {
+    let ran = AtomicInt.new(0);
+    let s = Scope.with_workers(1);
+    let tok = s.token();
+    let r0 = ran.share();
+    let _ = s.spawn[int](once fn() {
+        sleep(Duration.millis(20));
+        let _ = r0.add(1);
+        tok.cancel();
+        return 1;
+    });
+    var i = 0;
+    while i < 8 {
+        let r = ran.share();
+        let _ = s.spawn[int](once fn() {
+            let _ = r.add(1);
+            return 1;
+        });
+        i += 1;
+    }
+    s.join();
+    if ran.load() != 1 {
+        panic(f"cancelled scope still ran queued tasks: {ran.load()}");
+    }
+    print("cancel skips queued ok");
 }
 
 @effects(fs, network, process, blocking, clock, random, unsafe)
@@ -65,11 +93,18 @@ fn test_structured_join() {
 
 @effects(fs, network, process, blocking, clock, random, unsafe)
 fn test_race_cancellation() {
+    let started = AtomicInt.new(0);
     let cancelled_seen = AtomicInt.new(0);
+    let wait_start = started.share();
+    let mark_start = started.share();
     let mark = cancelled_seen.share();
     let winner = task.race[str](once fn(_tok: Token) {
+        while wait_start.load() == 0 {
+            sleep(Duration.millis(1));
+        }
         return "fast";
     }, once fn(tok: Token) {
+        mark_start.store(1);
         while !tok.cancelled() {
             sleep(Duration.millis(1));
         }
@@ -128,6 +163,7 @@ fn test_one_io_surface() {
 @effects(fs, network, process, blocking, clock, random, unsafe)
 fn main() {
     test_bounded_pool();
+    test_cancel_skips_queued();
     test_structured_join();
     test_race_cancellation();
     test_one_io_surface();
