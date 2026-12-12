@@ -10,16 +10,13 @@ import view_stores.{check_view_store};
 import diagnostics.{Code, FrontendError, record};
 import symbols.{spelling};
 import type_model.{never_id};
-import syntax.{Authority, Range, child};
-import source.{Span};
-import span_index.{nodes_within};
+import syntax.{Authority};
 import scalars.{is_scalar, is_str, scalar_id};
 import authority.{borrow, check_access, mark_written, own_value, trivial_type};
 import generics.{intern_view};
 import expressions.{expression};
 import model.{
-    Block, Compiler, Expr, NameUse, Token, bind, binding_local, contains, diagnostic, fail,
-    local_binding, node_token, Origin,
+    Block, Compiler, Expr, Token, bind, diagnostic, fail, local_binding, node_token, Origin
 };
 import origin.{moved_value, set_origin, write_hint};
 import poison.{poisoned};
@@ -261,133 +258,6 @@ fn hold_view_loans(compiler: mut Compiler, binding: int, base: int) {
     if holds_view(compiler, list_get(compiler.bindings, binding).type_id) {
         assign_holder(compiler, base, binding);
     }
-}
-
-fn within(outer: Span, inner: Span) -> bool {
-    return inner.source == outer.source && inner.start >= outer.start && inner.end <= outer.end;
-}
-
-fn gather_names(compiler: Compiler, range: Range, declared: mut List[int]) {
-    var index = 0;
-    while index < range.count {
-        list_push(declared, child(compiler.tree, range, index));
-        index = index + 1;
-    }
-}
-
-pub fn collect_uses(compiler: mut Compiler, body: int) {
-    let body_span = list_get(compiler.tree.nodes, body).span;
-    compiler.flow.uses = List[NameUse]();
-    var deferred = List[Span]();
-    var declared = List[int]();
-    let candidates = nodes_within(compiler.tree, body_span);
-    for index in candidates {
-        let node = list_get(compiler.tree.nodes, index);
-        if within(body_span, node.span) {
-            match node.kind {
-                .While(condition = _, body = _) => {
-                    list_push(
-                        compiler.flow.uses,
-                        NameUse(name = -1, at = node.span.start, end = node.span.end),
-                    );
-                },
-                .For(bindings = names, mode = _, value = _, body = inner) => {
-                    let inner_span = list_get(compiler.tree.nodes, inner).span;
-                    list_push(
-                        compiler.flow.uses,
-                        NameUse(name = -1, at = inner_span.start, end = inner_span.end),
-                    );
-                    gather_names(compiler, names, mut declared);
-                },
-                .Closure(parameters = _, result = _, authority = _, body = inner, moves = _) => {
-                    list_push(deferred, list_get(compiler.tree.nodes, inner).span);
-                },
-                .Defer(inner) => list_push(deferred, list_get(compiler.tree.nodes, inner).span),
-                .TupleBinding(names, value = _) => gather_names(compiler, names, mut declared),
-                _ => {},
-            }
-        }
-    }
-    for index in candidates {
-        let node = list_get(compiler.tree.nodes, index);
-        match node.kind {
-            .Name(symbol) => {
-                if within(body_span, node.span) && !contains[int](declared, index) {
-                    var at = node.span.start;
-                    var mark = 0;
-                    while mark < list_len(deferred) {
-                        if within(list_get(deferred, mark), node.span) {
-                            at = body_span.end;
-                        }
-                        mark = mark + 1;
-                    }
-                    list_push(compiler.flow.uses, NameUse(name = symbol, at = at, end = -1));
-                }
-            },
-            _ => {},
-        }
-    }
-}
-
-fn shared_loop(compiler: Compiler, used: int, bound: int, at: int) -> bool {
-    var index = 0;
-    while index < list_len(compiler.flow.uses) {
-        let loop = list_get(compiler.flow.uses, index);
-        if loop.name < 0 && loop.at <= used && used < loop.end && loop.at <= at && at < loop.end
-            && bound < loop.at {
-            return true;
-        }
-        index = index + 1;
-    }
-    return false;
-}
-
-fn used_later(compiler: Compiler, name: int, bound: int, at: int) -> bool {
-    var index = 0;
-    while index < list_len(compiler.flow.uses) {
-        let use = list_get(compiler.flow.uses, index);
-        if use.name == name && (use.at > at || shared_loop(compiler, use.at, bound, at)) {
-            return true;
-        }
-        index = index + 1;
-    }
-    return false;
-}
-
-pub fn scope_holder(compiler: Compiler, holder: int, since: int) -> bool {
-    let index = binding_local(compiler, holder);
-    if index < 0 {
-        return false;
-    }
-    let local = list_get(compiler.flow.locals, index);
-    return since >= local.loans_from && !local.moved.unavailable();
-}
-
-pub fn live_holder(compiler: Compiler, holder: int, since: int, at: int, left: int) -> bool {
-    let index = binding_local(compiler, holder);
-    if index < 0 {
-        return false;
-    }
-    if since < list_get(compiler.flow.locals, index).loans_from {
-        return false;
-    }
-    let binding = local_binding(compiler, index);
-    if used_later(compiler, binding.name, binding.token.span.start, at) {
-        return true;
-    }
-    if left <= 0 {
-        return true;
-    }
-    var scan = 0;
-    while scan < list_len(compiler.flow.loans) {
-        let loan = list_get(compiler.flow.loans, scan);
-        if loan.holder >= 0 && loan.path >= 0 && list_get(compiler.places, loan.path).root == holder
-            && live_holder(compiler, loan.holder, loan.span.start, at, left - 1) {
-            return true;
-        }
-        scan = scan + 1;
-    }
-    return false;
 }
 
 fn projection(compiler: Compiler, value: Expr) -> bool {
