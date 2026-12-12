@@ -232,8 +232,33 @@ fn fact_found(start: int, found: List[int], ids: List[int], signature: List[int]
     return fact;
 }
 
+pub fn note_read(compiler: mut Compiler, target: int) {
+    if target < 0 || compiler.flow.function < 0
+        || compiler.flow.function >= list_len(compiler.types.functions) {
+        return;
+    }
+    let owner = list_get(compiler.types.functions, compiler.flow.function).declaration;
+    if owner >= 0 && owner != target {
+        list_push(compiler.read_owners, owner);
+        list_push(compiler.read_targets, target);
+    }
+}
+
 pub fn declaration_reads(compiler: Compiler, index: int) -> List[int] {
     return walk_declaration(compiler, index);
+}
+
+pub fn declaration_body(compiler: Compiler, index: int) -> (int, str) {
+    let hashed = signature_hash(compiler, index);
+    return (hashed.0, digest(hashed.1));
+}
+
+pub fn impls_hash(compiler: Compiler) -> int {
+    var hash = 0;
+    for item in compiler.impls {
+        hash = mix(hash, item.declaration, signature_hash(compiler, item.declaration).0);
+    }
+    return hash;
 }
 
 pub fn declaration_hashes(compiler: Compiler, index: int) -> (int, int) {
@@ -311,10 +336,22 @@ fn walk_declaration(compiler: Compiler, index: int) -> List[int] {
         }
         at = at + 1;
     }
+    var seen = 0;
+    while seen < compiler.read_owners.len() && seen < compiler.read_targets.len() {
+        if compiler.read_owners[seen] == index {
+            push_id(compiler, mut walk, compiler.read_targets[seen]);
+        }
+        seen = seen + 1;
+    }
     return walk.found;
 }
 
-fn fact_lines(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
+fn fact_lines(
+    compiler: Compiler,
+    ids: List[int],
+    prior: Map[int, str],
+    skipped: Map[int, bool],
+) -> List[str] ! IOError {
     var signature = List[int].filled(compiler.declarations.len(), 0);
     var body = List[str]();
     var at = 0;
@@ -322,27 +359,39 @@ fn fact_lines(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
         let hashes = signature_hash(compiler, at);
         signature[at] = hashes.0;
         body.push(digest(hashes.1));
-        at = at + 1;
+        at += 1;
     }
     var lines = List[str]();
     at = 0;
     while at < compiler.declarations.len() && at < ids.len() {
+        if skipped.contains(at) {
+            if let .Some(kept) = prior.at(ids[at]) {
+                lines.push(copy(kept));
+                at += 1;
+                continue;
+            }
+        }
         let found = walk_declaration(compiler, at);
         let fact = fact_found(signature[at], found, ids, signature);
-        let reads = join_ids(ids, found);
-        lines.push(fact_line(ids[at], body[at], signature[at], fact, reads));
+        lines.push(fact_line(ids[at], body[at], signature[at], fact, join_ids(ids, found)));
         at += 1;
     }
     return lines;
 }
 
 pub fn fresh_facts(compiler: Compiler, ids: List[int]) -> List[str] ! IOError {
-    return fact_lines(compiler, ids)?;
+    return fact_lines(compiler, ids, Map(), Map())?;
 }
 
 @effects(fs)
-pub fn write_facts(compiler: Compiler, path: str, ids: List[int]) ! IOError {
-    let lines = fact_lines(compiler, ids)?;
+pub fn write_facts_with(
+    compiler: Compiler,
+    path: str,
+    ids: List[int],
+    prior: Map[int, str],
+    skipped: Map[int, bool],
+) ! IOError {
+    let lines = fact_lines(compiler, ids, prior, skipped)?;
     if let .Some(dir) = path_parent(path) {
         fs_mkdir(dir)?;
     }

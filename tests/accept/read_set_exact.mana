@@ -1,0 +1,100 @@
+import cli_support.{invoke, require, succeeds, workspace};
+import fs;
+import io.{IOError};
+import json;
+import json.{Json};
+
+@effects(fs, process)
+fn query(root: str, arguments: List[str]) -> Json ! IOError {
+    let result = invoke(root, arguments)?;
+    succeeds(result);
+    return json.parse(result.stdout).expect("query must emit JSON");
+}
+
+fn has_fact(report: Json, name: str) -> bool {
+    match report["facts"] {
+        .Array(items) => {
+            for item in items {
+                if item["name"].as_str().expect("text") == copy(name) {
+                    return true;
+                }
+            }
+        },
+        _ => panic("facts must be an array"),
+    }
+    return false;
+}
+
+fn fact(report: Json, name: str) -> Json {
+    match report["facts"] {
+        .Array(items) => {
+            for item in items {
+                if item["name"].as_str().expect("text") == copy(name) {
+                    return copy(item);
+                }
+            }
+        },
+        _ => panic("facts must be an array"),
+    }
+    panic("missing fact: " + name);
+}
+
+@effects(fs, process)
+fn main() ! IOError {
+    let root = workspace("read-set")?;
+    let source = root + "/src/main.mana";
+    let body = "const LIMIT: int = 10;\n" + "fn helper(x: int) -> int { return x + 1; }\n"
+        + "fn use_const(x: int) -> int { return x + LIMIT; }\n"
+        + "fn use_fn_value() -> fn(int) -> int { return helper; }\n"
+        + "fn main() { let f = use_fn_value(); print(use_const(f(1))); }\n";
+    fs.write_str(source, body)?;
+    succeeds(invoke(root, ["check"])?);
+
+    let const_ctx = query(root, ["context", "use_const", "--json"])?;
+    require(has_fact(const_ctx, "LIMIT"), "constant read missing from context");
+    print("constant reads appear in context");
+
+    let fn_ctx = query(root, ["context", "use_fn_value", "--json"])?;
+    require(has_fact(fn_ctx, "helper"), "function value read missing from context");
+    print("function value reads appear in context");
+
+    let changed = "const LIMIT: int = 20;\n" + "fn helper(x: int) -> int { return x + 1; }\n"
+        + "fn use_const(x: int) -> int { return x + LIMIT; }\n"
+        + "fn use_fn_value() -> fn(int) -> int { return helper; }\n"
+        + "fn main() { let f = use_fn_value(); print(use_const(f(1))); }\n";
+    fs.write_str(source, changed)?;
+    let diff = query(root, ["diff", "--json"])?;
+    let dependent = fact(diff, "use_const");
+    require(
+        dependent["interface"].as_str().expect("text") == "changed",
+        "constant edit did not invalidate reader",
+    );
+    print("constant edits invalidate reading declarations");
+
+    succeeds(invoke(root, ["check"])?);
+    let broken_const = "const LIMIT: str = \"bad\";\n"
+        + "fn helper(x: int) -> int { return x + 1; }\n"
+        + "fn use_const(x: int) -> int { return x + LIMIT; }\n"
+        + "fn use_fn_value() -> fn(int) -> int { return helper; }\n"
+        + "fn main() { let f = use_fn_value(); print(use_const(f(1))); }\n";
+    fs.write_str(source, broken_const)?;
+    let bad_const = invoke(root, ["check"])?;
+    require(!bad_const.status.success(), "incremental check missed broken constant type");
+    print("incremental check catches broken constant dependency");
+
+    fs.write_str(source, changed)?;
+    succeeds(invoke(root, ["check"])?);
+    let broken_fn = "const LIMIT: int = 20;\n" + "fn helper(x: str) -> int { return x.len(); }\n"
+        + "fn use_const(x: int) -> int { return x + LIMIT; }\n"
+        + "fn use_fn_value() -> fn(int) -> int { return helper; }\n"
+        + "fn main() { let f = use_fn_value(); print(use_const(f(1))); }\n";
+    fs.write_str(source, broken_fn)?;
+    let bad_fn = invoke(root, ["check"])?;
+    require(!bad_fn.status.success(), "incremental check missed broken function value");
+    print("incremental check catches broken function value dependency");
+
+    for file in fs.walk(root, [])? {
+        fs.set_permissions(file, 384)?;
+    }
+    fs.remove_all(root)?;
+}

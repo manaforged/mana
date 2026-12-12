@@ -9,7 +9,7 @@ import path.{absolute as path_absolute, join as path_join, parent as path_parent
 import process.{executable};
 import packages.{LOCKFILE, MANIFEST};
 import project.{find_project};
-import reads.{write_facts};
+import reads.{declaration_body, impls_hash, write_facts_with};
 import target.{Target};
 import test_case.{digest, digest_bytes};
 
@@ -17,6 +17,12 @@ pub struct Inputs {
     pub root: str;
     pub search: List[str];
     pub target: Target;
+}
+
+pub struct PriorCheck {
+    pub valid: bool = false;
+    pub impls: int = 0;
+    pub facts: Map[int, str] = Map();
 }
 
 @effects(fs)
@@ -167,8 +173,137 @@ fn cache_status(compiler: Compiler, clean: bool) -> str {
     return "w";
 }
 
+@effects(fs, process)
+fn compiler_digest() -> str {
+    let path = match executable() {
+        .Ok(found) => found,
+        .Err(_) => return "",
+    };
+    let bytes = match fs_bytes(path) {
+        .Ok(found) => found,
+        .Err(_) => return "",
+    };
+    return digest_bytes(bytes);
+}
+
+@effects(fs, process)
+pub fn load_prior(source: str) -> PriorCheck {
+    let root = cache_root(source) ?? "";
+    if root.len() == 0 {
+        return PriorCheck();
+    }
+    let dir = cache_dir(root, source);
+    let text = fs_read(path_join(dir, "sources")) ?? "";
+    var clean = false;
+    var same_compiler = false;
+    var has_impls = false;
+    var prior_impls = 0;
+    let current_compiler = compiler_digest();
+    for line in text.lines() {
+        match field_at(line, 0) {
+            "check" => {
+                clean = field_at(line, 1) == "0";
+            },
+            "compiler" => {
+                same_compiler = current_compiler.len() > 0 && field_at(line, 1) == current_compiler;
+            },
+            "impls" => {
+                prior_impls = field_at(line, 1).to_int() ?? 0;
+                has_impls = true;
+            },
+            _ => {},
+        }
+    }
+    if !clean || !same_compiler || !has_impls {
+        return PriorCheck();
+    }
+    let raw = fs_read(path_join(dir, "facts")) ?? "";
+    var facts = Map[int, str]();
+    for line in raw.lines() {
+        let id = field_at(line, 0).to_int() ?? 0;
+        if id > 0 {
+            facts.insert(id, line.to_str());
+        }
+    }
+    return PriorCheck(valid = true, impls = prior_impls, facts = facts);
+}
+
+fn reads_unchanged(reads: str, sig_by_id: Map[int, int], prior_sig: Map[int, int]) -> bool {
+    if reads.len() == 0 {
+        return true;
+    }
+    for part in reads.split(",") {
+        let id = part.to_int() ?? 0;
+        if id <= 0 {
+            return false;
+        }
+        let now = match sig_by_id.at(id) {
+            .Some(value) => value,
+            .None => return false,
+        };
+        let old = match prior_sig.at(id) {
+            .Some(value) => value,
+            .None => return false,
+        };
+        if now != old {
+            return false;
+        }
+    }
+    return true;
+}
+
 @effects(fs)
-pub fn record(compiler: Compiler, source: str, identity: str, clean: bool) {
+pub fn skippable(compiler: Compiler, source: str, prior: PriorCheck) -> Map[int, bool] {
+    var skip = Map[int, bool]();
+    if !prior.valid || source.len() == 0 || impls_hash(compiler) != prior.impls {
+        return skip;
+    }
+    let id_file = match ids_path(source) {
+        .Ok(found) => found,
+        .Err(_) => return skip,
+    };
+    let ids = match assign(compiler, id_file) {
+        .Ok(found) => found,
+        .Err(_) => return skip,
+    };
+    var sigs = List[int]();
+    var bodies = List[str]();
+    var sig_by_id = Map[int, int]();
+    var at = 0;
+    while at < compiler.declarations.len() && at < ids.len() {
+        let pair = declaration_body(compiler, at);
+        sigs.push(pair.0);
+        bodies.push(pair.1);
+        sig_by_id.insert(ids[at], pair.0);
+        at += 1;
+    }
+    var prior_sig = Map[int, int]();
+    for (id, line) in prior.facts {
+        prior_sig.insert(id, field_at(line, 2).to_int() ?? 0);
+    }
+    at = 0;
+    while at < compiler.declarations.len() && at < ids.len() {
+        if let .Some(line) = prior.facts.at(ids[at]) {
+            let same_body = field_at(line, 1) == bodies[at];
+            let same_sig = (field_at(line, 2).to_int() ?? -1) == sigs[at];
+            if same_body && same_sig && reads_unchanged(field_at(line, 4), sig_by_id, prior_sig) {
+                skip.insert(at, true);
+            }
+        }
+        at += 1;
+    }
+    return skip;
+}
+
+@effects(fs, process)
+pub fn record_with(
+    compiler: Compiler,
+    source: str,
+    identity: str,
+    clean: bool,
+    prior: PriorCheck,
+    skipped: Map[int, bool],
+) {
     let root = cache_root(source) ?? "";
     let dir = cache_dir(root, source);
     if let .Err(_) = fs_mkdir(dir) {
@@ -178,11 +313,16 @@ pub fn record(compiler: Compiler, source: str, identity: str, clean: bool) {
         .Ok(found) => found,
         .Err(_) => return,
     };
-    var lines = ["input\t" + identity, "check\t" + cache_status(compiler, clean)];
+    var lines = [
+        "input\t" + identity,
+        "check\t" + cache_status(compiler, clean),
+        "compiler\t" + compiler_digest(),
+        "impls\t" + impls_hash(compiler).to_str(),
+    ];
     for loaded in compiler.sources {
         lines.push("file\t" + digest(loaded.text) + "\t" + loaded.path);
     }
-    match write_facts(compiler, path_join(dir, "facts"), ids) {
+    match write_facts_with(compiler, path_join(dir, "facts"), ids, prior.facts, skipped) {
         .Ok => {},
         .Err(_) => return,
     }
@@ -191,6 +331,11 @@ pub fn record(compiler: Compiler, source: str, identity: str, clean: bool) {
         .Ok => {},
         .Err(_) => {},
     }
+}
+
+@effects(fs, process)
+pub fn record(compiler: Compiler, source: str, identity: str, clean: bool) {
+    record_with(compiler, source, identity, clean, PriorCheck(), Map());
 }
 
 @effects(fs)

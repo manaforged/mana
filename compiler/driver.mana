@@ -18,9 +18,10 @@ import path.{absolute as path_absolute, join as path_join};
 import option.{Option};
 import doc_command.{doc_command};
 import incremental.{
-    Inputs, cache_lock, input_identity, invalidate, mark_built, output_lock, record, reuse,
+    Inputs, PriorCheck, cache_lock, input_identity, invalidate, load_prior, mark_built, output_lock,
+    record_with, reuse,
 };
-import program.{checked_program};
+import program.{checked_incremental};
 import project.{add_command, init_project, resolve_target};
 import target.{Target, host_target, target_named};
 import io.{IOError};
@@ -343,10 +344,14 @@ fn compile(entry: Entry, request: Request) ! IOError {
         )?;
         return;
     }
+    let prior = if caching
+        && entry.command == Command.Check { load_prior(source) } else { PriorCheck() };
     if caching {
         invalidate(source)?;
     }
-    var compiler = checked_program(source, root, resolved.search, variant, chosen.json);
+    let out = checked_incremental(source, root, resolved.search, variant, chosen.json, copy(prior));
+    var compiler = out.0;
+    let skipped = out.1;
     if querying {
         var kept = List[Diagnostic]();
         for found in compiler.diagnostics {
@@ -359,7 +364,7 @@ fn compile(entry: Entry, request: Request) ! IOError {
     if caching {
         let current = input_identity(source, inputs) ?? "";
         let checked = if current == identity { copy(identity) } else { "" };
-        record(compiler, source, checked, compiler.diagnostics.len() == 0);
+        record_with(compiler, source, checked, compiler.diagnostics.len() == 0, prior, skipped);
     }
     if compiler.diagnostics.len() > 0 {
         if entry.command == Command.Holes {

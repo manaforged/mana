@@ -6,7 +6,8 @@ import symbols.{Symbols, intern};
 import keywords.{keyword_symbols};
 import syntax.{Declaration, tree};
 
-import checker.{check};
+import checker.{check, check_incremental};
+import incremental.{PriorCheck};
 
 import fs.{is_file};
 import path.{join as path_join};
@@ -99,7 +100,8 @@ fn checked_with(
     variant: str,
     json: bool,
     overrides: List[ModuleOverride],
-) -> Compiler {
+    prior: PriorCheck,
+) -> (Compiler, Map[int, bool]) {
     var spellings = keyword_symbols();
     for word in ["value", "error", "0", "1"] {
         intern(mut spellings, word);
@@ -160,8 +162,32 @@ fn checked_with(
         allocs = List[AllocSite](),
         drop_holds = List[DropHold](),
     );
+    if prior.valid {
+        let skipped = check_incremental(mut compiler, source, prior);
+        return (compiler, skipped);
+    }
     check(mut compiler);
-    return compiler;
+    return (compiler, Map());
+}
+
+@effects(fs, process)
+pub fn checked_incremental(
+    source: str,
+    root: str,
+    search: List[str],
+    variant: str,
+    json: bool,
+    prior: PriorCheck,
+) -> (Compiler, Map[int, bool]) {
+    let first = checked_with(source, root, search, variant, json, [], copy(prior));
+    let mode = link_mode(first.0, variant);
+    match mode {
+        .Freestanding => return first,
+        .Hosted => {
+            let overrides = runtime_overrides(root, mode);
+            return checked_with(source, root, search, variant, json, overrides, prior);
+        },
+    }
 }
 
 @effects(fs, process)
@@ -172,13 +198,5 @@ pub fn checked_program(
     variant: str,
     json: bool,
 ) -> Compiler {
-    let compiler = checked_with(source, root, search, variant, json, []);
-    let mode = link_mode(compiler, variant);
-    match mode {
-        .Freestanding => return compiler,
-        .Hosted => {
-            let overrides = runtime_overrides(root, mode);
-            return checked_with(source, root, search, variant, json, overrides);
-        },
-    }
+    return checked_incremental(source, root, search, variant, json, PriorCheck()).0;
 }
